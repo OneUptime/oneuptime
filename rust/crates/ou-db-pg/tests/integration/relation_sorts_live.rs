@@ -419,3 +419,248 @@ async fn relation_sorts_enforce_rbac_on_single_and_multi_hop_live() -> TestResul
 
     Ok(())
 }
+
+/// Regression test for `#21695`:
+/// 1) Owned-scope reads (`ScopePredicate::OwnedByGrant`) and positive `ownedBy` filters use an
+///    uncorrelated `IN (SELECT ... UNION ALL SELECT ...)` semi-join instead of correlated
+///    `EXISTS (...) OR EXISTS (...)` SubPlans that scan every record in the project.
+/// 2) Relation sorts (`ORDER BY` through a linked record such as `incidentSeverity.name`) use a
+///    `LEFT JOIN` instead of a correlated scalar `SubPlan` executed once per row.
+#[tokio::test]
+async fn owned_scope_and_relation_sort_avoid_per_row_subplans_in_pg_explain() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = uuid::Uuid::new_v4();
+    let user_id = uuid::Uuid::new_v4();
+    let team_id = uuid::Uuid::new_v4();
+    let sev_high = uuid::Uuid::new_v4();
+    let sev_low = uuid::Uuid::new_v4();
+    let state_id = uuid::Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Perf', 'perf')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, name, slug, "isEmailVerified", "isMasterAdmin")
+           VALUES ($1, 1, 'owner@perf.test', 'Owner', 'owner-perf', true, false)"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Oncall', 'oncall')"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (sev_id, name, order) in [(sev_high, "SEV1", 1), (sev_low, "SEV2", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order")
+               VALUES ($1, 1, $2, $3, $4, '#ff0000', $5)"#,
+        )
+        .bind(sev_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(name.to_lowercase())
+        .bind(order)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // Seed enough incidents that PostgreSQL's planner has meaningful row statistics, with only
+    // 2 incidents owned by the caller / their team.
+    let mut owned_by_user = uuid::Uuid::nil();
+    let mut owned_by_team = uuid::Uuid::nil();
+    for i in 0..400_i32 {
+        let inc_id = uuid::Uuid::new_v4();
+        let sev = if i % 2 == 0 { sev_high } else { sev_low };
+        sqlx::query(
+            r#"INSERT INTO "Incident" (_id, version, "projectId", title, slug, "incidentSeverityId", "currentIncidentStateId")
+               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(format!("inc-{i:04}"))
+        .bind(format!("inc-{i:04}"))
+        .bind(sev)
+        .bind(state_id)
+        .execute(&pool)
+        .await?;
+        if i == 10 {
+            owned_by_user = inc_id;
+            sqlx::query(
+                r#"INSERT INTO "IncidentOwnerUser" (_id, version, "projectId", "incidentId", "userId")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(project_id)
+            .bind(inc_id)
+            .bind(user_id)
+            .execute(&pool)
+            .await?;
+        } else if i == 20 {
+            owned_by_team = inc_id;
+            sqlx::query(
+                r#"INSERT INTO "IncidentOwnerTeam" (_id, version, "projectId", "incidentId", "teamId")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(project_id)
+            .bind(inc_id)
+            .bind(team_id)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    sqlx::query(
+        r#"ANALYZE "Incident", "IncidentOwnerUser", "IncidentOwnerTeam", "IncidentSeverity""#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let explain = |sql: &str, params: &[ou_db_pg::SqlParam]| {
+        let pool = pool.clone();
+        let explain_sql = format!("EXPLAIN (FORMAT TEXT) {sql}");
+        let params = params.to_vec();
+        async move {
+            let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(explain_sql.as_str()));
+            for param in &params {
+                q = match param {
+                    ou_db_pg::SqlParam::Uuid(u) => q.bind(*u),
+                    ou_db_pg::SqlParam::UuidArray(us) => q.bind(us.clone()),
+                    ou_db_pg::SqlParam::I64(n) => q.bind(*n),
+                    ou_db_pg::SqlParam::Text(s) => q.bind(s.clone()),
+                    ou_db_pg::SqlParam::Bool(b) => q.bind(*b),
+                    other => {
+                        return Err(format!("unexpected param in explain test: {other:?}").into())
+                    }
+                };
+            }
+            let lines: Vec<String> = q.fetch_all(&pool).await?;
+            Ok::<String, Box<dyn std::error::Error>>(lines.join("\n"))
+        }
+    };
+
+    let incident = table("Incident")?;
+    let owned_branch = ou_db_pg::ScopedQueryBranch {
+        query: object(json!({ "projectId": project_id.to_string() }))?,
+        scope_predicates: vec![ou_db_pg::ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".to_string(),
+            owner_team_table: "IncidentOwnerTeam".to_string(),
+            fk_column: "incidentId".to_string(),
+            user_id: Some(user_id),
+            grant_team_ids: vec![team_id],
+        }],
+    };
+    let owned_plan = ou_db_pg::compile_paged_find_with_sort_keys(
+        incident,
+        std::slice::from_ref(&owned_branch),
+        Some(&object(json!({ "_id": true, "title": true }))?),
+        Some(&object(json!({ "createdAt": "DESC" }))?),
+        None,
+        0,
+        10,
+        &InteractionProps::root(),
+        false,
+    )?;
+    let owned_explain =
+        explain(&owned_plan.primary_sql.sql, &owned_plan.primary_sql.params).await?;
+    assert!(
+        !owned_explain.contains("SubPlan"),
+        "OwnedByGrant query must plan as a semi-join, not correlated EXISTS SubPlans:\nSQL: {}\nPLAN:\n{owned_explain}",
+        owned_plan.primary_sql.sql
+    );
+
+    let owned_count = ou_db_pg::compile_capped_count(
+        incident,
+        &[owned_branch],
+        None,
+        &InteractionProps::root(),
+        false,
+    )?;
+    let count_explain = explain(&owned_count.sql, &owned_count.params).await?;
+    assert!(
+        !count_explain.contains("SubPlan"),
+        "OwnedByGrant count must plan as a semi-join, not correlated EXISTS SubPlans:\nSQL: {}\nPLAN:\n{count_explain}",
+        owned_count.sql
+    );
+
+    // Execute via PgService with an Owned-scoped ProjectMember and verify exact 2 rows returned.
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let mut member = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    member.user_team_ids = vec![team_id.to_string()];
+    member.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectMember")
+                .with_scope(ou_db_pg::PermissionScope::Owned)
+                .with_team(team_id.to_string(), Some("Oncall"))],
+        },
+    );
+    let found = service
+        .find_by(
+            incident,
+            Map::new(),
+            Some(&object(json!({ "_id": true, "title": true }))?),
+            Some(&object(json!({ "incidentSeverity": { "name": "DESC" } }))?),
+            0,
+            10,
+            &member,
+            false,
+        )
+        .await?;
+    let mut returned_ids: Vec<String> = found
+        .rows
+        .iter()
+        .filter_map(|r| r.get("_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    returned_ids.sort();
+    let mut expected_ids = vec![owned_by_user.to_string(), owned_by_team.to_string()];
+    expected_ids.sort();
+    assert_eq!(returned_ids, expected_ids);
+
+    // Relation sort (`incidentSeverity.name DESC`) must plan with a Left Join and zero SubPlans.
+    let sort_branch = ou_db_pg::ScopedQueryBranch {
+        query: object(json!({ "projectId": project_id.to_string() }))?,
+        scope_predicates: Vec::new(),
+    };
+    let sort_plan = ou_db_pg::compile_paged_find_with_sort_keys(
+        incident,
+        &[sort_branch],
+        Some(&object(json!({ "_id": true }))?),
+        Some(&object(json!({ "incidentSeverity": { "name": "DESC" } }))?),
+        None,
+        0,
+        10,
+        &InteractionProps::root(),
+        false,
+    )?;
+    let sort_explain = explain(&sort_plan.primary_sql.sql, &sort_plan.primary_sql.params).await?;
+    assert!(
+        sort_explain.contains("Left Join"),
+        "relation sort must join IncidentSeverity once via Left Join:\nSQL: {}\nPLAN:\n{sort_explain}",
+        sort_plan.primary_sql.sql
+    );
+    assert!(
+        !sort_explain.contains("SubPlan"),
+        "relation sort must not use a per-row scalar SubPlan:\nSQL: {}\nPLAN:\n{sort_explain}",
+        sort_plan.primary_sql.sql
+    );
+    Ok(())
+}
