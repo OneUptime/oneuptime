@@ -59,7 +59,9 @@ impl MonitorExecutor {
             .step
             .get("requestType")
             .and_then(Value::as_str)
-            .and_then(|m| Method::from_bytes(m.as_bytes()).ok())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .and_then(|m| Method::from_bytes(m.to_ascii_uppercase().as_bytes()).ok())
             .unwrap_or(Method::GET);
         let headers = extract_request_headers(ctx.step.get("requestHeaders"));
         let is_text_format = ctx
@@ -469,11 +471,25 @@ impl MonitorExecutor {
         ctx: &StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
     ) -> Option<()> {
-        let cfg = ctx.step.get("dnssecMonitor").unwrap_or(ctx.step);
+        // Match Node `Monitor.ts:1619-1630` and `execute_domain_step`: missing config or empty
+        // domain name leaves `is_online` as `None` (no verdict) instead of querying the root zone.
+        let cfg = match ctx.step.get("dnssecMonitor").filter(|c| js_truthy(Some(c))) {
+            Some(c) => c,
+            None if ctx.step.get("domainName").is_some() => ctx.step,
+            None => {
+                resp.failure_cause = "DNSSEC configuration not specified".to_string();
+                return Some(());
+            }
+        };
         let domain = cfg
             .get("domainName")
             .and_then(Value::as_str)
+            .map(str::trim)
             .unwrap_or_default();
+        if domain.is_empty() {
+            resp.failure_cause = "DNSSEC domain name not specified".to_string();
+            return Some(());
+        }
         let check_ns_consistency = cfg
             .get("checkNameserverConsistency")
             .and_then(Value::as_bool)

@@ -27,6 +27,7 @@ const TEMPLATE_KEYS: [&str; 2] = ["monitorTemplateId", "monitorTemplate"];
 pub const JUDGED_COLUMNS: [&str; 3] = ["projectId", TYPE, STEPS];
 
 const SYNTHETIC: &str = "Synthetic Monitor";
+const DNSSEC: &str = "DNSSEC";
 /// The lists a Synthetic step's script runs once for each value of, and why it does not run
 /// when one is empty (`SyntheticMonitorStepsUtil`).
 const SYNTHETIC_LISTS: [(&str, &str); 2] = [
@@ -75,6 +76,7 @@ fn read_steps(steps: &mut Value) -> Result<(), DbError> {
 fn read_step(step: &mut Value) -> Result<(), DbError> {
     let step = opened(step, "MonitorStep").ok_or_else(|| refused("Invalid monitor step"))?;
     addresses::read_step(step)?;
+    read_request_type(step)?;
     rolling_time::read_step(step);
     request_body::read_step(step);
     let criteria = step
@@ -83,6 +85,49 @@ fn read_step(step: &mut Value) -> Result<(), DbError> {
         .and_then(|criteria| list_in(criteria, "monitorCriteriaInstanceArray"))
         .ok_or_else(|| refused("Invalid monitor criteria"))?;
     criteria.iter_mut().try_for_each(read_criteria)
+}
+
+/// Normalizes an HTTP method written in lower case or with surrounding spaces (`"post"` -> `"POST"`)
+/// and refuses values that are not valid RFC 9110 HTTP method tokens.
+fn read_request_type(step: &mut Map<String, Value>) -> Result<(), DbError> {
+    let Some(raw) = step.get("requestType").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let trimmed = js::trim(raw);
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let is_token = upper.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            )
+    });
+    if !is_token {
+        return Err(refused(format!(
+            "HTTP method {} is not valid.",
+            ou_db_pg::typed_values::refused_value(raw)
+        )));
+    }
+    if upper != raw {
+        step.insert("requestType".to_string(), Value::String(upper));
+    }
+    Ok(())
 }
 
 /// Reads one criteria (`MonitorCriteriaInstance.fromJSON`).
@@ -151,19 +196,32 @@ fn objects_in<'a>(json: &'a Value, list: &str) -> impl Iterator<Item = &'a Map<S
         .filter_map(|item| item.get("value")?.as_object())
 }
 
-/// Refuses a Synthetic step that names no browser or no screen size.
+/// Refuses a Synthetic step that names no browser or no screen size, and a DNSSEC step without
+/// a `dnssecMonitor` configuration or non-empty `domainName`.
 fn check_runs_somewhere(monitor_type: Option<&str>, steps: &Value) -> Result<(), DbError> {
-    if monitor_type != Some(SYNTHETIC) {
-        return Ok(());
-    }
-    for step in objects_in(steps, "monitorStepsInstanceArray") {
-        for (list, refusal) in SYNTHETIC_LISTS {
-            let names_one = step
-                .get(list)
-                .and_then(Value::as_array)
-                .is_some_and(|values| !values.is_empty());
-            if !names_one {
-                return Err(refused(refusal));
+    if monitor_type == Some(SYNTHETIC) {
+        for step in objects_in(steps, "monitorStepsInstanceArray") {
+            for (list, refusal) in SYNTHETIC_LISTS {
+                let names_one = step
+                    .get(list)
+                    .and_then(Value::as_array)
+                    .is_some_and(|values| !values.is_empty());
+                if !names_one {
+                    return Err(refused(refusal));
+                }
+            }
+        }
+    } else if monitor_type == Some(DNSSEC) {
+        for step in objects_in(steps, "monitorStepsInstanceArray") {
+            let Some(cfg) = step.get("dnssecMonitor").and_then(Value::as_object) else {
+                return Err(refused("DNSSEC configuration is required."));
+            };
+            let has_domain = cfg
+                .get("domainName")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !js::trim(name).is_empty());
+            if !has_domain {
+                return Err(refused("DNSSEC domain name is required."));
             }
         }
     }
@@ -256,9 +314,10 @@ pub async fn check_create(service: &PgService, create_by: &mut CreateBy) -> Resu
 }
 
 /// Whether an update is judged by [`check_update`]: it writes steps, or turns what holds some
-/// into a Synthetic monitor. An update of anything else is never refused for the steps stored.
+/// into a Synthetic or DNSSEC monitor. An update of anything else is never refused for the steps
+/// stored.
 pub fn judges_update(data: &PgRow) -> bool {
-    written_steps(data).is_some() || monitor_type_of(data) == Some(SYNTHETIC)
+    written_steps(data).is_some() || matches!(monitor_type_of(data), Some(SYNTHETIC | DNSSEC))
 }
 
 /// Judges the steps an update leaves each of the `records` it writes with, once they are read

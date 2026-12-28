@@ -307,3 +307,55 @@ fn steps_no_check_could_read_are_refused_in_the_forms_words() -> TestResult {
     }
     Ok(())
 }
+
+/// Issue #21674: lowercase/padded API HTTP methods are normalized to uppercase on save and invalid
+/// method tokens are refused; DNSSEC steps without a `dnssecMonitor.domainName` are refused.
+#[test]
+fn request_type_is_uppercased_and_dnssec_requires_a_domain_name() -> TestResult {
+    let fixture = fixture()?;
+    for (written, expected) in [
+        ("post", "POST"),
+        ("Post", "POST"),
+        (" put ", "PUT"),
+        ("delete", "DELETE"),
+        ("get", "GET"),
+    ] {
+        let mut steps = steps_with(&fixture, &json!({ "requestType": written }), &json!({}));
+        assert_eq!(refusal_of("API", &mut steps)?, None, "{written}");
+        assert_eq!(
+            steps.pointer(&format!("{FIRST_STEP}/requestType")),
+            Some(&json!(expected)),
+            "{written}"
+        );
+    }
+
+    let mut invalid_method =
+        steps_with(&fixture, &json!({ "requestType": "GET POST" }), &json!({}));
+    assert!(
+        refusal_of("API", &mut invalid_method)?.is_some_and(|msg| msg.contains("HTTP method")),
+        "invalid HTTP method token must be refused"
+    );
+
+    // DNSSEC without dnssecMonitor or with empty/blank domainName is refused on save.
+    for bad_step in [
+        json!({}),
+        json!({ "dnssecMonitor": {} }),
+        json!({ "dnssecMonitor": { "domainName": "" } }),
+        json!({ "dnssecMonitor": { "domainName": "   " } }),
+    ] {
+        let mut steps = steps_with(&fixture, &bad_step, &json!({}));
+        let err = refusal_of("DNSSEC", &mut steps)?;
+        assert!(
+            err.as_deref().is_some_and(|msg| msg.contains("DNSSEC")),
+            "expected DNSSEC refusal for {bad_step}, got {err:?}"
+        );
+    }
+
+    let mut valid_dnssec = steps_with(
+        &fixture,
+        &json!({ "dnssecMonitor": { "domainName": "example.com" } }),
+        &json!({}),
+    );
+    assert_eq!(refusal_of("DNSSEC", &mut valid_dnssec)?, None);
+    Ok(())
+}

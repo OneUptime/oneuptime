@@ -50,7 +50,8 @@ pub use decompression::{
 };
 pub use form::{
     multipart_form, multipart_form_of_script, multipart_form_of_text, script_fields,
-    url_encoded_form, FormTooLarge, MultipartForm, UrlEncodedForm, MAX_FORM_MB,
+    script_fields_with_options, url_encoded_form, FormOptions, FormTooLarge, MultipartForm,
+    UrlEncodedForm, MAX_FORM_MB,
 };
 pub use guarded::{GuardedClient, NoAnswer};
 pub use header_texts::{

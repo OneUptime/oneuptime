@@ -1322,3 +1322,78 @@ async fn name_mismatch_non_http_bad_gzip_and_mixed_multi_address_match_nodes_wor
 
     Ok(())
 }
+
+/// Issue #21676: axios `paramsSerializer` (`indexes: null | true | false`, `dots: true`) formats
+/// query parameters as axios does on Node, unsupported `paramsSerializer` keys fail naming the
+/// setting instead of being ignored, and `decompress: false` leaves compressed bodies intact.
+#[tokio::test]
+async fn axios_params_serializer_and_decompress_false() -> TestResult {
+    const VALID_GZIP_OK: &[u8] = &[
+        31, 139, 8, 0, 122, 220, 32, 107, 2, 255, 75, 175, 202, 44, 80, 200, 207, 6, 0, 74, 191,
+        145, 134, 7, 0, 0, 0,
+    ];
+    let (port, _srv) = server(|path| {
+        if path.starts_with("/gzip") {
+            Answer::Close(response(
+                "200 OK",
+                &[
+                    ("content-encoding", "gzip".to_string()),
+                    ("content-length", VALID_GZIP_OK.len().to_string()),
+                ],
+                VALID_GZIP_OK,
+            ))
+        } else {
+            Answer::Close(response(
+                "200 OK",
+                &[("content-length", path.len().to_string())],
+                path.as_bytes(),
+            ))
+        }
+    })
+    .await?;
+
+    let bare = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{port}/echo', {{ params: {{ status: ['open', 'new'] }}, paramsSerializer: {{ indexes: null }} }}));"
+    ))
+    .await?;
+    assert_eq!(bare["ok"], json!(true));
+    assert_eq!(bare["data"], json!("/echo?status=open&status=new"));
+
+    let indexed = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{port}/echo', {{ params: {{ a: [1, 2] }}, paramsSerializer: {{ indexes: true }} }}));"
+    ))
+    .await?;
+    assert_eq!(indexed["ok"], json!(true));
+    assert_eq!(indexed["data"], json!("/echo?a%5B0%5D=1&a%5B1%5D=2"));
+
+    let dotted = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{port}/echo', {{ params: {{ filter: {{ status: 'open' }}, a: [1, 2] }}, paramsSerializer: {{ dots: true, indexes: true }} }}));"
+    ))
+    .await?;
+    assert_eq!(dotted["ok"], json!(true));
+    assert_eq!(
+        dotted["data"],
+        json!("/echo?filter.status=open&a.0=1&a.1=2")
+    );
+
+    // Unsupported paramsSerializer setting fails by name instead of being silently dropped.
+    let unsupported = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{port}/echo', {{ params: {{ a: [1] }}, paramsSerializer: {{ metaTokens: false }} }}));"
+    ))
+    .await?;
+    let err_msg = unsupported["message"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("paramsSerializer.metaTokens"),
+        "expected error naming paramsSerializer.metaTokens, got: {unsupported}"
+    );
+
+    // `decompress: false` preserves raw gzip wire bytes and `content-encoding: gzip`.
+    let raw_gzip = run(&format!(
+        "const r = await axios.get('http://127.0.0.1:{port}/gzip', {{ decompress: false, responseType: 'arraybuffer' }}); return {{ status: r.status, encoding: r.headers['content-encoding'], bytes: Array.from(new Uint8Array(r.data)) }};"
+    ))
+    .await?;
+    assert_eq!(raw_gzip["status"], json!(200));
+    assert_eq!(raw_gzip["encoding"], json!("gzip"));
+    assert_eq!(raw_gzip["bytes"], json!(VALID_GZIP_OK));
+    Ok(())
+}

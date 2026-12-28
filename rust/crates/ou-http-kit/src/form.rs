@@ -32,6 +32,28 @@ pub struct MultipartForm<Body = String> {
     pub body: Body,
 }
 
+/// Options controlling how nested keys and array indices are formatted, matching axios's
+/// `toFormData` / `paramsSerializer` (`dots` and `indexes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormOptions {
+    /// When `true`, nested keys are joined with `.` (`a.b`) instead of brackets (`a[b]`).
+    pub dots: bool,
+    /// Controls flat top-level array formatting:
+    /// - `Some(false)` (axios default): empty brackets (`a[]`).
+    /// - `Some(true)`: explicit indices (`a[0]` or `a.0` when `dots` is true).
+    /// - `None` (`indexes: null`): repeated bare key (`a=1&a=2`).
+    pub indexes: Option<bool>,
+}
+
+impl Default for FormOptions {
+    fn default() -> Self {
+        Self {
+            dots: false,
+            indexes: Some(false),
+        }
+    }
+}
+
 /// What a field holds.
 #[derive(Debug)]
 enum Held<'a> {
@@ -92,7 +114,7 @@ fn parts_of(body: &JsValue, bytes_of: BytesOf) -> Result<(String, FormText), For
     let digest = Sha256::digest(stringify(body));
     let boundary = format!("{:->26}{}", "", hex::encode(&digest[..12]));
     let mut form = FormText::default();
-    add_fields(body, bytes_of, &mut |name, held| {
+    add_fields(body, bytes_of, FormOptions::default(), &mut |name, held| {
         form.push(&["--", &boundary])?;
         form.push(&["\r\nContent-Disposition: form-data; name=\""])?;
         for piece in name.split_inclusive(['\r', '\n', '"']) {
@@ -125,7 +147,12 @@ fn parts_of(body: &JsValue, bytes_of: BytesOf) -> Result<(String, FormText), For
 /// When the form takes more than [`MAX_FORM_MB`].
 pub fn url_encoded_form(body: &JsValue) -> Result<String, FormTooLarge> {
     let mut form = UrlEncodedForm::default();
-    add_texts(body, |_| None, |name, value| form.add(name, value))?;
+    add_texts(
+        body,
+        |_| None,
+        FormOptions::default(),
+        |name, value| form.add(name, value),
+    )?;
     Ok(form.into_text())
 }
 
@@ -138,15 +165,28 @@ pub fn script_fields<E>(
     body: &JsValue,
     add: impl FnMut(&str, &str) -> Result<(), E>,
 ) -> Result<(), E> {
-    add_texts(body, bytes_in, add)
+    add_texts(body, bytes_in, FormOptions::default(), add)
+}
+
+/// Like [`script_fields`], applying axios's `paramsSerializer` options (`dots` and `indexes`).
+///
+/// # Errors
+/// The one of `add`, which gets no more fields after it.
+pub fn script_fields_with_options<E>(
+    body: &JsValue,
+    options: FormOptions,
+    add: impl FnMut(&str, &str) -> Result<(), E>,
+) -> Result<(), E> {
+    add_texts(body, bytes_in, options, add)
 }
 
 fn add_texts<E>(
     body: &JsValue,
     bytes_of: BytesOf,
+    options: FormOptions,
     mut add: impl FnMut(&str, &str) -> Result<(), E>,
 ) -> Result<(), E> {
-    add_fields(body, bytes_of, &mut |name, held| match held {
+    add_fields(body, bytes_of, options, &mut |name, held| match held {
         Held::Text(value) => add(name, value),
         Held::Bytes(bytes) => add(name, &String::from_utf8_lossy(&bytes)),
     })
@@ -237,10 +277,12 @@ fn holds_json(name: &str, value: &JsValue) -> bool {
 }
 
 /// Gives `add` the name of each field and what it holds. One within another has the names of both,
-/// `a[b]`, and the items of a list of single values are `a[]` each. What is null is left out.
+/// `a[b]` (or `a.b` when `options.dots` is `true`), and the items of a list of single values
+/// follow `options.indexes`. What is null is left out.
 fn add_fields<E>(
     body: &JsValue,
     bytes_of: BytesOf,
+    options: FormOptions,
     add: &mut impl FnMut(&str, Held<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
     let is_nested = |item: &JsValue| item.is_object_like() && bytes_of(item).is_none();
@@ -254,16 +296,25 @@ fn add_fields<E>(
         } else if holds_json(name, value) {
             add(name, Held::Text(&stringify(value)))?;
         } else if let Some(items) = single_items {
-            let name = format!("{}[]", without_brackets(name));
-            for item in items.iter().filter(|item| !item.is_null()) {
+            let base = without_brackets(name);
+            for (index, item) in items.iter().enumerate() {
+                if item.is_null() {
+                    continue;
+                }
+                let field_name = match options.indexes {
+                    Some(true) if options.dots => format!("{base}.{index}"),
+                    Some(true) => format!("{base}[{index}]"),
+                    None => base.to_string(),
+                    Some(false) => format!("{base}[]"),
+                };
                 match bytes_of(item) {
-                    Some(bytes) => add(&name, Held::Bytes(bytes))?,
-                    None => add(&name, Held::Text(&js_to_string(item)))?,
+                    Some(bytes) => add(&field_name, Held::Bytes(bytes))?,
+                    None => add(&field_name, Held::Text(&js_to_string(item)))?,
                 }
             }
         } else if value.is_object_like() {
             let mut name = without_brackets(&key).to_string();
-            add_fields_in(&mut name, value, bytes_of, add)?;
+            add_fields_in(&mut name, value, bytes_of, options, add)?;
         } else if !value.is_null() {
             add(name, Held::Text(&js_to_string(value)))?;
         }
@@ -276,17 +327,18 @@ fn add_fields_in<E>(
     name: &mut String,
     value: &JsValue,
     bytes_of: BytesOf,
+    options: FormOptions,
     add: &mut impl FnMut(&str, Held<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
     let outer = name.len();
     for (key, value) in entries(value) {
         let bytes = bytes_of(value);
         if value.is_object_like() && bytes.is_none() {
-            name.extend(["[", without_brackets(&key), "]"]);
-            add_fields_in(name, value, bytes_of, add)?;
+            append_segment(name, without_brackets(&key), options.dots);
+            add_fields_in(name, value, bytes_of, options, add)?;
         } else if !value.is_null() {
             let key = key.trim_matches(is_whitespace);
-            name.extend(["[", without_brackets(key), "]"]);
+            append_segment(name, without_brackets(key), options.dots);
             match bytes {
                 Some(bytes) => add(name, Held::Bytes(bytes))?,
                 None => add(name, Held::Text(&js_to_string(value)))?,
@@ -295,6 +347,15 @@ fn add_fields_in<E>(
         name.truncate(outer);
     }
     Ok(())
+}
+
+fn append_segment(name: &mut String, segment: &str, dots: bool) {
+    if dots {
+        name.push('.');
+        name.push_str(segment);
+    } else {
+        name.extend(["[", segment, "]"]);
+    }
 }
 
 /// An object's fields, or a list's items by their index.
@@ -508,5 +569,104 @@ mod tests {
         let letters = JsValue::Array(vec!["é".repeat(1_800_000).into()]);
         assert!(multipart_form(&letters).is_ok());
         assert_eq!(url_encoded_form(&letters), Err(FormTooLarge));
+    }
+
+    /// Issue #21676: `FormOptions` matches axios's `paramsSerializer` (`indexes` and `dots`).
+    #[test]
+    fn script_fields_with_options_honors_indexes_and_dots() -> Result<(), ()> {
+        let collect = |json: &str, options: FormOptions| -> Result<Vec<(String, String)>, ()> {
+            let mut out = Vec::new();
+            script_fields_with_options(&parse(json).unwrap_or_default(), options, |k, v| {
+                out.push((k.to_string(), v.to_string()));
+                Ok::<(), ()>(())
+            })?;
+            Ok(out)
+        };
+        let input = r#"{"status":["open",null,"new"],"filter":{"env":"prod","tags":["a","b"]}}"#;
+
+        // Default (`indexes: false, dots: false`): empty brackets for flat arrays, brackets for nested.
+        assert_eq!(
+            collect(input, FormOptions::default())?,
+            vec![
+                ("status[]".to_string(), "open".to_string()),
+                ("status[]".to_string(), "new".to_string()),
+                ("filter[env]".to_string(), "prod".to_string()),
+                ("filter[tags][0]".to_string(), "a".to_string()),
+                ("filter[tags][1]".to_string(), "b".to_string()),
+            ]
+        );
+
+        // `indexes: null`: bare repeated keys for flat arrays.
+        assert_eq!(
+            collect(
+                input,
+                FormOptions {
+                    dots: false,
+                    indexes: None,
+                }
+            )?,
+            vec![
+                ("status".to_string(), "open".to_string()),
+                ("status".to_string(), "new".to_string()),
+                ("filter[env]".to_string(), "prod".to_string()),
+                ("filter[tags][0]".to_string(), "a".to_string()),
+                ("filter[tags][1]".to_string(), "b".to_string()),
+            ]
+        );
+
+        // `indexes: true`: explicit numeric indices preserving original index across nulls.
+        assert_eq!(
+            collect(
+                input,
+                FormOptions {
+                    dots: false,
+                    indexes: Some(true),
+                }
+            )?,
+            vec![
+                ("status[0]".to_string(), "open".to_string()),
+                ("status[2]".to_string(), "new".to_string()),
+                ("filter[env]".to_string(), "prod".to_string()),
+                ("filter[tags][0]".to_string(), "a".to_string()),
+                ("filter[tags][1]".to_string(), "b".to_string()),
+            ]
+        );
+
+        // `dots: true` + `indexes: true`: dot-separated nested paths and indices.
+        assert_eq!(
+            collect(
+                input,
+                FormOptions {
+                    dots: true,
+                    indexes: Some(true),
+                }
+            )?,
+            vec![
+                ("status.0".to_string(), "open".to_string()),
+                ("status.2".to_string(), "new".to_string()),
+                ("filter.env".to_string(), "prod".to_string()),
+                ("filter.tags.0".to_string(), "a".to_string()),
+                ("filter.tags.1".to_string(), "b".to_string()),
+            ]
+        );
+
+        // `dots: true` + `indexes: null`.
+        assert_eq!(
+            collect(
+                input,
+                FormOptions {
+                    dots: true,
+                    indexes: None,
+                }
+            )?,
+            vec![
+                ("status".to_string(), "open".to_string()),
+                ("status".to_string(), "new".to_string()),
+                ("filter.env".to_string(), "prod".to_string()),
+                ("filter.tags.0".to_string(), "a".to_string()),
+                ("filter.tags.1".to_string(), "b".to_string()),
+            ]
+        );
+        Ok(())
     }
 }

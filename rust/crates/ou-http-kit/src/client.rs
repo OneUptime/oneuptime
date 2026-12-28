@@ -199,6 +199,7 @@ pub async fn send_pinned_request(
         Route::OutboundProxy,
         Tls::Reqwest,
         None,
+        true,
     )
     .await
     .and_then(|answer| answer.with_room_for_its_values(retry.max_response_bytes))
@@ -228,10 +229,18 @@ pub async fn send_pinned_request_direct(
         certificate_check: CertificateCheck::of_process(),
         tls_options: TlsOptions::default(),
     };
-    send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest, None)
-        .await
-        .and_then(|answer| answer.with_room_for_its_values(retry.max_response_bytes))
-        .map_err(HttpClientError::from)
+    send_pinned(
+        policy,
+        retry,
+        request,
+        Route::Direct,
+        Tls::Reqwest,
+        None,
+        true,
+    )
+    .await
+    .and_then(|answer| answer.with_room_for_its_values(retry.max_response_bytes))
+    .map_err(HttpClientError::from)
 }
 
 /// One pinned request: what is sent, the addresses its checks let it land on,
@@ -271,6 +280,7 @@ impl PinnedRequest<'_> {
             Route::OutboundProxy,
             Tls::Checked(TrustRoots::of_process()),
             None,
+            true,
         )
         .await?
         .with_room_for_its_values(retry.max_response_bytes)
@@ -293,6 +303,7 @@ impl PinnedRequest<'_> {
             Route::OutboundProxy,
             Tls::Checked(TrustRoots::of_process()),
             Some(&budget),
+            true,
         )
         .await?
         .with_room_for_its_values(retry.max_response_bytes)
@@ -314,6 +325,7 @@ impl PinnedRequest<'_> {
             Route::Direct,
             Tls::Checked(TrustRoots::of_process()),
             None,
+            true,
         )
         .await?
         .with_room_for_its_values(retry.max_response_bytes)
@@ -331,6 +343,21 @@ impl PinnedRequest<'_> {
         roots: &TrustRoots,
         budget: Option<&BodyBudget>,
     ) -> Result<BoundedResponse, PinnedRequestError> {
+        self.send_direct_trusting_with_decompress(policy, retry, roots, budget, true)
+            .await
+    }
+
+    /// Like [`PinnedRequest::send_direct_trusting`], with explicit control over whether
+    /// `Content-Encoding` responses are transparently decompressed (`decompress: false`
+    /// keeps the raw compressed bytes and `Content-Encoding` header).
+    pub async fn send_direct_trusting_with_decompress(
+        self,
+        policy: &SsrfPolicy,
+        retry: &RetryConfig,
+        roots: &TrustRoots,
+        budget: Option<&BodyBudget>,
+        decompress: bool,
+    ) -> Result<BoundedResponse, PinnedRequestError> {
         send_pinned(
             policy,
             retry,
@@ -338,6 +365,7 @@ impl PinnedRequest<'_> {
             Route::Direct,
             Tls::Checked(roots.clone()),
             budget,
+            decompress,
         )
         .await
     }
@@ -542,6 +570,7 @@ async fn send_pinned(
     route: Route,
     tls: Tls,
     budget: Option<&BodyBudget>,
+    decompress: bool,
 ) -> Result<BoundedResponse, PinnedRequestError> {
     let PinnedRequest {
         method,
@@ -553,7 +582,7 @@ async fn send_pinned(
         tls_options,
     } = request;
     ensure_empty_body_content_length(&method, &mut headers, body.as_ref());
-    if !headers.contains_key(http::header::ACCEPT_ENCODING) {
+    if decompress && !headers.contains_key(http::header::ACCEPT_ENCODING) {
         headers.insert(
             http::header::ACCEPT_ENCODING,
             HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING),
@@ -727,6 +756,7 @@ async fn send_pinned(
             &mut resp_headers,
             retry.max_response_bytes,
             budget,
+            decompress,
         )
         .await?;
         return Ok(BoundedResponse {
@@ -1096,7 +1126,7 @@ pub async fn read_answer(
     max_bytes: usize,
 ) -> Result<Bytes, PinnedRequestError> {
     let (status, mut headers) = (answer.status(), answer.headers().clone());
-    let body = read_bounded_body(answer, &Method::GET, &mut headers, max_bytes, None).await?;
+    let body = read_bounded_body(answer, &Method::GET, &mut headers, max_bytes, None, true).await?;
     let read = BoundedResponse {
         status,
         headers,
@@ -1118,10 +1148,12 @@ async fn read_bounded_body(
     headers: &mut HeaderMap,
     raw_max_bytes: usize,
     budget: Option<&BodyBudget>,
+    allow_decompress: bool,
 ) -> Result<Bytes, PinnedRequestError> {
     let status = resp.status();
     let encodings = parse_content_encodings(headers);
-    let decompress = *method != Method::HEAD && has_supported_encoding(&encodings);
+    let decompress =
+        allow_decompress && *method != Method::HEAD && has_supported_encoding(&encodings);
     if decompress {
         headers.remove(http::header::CONTENT_ENCODING);
         headers.remove(http::header::CONTENT_LENGTH);
@@ -1365,6 +1397,7 @@ mod tests {
             Route::Direct,
             Tls::Checked(roots),
             None,
+            true,
         );
         let sent = tokio::time::timeout(Duration::from_secs(20), sent).await?;
         server.abort();
@@ -1533,6 +1566,7 @@ mod tests {
             Route::Direct,
             Tls::Checked(roots.clone()),
             None,
+            true,
         )
         .await?;
         tls_server.abort();
@@ -1557,6 +1591,7 @@ mod tests {
             Route::Direct,
             Tls::Checked(roots),
             None,
+            true,
         )
         .await;
         assert!(bad_sni.is_err());
@@ -1602,6 +1637,7 @@ mod tests {
             Route::Direct,
             Tls::Reqwest,
             None,
+            true,
         )
         .await?;
         assert_eq!(failover.body, Bytes::from_static(b"failover!"));
@@ -1622,6 +1658,7 @@ mod tests {
             Route::Direct,
             Tls::Reqwest,
             None,
+            true,
         )
         .await;
         http_server.abort();
@@ -1657,6 +1694,7 @@ mod tests {
             Route::Direct,
             Tls::Reqwest,
             None,
+            true,
         )
         .await;
         assert!(
@@ -1724,6 +1762,7 @@ mod tests {
                     Route::Direct,
                     Tls::Reqwest,
                     None,
+                    true,
                 )
                 .await?;
                 assert_eq!(resp.status, StatusCode::OK, "{method}");
