@@ -47,6 +47,7 @@ ou-sandbox.workspace = true
 ou-security.workspace = true
 ou-security-connectors.workspace = true
 ou-tls.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true

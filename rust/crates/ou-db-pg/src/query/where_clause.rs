@@ -784,6 +784,24 @@ pub struct WhereOptions {
     pub project: Option<Uuid>,
 }
 
+/// Rejects any bound WHERE parameter that contains a `U+0000` byte with `400 BadData` (#21751).
+fn reject_nul_in_bound_filters(params: &[SqlParam]) -> Result<(), DbError> {
+    for param in params {
+        let has_nul = match param {
+            SqlParam::Text(text) => text.contains('\0'),
+            SqlParam::TextArray(items) => items.iter().any(|text| text.contains('\0')),
+            SqlParam::Json(value) => ou_wire::contains_nul(value),
+            _ => false,
+        };
+        if has_nul {
+            return Err(DbError::BadData(
+                "Query filter values cannot contain a null byte.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Compiles one or more `ScopedQueryBranch`es into a combined parameterized `WHERE` expression.
 pub fn compile_branches_where(
     table: &PgTableDescriptor,
@@ -796,6 +814,7 @@ pub fn compile_branches_where(
     if branches.is_empty() {
         return Ok("FALSE".to_string());
     }
+    let start = binder.params().len();
     let opts = |branch: &ScopedQueryBranch| WhereOptions {
         include_deleted,
         project: table
@@ -805,16 +824,19 @@ pub fn compile_branches_where(
             .and_then(|project| extract_uuid(project).ok()),
         ..WhereOptions::default()
     };
-    if let [only] = branches {
-        return compile_single_branch_where(table, alias, only, props, opts(only), binder);
-    }
-    let mut compiled = Vec::with_capacity(branches.len());
-    for branch in branches {
-        let opts = opts(branch);
-        let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
-        compiled.push(format!("({frag})"));
-    }
-    Ok(format!("({})", compiled.join(" OR ")))
+    let sql = if let [only] = branches {
+        compile_single_branch_where(table, alias, only, props, opts(only), binder)?
+    } else {
+        let mut compiled = Vec::with_capacity(branches.len());
+        for branch in branches {
+            let opts = opts(branch);
+            let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
+            compiled.push(format!("({frag})"));
+        }
+        format!("({})", compiled.join(" OR "))
+    };
+    reject_nul_in_bound_filters(&binder.params()[start..])?;
+    Ok(sql)
 }
 
 fn compile_single_branch_where(
@@ -1537,6 +1559,9 @@ fn compile_scalar_expr_filter(
     if val.is_null() {
         return Ok(format!("{col_ref} IS NULL"));
     }
+    if col.sql_type != "bytea" {
+        reject_nul_in_filter_value(col.name, val)?;
+    }
     // An empty ID is no record's.
     if col.sql_type == "uuid" && val.as_str() == Some("") {
         return Ok("FALSE".to_string());
@@ -1764,7 +1789,15 @@ pub(crate) fn searched_text(search: &Map<String, Value>) -> Result<String, DbErr
     let asked = search.get("value").unwrap_or(&Value::Null);
     match unwrap_typed_wire_scalar(asked)? {
         Value::Null => Ok(String::new()),
-        asked @ (Value::String(_) | Value::Number(_)) => Ok(text_of(&asked).trim().to_string()),
+        asked @ (Value::String(_) | Value::Number(_)) => {
+            let text = text_of(&asked);
+            if text.contains('\0') {
+                return Err(DbError::BadData(
+                    "Search filter cannot contain a null byte.".to_string(),
+                ));
+            }
+            Ok(text.trim().to_string())
+        }
         _ => {
             let tag = search.get("_type").and_then(Value::as_str);
             let tag = tag.unwrap_or("A search");
@@ -1799,6 +1832,11 @@ pub(crate) fn extract_wildcard_patterns(map: &Map<String, Value>) -> Result<Vec<
         return Err(DbError::BadData(format!(
             "A wildcard filter can hold at most {MAX_WILDCARD_PATTERNS} patterns. Filter by fewer at once."
         )));
+    }
+    if globs.iter().any(|g| g.contains('\0')) {
+        return Err(DbError::BadData(
+            "Wildcard filter cannot contain a null byte.".to_string(),
+        ));
     }
     Ok(globs)
 }

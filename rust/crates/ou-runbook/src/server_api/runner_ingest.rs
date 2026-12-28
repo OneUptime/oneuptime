@@ -419,11 +419,11 @@ pub(super) async fn job_result_response(
                 }
                 hidden.push(owner_key.to_string());
                 result.output =
-                    redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
+                    redact_secret_values(&ou_wire::storable_text(&result.output), &hidden);
                 result.error_message = result
                     .error_message
                     .as_deref()
-                    .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+                    .map(|m| redact_secret_values(&ou_wire::storable_text(m), &hidden));
                 let resource_command = resource_agent_type
                     .and_then(|resource_type| ResourceCommand::of(resource_type, &job));
                 state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
@@ -473,11 +473,11 @@ pub(super) async fn job_result_response(
             .cloned()
             .chain(std::iter::once(owner_key.to_string()))
             .collect();
-        result.output = redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
+        result.output = redact_secret_values(&ou_wire::storable_text(&result.output), &hidden);
         result.error_message = result
             .error_message
             .as_deref()
-            .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+            .map(|m| redact_secret_values(&ou_wire::storable_text(m), &hidden));
         let resource_command =
             resource_agent_type.and_then(|resource_type| ResourceCommand::of(resource_type, &job));
         state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);

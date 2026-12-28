@@ -266,8 +266,8 @@ fn format_streams(
     (stderr, is_stderr_cut): (&str, bool),
     max_output_bytes: usize,
 ) -> String {
-    let clean_stdout = stdout.replace('\0', "\u{FFFD}");
-    let clean_stderr = stderr.replace('\0', "\u{FFFD}");
+    let clean_stdout = ou_wire::storable_text(stdout);
+    let clean_stderr = ou_wire::storable_text(stderr);
 
     let (stderr_trimmed, stderr_cut) = if clean_stderr.len() > STDERR_MAX_BYTES {
         let mut start = clean_stderr.len() - STDERR_MAX_BYTES;
@@ -276,7 +276,7 @@ fn format_streams(
         }
         (&clean_stderr[start..], true)
     } else {
-        (clean_stderr.as_str(), is_stderr_cut)
+        (clean_stderr.as_ref(), is_stderr_cut)
     };
 
     let stderr_section = if stderr_trimmed.is_empty() {

@@ -49,6 +49,13 @@ pub(super) fn compile_json_keys(
     if keys.is_empty() {
         return Ok(format!("({column} IS NULL OR {column} = '{{}}')"));
     }
+    for (name, asked) in keys {
+        if name.contains('\0') || ou_wire::contains_nul(asked) {
+            return Err(DbError::BadData(
+                "A JSON column filter cannot contain a null byte.".to_string(),
+            ));
+        }
+    }
     let mut conditions = Vec::with_capacity(keys.len());
     for (name, asked) in keys.iter().filter(|(name, _)| !name.is_empty()) {
         if name.encode_utf16().count() > MAX_JSON_QUERY_KEY_LENGTH {

@@ -97,6 +97,7 @@ pub mod session;
 pub mod session_audit;
 pub mod sql_guard;
 pub mod sql_script;
+pub mod storable;
 pub mod stored_boolean;
 pub mod stored_files;
 pub mod table_permission;
@@ -136,6 +137,7 @@ pub use milestones::{
     deterministic_uuid_v8, is_notification_delivered_status, ActivationMilestone,
     MilestoneAnalyticsEvent, MilestoneAnalyticsSink, ProjectMilestones, ProjectMilestonesRelay,
 };
+pub use ou_wire::{contains_nul, storable_json, storable_text, strip_nul, strip_nul_json};
 pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
     owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
@@ -169,6 +171,7 @@ pub use schema_migrations::{
     StatementLockPolicy,
 };
 pub use sql_script::split_statements;
+pub use storable::{StorableJson, StorableText};
 
 pub use criteria_switch::{reminder_rule_is_on_sql, REMINDER_RULE_TABLES};
 pub use metadata::{

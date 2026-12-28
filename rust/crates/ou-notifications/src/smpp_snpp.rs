@@ -579,7 +579,7 @@ pub fn sanitize_snpp_single_line(value: &str) -> String {
 
 /// Dot-stuffs a multi-line message for SNPP `DATA` (`RFC 1861` / `RFC 5321`).
 pub fn encode_snpp_data_block(message: &str) -> String {
-    let cleaned = message.replace('\0', "");
+    let cleaned = ou_wire::strip_nul(message);
     let lines: Vec<String> = cleaned
         .split("\r\n")
         .flat_map(|chunk| chunk.split(['\r', '\n']))

@@ -2910,3 +2910,74 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
 
     Ok(())
 }
+
+/// Regression for #21751 Part 4: code-fix task status completion (`finish_code_fix_run`) and
+/// progress logs (`append_run_event`) clean NUL bytes before binding to PostgreSQL so a worker
+/// reporting binary/NUL output does not get 500 and leave the run stuck in `Running`.
+#[tokio::test]
+async fn code_fix_finish_and_logs_with_nul_bytes_succeed_on_postgres() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'AiNul', 'ai-nul')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status")
+           VALUES ($1, 1, $2, 'CodeFix', 'Running')"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let store = PgAiPipelinesStore::new(pool.clone());
+    let event = store
+        .append_run_event(AppendRunEventInput {
+            id: None,
+            project_id: project_id.to_string(),
+            ai_run_id: run_id.to_string(),
+            event_type: "ProgressLog".to_string(),
+            sequence: None,
+            tool_name: Some("bash\0tool".to_string()),
+            tool_arguments: Some(json!({ "cmd": "cat bin\0file" })),
+            result_summary: Some(json!({ "message": "stdout: \0 ok" })),
+            content_payload: Some(json!({ "toolResult": "line\0end" })),
+            citation_id: None,
+            user_id: None,
+        })
+        .await?;
+    assert_eq!(event.tool_name.as_deref(), Some("bash\u{FFFD}tool"));
+    assert_eq!(
+        event.result_summary,
+        Some(json!({ "message": "stdout: \u{FFFD} ok" }))
+    );
+
+    let finished = store
+        .finish_code_fix_run(
+            &run_id.to_string(),
+            &CodeFixRunEnd {
+                status: "Error".to_string(),
+                error_message: Some("tests failed: \0 exit 1".to_string()),
+                ..CodeFixRunEnd::default()
+            },
+        )
+        .await?;
+    assert!(finished);
+
+    let (status, error_message): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Error");
+    assert_eq!(
+        error_message.as_deref(),
+        Some("tests failed: \u{FFFD} exit 1")
+    );
+    Ok(())
+}

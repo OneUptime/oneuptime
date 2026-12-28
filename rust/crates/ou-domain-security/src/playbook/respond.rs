@@ -1242,7 +1242,7 @@ fn parse_exception_row(row: sqlx::postgres::PgRow) -> Option<CaseExceptionRow> {
 }
 
 fn cut(text: &str, limit: usize) -> String {
-    let cleaned = text.replace('\0', "");
+    let cleaned = ou_db_pg::strip_nul(text);
     let trimmed = cleaned.trim();
     if trimmed.chars().count() > limit && limit > 1 {
         let prefix: String = trimmed.chars().take(limit - 1).collect();

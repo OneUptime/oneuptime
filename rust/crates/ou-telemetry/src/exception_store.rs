@@ -19,6 +19,7 @@ use crate::service_resolution::SERVICE_ENTITY_TYPE;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::oldest_key_map::OldestKeyMap;
+use ou_db_pg::{storable_text, StorableText};
 use parking_lot::Mutex;
 use sqlx::{PgPool, QueryBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1264,16 +1265,31 @@ fn aggregate_payloads(
         {
             continue;
         }
-        let fp = clamp_text(p.fingerprint.trim(), MAX_FINGERPRINT_LEN);
+        let fp = clamp_text(&storable_text(p.fingerprint.trim()), MAX_FINGERPRINT_LEN);
         let occurred_at = clamp_occurrence_time(p.occurred_at, now);
         let count = p.occurrences.max(1);
-        let release =
-            non_empty_trimmed(p.release.as_deref()).map(|r| clamp_text(&r, MAX_RELEASE_OR_ENV_LEN));
+        let release = non_empty_trimmed(p.release.as_deref())
+            .map(|r| clamp_text(&storable_text(&r), MAX_RELEASE_OR_ENV_LEN));
         let environment = non_empty_trimmed(p.environment.as_deref())
-            .map(|e| clamp_text(&e, MAX_RELEASE_OR_ENV_LEN));
+            .map(|e| clamp_text(&storable_text(&e), MAX_RELEASE_OR_ENV_LEN));
         let entity_type = non_empty_trimmed(p.primary_entity_type.as_deref())
-            .map(|t| clamp_text(&t, MAX_PRIMARY_ENTITY_TYPE_LEN))
+            .map(|t| clamp_text(&storable_text(&t), MAX_PRIMARY_ENTITY_TYPE_LEN))
             .unwrap_or_else(|| SERVICE_ENTITY_TYPE.to_string());
+        let cleaned_message = p
+            .message
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| storable_text(s).into_owned());
+        let cleaned_stack_trace = p
+            .stack_trace
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| storable_text(s).into_owned());
+        let cleaned_exception_type = p
+            .exception_type
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| storable_text(s).into_owned());
 
         let key = (
             p.project_id.clone(),
@@ -1290,9 +1306,12 @@ fn aggregate_payloads(
                 if occurred_at > existing.last_seen_at {
                     existing.last_seen_at = occurred_at;
                 }
-                pick_non_empty(&mut existing.message, p.message.as_deref());
-                pick_non_empty(&mut existing.stack_trace, p.stack_trace.as_deref());
-                pick_non_empty(&mut existing.exception_type, p.exception_type.as_deref());
+                pick_non_empty(&mut existing.message, cleaned_message.as_deref());
+                pick_non_empty(&mut existing.stack_trace, cleaned_stack_trace.as_deref());
+                pick_non_empty(
+                    &mut existing.exception_type,
+                    cleaned_exception_type.as_deref(),
+                );
                 pick_non_empty(&mut existing.environment, environment.as_deref());
 
                 if let Some(ref rel) = release {
@@ -1320,21 +1339,9 @@ fn aggregate_payloads(
                         project_id: p.project_id.clone(),
                         primary_entity_id: p.primary_entity_id.clone(),
                         fingerprint: fp,
-                        message: p
-                            .message
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
-                        stack_trace: p
-                            .stack_trace
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
-                        exception_type: p
-                            .exception_type
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
+                        message: cleaned_message,
+                        stack_trace: cleaned_stack_trace,
+                        exception_type: cleaned_exception_type,
                         first_seen_at: occurred_at,
                         last_seen_at: occurred_at,
                         occurance_count: count,
@@ -1428,6 +1435,40 @@ async fn upsert_aggregated_chunk(
     pool: &PgPool,
     chunk: &[AggregatedExceptionRow],
 ) -> Result<Vec<RegressedRow>, sqlx::Error> {
+    match upsert_aggregated_chunk_once(pool, chunk).await {
+        Ok(regressed) => Ok(regressed),
+        Err(err) if chunk.len() <= 1 || crate::inventory::is_transient_pg_error(&err) => Err(err),
+        Err(batch_err) => {
+            tracing::warn!(
+                rows = chunk.len(),
+                error = %batch_err,
+                "TelemetryException batch upsert failed; retrying rows individually so one bad row cannot drop siblings"
+            );
+            let mut regressed = Vec::new();
+            for row in chunk {
+                match upsert_aggregated_chunk_once(pool, std::slice::from_ref(row)).await {
+                    Ok(mut rows) => regressed.append(&mut rows),
+                    Err(err) if crate::inventory::is_transient_pg_error(&err) => return Err(err),
+                    Err(row_err) => {
+                        tracing::error!(
+                            project_id = %row.project_id,
+                            primary_entity_id = %row.primary_entity_id,
+                            fingerprint = %row.fingerprint,
+                            error = %row_err,
+                            "Skipping TelemetryException row that PostgreSQL refused"
+                        );
+                    }
+                }
+            }
+            Ok(regressed)
+        }
+    }
+}
+
+async fn upsert_aggregated_chunk_once(
+    pool: &PgPool,
+    chunk: &[AggregatedExceptionRow],
+) -> Result<Vec<RegressedRow>, sqlx::Error> {
     let mut qb: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
         r#"WITH "upserted" AS (
 INSERT INTO "TelemetryException" (
@@ -1467,13 +1508,13 @@ FROM (VALUES "#,
         sep.push_unseparated(", ");
         sep.push_bind_unseparated(&row.primary_entity_id);
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.fingerprint);
+        sep.push_bind_unseparated(StorableText::new(&row.fingerprint));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.message);
+        sep.push_bind_unseparated(row.message.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.stack_trace);
+        sep.push_bind_unseparated(row.stack_trace.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.exception_type);
+        sep.push_bind_unseparated(row.exception_type.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
         sep.push_bind_unseparated(row.first_seen_at);
         sep.push_unseparated(", ");
@@ -1481,13 +1522,13 @@ FROM (VALUES "#,
         sep.push_unseparated(", ");
         sep.push_bind_unseparated(row.occurance_count);
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.first_seen_in_release);
+        sep.push_bind_unseparated(row.first_seen_in_release.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.last_seen_in_release);
+        sep.push_bind_unseparated(row.last_seen_in_release.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.environment);
+        sep.push_bind_unseparated(row.environment.as_deref().map(StorableText::new));
         sep.push_unseparated(", ");
-        sep.push_bind_unseparated(&row.primary_entity_type);
+        sep.push_bind_unseparated(StorableText::new(&row.primary_entity_type));
         sep.push_unseparated(", ");
         sep.push_bind_unseparated(row.unhandled);
         sep.push_unseparated(")");

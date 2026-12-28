@@ -498,8 +498,12 @@ pub(super) async fn write_timeline_row(
         .bind(row.is_monitoring_off)
         .bind(at(row.starts_at_ms))
         .bind(row.ends_at_ms.and_then(at))
-        .bind(row.state_change_log.clone())
-        .bind(row.root_cause.clone())
+        .bind(
+            row.state_change_log
+                .as_ref()
+                .map(ou_db_pg::StorableJson::new),
+        )
+        .bind(row.root_cause.as_deref().map(ou_db_pg::StorableText::new))
         .bind(row.is_owner_notified)
         .bind(SYSTEM_ACTOR)
         .execute(conn)

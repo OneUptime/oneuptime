@@ -667,8 +667,8 @@ rust/crates/ou-telemetry/src/drop_filter_drops.rs
   add_dropped_sql: UPDATE {} - the drop filters have no workflows
 
 rust/crates/ou-telemetry/src/inventory/container_host.rs
-  upsert_host_resources: INSERT {table} - DockerResource and PodmanResource have no workflows
-  upsert_containers: INSERT {table} - DockerResource and PodmanResource have no workflows
+  upsert_host_resource_chunk: INSERT {table} - DockerResource and PodmanResource have no workflows
+  upsert_container_readings_chunk: INSERT {table} - DockerResource and PodmanResource have no workflows
 
 rust/crates/ou-telemetry/src/inventory/counts.rs
   refresh_counts: UPDATE {owner} - none of the resources has workflows

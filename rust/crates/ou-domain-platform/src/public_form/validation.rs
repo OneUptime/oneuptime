@@ -34,7 +34,7 @@ pub(crate) fn clean_single_line_answer(raw: &str) -> String {
 /// space after it are dropped, but the first line keeps its own indentation, which may start a
 /// code block.
 pub(super) fn clean_multi_line_answer(raw: &str) -> String {
-    let text: String = raw.chars().filter(|&c| c != '\0').collect();
+    let text = ou_wire::strip_nul(raw);
     let blank_start = text.len() - ou_config::js::trim_start(&text).len();
     let first_line = text[..blank_start]
         .rfind('\n')
@@ -43,11 +43,7 @@ pub(super) fn clean_multi_line_answer(raw: &str) -> String {
 }
 
 pub(super) fn clean_scalar_answer(raw: &str) -> String {
-    raw.chars()
-        .filter(|&c| c != '\0')
-        .collect::<String>()
-        .trim()
-        .to_string()
+    ou_wire::strip_nul(raw).trim().to_string()
 }
 
 pub(crate) fn is_whole_email_address(raw: &str) -> bool {

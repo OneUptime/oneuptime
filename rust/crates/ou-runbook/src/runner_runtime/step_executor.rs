@@ -1174,8 +1174,8 @@ impl RunnerStepExecutor {
                 ..
             } => (stdout, stderr, exit_code, timed_out, signal),
         };
-        let stdout_text = stdout.text.replace('\0', "\u{FFFD}");
-        let stderr_text = stderr.text.replace('\0', "\u{FFFD}");
+        let stdout_text = ou_wire::storable_text(&stdout.text);
+        let stderr_text = ou_wire::storable_text(&stderr.text);
         let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
         if timed_out {
             let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();

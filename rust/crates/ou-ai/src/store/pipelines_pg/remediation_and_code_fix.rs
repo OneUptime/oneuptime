@@ -708,15 +708,19 @@ impl PgAiPipelinesStore {
                  AND "deletedAt" IS NULL"#,
         )
         .bind(id)
-        .bind(&end.status)
+        .bind(ou_db_pg::StorableText::new(&end.status))
         .bind(
             end.error_message
                 .as_deref()
-                .map(|message| truncate_chars(message, 500)),
+                .map(|message| ou_db_pg::StorableText::new(truncate_chars(message, 500))),
         )
-        .bind(end.task_context.as_ref())
-        .bind(outcome.map(|read| &read.outcome))
-        .bind(outcome.and_then(|read| read.changes.as_ref()))
+        .bind(end.task_context.as_ref().map(ou_db_pg::StorableJson::new))
+        .bind(outcome.map(|read| ou_db_pg::StorableJson::new(&read.outcome)))
+        .bind(
+            outcome
+                .and_then(|read| read.changes.as_ref())
+                .map(ou_db_pg::StorableJson::new),
+        )
         // Only a turn that finished can wait for an answer.
         .bind(outcome.map(|read| read.needs_input && end.status == "Completed"))
         .execute(&self.pool)

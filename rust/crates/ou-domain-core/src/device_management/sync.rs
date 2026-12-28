@@ -127,7 +127,7 @@ impl StoredDevice {
 /// A text as a column keeps it: cut to its length, without the one character PostgreSQL has
 /// no place for; `null` for none (`toDeviceColumnJson`).
 fn text_value(text: &str, max: usize) -> Value {
-    let text = substring_utf16(text, max).replace('\0', "");
+    let text = ou_wire::strip_nul(substring_utf16(text, max));
     if text.is_empty() {
         Value::Null
     } else {
@@ -137,16 +137,7 @@ fn text_value(text: &str, max: usize) -> Value {
 
 /// Details without the character PostgreSQL has no place for (`toStorableJson`).
 fn storable(value: &Value) -> Value {
-    match value {
-        Value::String(text) => json!(text.replace('\0', "")),
-        Value::Array(items) => Value::Array(items.iter().map(storable).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.replace('\0', ""), storable(value)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
+    ou_wire::strip_nul_json(value).into_owned()
 }
 
 /// `toManagedDeviceFields`: the columns of a listed device. Its group keeps its stored name
@@ -553,7 +544,7 @@ pub async fn write_apps(
         .filter(|app| seen.insert(app.package_name.as_str()))
         .map(|app| {
             json!({
-                "packageName": app.package_name.replace('\0', ""),
+                "packageName": ou_wire::strip_nul(&app.package_name),
                 "appName": text_value(&app.app_name, 100),
                 "versionName": text_value(&app.version_name, 100),
                 "versionCode": text_value(&app.version_code, 100),

@@ -52,7 +52,7 @@ pub enum Cell {
 /// `text` as OneUptime can keep it. PostgreSQL stores no zero character, in a text or in JSON, and
 /// refuses the whole row that would hold one.
 pub fn storable_text(text: &str) -> String {
-    text.replace('\0', "\u{FFFD}")
+    ou_wire::storable_text(text).into_owned()
 }
 
 /// `bytes` as the text they are, where a person can read it as one.

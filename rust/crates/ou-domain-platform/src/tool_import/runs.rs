@@ -146,49 +146,18 @@ fn database_error(error: &sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
 
-/// Removes NUL (`\0`) characters recursively from a JSON value so PostgreSQL
-/// `jsonb` / `text` columns never reject a snapshot or report for `\u0000`.
-fn strip_nuls_in_value(value: &mut Value) {
-    match value {
-        Value::String(text) => {
-            if text.contains('\0') {
-                *text = text.replace('\0', "");
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                strip_nuls_in_value(item);
-            }
-        }
-        Value::Object(map) => {
-            let needs_key_clean = map.keys().any(|key| key.contains('\0'));
-            if needs_key_clean {
-                let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
-                for (key, mut entry) in entries {
-                    strip_nuls_in_value(&mut entry);
-                    map.insert(key.replace('\0', ""), entry);
-                }
-            } else {
-                for entry in map.values_mut() {
-                    strip_nuls_in_value(entry);
-                }
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
 fn clean_snapshot_json(snapshot: &ToolImportSnapshot) -> Value {
-    let mut json = serde_json::to_value(snapshot).unwrap_or(Value::Null);
-    strip_nuls_in_value(&mut json);
-    json
+    let json = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+    ou_wire::strip_nul_json(&json).into_owned()
 }
 
 fn clean_account_name(snapshot: &ToolImportSnapshot) -> Option<String> {
-    snapshot
-        .account_name
-        .as_deref()
-        .map(|name| name.replace('\0', "").chars().take(100).collect::<String>())
+    snapshot.account_name.as_deref().map(|name| {
+        ou_wire::strip_nul(name)
+            .chars()
+            .take(100)
+            .collect::<String>()
+    })
 }
 
 const RUN_COLUMNS: &str = r#""_id"::text AS id, "projectId"::text AS project_id, "source", "region", "status",
@@ -980,7 +949,7 @@ async fn fail(
     report: Option<Value>,
 ) -> Result<ExecuteOutcome, DbError> {
     let now = now_of(deps);
-    let clean_msg = message.replace('\0', "");
+    let clean_msg = ou_wire::strip_nul(message).into_owned();
     sqlx::query(
         r#"UPDATE "ToolImportRun" SET "status" = 'Failed', "error" = $3, "snapshot" = NULL, "apiKey" = NULL,
                "progress" = NULL, "report" = COALESCE($4, "report"), "completedAt" = $5, "updatedAt" = $5,

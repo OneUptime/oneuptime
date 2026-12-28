@@ -104,6 +104,51 @@ pub fn storable_text(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Removes null characters (`\0`) from `text` without substituting `U+FFFD`.
+/// Used where a domain rule (such as form answers, device names, or instruction files)
+/// explicitly strips NUL bytes rather than replacing them.
+pub fn strip_nul(text: &str) -> Cow<'_, str> {
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Removes null characters (`\0`) from every string and object key in `value` without
+/// substituting `U+FFFD`.
+pub fn strip_nul_json(value: &Value) -> Cow<'_, Value> {
+    if is_storable(value) {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(stripped_nul(value))
+    }
+}
+
+/// Returns `true` if `value` contains a null character (`\0`) in any string value or object key.
+pub fn contains_nul(value: &Value) -> bool {
+    !is_storable(value)
+}
+
+fn stripped_nul(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(strip_nul(text).into_owned()),
+        Value::Array(items) => Value::Array(items.iter().map(stripped_nul).collect()),
+        Value::Object(fields) => {
+            let mut stored = Map::new();
+            for (key, value) in fields {
+                let name = strip_nul(key);
+                let gives_way = matches!(name, Cow::Owned(_)) && fields.contains_key(&*name);
+                if !gives_way && !stored.contains_key(&*name) {
+                    stored.insert(name.into_owned(), stripped_nul(value));
+                }
+            }
+            Value::Object(stored)
+        }
+        other => other.clone(),
+    }
+}
+
 /// `value` as a `jsonb` column stores it (`toStorableJson`): every text and every key
 /// [`storable_text`]. A key that was sent so wins over one that only becomes it.
 pub fn storable_json(value: &Value) -> Cow<'_, Value> {

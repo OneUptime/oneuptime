@@ -100,11 +100,8 @@ pub fn new_messages(messages: &[LLMMessage]) -> Vec<Value> {
 /// PostgreSQL keeps no NUL character in JSON, and a tool that read a binary file puts them out:
 /// each is kept as the replacement character, so the step is not lost for them.
 fn replace_nul(value: &mut Value) {
-    match value {
-        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{FFFD}"),
-        Value::Array(items) => items.iter_mut().for_each(replace_nul),
-        Value::Object(fields) => fields.values_mut().for_each(replace_nul),
-        _ => {}
+    if ou_wire::contains_nul(value) {
+        *value = ou_wire::storable_json(value).into_owned();
     }
 }
 

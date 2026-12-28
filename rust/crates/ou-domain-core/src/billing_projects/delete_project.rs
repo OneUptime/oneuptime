@@ -55,7 +55,7 @@ pub(crate) async fn delete_project(
         .get("deletionReason")
         .and_then(Value::as_str)
         .map(|s| {
-            s.replace('\0', "")
+            ou_wire::strip_nul(s)
                 .trim()
                 .chars()
                 .take(MAX_DELETION_REASON_LENGTH)

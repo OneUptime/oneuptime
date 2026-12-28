@@ -289,7 +289,8 @@ fn varbind_to_string(vb: Option<&SnmpVarbind>) -> Option<String> {
     let vb = vb?;
     match &vb.value {
         SnmpValue::OctetString(bytes) => {
-            let s = String::from_utf8_lossy(bytes).replace('\0', "");
+            let decoded = String::from_utf8_lossy(bytes);
+            let s = ou_wire::strip_nul(&decoded);
             let trimmed = s.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         }

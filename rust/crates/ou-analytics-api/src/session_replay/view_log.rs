@@ -178,10 +178,8 @@ pub(super) async fn ensure_view_recorded(
 /// `text` as a column of `length` characters takes it, so that nothing a request says about itself
 /// can fail the write: cut, and without NUL, which PostgreSQL refuses. `None` when nothing is left.
 fn storable(text: &str, length: usize) -> Option<String> {
-    let text: String = text
-        .trim()
+    let text: String = ou_wire::strip_nul(text.trim())
         .chars()
-        .filter(|character| *character != '\0')
         .take(length)
         .collect();
     (!text.is_empty()).then_some(text)

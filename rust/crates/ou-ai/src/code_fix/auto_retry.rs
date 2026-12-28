@@ -165,7 +165,10 @@ pub async fn try_again_later(
     .bind(run_id)
     .bind(i32::try_from(retries_done.saturating_add(1)).unwrap_or(i32::MAX))
     .bind(now + Duration::minutes(delay))
-    .bind(cut(failure, MAX_RETRY_REASON_LENGTH))
+    .bind(ou_db_pg::StorableText::new(cut(
+        failure,
+        MAX_RETRY_REASON_LENGTH,
+    )))
     .bind(now)
     .execute(pool)
     .await?;

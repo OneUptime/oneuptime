@@ -47,7 +47,7 @@ pub const NUL_REPLACEMENT: char = '\u{FFFD}';
 
 /// `text` with every U+0000 replaced.
 pub fn replace_nul_characters(text: &str) -> String {
-    text.replace('\0', &NUL_REPLACEMENT.to_string())
+    ou_wire::storable_text(text).into_owned()
 }
 
 /// The tail of a program's stderr, as the capture keeps it (`StderrTail`): at most twice

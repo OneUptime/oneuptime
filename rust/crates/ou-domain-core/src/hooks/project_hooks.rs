@@ -964,7 +964,7 @@ impl ModelHooks for ProjectHooks {
             .get("deletionReason")
             .and_then(Value::as_str)
             .map(|s| {
-                s.replace('\0', "")
+                ou_wire::strip_nul(s)
                     .trim()
                     .chars()
                     .take(5_000)

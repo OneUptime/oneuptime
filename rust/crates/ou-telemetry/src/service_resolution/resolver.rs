@@ -1364,7 +1364,7 @@ pub(super) fn js_trim(text: &str) -> &str {
 /// not be found again, without a null character, which PostgreSQL cannot hold, and no longer than
 /// its column.
 pub(super) fn service_name_as_kept(service_name: &str) -> String {
-    let name = service_name.replace('\0', "");
+    let name = ou_db_pg::strip_nul(service_name);
     let name = truncate_utf16(js_trim(&name), SERVICE_NAME_MAX_LENGTH);
     js_trim(&name).to_string()
 }

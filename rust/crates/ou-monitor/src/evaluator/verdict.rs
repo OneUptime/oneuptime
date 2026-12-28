@@ -1065,7 +1065,8 @@ impl PgMonitorEvaluator {
         summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         let monitor_id = judged.monitor_id;
-        let kept_check = check_to_keep(judged, summary).copy_for(None, &judged.acted_on);
+        let kept_check =
+            to_storable_json(&check_to_keep(judged, summary).copy_for(None, &judged.acted_on));
         let written = self
             .status
             .change_status(StatusChange {

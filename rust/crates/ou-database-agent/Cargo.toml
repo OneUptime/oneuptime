@@ -27,6 +27,7 @@ ou-postgres-relay.workspace = true
 # The engines, as the AI agent beside this reader knows them.
 ou-resource-policy.workspace = true
 ou-tls = { workspace = true, optional = true }
+ou-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["mysql"] }

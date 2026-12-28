@@ -13,10 +13,10 @@ use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::engine::MAX_STEP_OUTPUT_BYTES;
 use ou_runbook::{
-    DefaultWorkerStepExecutor, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine,
-    RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
-    RunbookStepType, RunbookTriggerType, RunbookVariableRecord, StartRunbookRequest,
-    WorkerStepExecutor, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
+    DefaultWorkerStepExecutor, InMemoryRunbookQueue, PgRunbookStore, Runbook,
+    RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState,
+    RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType, RunbookVariableRecord,
+    StartRunbookRequest, WorkerStepExecutor, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::pki_types::PrivateKeyDer;
@@ -1254,6 +1254,122 @@ async fn http_step_honors_ca_certificate_variable_and_allow_self_signed() -> Tes
     assert!(
         !var_err.contains(&key_pem),
         "private key value must not leak"
+    );
+
+    server.abort();
+    Ok(())
+}
+
+/// Regression for #21751 Part 3: an HTTP runbook step whose response body contains a NUL byte
+/// (`a\0b`) replaces NUL with U+FFFD in `record_step_result`, persists cleanly to PostgreSQL,
+/// and lets subsequent steps complete instead of leaving the run stuck Running.
+#[tokio::test]
+async fn http_step_with_nul_byte_in_body_persists_to_postgres_and_continues_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let runbook_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'RunbookNul', 'runbook-nul')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "steps", "isEnabled")
+           VALUES ($1, 1, $2, 'HTTP NUL Test', 'http-nul-test', '[]'::jsonb, true)"#,
+    )
+    .bind(runbook_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let app = Router::new()
+        .route("/nul", get(|| async { (StatusCode::OK, b"a\0b".to_vec()) }))
+        .route("/after", get(|| async { (StatusCode::OK, "done-after") }));
+    let (worker, port, server) = worker_for(app).await?;
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let queue = Arc::new(InMemoryRunbookQueue::new());
+    let engine = RunbookExecutionEngine::new(queue, Arc::new(worker)).with_pg_store(store);
+
+    let mut step1 = http_step(json!({ "url": format!("http://api.test:{port}/nul") }));
+    step1.id = "nul-step".to_string();
+    step1.name = "Fetch binary with NUL".to_string();
+    step1.continue_on_error = true;
+
+    let mut step2 = http_step(json!({ "url": format!("http://api.test:{port}/after") }));
+    step2.id = "after-step".to_string();
+    step2.name = "Follow-up step".to_string();
+
+    let runbook = Runbook {
+        id: runbook_id,
+        project_id,
+        name: "HTTP NUL Test".to_string(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        steps: vec![step1, step2],
+        next_scheduled_run_at: None,
+        schedule_interval_secs: None,
+    };
+    engine.upsert_runbook(runbook);
+
+    let started = engine
+        .start_execution(
+            StartRunbookRequest {
+                project_id,
+                runbook_id,
+                trigger_type: RunbookTriggerType::Manual,
+                trigger_details: None,
+                inputs_body: None,
+                raw_body_len: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+    let finished = engine.run_execution(started.id, Utc::now()).await?;
+    assert_eq!(finished.status, RunbookExecutionStatus::Completed);
+    assert_eq!(finished.step_executions.len(), 2);
+    assert_eq!(
+        finished.step_executions[0].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    let step0_out = finished.step_executions[0].output.as_deref().unwrap_or("");
+    assert!(
+        step0_out.ends_with("\nBody: a\u{FFFD}b") && !step0_out.contains('\0'),
+        "unexpected step 0 output: {step0_out:?}"
+    );
+    assert_eq!(
+        finished.step_executions[1].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    let step1_out = finished.step_executions[1].output.as_deref().unwrap_or("");
+    assert!(
+        step1_out.ends_with("\nBody: done-after"),
+        "unexpected step 1 output: {step1_out:?}"
+    );
+
+    // Verify PostgreSQL persisted the terminal Completed status and cleaned stepExecutions.
+    let (db_status, db_steps): (String, Value) = sqlx::query_as(
+        r#"SELECT "status", "stepExecutions" FROM "RunbookExecution" WHERE "_id" = $1"#,
+    )
+    .bind(started.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(db_status, "Completed");
+    let db_step0 = db_steps[0]["output"].as_str().unwrap_or("");
+    let db_step1 = db_steps[1]["output"].as_str().unwrap_or("");
+    assert!(
+        db_step0.ends_with("\nBody: a\u{FFFD}b") && !db_step0.contains('\0'),
+        "unexpected db step 0 output: {db_step0:?}"
+    );
+    assert!(
+        db_step1.ends_with("\nBody: done-after"),
+        "unexpected db step 1 output: {db_step1:?}"
     );
 
     server.abort();

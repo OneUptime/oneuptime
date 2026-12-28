@@ -50,6 +50,7 @@ ou-postgres-relay.workspace = true
 # What OneUptime AI may run on the resource the resource-ai and host-ai collectors serve: Node's
 # resource command policy, pure, so the host agent builds for Windows and macOS too.
 ou-resource-policy.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
