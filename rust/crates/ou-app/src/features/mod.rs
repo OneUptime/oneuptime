@@ -36,7 +36,7 @@ use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
-use ou_mcp::{PgMcpAuditStore, RouterApiClient};
+use ou_mcp::RouterApiClient;
 use ou_monitor::history::MONITOR_METRIC_TABLE;
 use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
 use ou_notifications::sending_health::forget_what_other_settings_showed;
@@ -222,8 +222,6 @@ pub struct Started {
     /// The background jobs, running; `None` for a role without them, or
     /// without a Valkey.
     workers: OnceCell<Option<Arc<WorkerRuntime>>>,
-    /// The `ou_mcp_audit_log` table ensured once when MCP is enabled.
-    mcp_audit_schema: OnceCell<()>,
     /// The MCP closed-loop event broadcaster listening on Valkey Pub/Sub (`#13949`).
     mcp_broadcaster: OnceCell<Option<Arc<McpEventBroadcaster>>>,
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
@@ -447,16 +445,6 @@ impl Composition {
                 }
             })
             .await?;
-        if self.config.enabled_features.contains(&FeatureSet::Mcp) {
-            self.started
-                .mcp_audit_schema
-                .get_or_try_init(|| async {
-                    PgMcpAuditStore::new(self.datastores.postgres.clone())
-                        .ensure_schema()
-                        .await
-                })
-                .await?;
-        }
         let mcp_broadcaster = self
             .started
             .mcp_broadcaster

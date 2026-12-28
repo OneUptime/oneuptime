@@ -612,17 +612,15 @@ async fn call_tool_uncounted(
             .execute_tool_reporting_status(tool, arguments, &ctx)
             .await
     };
-    state
-        .record_audit_async(McpAuditEntry {
-            timestamp: Utc::now(),
-            tool_name: tool.name.clone(),
-            project_id: ctx.project_id.clone(),
-            user_id: ctx.user_id.clone(),
-            mcp_client_id: ctx.mcp_client_id.clone(),
-            mcp_client_name: ctx.mcp_client_name.clone(),
-            success: result.is_ok(),
-        })
-        .await;
+    state.record_audit(McpAuditEntry {
+        timestamp: Utc::now(),
+        tool_name: tool.name.clone(),
+        project_id: ctx.project_id.clone(),
+        user_id: ctx.user_id.clone(),
+        mcp_client_id: ctx.mcp_client_id.clone(),
+        mcp_client_name: ctx.mcp_client_name.clone(),
+        success: result.is_ok(),
+    });
     Ok(match result {
         Ok(value) => tool_result(&value),
         Err(failure) => {

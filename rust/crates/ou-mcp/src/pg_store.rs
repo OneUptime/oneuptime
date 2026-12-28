@@ -11,8 +11,6 @@
 //! - [`PgMcpOAuthStore`]: implements [`McpOAuthStore`] over Node's `"McpOAuthClient"`,
 //!   `"McpOAuthGrant"`, and `"McpOAuthToken"` tables with atomic single-use authorization codes
 //!   and grant-family revocation.
-//! - [`PgMcpAuditStore`]: implements [`McpAuditStore`] persisting [`McpAuditEntry`] records to
-//!   `ou_mcp_audit_log`.
 //! - [`PgProjectEventAccessGuard`]: implements [`ProjectEventAccessGuard`] for `/mcp/events` and
 //!   `/mcp/webhooks` over the live `"Project"` row (`ProjectService.isProjectBlocked`).
 
@@ -69,7 +67,7 @@ use crate::workflow_tools::{find_movable_list, is_workflow_tool, run_workflow_to
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
 mod oauth_and_audit;
 
-pub use oauth_and_audit::{PgMcpAuditStore, PgMcpOAuthStore};
+pub use oauth_and_audit::PgMcpOAuthStore;
 
 const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
     ["Public", "User", "CurrentUser", "AuthenticatedRequest"];
