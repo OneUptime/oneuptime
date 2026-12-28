@@ -574,6 +574,19 @@ pub(super) async fn change_events_ingest(
                 None => {
                     let filed =
                         change_event_service(&state, &policy.project_id, &service_name).await?;
+                    // A service-pinned key must never fall back to a project-wide serviceless row.
+                    if filed.0.is_none()
+                        && policy
+                            .pinned_service_name
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        return Err(json_refusal_with_retry_after(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            SERVICE_UNRESOLVED_MESSAGE,
+                            5,
+                        ));
+                    }
                     services.insert(service_name.clone(), filed.clone());
                     filed
                 }

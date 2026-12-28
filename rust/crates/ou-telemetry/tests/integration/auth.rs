@@ -1528,3 +1528,51 @@ fn google_rpc_status_omits_zero_varints_as_proto3_and_node_do() {
         vec![0x08, 0x08, 0x12, 0x01, b'm']
     );
 }
+
+#[tokio::test]
+async fn service_pinned_key_is_refused_on_project_wide_surfaces() -> TestResult {
+    let keys = InMemoryKeyStore::new();
+    let rpm = InMemoryRpmLimiter::new();
+    let shedder = InMemoryQueueShedder::new();
+    let now = Utc::now();
+
+    let mut pinned = server_policy("p-proj", "k-pinned");
+    pinned.pinned_service_name = Some("web-staging".to_string());
+    keys.insert_policy("tok-pinned-server", pinned);
+    keys.insert_policy("tok-unpinned-server", server_policy("p-proj", "k-unpinned"));
+
+    let pinned_headers = hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-pinned-server")])?;
+    let unpinned_headers = hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-unpinned-server")])?;
+
+    let forbidden_surfaces = [
+        TelemetryIngestSurface::SecurityEvents,
+        TelemetryIngestSurface::KubernetesCost,
+        TelemetryIngestSurface::OpenLineage,
+        TelemetryIngestSurface::DbtArtifacts,
+        TelemetryIngestSurface::SyncWebhooks,
+        TelemetryIngestSurface::AndroidAgentLogSessions,
+        TelemetryIngestSurface::Mqtt,
+    ];
+    for surface in forbidden_surfaces {
+        assert!(surface.forbids_pinned_key(), "{surface:?}");
+        let err = authorize_before_body(&pinned_headers, surface, &keys, &rpm, &shedder, now)
+            .await
+            .err()
+            .ok_or_else(|| format!("expected pinned server key refusal on {surface:?}"))?;
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY, "{surface:?}");
+        assert!(
+            err.message.contains("pinned to a single service"),
+            "{surface:?}: {}",
+            err.message
+        );
+        // Unpinned server keys remain admitted on the same surface.
+        assert!(
+            authorize_before_body(&unpinned_headers, surface, &keys, &rpm, &shedder, now)
+                .await
+                .is_ok(),
+            "{surface:?}"
+        );
+    }
+
+    Ok(())
+}
