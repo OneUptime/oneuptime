@@ -395,3 +395,164 @@ async fn a_change_that_names_no_project_is_told_to_name_one() -> TestResult {
     }
     Ok(())
 }
+
+/// When billing is on, reads across projects (`is-multi-tenant-query: true` and tenantless
+/// self-reads) leave out projects whose subscription is unpaid or whose plan cannot be read on
+/// every table that does not allow access while unpaid, while keeping unpaid-allowed tables
+/// (`Project`, `UserEmail`) readable.
+#[tokio::test]
+async fn unpaid_and_unknown_plan_projects_are_left_out_of_reads_across_projects() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(pool).await?;
+
+    let unpaid = Uuid::from_u128(0x4444_4444_4444_4444_8444_4444_4444_4444);
+    let unknown_plan = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
+    for (project, plan, status) in [
+        (unpaid, Some("plan_growth"), "unpaid"),
+        (unknown_plan, None, "active"),
+    ] {
+        let mut row = json!({
+            "_id": project,
+            "version": 1,
+            "name": project,
+            "slug": project,
+            "paymentProviderSubscriptionStatus": status,
+        });
+        if let Some(plan) = plan {
+            row["paymentProviderPlanId"] = json!(plan);
+        }
+        store_record(&server.pool, "Project", row.as_object().ok_or("project")?).await?;
+        let team = Uuid::new_v4();
+        store_record(
+            &server.pool,
+            "Team",
+            json!({
+                "_id": team, "version": 1, "projectId": project, "name": "Owners", "slug": team,
+            })
+            .as_object()
+            .ok_or("team")?,
+        )
+        .await?;
+        store_record(
+            &server.pool,
+            "TeamPermission",
+            json!({
+                "_id": Uuid::new_v4(), "version": 1, "projectId": project, "teamId": team,
+                "permission": "ProjectOwner", "isBlockPermission": false, "scope": "All",
+            })
+            .as_object()
+            .ok_or("perm")?,
+        )
+        .await?;
+        store_record(
+            &server.pool,
+            "TeamMember",
+            json!({
+                "_id": Uuid::new_v4(), "version": 1, "projectId": project, "teamId": team,
+                "userId": ADA, "hasAcceptedInvitation": true,
+            })
+            .as_object()
+            .ok_or("member")?,
+        )
+        .await?;
+    }
+
+    // Multi-tenant tables locked while unpaid (`Incident`, `Alert`, `IncidentEpisode`,
+    // `AlertEpisode`, `ScheduledMaintenance`): return only GROWTH + FREE records.
+    for name in [
+        "Incident",
+        "Alert",
+        "IncidentEpisode",
+        "AlertEpisode",
+        "ScheduledMaintenance",
+    ] {
+        let table = ou_schema_ir::find_pg_table(name).ok_or(name)?;
+        let path = table.crud_api_path.ok_or(name)?;
+        let expected = BTreeSet::from([
+            server.stored(table, GROWTH, ADA).await?,
+            server.stored(table, FREE, ADA).await?,
+        ]);
+        let unpaid_id = server.stored(table, unpaid, ADA).await?;
+        let unknown_id = server.stored(table, unknown_plan, ADA).await?;
+
+        let (status, list) = server
+            .post(
+                &format!("{path}/get-list"),
+                ACROSS,
+                &json!({ "select": {} }),
+            )
+            .await?;
+        assert_eq!(
+            (status, ids(&list)),
+            (StatusCode::OK, expected.clone()),
+            "{name} {list}"
+        );
+        let (status, count) = server
+            .post(&format!("{path}/count"), ACROSS, &json!({}))
+            .await?;
+        assert_eq!(
+            (status, &count["count"]),
+            (StatusCode::OK, &json!(2)),
+            "{name}"
+        );
+        for blocked_id in [unpaid_id, unknown_id] {
+            let (status, answer) = server
+                .post(&format!("{path}/{blocked_id}/get-item"), ACROSS, &json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name} {answer}");
+        }
+    }
+
+    // `Project` (`allow_access_if_subscription_is_unpaid = true`) still lists all 4 projects.
+    let (status, projects) = server
+        .post("/project/get-list", ACROSS, &json!({ "select": {} }))
+        .await?;
+    assert_eq!(
+        (status, ids(&projects)),
+        (
+            StatusCode::OK,
+            BTreeSet::from([GROWTH, FREE, unpaid, unknown_plan])
+        ),
+        "{projects}"
+    );
+
+    // Tenantless `reads_as_oneself` on an unpaid-locked table (`UserNotificationRule`) leaves out
+    // unpaid and unknown-plan projects, while `UserEmail` (`allow_access_if_subscription_is_unpaid`)
+    // keeps all 4.
+    let rule = ou_schema_ir::find_pg_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let expected_rules = BTreeSet::from([
+        server.stored(rule, GROWTH, ADA).await?,
+        server.stored(rule, FREE, ADA).await?,
+    ]);
+    server.stored(rule, unpaid, ADA).await?;
+    server.stored(rule, unknown_plan, ADA).await?;
+    let (status, rules) = server
+        .post(
+            "/user-notification-rule/get-list",
+            NO_PROJECT,
+            &json!({ "select": {} }),
+        )
+        .await?;
+    assert_eq!(
+        (status, ids(&rules)),
+        (StatusCode::OK, expected_rules),
+        "{rules}"
+    );
+
+    let email = ou_schema_ir::find_pg_table("UserEmail").ok_or("UserEmail")?;
+    let expected_emails = BTreeSet::from([
+        server.stored(email, GROWTH, ADA).await?,
+        server.stored(email, FREE, ADA).await?,
+        server.stored(email, unpaid, ADA).await?,
+        server.stored(email, unknown_plan, ADA).await?,
+    ]);
+    let (status, emails) = server
+        .post("/user-email/get-list", NO_PROJECT, &json!({ "select": {} }))
+        .await?;
+    assert_eq!(
+        (status, ids(&emails)),
+        (StatusCode::OK, expected_emails),
+        "{emails}"
+    );
+    Ok(())
+}

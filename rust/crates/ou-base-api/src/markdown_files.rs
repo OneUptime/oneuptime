@@ -343,9 +343,14 @@ fn content_id(token: &str) -> String {
 }
 
 /// Whether the caller may see the private files of `project_id` (`RelatedFileAccess.mayRead`):
-/// they hold permissions there, or are OneUptime itself or a server admin.
+/// they hold permissions there (with SSO sign-in satisfied), or are OneUptime itself or a server
+/// admin.
 fn may_open_project(props: &InteractionProps, project_id: Uuid) -> bool {
-    props.is_root || props.is_master_admin || props.tenant_access(&project_id.to_string()).is_some()
+    props.is_root
+        || props.is_master_admin
+        || props
+            .tenant_access(&project_id.to_string())
+            .is_some_and(|access| !access.is_sso_sign_in_awaited)
 }
 
 /// What deciding whether to hand a picture out reads of it: its first bytes, never all of them
@@ -852,5 +857,33 @@ mod tests {
             !debug.contains("secret-image-access-token"),
             "Debug must redact MarkdownFileReference token and token-bearing urls: {debug}"
         );
+    }
+
+    #[test]
+    fn may_open_project_refuses_sso_awaited_projects() {
+        let project = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
+        let mut awaited = InteractionProps::for_user("user-1", None::<String>);
+        awaited.user_tenant_access_permission.insert(
+            project.to_string(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: true,
+            },
+        );
+        assert!(!may_open_project(&awaited, project));
+
+        let mut satisfied = awaited.clone();
+        if let Some(access) = satisfied
+            .user_tenant_access_permission
+            .get_mut(&project.to_string())
+        {
+            access.is_sso_sign_in_awaited = false;
+        }
+        assert!(may_open_project(&satisfied, project));
+        assert!(may_open_project(&InteractionProps::root(), project));
+        assert!(may_open_project(
+            &InteractionProps::master_admin(Some("admin-1")),
+            project
+        ));
     }
 }

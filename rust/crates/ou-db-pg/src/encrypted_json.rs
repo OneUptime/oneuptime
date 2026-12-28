@@ -96,11 +96,25 @@ pub fn map_encrypted_texts(
 }
 
 /// `value` as its column stores it: each text it keeps encrypted, encrypted with `secret`. An
+/// empty text is kept as it is. When `skip_already_encrypted` is true (root / internal writes and
+/// in-place encryption jobs), a text that is already our ciphertext is kept as it is; otherwise
+/// every non-empty text is encrypted unconditionally.
+pub fn encrypt_json_for_write(
+    value: &Value,
+    fields: Option<&[&str]>,
+    secret: &str,
+    skip_already_encrypted: bool,
+) -> Value {
+    map_encrypted_texts(value, fields, &|text| {
+        (!text.is_empty() && !(skip_already_encrypted && looks_encrypted(text)))
+            .then(|| encrypt(text, secret))
+    })
+}
+
+/// `value` as its column stores it: each text it keeps encrypted, encrypted with `secret`. An
 /// empty text, and one that is our ciphertext already, are as they are.
 pub fn encrypt_json(value: &Value, fields: Option<&[&str]>, secret: &str) -> Value {
-    map_encrypted_texts(value, fields, &|text| {
-        (!text.is_empty() && !looks_encrypted(text)).then(|| encrypt(text, secret))
-    })
+    encrypt_json_for_write(value, fields, secret, true)
 }
 
 /// `stored` as its readers see it: each ciphertext read with `secret`, or with `previous` while
@@ -223,5 +237,31 @@ mod tests {
         );
         assert_eq!(decrypt_json(&stored, fields, SECRET, None), stored);
         assert_eq!(decrypt_json(&Value::Null, None, SECRET, None), Value::Null);
+    }
+
+    #[test]
+    fn non_root_write_re_encrypts_ciphertext_prefixed_json_values() {
+        let original_cipher = ou_crypto::encrypt("inner-secret", SECRET);
+        assert!(looks_encrypted(&original_cipher));
+
+        let fields = encrypted_fields("NetworkDevice", "snmpV3Auth");
+        let payload = json!({ "username": "netops", "authKey": original_cipher, "privKey": "" });
+
+        // Non-root write (`skip_already_encrypted = false`) encrypts the ciphertext-prefixed value
+        // again so decrypting returns the literal submitted string, never the inner plaintext.
+        let stored_non_root = encrypt_json_for_write(&payload, fields, SECRET, false);
+        assert_ne!(stored_non_root["authKey"], payload["authKey"]);
+        assert!(stored_non_root["authKey"]
+            .as_str()
+            .is_some_and(looks_encrypted));
+        assert_eq!(stored_non_root["privKey"], "");
+        assert_eq!(
+            decrypt_json(&stored_non_root, fields, SECRET, None),
+            payload
+        );
+
+        // Root write (`skip_already_encrypted = true`) keeps already-encrypted values intact.
+        let stored_root = encrypt_json_for_write(&payload, fields, SECRET, true);
+        assert_eq!(stored_root["authKey"], payload["authKey"]);
     }
 }

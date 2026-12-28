@@ -498,9 +498,9 @@ fn label_grant_predicate(
 
 /// What a query on `table` filtered by `query` is narrowed to beside its own grants: for each
 /// column the query compares that the caller reads on fewer records than their read reaches, the
-/// records they read it on - for a read, those they or that column's teams own, and for a read,
-/// update, or delete, those carrying one of its labels (and those its owned grants reach beside
-/// them). A match on such a column says what it holds on the records it is left out of (Node's
+/// records they read it on - for a read, update, or delete, those they or that column's teams own,
+/// or those carrying one of its labels (and those its owned grants reach beside them). A match on
+/// such a column says what it holds on the records it is left out of (Node's
 /// `BasePermission.addRecordScopeToQuery`, by
 /// `OwnedScopePermission.getTeamListsOfColumnsKeptToOwnersNamed`, and `AccessControlPermission
 /// .getLabelGrantsForQuery`).
@@ -534,15 +534,12 @@ pub(crate) fn query_narrowing(
         .iter()
         .filter_map(|name| field_read_permissions_and_title(table, name))
     {
-        let predicate = if op == DatabaseRequestType::Read {
+        let predicate =
             if let Some(teams) = read_where_owned_for_permissions(table, &readers, props, held) {
                 Some(owned_by(teams))
             } else {
                 label_grant_predicate(table, &readers, props, held, &owned_by)
-            }
-        } else {
-            label_grant_predicate(table, &readers, props, held, &owned_by)
-        };
+            };
         if let Some(predicate) = predicate {
             if !predicates.contains(&predicate) {
                 predicates.push(predicate);
@@ -1162,6 +1159,85 @@ mod tests {
             &held(&props_creator_label)
         )
         .is_some_and(|msg| msg.contains("carrying some labels")));
+        Ok(())
+    }
+
+    #[test]
+    fn query_narrowing_applies_owned_column_scope_on_update_and_delete() -> TestResult {
+        let monitor = monitor()?;
+        let props = caller(vec![
+            UserPermission::allow("Viewer"),
+            UserPermission::allow("DeleteProjectMonitor"),
+            owned("EditProjectMonitor", TEAM),
+        ]);
+        let held_perms = held(&props);
+
+        let queries = [
+            json!({ ADDRESS: "secret-prefix" }),
+            json!({
+                "search": { "_type": "MultiSearch", "fields": [ADDRESS], "value": "secret" }
+            }),
+            json!({
+                "groups": { "_type": "FilterGroups", "groups": [{ ADDRESS: "secret" }] }
+            }),
+        ];
+        for op in [
+            DatabaseRequestType::Read,
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        ] {
+            for query in &queries {
+                let narrowed = query_narrowing(
+                    monitor,
+                    query.as_object().ok_or("query object")?,
+                    &props,
+                    &held_perms,
+                    op,
+                );
+                assert!(
+                    matches!(
+                        narrowed.as_slice(),
+                        [ScopePredicate::OwnedByGrant { grant_team_ids, .. }]
+                            if grant_team_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [TEAM]
+                    ),
+                    "op={op:?} query={query} narrowed={narrowed:?}"
+                );
+            }
+        }
+
+        // Owned-scoped relation filter narrows Update and Delete too.
+        let sso = find_table("StatusPageSSO").ok_or("no StatusPageSSO table")?;
+        let sso_props = caller(vec![
+            UserPermission::allow("Viewer"),
+            UserPermission::allow("DeleteStatusPageSSO"),
+            owned("ReadStatusPageSSO", TEAM),
+        ]);
+        let sso_held = held(&sso_props);
+        let by_creator = json!({
+            "linkedTo": {
+                "_type": "LinkedTo",
+                "match": "AnyOf",
+                "relations": { "createdByUser": [USER] },
+            }
+        });
+        for op in [DatabaseRequestType::Update, DatabaseRequestType::Delete] {
+            let narrowed = query_narrowing(
+                sso,
+                by_creator.as_object().ok_or("sso query")?,
+                &sso_props,
+                &sso_held,
+                op,
+            );
+            assert!(
+                matches!(
+                    narrowed.as_slice(),
+                    [ScopePredicate::InOwnedRecords { column, grant_team_ids, .. }]
+                        if column == "statusPageId"
+                            && grant_team_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [TEAM]
+                ),
+                "op={op:?} narrowed={narrowed:?}"
+            );
+        }
         Ok(())
     }
 }
