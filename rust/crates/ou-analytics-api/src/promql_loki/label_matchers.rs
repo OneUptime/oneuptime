@@ -36,10 +36,18 @@ const PATTERNS_TOO_LARGE: &str = "The regular expressions of this query are too 
      Use fewer or shorter ones, or = where a label has to have one value.";
 
 /// `pattern` as ClickHouse's `match()` is asked it, when it has to match the whole value of a label.
+///
+/// Matches Prometheus and Node's `toClickHouseAnchoredPattern` (`#12718`, `#21435`): `(?s)` enables
+/// dot-matches-newline as RE2's `DotNL` does, `\A`/`\z` stay anchored to the whole value even when
+/// the pattern turns on `(?m)`, and placing `(?s)` ahead of `\A` (never `^(?s:...)`) avoids
+/// ClickHouse 24.8's flag-group literal-prefix bug.
 pub(in crate::promql_loki) fn anchor_promql_regex(pattern: &str) -> String {
     // An open quote would take what follows for its own characters.
     let quote_end = if ends_in_a_quote(pattern) { "\\E" } else { "" };
-    format!("^(?:{}{quote_end})$", pattern_for_clickhouse(pattern))
+    format!(
+        "(?s)\\A(?:{}{quote_end})\\z",
+        pattern_for_clickhouse(pattern)
+    )
 }
 
 /// What a pattern has to match.
@@ -567,11 +575,15 @@ mod tests {
     #[test]
     fn a_labels_whole_value_is_asked_for_in_a_form_clickhouse_does_not_misread() {
         for (pattern, asked) in [
-            (r"[\w-.]+", r"^(?:[\w-.]+)$"),
-            ("caf\u{e9}?", "^(?:[^\\s\\S]|caf\u{e9}?)$"),
-            (r"\Qa.b", r"^(?:[^\s\S]|\Qa.b\E)$"),
+            (r"[\w-.]+", r"(?s)\A(?:[\w-.]+)\z"),
+            ("caf\u{e9}?", "(?s)\\A(?:[^\\s\\S]|caf\u{e9}?)\\z"),
+            (r"\Qa.b", r"(?s)\A(?:[^\s\S]|\Qa.b\E)\z"),
+            ("check.+", r"(?s)\A(?:check.+)\z"),
+            ("(?m)api", r"(?s)\A(?:(?m)api)\z"),
         ] {
-            assert_eq!(anchor_promql_regex(pattern), asked);
+            let out = anchor_promql_regex(pattern);
+            assert_eq!(out, asked);
+            assert!(!out.starts_with("^(?s:"), "{out}");
         }
     }
 }

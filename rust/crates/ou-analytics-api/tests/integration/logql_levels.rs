@@ -178,3 +178,51 @@ async fn a_level_nobody_knows_is_matched_as_it_is_written() -> TestResult {
     }
     Ok(())
 }
+
+/// Regex label matchers in ClickHouse (`#12718`, `#21435`) must match `.` across newlines (`(?s)`)
+/// and stay anchored to the whole value even when the user pattern turns on `(?m)` (`\A...\z`).
+#[tokio::test]
+async fn regex_label_matchers_match_newlines_with_dot_and_keep_whole_value_anchors_under_multiline(
+) -> TestResult {
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let mut rows = Vec::new();
+    for (minute, body, service, msg) in [
+        (1, "multiline", "checkout", "hello\nworld"),
+        (2, "single", "checkout", "hello world"),
+        (3, "middle", "api", "before\napi\nafter"),
+    ] {
+        let mut log = telemetry_row(
+            OPENED.parse::<DateTime<Utc>>()? + Duration::minutes(minute),
+            json!({ "attributes": { "msg": msg, "resource.service.name": service } }),
+        );
+        log["body"] = json!(body);
+        rows.push(log);
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&rows).as_bytes())
+        .await?;
+    let router = analytics_router(Arc::new(AnalyticsApiState::new(
+        clickhouse,
+        Arc::new(HeaderCallers),
+    )));
+
+    assert_eq!(
+        lines(&router, r#"{msg=~"hello.world"}"#).await?,
+        "multiline single"
+    );
+    assert_eq!(
+        lines(&router, r#"{service_name=~".+", msg!~"hello.world"}"#).await?,
+        "middle"
+    );
+    assert_eq!(lines(&router, r#"{msg=~"(?m)api"}"#).await?, "");
+    assert_eq!(lines(&router, r#"{msg=~"(?m)^api$"}"#).await?, "");
+    assert_eq!(
+        lines(&router, r#"{msg=~"(?m)before.*after"}"#).await?,
+        "middle"
+    );
+    assert_eq!(
+        lines(&router, r#"{service_name=~"check.+"}"#).await?,
+        "multiline single"
+    );
+    Ok(())
+}
