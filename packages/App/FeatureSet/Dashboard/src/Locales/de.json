@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "Benutzer automatisch provisionieren",
   "Auto Recharge": "Automatisches Aufladen",
   "Auto Recharge Amount": "Betrag für automatische Aufladung",
-  "Auto Recharge Enabled": "Automatisches Aufladen aktiviert",
   "Auto Recharge could not bill {{marketplace}}.": "Das automatische Aufladen konnte nicht über den {{marketplace}} abgerechnet werden.",
   "Auto Recharge could not charge the card.": "Das automatische Aufladen konnte die Karte nicht belasten.",
   "Auto Recharge when current balance falls to": "Automatisch aufladen, wenn das aktuelle Guthaben fällt auf",

@@ -87,6 +87,9 @@ jest.mock("../../../UI/Utils/Navigation", () => {
       navigate: (...args: Array<unknown>): unknown => {
         return mockNavigate(...args);
       },
+      getFirstParam: (): undefined => {
+        return undefined;
+      },
     },
   };
 });

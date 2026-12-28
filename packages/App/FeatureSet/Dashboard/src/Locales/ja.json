@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "ユーザーの自動プロビジョニング",
   "Auto Recharge": "自動チャージ",
   "Auto Recharge Amount": "自動チャージ額",
-  "Auto Recharge Enabled": "自動チャージ有効",
   "Auto Recharge could not bill {{marketplace}}.": "自動チャージで {{marketplace}} に請求できませんでした。",
   "Auto Recharge could not charge the card.": "自動チャージでカードに請求できませんでした。",
   "Auto Recharge when current balance falls to": "現在の残高がこの額まで下がったら自動チャージ",

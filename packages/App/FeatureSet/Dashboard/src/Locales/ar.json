@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "التزويد التلقائي للمستخدمين",
   "Auto Recharge": "الشحن التلقائي",
   "Auto Recharge Amount": "مبلغ الشحن التلقائي",
-  "Auto Recharge Enabled": "الشحن التلقائي مفعّل",
   "Auto Recharge could not bill {{marketplace}}.": "تعذّر على «الشحن التلقائي» الفوترة عبر {{marketplace}}.",
   "Auto Recharge could not charge the card.": "تعذّر على الشحن التلقائي الخصم من البطاقة.",
   "Auto Recharge when current balance falls to": "الشحن التلقائي عندما ينخفض الرصيد الحالي إلى",

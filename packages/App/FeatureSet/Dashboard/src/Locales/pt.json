@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "Provisionar usuários automaticamente",
   "Auto Recharge": "Recarga automática",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "Recarga automática habilitada",
   "Auto Recharge could not bill {{marketplace}}.": "A recarga automática não conseguiu cobrar pelo {{marketplace}}.",
   "Auto Recharge could not charge the card.": "A recarga automática não conseguiu cobrar o cartão.",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "उपयोगकर्ताओं को ऑटो प्रोविजन करें",
   "Auto Recharge": "ऑटो रिचार्ज",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "स्वतः रिचार्ज सक्षम",
   "Auto Recharge could not bill {{marketplace}}.": "ऑटो रिचार्ज {{marketplace}} से भुगतान नहीं ले सका।",
   "Auto Recharge could not charge the card.": "ऑटो रिचार्ज कार्ड से भुगतान नहीं ले सका।",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

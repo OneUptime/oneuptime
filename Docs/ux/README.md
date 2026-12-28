@@ -1004,7 +1004,7 @@ what was further down.
   front end's English locale, the server's sign-in messages, the mobile app's labels and the bold
   labels in the English docs.
 - **A retired name does not come back.** When one thing had several names, #6817 kept one and retired
-  the rest ([`RetiredNames`](../../packages/Common/Types/Docs/RetiredNames.ts)): "On-Call Duty" is
+  the rest ([`RetiredNames`](../../packages/Common/Tests/Helpers/RetiredNames.ts)): "On-Call Duty" is
   On-Call, a person's "on-call rules" are How to Reach Me, the project's "Notification Settings" are
   Notification Channels, a "Scheduled Maintenance Event" is a Maintenance Event. A retired name stays
   only where people who learned it look: a Search keyword, the glossary's "Also called", a docs-search

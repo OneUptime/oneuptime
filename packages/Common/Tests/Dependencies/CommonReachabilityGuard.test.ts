@@ -18,6 +18,9 @@ import ts from "typescript";
 
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
 const COMMON_ROOT: string = path.join(REPOSITORY_ROOT, "packages", "Common");
+const ENTERPRISE_PRESENT: boolean = fs.existsSync(
+  path.join(REPOSITORY_ROOT, "ee"),
+);
 
 const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".ts",
@@ -125,6 +128,58 @@ const ALLOWED_UNREACHABLE_COMMON_FILES: Readonly<Record<string, string>> = {
     "Model schema helper retained until #13763 removes Common/Models",
   "packages/Common/Utils/Schema/TypeSchemas.ts":
     "Model schema helper retained until #13763 removes Common/Models",
+};
+
+/*
+ * Production files in packages/Common that are imported only by Enterprise
+ * Edition code under ee/. The core Common Test workflow deletes ee/ before
+ * running ("Core is the Community Edition by construction"), so these files
+ * appear unreachable there while remaining live whenever ee/ is present.
+ *
+ * When ee/ is present, every entry below is asserted to be reachable with ee/
+ * and unreachable without ee/ so this list stays exact.
+ */
+const EE_ONLY_COMMON_FILES: Readonly<Record<string, string>> = {
+  "packages/Common/Types/AuditLog/AuditLogActionLabel.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Types/AuditLog/AuditLogHiddenValues.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Types/AuditLog/AuditLogRedaction.ts":
+    "Imported transitively by ee/Dashboard/AuditLogs",
+  "packages/Common/Types/AuditLog/AuditLogRetention.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Types/AuditLog/Export/AuditLogExportEntriesLost.ts":
+    "Imported by ee/Dashboard/AuditLogExport",
+  "packages/Common/Types/AuditLog/Export/AuditLogExportRecord.ts":
+    "Imported by ee/Dashboard/AuditLogExport",
+  "packages/Common/Types/Backup/BackupManifest.ts":
+    "Imported by ee/AdminDashboard/Backups",
+  "packages/Common/Types/EnterpriseLicense/EnterpriseLicenseUsageSnapshot.ts":
+    "Imported by ee/AdminDashboard/EnterpriseLicenses",
+  "packages/Common/Types/HelpAndSupport/HelpAndSupportAnswer.ts":
+    "Imported by ee/AdminDashboard/HelpAndSupport",
+  "packages/Common/Types/HelpAndSupport/HelpAndSupportSeed.ts":
+    "Imported by ee/AdminDashboard/HelpAndSupport",
+  "packages/Common/Types/HelpAndSupport/InviteMessage.ts":
+    "Imported by ee/AdminDashboard/HelpAndSupport",
+  "packages/Common/Types/InstallationHealth/QueueFailureDiagnostics.ts":
+    "Imported by ee/AdminDashboard/Health/BackgroundQueues.tsx",
+  "packages/Common/Types/Team/ComplianceRule.ts":
+    "Imported by ee/Dashboard/TeamCompliance",
+  "packages/Common/Types/Team/TeamComplianceFindings.ts":
+    "Imported by ee/Dashboard/TeamCompliance",
+  "packages/Common/Types/Team/TeamComplianceStatus.ts":
+    "Imported by ee/Dashboard/TeamCompliance",
+  "packages/Common/Utils/AuditLog/AuditLogFieldTitles.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Utils/AuditLog/AuditLogRelatedRecords.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Utils/AuditLog/AuditLogTypedValues.ts":
+    "Imported by ee/Dashboard/AuditLogs",
+  "packages/Common/Utils/EnterpriseLicense/EnterpriseLicenseContacts.ts":
+    "Imported by ee/AdminDashboard/EnterpriseLicenses",
+  "packages/Common/Utils/EnterpriseLicense/EnterpriseLicenseUsage.ts":
+    "Imported by ee/AdminDashboard/EnterpriseLicenses",
 };
 
 function toPosix(filePath: string): string {
@@ -280,7 +335,9 @@ function extractCommonImports(
   return resolved;
 }
 
-function computeReachableCommonFiles(): {
+function computeReachableCommonFiles(
+  entrypointRoots: ReadonlyArray<string> = ENTRYPOINT_ROOTS,
+): {
   commonProdFiles: Set<string>;
   reachable: Set<string>;
 } {
@@ -350,7 +407,7 @@ function computeReachableCommonFiles(): {
   }
 
   // Seed direct imports from all non-test code outside packages/Common.
-  for (const root of ENTRYPOINT_ROOTS) {
+  for (const root of entrypointRoots) {
     for (const relPath of walkCodeFiles(path.join(REPOSITORY_ROOT, root))) {
       if (
         relPath.startsWith("packages/Common/") ||
@@ -404,7 +461,12 @@ describe("CommonReachabilityGuard", () => {
           !Object.prototype.hasOwnProperty.call(
             ALLOWED_UNREACHABLE_COMMON_FILES,
             relPath,
-          )
+          ) &&
+          (ENTERPRISE_PRESENT ||
+            !Object.prototype.hasOwnProperty.call(
+              EE_ONLY_COMMON_FILES,
+              relPath,
+            ))
         );
       })
       .sort();
@@ -429,6 +491,70 @@ describe("CommonReachabilityGuard", () => {
     expect({ missing, nowReachable }).toEqual({
       missing: [],
       nowReachable: [],
+    });
+  });
+
+  test("every entry in EE_ONLY_COMMON_FILES still exists and matches ee/ reachability", () => {
+    const missing: Array<string> = [];
+
+    for (const relPath of Object.keys(EE_ONLY_COMMON_FILES).sort()) {
+      if (!commonProdFiles.has(relPath)) {
+        missing.push(relPath);
+      }
+    }
+
+    if (!ENTERPRISE_PRESENT) {
+      const reachedWithoutEe: Array<string> = Object.keys(EE_ONLY_COMMON_FILES)
+        .filter((relPath: string): boolean => {
+          return reachable.has(relPath);
+        })
+        .sort();
+
+      expect({ missing, reachedWithoutEe }).toEqual({
+        missing: [],
+        reachedWithoutEe: [],
+      });
+      return;
+    }
+
+    const notReachedWithEe: Array<string> = Object.keys(EE_ONLY_COMMON_FILES)
+      .filter((relPath: string): boolean => {
+        return !reachable.has(relPath);
+      })
+      .sort();
+
+    const coreOnly: {
+      commonProdFiles: Set<string>;
+      reachable: Set<string>;
+    } = computeReachableCommonFiles(
+      ENTRYPOINT_ROOTS.filter((root: string): boolean => {
+        return root !== "ee";
+      }),
+    );
+
+    const eeOnlyActuallyUnreachableWithoutEe: Array<string> = [
+      ...coreOnly.commonProdFiles,
+    ]
+      .filter((relPath: string): boolean => {
+        return (
+          !coreOnly.reachable.has(relPath) &&
+          !Object.prototype.hasOwnProperty.call(
+            ALLOWED_UNREACHABLE_COMMON_FILES,
+            relPath,
+          )
+        );
+      })
+      .sort();
+
+    expect({
+      missing,
+      notReachedWithEe,
+      eeOnlyActuallyUnreachableWithoutEe,
+    }).toEqual({
+      missing: [],
+      notReachedWithEe: [],
+      eeOnlyActuallyUnreachableWithoutEe:
+        Object.keys(EE_ONLY_COMMON_FILES).sort(),
     });
   });
 
