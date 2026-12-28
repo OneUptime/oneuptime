@@ -691,18 +691,40 @@ async fn read_snpp_reply<S: AsyncRead + Unpin>(
     parse_snpp_response_line(&line)
 }
 
+/// Formats an SNPP pager ID, stripping a leading `+` (most SNPP gateways expect
+/// digits only, matching Node's `SnppSmsProvider.formatSnppPagerId`) and CR/LF/NUL.
+pub fn format_snpp_pager_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_plus = trimmed.strip_prefix('+').unwrap_or(trimmed);
+    sanitize_snpp_single_line(without_plus)
+}
+
+fn snpp_is_ok(code: u16) -> bool {
+    (200..=299).contains(&code)
+}
+
+fn snpp_rejected(prefix: &str, resp: &SnppResponse) -> TelephonyError {
+    let detail = resp.text.trim();
+    let message = if detail.is_empty() {
+        format!("{prefix}: {}", resp.code)
+    } else {
+        format!("{prefix}: {} {detail}", resp.code)
+    };
+    TelephonyError::Provider {
+        provider: "Snpp".to_owned(),
+        status_code: resp.code,
+        message,
+    }
+}
+
 async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {
     let mut reader = BufReader::new(stream);
     let greeting = read_snpp_reply(&mut reader, req.timeout).await?;
-    if greeting.code != 220 {
-        return Err(TelephonyError::Provider {
-            provider: "Snpp".to_owned(),
-            status_code: greeting.code,
-            message: format!("SNPP gateway rejected connection ({})", greeting.code),
-        });
+    if !snpp_is_ok(greeting.code) {
+        return Err(snpp_rejected("SNPP gateway rejected connection", &greeting));
     }
 
     if let Some(login_id) = req
@@ -726,16 +748,12 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .await
             .map_err(|e| TelephonyError::Transport(format!("SNPP LOGI failed: {e}")))?;
         let resp = read_snpp_reply(&mut reader, req.timeout).await?;
-        if resp.code != 250 {
-            return Err(TelephonyError::Provider {
-                provider: "Snpp".to_owned(),
-                status_code: resp.code,
-                message: format!("SNPP login failed ({})", resp.code),
-            });
+        if !snpp_is_ok(resp.code) {
+            return Err(snpp_rejected("SNPP login failed", &resp));
         }
     }
 
-    let pager = sanitize_snpp_single_line(&req.pager_id);
+    let pager = format_snpp_pager_id(&req.pager_id);
     if pager.is_empty() {
         return Err(TelephonyError::Validation(
             "SNPP requires a pager ID / destination.".to_owned(),
@@ -747,12 +765,8 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP PAGE failed: {e}")))?;
     let page_resp = read_snpp_reply(&mut reader, req.timeout).await?;
-    if page_resp.code != 250 {
-        return Err(TelephonyError::Provider {
-            provider: "Snpp".to_owned(),
-            status_code: page_resp.code,
-            message: format!("SNPP PAGE rejected ({})", page_resp.code),
-        });
+    if !snpp_is_ok(page_resp.code) {
+        return Err(snpp_rejected("SNPP PAGE rejected", &page_resp));
     }
 
     if req.use_multi_line_data || req.message.contains('\n') || req.message.contains('\r') {
@@ -778,11 +792,7 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
                 .await
                 .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
         } else {
-            return Err(TelephonyError::Provider {
-                provider: "Snpp".to_owned(),
-                status_code: data_start.code,
-                message: format!("SNPP DATA rejected ({})", data_start.code),
-            });
+            return Err(snpp_rejected("SNPP DATA rejected", &data_start));
         }
     } else {
         let single = sanitize_snpp_single_line(&req.message);
@@ -793,12 +803,8 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
             .map_err(|e| TelephonyError::Transport(format!("SNPP MESS failed: {e}")))?;
     }
     let msg_resp = read_snpp_reply(&mut reader, req.timeout).await?;
-    if msg_resp.code != 250 {
-        return Err(TelephonyError::Provider {
-            provider: "Snpp".to_owned(),
-            status_code: msg_resp.code,
-            message: format!("SNPP message rejected ({})", msg_resp.code),
-        });
+    if !snpp_is_ok(msg_resp.code) {
+        return Err(snpp_rejected("SNPP message rejected", &msg_resp));
     }
 
     reader
@@ -807,12 +813,8 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| TelephonyError::Transport(format!("SNPP SEND failed: {e}")))?;
     let send_resp = read_snpp_reply(&mut reader, req.timeout).await?;
-    if send_resp.code != 250 {
-        return Err(TelephonyError::Provider {
-            provider: "Snpp".to_owned(),
-            status_code: send_resp.code,
-            message: format!("SNPP SEND rejected ({})", send_resp.code),
-        });
+    if !snpp_is_ok(send_resp.code) {
+        return Err(snpp_rejected("SNPP SEND rejected", &send_resp));
     }
 
     let _ = reader.get_mut().write_all(b"QUIT\r\n").await;
@@ -824,11 +826,15 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(send_resp)
 }
 
-/// What is known for another try when a server did not take what was sent for `error`: only one
-/// that was not reached is asked again at once.
+/// What is known for another try when a server did not take what was sent for `error`:
+/// unreachable gateways and transient SNPP `4xx` responses are retried at once.
 fn not_done(error: TelephonyError) -> NotDone<TelephonyError> {
-    let is_reached = !matches!(error, TelephonyError::NotReached(_));
-    NotDone::after((!is_reached).then_some(Failure::NotTaken), error)
+    let retryable = match &error {
+        TelephonyError::NotReached(_) => true,
+        TelephonyError::Provider { status_code, .. } => (400..=499).contains(status_code),
+        _ => false,
+    };
+    NotDone::after(retryable.then_some(Failure::NotTaken), error)
 }
 
 /// Sends a page via RFC 1861 SNPP over SSRF-validated TCP or TLS, again while the server is not

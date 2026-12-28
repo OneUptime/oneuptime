@@ -396,7 +396,8 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             plaintext,
             "mailto:ops@oneuptime.local",
             vapid_pkcs8.as_ref(),
-            false
+            false,
+            "high",
         )
         .await?,
         PushEndpointOutcome::Delivered
@@ -409,7 +410,8 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             plaintext,
             "mailto:ops@oneuptime.local",
             vapid_pkcs8.as_ref(),
-            false
+            false,
+            "normal",
         )
         .await?,
         PushEndpointOutcome::UnverifySubscription(410)
@@ -421,7 +423,8 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         plaintext,
         "mailto:ops@oneuptime.local",
         vapid_pkcs8.as_ref(),
-        true
+        true,
+        "normal",
     )
     .await
     .is_err());

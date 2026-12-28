@@ -17,8 +17,8 @@ use crate::aws_sts::AwsStsClient;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 use crate::installation_brand::installation_brand;
 use crate::smpp_snpp::{
-    send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest, DEFAULT_SMPP_PORT,
-    DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
+    format_snpp_pager_id, send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest,
+    DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
 };
 use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
@@ -443,7 +443,7 @@ impl AlternativeTelephonyDispatcher {
                 use_tls: cfg.use_tls || scheme_tls,
                 login_id: (!cfg.api_key.trim().is_empty()).then(|| cfg.api_key.clone()),
                 password: cfg.api_secret.clone(),
-                pager_id: to.to_owned(),
+                pager_id: format_snpp_pager_id(to),
                 message: fitted,
                 use_multi_line_data: cfg.snpp.use_multi_line_data,
                 timeout: cfg

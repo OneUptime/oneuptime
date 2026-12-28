@@ -864,6 +864,7 @@ pub async fn send_web_push(
     vapid_subject: &str,
     vapid_pkcs8_der: &[u8],
     enforce_allowlist: bool,
+    urgency: &str,
 ) -> Result<PushEndpointOutcome, MessagingError> {
     if enforce_allowlist && !is_allowed_web_push_endpoint(endpoint) {
         let endpoint = mask_webhook_address(endpoint);
@@ -887,6 +888,7 @@ pub async fn send_web_push(
             .header(http::header::CONTENT_ENCODING, "aes128gcm")
             .header(http::header::CONTENT_TYPE, "application/octet-stream")
             .header("ttl", "86400")
+            .header("urgency", urgency)
             .body(encrypted.clone())
     };
     push_to_endpoint(

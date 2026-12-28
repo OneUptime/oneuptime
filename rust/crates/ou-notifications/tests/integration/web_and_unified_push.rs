@@ -398,6 +398,7 @@ async fn web_push_is_encrypted_for_the_browser_and_authorized_by_vapid() -> Test
         "mailto:ops@oneuptime.example",
         &vapid_key()?,
         false,
+        "high",
     )
     .await?;
     assert_eq!(outcome, PushEndpointOutcome::Delivered);
@@ -407,6 +408,7 @@ async fn web_push_is_encrypted_for_the_browser_and_authorized_by_vapid() -> Test
     assert_eq!(request.header("content-encoding"), "aes128gcm");
     assert_eq!(request.header("content-type"), "application/octet-stream");
     assert_eq!(request.header("ttl"), "86400");
+    assert_eq!(request.header("urgency"), "high");
     assert_eq!(
         device.decrypt_rfc8291_aes128gcm(&request.body)?,
         br#"{"title":"Incident #7"}"#
@@ -428,6 +430,7 @@ async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
             "mailto:a@b.c",
             &key,
             false,
+            "normal",
         )
         .await?;
         assert_eq!(
@@ -452,6 +455,7 @@ async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
             "mailto:a@b.c",
             &key,
             false,
+            "normal",
         )
     };
     let refused = send().await;
@@ -488,6 +492,7 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
         "mailto:a@b.c",
         &key,
         true,
+        "normal",
     )
     .await;
     assert!(is_validation(
@@ -502,6 +507,7 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
         "mailto:a@b.c",
         &key,
         false,
+        "normal",
     )
     .await;
     assert!(is_validation(&bad_device, "p256dh"));
@@ -513,6 +519,7 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
         "mailto:a@b.c",
         b"nope",
         false,
+        "normal",
     )
     .await;
     assert!(matches!(bad_vapid, Err(MessagingError::Crypto(_))));
@@ -525,6 +532,7 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
         "mailto:a@b.c",
         &key,
         false,
+        "normal",
     )
     .await;
     assert!(matches!(unreachable, Err(MessagingError::NotReached(_))));
@@ -933,5 +941,117 @@ async fn web_push_and_unified_push_carry_tag_icon_badge_and_require_interaction(
     assert_eq!(up_body_3["icon"], DEFAULT_WEB_PUSH_ICON);
     assert_eq!(up_body_3["badge"], DEFAULT_WEB_PUSH_BADGE);
     assert_eq!(up_body_3["requireInteraction"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_push_and_unified_push_send_high_urgency_for_on_call_pages_and_normal_for_others(
+) -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+        Answer::new(201, ""),
+    ])
+    .await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let vapid_pair = VapidKeyPair {
+        public_key: String::new(),
+        private_key: String::new(),
+        pkcs8_der: vapid_key()?,
+    };
+    let expo = ExpoPushClient::new("http://127.0.0.1:1", "http://127.0.0.1:1", None);
+    let local_ssrf = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+    let web_sub = json!({
+        "endpoint": format!("{}/web/push", server.base),
+        "keys": { "p256dh": device.p256dh, "auth": device.auth },
+    })
+    .to_string();
+    let up_sub = subscription_json(&format!("{}/up/push", server.base), &device).to_string();
+
+    // Even with level = Standard (critical-alert switch OFF), on-call page categories send Urgency: high.
+    let cases = [
+        (
+            web_sub.as_str(),
+            "web",
+            Some("ON_CALL_PAGE"),
+            PushDeliveryLevel::Standard,
+            "high",
+        ),
+        (
+            web_sub.as_str(),
+            "web",
+            Some("ON_CALL_OBSERVER_PAGE"),
+            PushDeliveryLevel::Standard,
+            "high",
+        ),
+        (
+            web_sub.as_str(),
+            "web",
+            Some("ON_CALL_TEST_PAGE"),
+            PushDeliveryLevel::Standard,
+            "high",
+        ),
+        (
+            web_sub.as_str(),
+            "web",
+            None,
+            PushDeliveryLevel::Standard,
+            "normal",
+        ),
+        (
+            up_sub.as_str(),
+            "unifiedpush",
+            Some("ON_CALL_PAGE"),
+            PushDeliveryLevel::Standard,
+            "high",
+        ),
+        (
+            up_sub.as_str(),
+            "unifiedpush",
+            None,
+            PushDeliveryLevel::Standard,
+            "normal",
+        ),
+    ];
+    for (idx, (token, device_type, category_id, level, expected_urgency)) in
+        cases.into_iter().enumerate()
+    {
+        let sent = send_push_to_device(
+            &DevicePushMessage {
+                device_token: token,
+                device_type: Some(device_type),
+                title: "Page",
+                body: "Body",
+                url: None,
+                level,
+                sound_name: None,
+                volume: None,
+                category_id,
+                data: BTreeMap::new(),
+                tag: None,
+                icon: None,
+                badge: None,
+                require_interaction: true,
+            },
+            &expo,
+            Some(&vapid_pair),
+            VAPID_SUBJECT,
+            false,
+            &local_ssrf,
+        )
+        .await;
+        assert!(sent.accepted, "{sent:?}");
+        assert_eq!(
+            server.request(idx)?.header("urgency"),
+            expected_urgency,
+            "request {idx} expected Urgency: {expected_urgency}"
+        );
+    }
     Ok(())
 }
