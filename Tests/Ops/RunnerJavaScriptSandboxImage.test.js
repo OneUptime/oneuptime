@@ -41,7 +41,7 @@ function constant(name) {
 
 const LAUNCHER = constant("LAUNCHER_PATH");
 const NO_NETWORK = constant("NO_NETWORK_PATH");
-const FOLDER = constant("SANDBOX_DIRECTORY");
+const FOLDER = path.dirname(LAUNCHER);
 const STEP_SIDE = `${FOLDER}/${constant("STEP_SIDE_NAME")}`;
 
 const NAMES = [

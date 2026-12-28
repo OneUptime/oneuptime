@@ -168,15 +168,15 @@ describe("Ops Config Test runs these checks", () => {
       ),
       "utf8",
     );
-    const spa = fs.readFileSync(
+    const frontend = fs.readFileSync(
       path.join(
         REPO_ROOT,
         "rust",
         "crates",
-        "ou-frontend-host",
+        "ou-app",
         "src",
-        "spa",
-        "routing.rs",
+        "frontend",
+        "mod.rs",
       ),
       "utf8",
     );
@@ -190,11 +190,11 @@ describe("Ops Config Test runs these checks", () => {
       '[process.env.HOST || "", "localhost", "ingress"]',
     );
 
-    expect(spa).toContain('Self::Accounts => "/accounts",');
-    expect(spa).toContain('Self::Dashboard => "/dashboard",');
-    expect(spa).toContain('Self::Admin => "/admin",');
-    expect(spa).toContain(
-      "matches!(self, Self::Accounts | Self::Dashboard | Self::Admin)",
+    expect(frontend).toContain('Self::Accounts => "/accounts",');
+    expect(frontend).toContain('Self::Dashboard => "/dashboard",');
+    expect(frontend).toContain('Self::AdminDashboard => "/admin",');
+    expect(frontend).toMatch(
+      /matches!\(\s*self,\s*Self::Accounts \| Self::Dashboard \| Self::AdminDashboard,?\s*\)/,
     );
     expect(standIn).toContain(
       'const PRIMARY_HOST_ONLY = ["/accounts", "/dashboard", "/admin"];',
