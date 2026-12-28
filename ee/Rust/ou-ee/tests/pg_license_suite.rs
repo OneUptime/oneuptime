@@ -3709,8 +3709,10 @@ async fn pg_license_store_rejects_undecryptable_ciphertext_and_honors_previous_s
     ]));
 
     // 1. Values encrypted with ENCRYPTION_SECRET_PREVIOUS decrypt cleanly across all readers.
-    let prev_key = ou_crypto::encrypt("rotated-license-key", previous_secret);
-    let prev_tok = ou_crypto::encrypt("rotated-license-token", previous_secret);
+    let prev_key =
+        ou_crypto::encrypt_with_salt("rotated-license-key", previous_secret, b"lic-k-01");
+    let prev_tok =
+        ou_crypto::encrypt_with_salt("rotated-license-token", previous_secret, b"lic-k-02");
     sqlx::query(
         r#"UPDATE "GlobalConfig"
            SET "enterpriseLicenseKey" = $1, "enterpriseLicenseToken" = $2
@@ -3739,8 +3741,11 @@ async fn pg_license_store_rejects_undecryptable_ciphertext_and_honors_previous_s
     assert_eq!(inputs.db_token.as_deref(), Some("rotated-license-token"));
 
     // 2. Undecryptable ciphertext returns None everywhere and refresh never calls out to the server.
-    let wrong_key = ou_crypto::encrypt("unreadable-license-key", wrong_secret);
-    let wrong_tok = ou_crypto::encrypt("unreadable-license-token", wrong_secret);
+    // Deterministic salts so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
+    let wrong_key =
+        ou_crypto::encrypt_with_salt("unreadable-license-key", wrong_secret, b"lic-k-03");
+    let wrong_tok =
+        ou_crypto::encrypt_with_salt("unreadable-license-token", wrong_secret, b"lic-k-04");
     sqlx::query(
         r#"UPDATE "GlobalConfig"
            SET "enterpriseLicenseKey" = $1, "enterpriseLicenseToken" = $2

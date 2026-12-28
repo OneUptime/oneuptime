@@ -13,7 +13,7 @@ use axum::routing::{get, post, put};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_crypto::encrypt as encrypt_secret;
+use ou_crypto::{encrypt as encrypt_secret, encrypt_with_salt};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
@@ -147,9 +147,10 @@ fn origin_decrypt_parse_and_mattermost_connection_helpers_work() {
     // `previous_encryption_secret` decrypts cleanly, while undecryptable `enc:v1:...` ciphertext
     // returns empty instead of passing raw ciphertext outbound as a bearer token.
     st.config.previous_encryption_secret = Some("prev-platform-secret".into());
-    let enc_prev = encrypt_secret("rotated-tok", "prev-platform-secret");
+    let enc_prev = encrypt_with_salt("rotated-tok", "prev-platform-secret", b"plat-k-1");
     assert_eq!(decrypt_platform_secret(&st, &enc_prev), "rotated-tok");
-    let enc_wrong = encrypt_secret("unreachable-tok", "other-unrelated-secret");
+    // Deterministic salt so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
+    let enc_wrong = encrypt_with_salt("unreachable-tok", "other-unrelated-secret", b"plat-k-2");
     assert_eq!(decrypt_platform_secret(&st, &enc_wrong), "");
     assert_eq!(
         parse_mattermost_connection(

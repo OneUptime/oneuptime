@@ -55,9 +55,11 @@ async fn external_mcp_server_hooks_cover_auth_columns_timeout_and_header_decrypt
         service: &db,
         table,
     };
-    let enc_current = ou_crypto::encrypt("secret-api-key", secret);
-    let enc_previous = ou_crypto::encrypt("rotated-api-key", previous);
-    let enc_wrong = ou_crypto::encrypt("unreachable-api-key", "unrelated-other-key");
+    let enc_current = ou_crypto::encrypt_with_salt("secret-api-key", secret, b"mcp-hk-1");
+    let enc_previous = ou_crypto::encrypt_with_salt("rotated-api-key", previous, b"mcp-hk-2");
+    // Deterministic salt so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
+    let enc_wrong =
+        ou_crypto::encrypt_with_salt("unreachable-api-key", "unrelated-other-key", b"mcp-hk-3");
     let mut row: PgRow = Map::new();
     row.insert(
         "headers".to_string(),

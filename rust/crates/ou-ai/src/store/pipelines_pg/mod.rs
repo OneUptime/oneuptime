@@ -690,7 +690,7 @@ fn decrypt_pipeline_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_crypto::encrypt;
+    use ou_crypto::encrypt_with_salt;
 
     #[test]
     fn decrypt_pipeline_secret_never_returns_undecryptable_ciphertext() {
@@ -698,9 +698,10 @@ mod tests {
         let previous = "pipeline-previous-secret";
         let wrong = "pipeline-unrelated-secret";
 
-        let with_current = encrypt("ghp_current_token", current);
-        let with_previous = encrypt("ghp_previous_token", previous);
-        let with_wrong = encrypt("ghp_unreachable_token", wrong);
+        let with_current = encrypt_with_salt("ghp_current_token", current, b"pipe-k-1");
+        let with_previous = encrypt_with_salt("ghp_previous_token", previous, b"pipe-k-2");
+        // Deterministic salt so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
+        let with_wrong = encrypt_with_salt("ghp_unreachable_token", wrong, b"pipe-k-3");
 
         assert_eq!(
             decrypt_pipeline_secret(with_current, current, Some(previous)),
