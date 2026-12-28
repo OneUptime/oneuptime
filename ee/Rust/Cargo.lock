@@ -5286,6 +5286,7 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest",
+ "russh",
  "rustix",
  "serde",
  "serde_json",

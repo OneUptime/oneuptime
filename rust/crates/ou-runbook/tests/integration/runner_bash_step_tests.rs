@@ -94,15 +94,19 @@ async fn a_failing_bash_step_says_how_it_ended() -> TestResult {
         run("echo partial; exit 3", 10_000).await?,
         failed("[stdout]\npartial\n", Some(3), "Exit code 3")
     );
-    // Ended by a signal: no exit code.
+    // Ended by a signal: name the signal instead of "Exit code ?".
     assert_eq!(
         run("kill -TERM $$", 10_000).await?,
-        failed("", None, "Exit code ?")
+        failed("", None, "Ended by signal 15 (SIGTERM)")
     );
-    // A SIGKILL reads as Node reads it, as the timeout's.
+    // A SIGKILL before the timeout elapsed is not a timeout: call out SIGKILL / OOM (#21713).
     assert_eq!(
         run("kill -KILL $$", 10_000).await?,
-        failed("", None, "Killed (timeout 10000ms)")
+        failed(
+            "",
+            None,
+            "Ended by signal 9 (SIGKILL): the system may have run out of memory"
+        )
     );
     Ok(())
 }
@@ -232,5 +236,61 @@ async fn a_bash_script_the_system_cannot_hand_to_bash_says_why() -> TestResult {
         run("echo a\0b", 10_000).await?,
         failed("", None, "spawn bash nul byte found in provided data")
     );
+    Ok(())
+}
+
+/// Regression test for #21713: a step that spawns a detached process (`setsid`) keeping stdout
+/// open finishes shortly after the command exits or times out, preserves what was printed before,
+/// notes that a background process was left running, and frees the Runner for the next step.
+#[tokio::test]
+async fn a_bash_step_leaving_a_detached_process_with_open_stdio_ends_with_its_output() -> TestResult
+{
+    let started = Instant::now();
+    let exited = run("setsid -f sleep 5; echo started", 10_000).await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "step wedged waiting for detached process stdio: {:?}",
+        started.elapsed()
+    );
+    assert!(exited.success, "{exited:?}");
+    assert!(
+        exited.output.contains("[stdout]\nstarted\n"),
+        "expected captured stdout before drain grace elapsed: {:?}",
+        exited.output
+    );
+    assert!(
+        exited.output.contains("background process left behind"),
+        "expected detached-process note in output: {:?}",
+        exited.output
+    );
+
+    // Same when the step hits its own timeout while a detached child still holds stdout open.
+    let started = Instant::now();
+    let timed_out = run("setsid -f sleep 6; echo before-timeout; sleep 60", 1_500).await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "timed-out step wedged waiting for detached process stdio: {:?}",
+        started.elapsed()
+    );
+    assert!(!timed_out.success, "{timed_out:?}");
+    assert_eq!(
+        timed_out.error_message.as_deref(),
+        Some("Killed (timeout 1500ms)")
+    );
+    assert!(
+        timed_out.output.contains("[stdout]\nbefore-timeout\n"),
+        "expected captured stdout before timeout: {:?}",
+        timed_out.output
+    );
+    assert!(
+        timed_out.output.contains("background process left behind"),
+        "expected detached-process note in timed-out output: {:?}",
+        timed_out.output
+    );
+
+    // The Runner is immediately free to run the next step.
+    let next = run("echo next", 5_000).await?;
+    assert!(next.success, "{next:?}");
+    assert_eq!(next.output, "[stdout]\nnext\n");
     Ok(())
 }

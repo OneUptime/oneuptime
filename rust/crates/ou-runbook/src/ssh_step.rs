@@ -3,11 +3,15 @@
 //! (the step's credential, never its instructions), the host keys it is
 //! pinned to, and the OpenSSH client the Rust Runner runs it with.
 
-use crate::runner_runtime::{run_command, shell_quote, CommandRun, Keep, MAX_BASH_OUTPUT_BYTES};
+use crate::runner_runtime::{
+    describe_signal_termination, run_command, shell_quote, CommandRun, Keep, MAX_BASH_OUTPUT_BYTES,
+};
 use crate::step_dirs::{step_dir, PrivateDir, SSH_DIRS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
+use russh::keys::ssh_key::{self, LineEnding, PrivateKey};
+use russh::keys::{decode_secret_key, Error as SshKeyDecodeError};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -231,19 +235,124 @@ struct SshFiles {
     askpass: Option<PathBuf>,
 }
 
+/// Private key prepared for OpenSSH: PuTTY (PPK) keys are converted to OpenSSH PEM (already
+/// decrypted in memory before writing to the ephemeral 0600 identity file), and encrypted keys
+/// with a missing or wrong passphrase are diagnosed clearly before connecting (#21712).
+struct PreparedPrivateKey {
+    content: String,
+    already_decrypted: bool,
+}
+
+fn prepare_private_key(
+    raw_key: &str,
+    passphrase: Option<&str>,
+) -> Result<PreparedPrivateKey, SshFailure> {
+    let normalized = raw_key.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    let passphrase = passphrase.filter(|p| !p.is_empty());
+
+    // 1. PuTTY Private Key (PPKv2 / PPKv3): OpenSSH cannot read PPK directly, so decode it and
+    // emit OpenSSH PEM into the ephemeral private directory.
+    if trimmed.starts_with("PuTTY-User-Key-File-") {
+        let key = decode_secret_key(trimmed, passphrase).map_err(|err| match err {
+            SshKeyDecodeError::KeyIsEncrypted
+            | SshKeyDecodeError::SshKey(ssh_key::Error::Encrypted) => SshFailure::new(
+                "Encrypted private PuTTY key detected, but no passphrase was provided.",
+            ),
+            SshKeyDecodeError::SshKey(ssh_key::Error::Ppk(ref ppk_err)) => {
+                let text = ppk_err.to_string();
+                if text.contains("encrypted") {
+                    SshFailure::new(
+                        "Encrypted private PuTTY key detected, but no passphrase was provided.",
+                    )
+                } else if text.contains("incorrect MAC") && passphrase.is_some() {
+                    SshFailure::new("Invalid passphrase for the SSH private key.")
+                } else {
+                    SshFailure::new(format!("Could not read the PuTTY private key: {text}"))
+                }
+            }
+            other => SshFailure::new(format!("Could not read the PuTTY private key: {other}")),
+        })?;
+        let openssh = key.to_openssh(LineEnding::LF).map_err(|err| {
+            SshFailure::new(format!(
+                "Could not convert the PuTTY private key to OpenSSH format: {err}"
+            ))
+        })?;
+        return Ok(PreparedPrivateKey {
+            content: format!("{}\n", openssh.trim_end()),
+            already_decrypted: true,
+        });
+    }
+
+    // 2. OpenSSH private key: check encryption & passphrase upfront for clear errors.
+    if trimmed.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        if let Ok(pk) = PrivateKey::from_openssh(trimmed) {
+            if pk.is_encrypted() {
+                let Some(pass) = passphrase else {
+                    return Err(SshFailure::new(
+                        "Encrypted private SSH key detected, but no passphrase was provided.",
+                    ));
+                };
+                if pk.decrypt(pass).is_err() {
+                    return Err(SshFailure::new(
+                        "Invalid passphrase for the SSH private key.",
+                    ));
+                }
+            }
+        }
+    } else if trimmed.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        // 3. PKCS#8 encrypted PEM key.
+        let Some(pass) = passphrase else {
+            return Err(SshFailure::new(
+                "Encrypted private SSH key detected, but no passphrase was provided.",
+            ));
+        };
+        if let Err(err) = decode_secret_key(trimmed, Some(pass)) {
+            if matches!(
+                err,
+                SshKeyDecodeError::Pkcs8(_)
+                    | SshKeyDecodeError::Pad(_)
+                    | SshKeyDecodeError::Unpad(_)
+                    | SshKeyDecodeError::SshKey(ssh_key::Error::Crypto)
+            ) {
+                return Err(SshFailure::new(
+                    "Invalid passphrase for the SSH private key.",
+                ));
+            }
+        }
+    } else if trimmed.contains("Proc-Type: 4,ENCRYPTED") || trimmed.contains("DEK-Info:") {
+        // 4. Legacy encrypted PEM (PKCS#1 / SEC1): require passphrase upfront; let OpenSSH
+        // decrypt ciphers (such as AES-256-CBC / 3DES) and translate any bad-passphrase log.
+        if passphrase.is_none() {
+            return Err(SshFailure::new(
+                "Encrypted private SSH key detected, but no passphrase was provided.",
+            ));
+        }
+    }
+
+    Ok(PreparedPrivateKey {
+        content: format!("{}\n", normalized.trim_end()),
+        already_decrypted: false,
+    })
+}
+
 impl SshFiles {
     /// Writes `sign_in`'s secrets, each in a file only the Runner's user
     /// reads, in a directory of the step's own in the Runner's SSH directory
     /// in `temp_dir`.
-    fn write(sign_in: &SshSignIn, temp_dir: &Path) -> std::io::Result<Self> {
+    fn write(
+        sign_in: &SshSignIn,
+        prepared_key: Option<&PreparedPrivateKey>,
+        temp_dir: &Path,
+    ) -> std::io::Result<Self> {
         let dir = step_dir(temp_dir, &SSH_DIRS)?;
-        let identity = match &sign_in.private_key {
-            Some(key) => {
-                // OpenSSH reads a key that ends with a line break, and no carriage returns.
-                let key = key.replace("\r\n", "\n");
-                Some(dir.write_file("id", &format!("{}\n", key.trim_end()), 0o600)?)
-            }
+        let identity = match prepared_key {
+            Some(key) => Some(dir.write_file("id", &key.content, 0o600)?),
             None => None,
+        };
+        let passphrase_for_askpass = match prepared_key {
+            Some(key) if key.already_decrypted => None,
+            _ => sign_in.passphrase.as_ref(),
         };
         // Which prompt gets which secret: ssh asks for a key's passphrase
         // with "Enter passphrase for key '...': " and for a password with
@@ -253,10 +362,10 @@ impl SshFiles {
         for (name, secret, pattern) in [
             (
                 "passphrase",
-                &sign_in.passphrase,
+                passphrase_for_askpass,
                 "\"Enter passphrase for \"*",
             ),
-            ("password", &sign_in.password, "*\"password: \""),
+            ("password", sign_in.password.as_ref(), "*\"password: \""),
         ] {
             if let Some(secret) = secret {
                 let path = dir.write_file(name, secret, 0o600)?;
@@ -317,9 +426,13 @@ impl SshTransport for SystemSshTransport {
         if sign_in.username.starts_with('-') || sign_in.hostname.starts_with('-') {
             return Err(SshFailure::new("The SSH credential's hostname or username starts with \"-\", so the step did not sign in."));
         }
+        let prepared_key = match &sign_in.private_key {
+            Some(raw_key) => Some(prepare_private_key(raw_key, sign_in.passphrase.as_deref())?),
+            None => None,
+        };
         let deadline = Instant::now() + sign_in.timeout;
         let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
-        let files = SshFiles::write(sign_in, &parent).map_err(|err| {
+        let files = SshFiles::write(sign_in, prepared_key.as_ref(), &parent).map_err(|err| {
             SshFailure::new(format!(
                 "The Runner could not write the SSH credential to a private directory: {err}"
             ))
@@ -396,9 +509,16 @@ impl SystemSshTransport {
         ];
         if let Some(identity) = identity {
             options.push(format!("IdentityFile={}", identity.display()));
+            // Match Node's ssh2 defaults so RSA keys still authenticate against older servers
+            // that only offer `ssh-rsa` pubkey signatures (#21712).
+            options.push("PubkeyAcceptedKeyTypes=+ssh-rsa".to_string());
         }
         if let Some(algorithms) = ssh_host_key_algorithms(&sign_in.pinned_host_keys) {
             options.push(format!("HostKeyAlgorithms={}", algorithms.join(",")));
+        } else {
+            // Keep modern host key algorithms preferred while allowing `ssh-rsa` fallback for
+            // older Linux hosts and network appliances (#21712).
+            options.push("HostKeyAlgorithms=+ssh-rsa".to_string());
         }
 
         let mut command = Command::new(&self.binary);
@@ -447,26 +567,37 @@ async fn run_ssh_command(
     // A deadline already passed is no timeout to `run_command`: one millisecond is.
     let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1);
     let keep = Keep::Head(MAX_BASH_OUTPUT_BYTES);
-    let (stdout, stderr, exit_code, killed) = match run_command(command, left_ms, keep, keep).await
+    let (stdout, stderr, exit_code, timed_out, signal) = match run_command(
+        command, left_ms, keep, keep,
+    )
+    .await
     {
         CommandRun::NotStarted(err) => {
             return Err(SshFailure::new(format!(
-                "ssh could not be started on this Runner ({err}). Install the OpenSSH client (ssh) on the Runner's host."
-            )));
+                    "ssh could not be started on this Runner ({err}). Install the OpenSSH client (ssh) on the Runner's host."
+                )));
         }
         CommandRun::Ended {
             stdout,
             stderr,
             exit_code,
-            killed,
-        } => (stdout.text, stderr.text, exit_code, killed),
+            timed_out,
+            signal,
+            ..
+        } => (stdout.text, stderr.text, exit_code, timed_out, signal),
     };
-    if killed {
+    if timed_out {
         return Err(SshFailure {
             message: format!(
                 "SSH step timed out after {}ms.",
                 sign_in.timeout.as_millis()
             ),
+            output: format!("{stdout}{stderr}"),
+        });
+    }
+    if let Some(sig) = signal {
+        return Err(SshFailure {
+            message: describe_signal_termination(sig),
             output: format!("{stdout}{stderr}"),
         });
     }
@@ -494,6 +625,23 @@ fn signed_in(log: &str) -> bool {
 /// is not news of a connection going as it should. A machine with no key of
 /// the types the step names is told in Node's words.
 fn sign_in_failure(log: &str, sign_in: &SshSignIn) -> String {
+    if log.lines().any(|line| {
+        line.contains("incorrect passphrase supplied to decrypt private key")
+            || line.contains("bad decrypt")
+            || (line.contains("Load key") && line.contains("error in libcrypto"))
+    }) {
+        return if sign_in.passphrase.as_deref().is_some_and(|p| !p.is_empty()) {
+            "Invalid passphrase for the SSH private key.".to_string()
+        } else {
+            "Encrypted private SSH key detected, but no passphrase was provided.".to_string()
+        };
+    }
+    if log
+        .lines()
+        .any(|line| line.contains("Load key") && line.contains("invalid format"))
+    {
+        return "The SSH private key could not be read: invalid key format.".to_string();
+    }
     let reason = log.lines().map(str::trim).rfind(|line| {
         !line.is_empty()
             && ![

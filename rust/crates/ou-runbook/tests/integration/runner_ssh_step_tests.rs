@@ -5,6 +5,8 @@
 //! `sshd`.
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_config::EnvSource;
 use ou_runbook::{
     host_key_type_mismatch_message, ssh_host_key_algorithms, ssh_host_key_fingerprint,
@@ -14,6 +16,7 @@ use ou_runbook::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -538,6 +541,8 @@ async fn openssh_is_run_with_the_credential_alone_and_nothing_of_the_runners_hos
         "UpdateHostKeys=no".to_string(),
         "LogLevel=VERBOSE".to_string(),
         format!("IdentityFile={}", at("id")),
+        "PubkeyAcceptedKeyTypes=+ssh-rsa".to_string(),
+        "HostKeyAlgorithms=+ssh-rsa".to_string(),
     ] {
         expected.push("-o".to_string());
         expected.push(option);
@@ -1051,5 +1056,394 @@ async fn an_ssh_step_signs_in_to_a_real_machine_only_with_a_host_key_it_names() 
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}
+
+/// Encodes an SSH wire string (`u32` big-endian length + bytes).
+fn push_ssh_string(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+/// RFC 2104 HMAC-SHA256 with empty key (used by unencrypted PPKv3 `Private-MAC`).
+fn hmac_sha256_empty_key(msg: &[u8]) -> [u8; 32] {
+    let mut inner = Sha256::new();
+    inner.update([0x36u8; 64]);
+    inner.update(msg);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update([0x5cu8; 64]);
+    outer.update(inner_digest);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
+}
+
+/// Formats a freshly generated OpenSSH Ed25519 key pair into an unencrypted PuTTY PPKv3 file
+/// dynamically at test time (no key material committed in source).
+fn ed25519_openssh_to_ppk_v3(
+    openssh_private_pem: &str,
+    openssh_pub_line: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let parsed = russh::keys::decode_secret_key(openssh_private_pem, None)?;
+    let ed = parsed
+        .key_data()
+        .ed25519()
+        .ok_or("expected ed25519 private key")?;
+    let pub_b64 = openssh_pub_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("missing public key blob")?;
+    let pub_blob = STANDARD.decode(pub_b64)?;
+    let mut priv_blob = Vec::new();
+    push_ssh_string(&mut priv_blob, ed.private.as_ref());
+
+    let mut mac_buf = Vec::new();
+    push_ssh_string(&mut mac_buf, b"ssh-ed25519");
+    push_ssh_string(&mut mac_buf, b"none");
+    push_ssh_string(&mut mac_buf, b"test-ppk");
+    push_ssh_string(&mut mac_buf, &pub_blob);
+    push_ssh_string(&mut mac_buf, &priv_blob);
+    let mac = hmac_sha256_empty_key(&mac_buf);
+    let mac_hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+
+    Ok(format!(
+        "PuTTY-User-Key-File-3: ssh-ed25519\n\
+         Encryption: none\n\
+         Comment: test-ppk\n\
+         Public-Lines: 1\n\
+         {}\n\
+         Private-Lines: 1\n\
+         {}\n\
+         Private-MAC: {mac_hex}\n",
+        STANDARD.encode(&pub_blob),
+        STANDARD.encode(&priv_blob),
+    ))
+}
+
+async fn start_sshd_with_options(
+    dir: &Path,
+    host_key_type: &str,
+    client_pub: &Path,
+    extra_config: &str,
+) -> Result<Option<Sshd>, Box<dyn std::error::Error>> {
+    let sshd = Path::new("/usr/sbin/sshd");
+    if !sshd.exists() || tool("ssh", &["-V"]).await.is_err() {
+        return Ok(None);
+    }
+    let host = dir.join(format!("host_{host_key_type}"));
+    let host_text = host.display().to_string();
+    let mut keygen_args = vec![
+        "-q",
+        "-t",
+        host_key_type,
+        "-N",
+        "",
+        "-C",
+        "",
+        "-f",
+        &host_text,
+    ];
+    if host_key_type == "rsa" {
+        keygen_args.extend(["-b", "2048"]);
+    }
+    tool("ssh-keygen", &keygen_args).await?;
+    let fingerprint = tool("ssh-keygen", &["-l", "-f", &format!("{host_text}.pub")]).await?;
+    let key_type_name = if host_key_type == "rsa" {
+        "ssh-rsa"
+    } else {
+        "ssh-ed25519"
+    };
+    let host_key = SshHostKey {
+        fingerprint: fingerprint
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string(),
+        key_type: Some(key_type_name.to_string()),
+    };
+    std::fs::copy(client_pub, dir.join("authorized_keys"))?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let config = dir.join("sshd_config");
+    std::fs::write(
+        &config,
+        format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {host_text}\nAuthorizedKeysFile {}\nPidFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n{extra_config}\n",
+            dir.join("authorized_keys").display(),
+            dir.join("sshd.pid").display(),
+        ),
+    )?;
+    let mut child = Command::new(sshd)
+        .arg("-D")
+        .arg("-f")
+        .arg(&config)
+        .arg("-E")
+        .arg(dir.join("sshd.log"))
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(1), connect).await {
+            break;
+        }
+        if child.try_wait()?.is_some() {
+            return Ok(None);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("sshd did not listen on {port}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(Some(Sshd {
+        _child: child,
+        port,
+        user: tool("id", &["-un"]).await?,
+        host_key,
+    }))
+}
+
+/// Regression test for #21712: SSH steps reach legacy servers offering only `ssh-rsa` host keys
+/// or `ssh-rsa` public key authentication, sign in with PuTTY (PPK) keys, and diagnose missing
+/// or wrong passphrases clearly instead of saying only "Permission denied".
+#[tokio::test]
+async fn ssh_supports_legacy_rsa_putty_ppk_and_clear_passphrase_errors() -> TestResult {
+    let tmp = TempDir::new()?;
+    let ssh = SystemSshTransport {
+        binary: "ssh".to_string(),
+        work_dir: Some(tmp.path().to_path_buf()),
+    };
+
+    // 1. Encrypted OpenSSH key: missing passphrase and wrong passphrase fail clearly before
+    // connecting instead of reporting "Permission denied".
+    let enc_key_path = tmp.path().join("enc_ed25519");
+    let enc_key_text = enc_key_path.display().to_string();
+    let real_pass = format!("pass-{}", Uuid::new_v4().simple());
+    if tool(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            &real_pass,
+            "-C",
+            "",
+            "-f",
+            &enc_key_text,
+        ],
+    )
+    .await
+    .is_err()
+    {
+        return Ok(());
+    }
+    let enc_pem = std::fs::read_to_string(&enc_key_path)?;
+    let missing_pass = SshSignIn {
+        hostname: "127.0.0.1".to_string(),
+        port: 1,
+        username: "ops".to_string(),
+        command: "echo ok".to_string(),
+        private_key: Some(enc_pem.clone()),
+        passphrase: None,
+        password: None,
+        pinned_host_keys: Vec::new(),
+        timeout: Duration::from_secs(5),
+    };
+    let err_missing = ssh
+        .run_ssh(&missing_pass)
+        .await
+        .err()
+        .ok_or("expected missing passphrase error")?;
+    assert!(
+        err_missing.message.contains("no passphrase was provided"),
+        "unexpected missing-passphrase message: {:?}",
+        err_missing.message
+    );
+
+    let wrong_pass = SshSignIn {
+        passphrase: Some("definitely-wrong-passphrase".to_string()),
+        ..missing_pass.clone()
+    };
+    let err_wrong = ssh
+        .run_ssh(&wrong_pass)
+        .await
+        .err()
+        .ok_or("expected wrong passphrase error")?;
+    assert!(
+        err_wrong.message.contains("Invalid passphrase"),
+        "unexpected wrong-passphrase message: {:?}",
+        err_wrong.message
+    );
+
+    // 2. Encrypted PuTTY PPKv3 key: missing passphrase and wrong passphrase are named clearly.
+    let encrypted_ppk = format!(
+        "PuTTY-User-Key-File-3: ssh-ed25519\n\
+         Encryption: aes256-cbc\n\
+         Comment: enc-ppk\n\
+         Public-Lines: 1\n\
+         AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
+         Key-Derivation: Argon2id\n\
+         Argon2-Memory: 16\n\
+         Argon2-Passes: 1\n\
+         Argon2-Parallelism: 1\n\
+         Argon2-Salt: 00112233445566778899aabbccddeeff\n\
+         Private-Lines: 1\n\
+         AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
+         Private-MAC: {}\n",
+        "00".repeat(32)
+    );
+    let ppk_missing = SshSignIn {
+        private_key: Some(encrypted_ppk.clone()),
+        passphrase: None,
+        ..missing_pass.clone()
+    };
+    let err_ppk_missing = ssh
+        .run_ssh(&ppk_missing)
+        .await
+        .err()
+        .ok_or("expected encrypted PPK missing passphrase error")?;
+    assert!(
+        err_ppk_missing.message.contains("PuTTY")
+            && err_ppk_missing.message.contains("no passphrase"),
+        "unexpected encrypted-PPK missing-passphrase message: {:?}",
+        err_ppk_missing.message
+    );
+    let ppk_wrong = SshSignIn {
+        passphrase: Some("wrong-ppk-pass".to_string()),
+        ..ppk_missing
+    };
+    let err_ppk_wrong = ssh
+        .run_ssh(&ppk_wrong)
+        .await
+        .err()
+        .ok_or("expected encrypted PPK wrong passphrase error")?;
+    assert!(
+        err_ppk_wrong.message.contains("Invalid passphrase"),
+        "unexpected encrypted-PPK wrong-passphrase message: {:?}",
+        err_ppk_wrong.message
+    );
+
+    // 3. Real sshd tests (skipped cleanly when sshd is unavailable on the host).
+    // 3a. Legacy server offering only `ssh-rsa` host keys and `ssh-rsa` pubkey auth.
+    let rsa_client = tmp.path().join("client_rsa");
+    let rsa_client_text = rsa_client.display().to_string();
+    tool(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "rsa",
+            "-b",
+            "2048",
+            "-N",
+            "",
+            "-C",
+            "",
+            "-f",
+            &rsa_client_text,
+        ],
+    )
+    .await?;
+    let legacy_dir = tmp.path().join("sshd_legacy_rsa");
+    std::fs::create_dir(&legacy_dir)?;
+    let Some(legacy_sshd) = start_sshd_with_options(
+        &legacy_dir,
+        "rsa",
+        &PathBuf::from(format!("{rsa_client_text}.pub")),
+        "HostKeyAlgorithms ssh-rsa\nPubkeyAcceptedAlgorithms ssh-rsa",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let rsa_step = SshSignIn {
+        hostname: "127.0.0.1".to_string(),
+        port: legacy_sshd.port,
+        username: legacy_sshd.user.clone(),
+        command: "echo legacy-rsa-ok".to_string(),
+        private_key: Some(std::fs::read_to_string(&rsa_client)?),
+        passphrase: None,
+        password: None,
+        pinned_host_keys: Vec::new(),
+        timeout: Duration::from_secs(20),
+    };
+    let unpinned_rsa = ssh
+        .run_ssh(&rsa_step)
+        .await
+        .map_err(|failed| failed.message)?;
+    assert_eq!(unpinned_rsa.exit_code, 0);
+    assert_eq!(unpinned_rsa.output.trim(), "legacy-rsa-ok");
+
+    // Pinned by SHA256 fingerprint alone (no keyType) also reaches the ssh-rsa server.
+    let pinned_fp_only = SshSignIn {
+        pinned_host_keys: vec![SshHostKey {
+            fingerprint: legacy_sshd.host_key.fingerprint.clone(),
+            key_type: None,
+        }],
+        ..rsa_step
+    };
+    let pinned_rsa = ssh
+        .run_ssh(&pinned_fp_only)
+        .await
+        .map_err(|failed| failed.message)?;
+    assert_eq!(pinned_rsa.exit_code, 0);
+    assert_eq!(pinned_rsa.output.trim(), "legacy-rsa-ok");
+
+    // 3b. Real sshd signing in with a PuTTY PPKv3 key.
+    let plain_ed = tmp.path().join("client_ed_plain");
+    let plain_ed_text = plain_ed.display().to_string();
+    tool(
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "",
+            "-f",
+            &plain_ed_text,
+        ],
+    )
+    .await?;
+    let ppk_text = ed25519_openssh_to_ppk_v3(
+        &std::fs::read_to_string(&plain_ed)?,
+        &std::fs::read_to_string(format!("{plain_ed_text}.pub"))?,
+    )?;
+    let ppk_dir = tmp.path().join("sshd_ppk");
+    std::fs::create_dir(&ppk_dir)?;
+    let Some(ppk_sshd) = start_sshd_with_options(
+        &ppk_dir,
+        "ed25519",
+        &PathBuf::from(format!("{plain_ed_text}.pub")),
+        "",
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let ppk_step = SshSignIn {
+        hostname: "127.0.0.1".to_string(),
+        port: ppk_sshd.port,
+        username: ppk_sshd.user.clone(),
+        command: "echo putty-ppk-ok".to_string(),
+        private_key: Some(ppk_text),
+        passphrase: None,
+        password: None,
+        pinned_host_keys: Vec::new(),
+        timeout: Duration::from_secs(20),
+    };
+    let ppk_run = ssh
+        .run_ssh(&ppk_step)
+        .await
+        .map_err(|failed| failed.message)?;
+    assert_eq!(ppk_run.exit_code, 0);
+    assert_eq!(ppk_run.output.trim(), "putty-ppk-ok");
     Ok(())
 }
