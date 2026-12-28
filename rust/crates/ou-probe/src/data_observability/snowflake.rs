@@ -2,8 +2,8 @@
 //! (`SnowflakeSqlApi.ts` and `SnowflakeCatalog` in `TableHealthCollector.ts`).
 
 use super::egress::{
-    execute_checks_and_freshness, json_map_to_row, stringify_json, CheckQueryRunner, CollectCtx,
-    GuardedHttpClient,
+    execute_checks_and_freshness_with_restarts, json_map_to_row, stringify_json, CheckQueryRunner,
+    CollectCtx, GuardedHttpClient,
 };
 use super::*;
 use async_trait::async_trait;
@@ -13,7 +13,10 @@ use aws_lc_rs::rsa::PublicKeyComponents;
 use aws_lc_rs::signature::{KeyPair as _, RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use http::Method;
-use ou_data_source_reader::http::{classify_snowflake_answer, DataSourceHttpRetry};
+use ou_data_source_reader::http::{
+    busy_of_exchange, classify_snowflake_answer, read_error_code, DataCheckRestarts,
+    DataSourceHttpRetry, EngineError,
+};
 use ou_data_source_reader::snowflake::SnowflakeConnection;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
@@ -222,7 +225,7 @@ impl SnowflakeApiClient {
         path: &str,
         body: Option<&Value>,
         operation: &str,
-    ) -> Result<(u16, Map<String, Value>), String> {
+    ) -> Result<(u16, Map<String, Value>), EngineError> {
         self.send_api_with_retry_flag(method, path, body, operation, false)
             .await
     }
@@ -234,8 +237,8 @@ impl SnowflakeApiClient {
         body: Option<&Value>,
         operation: &str,
         append_retry_param: bool,
-    ) -> Result<(u16, Map<String, Value>), String> {
-        let token = self.bearer_token()?;
+    ) -> Result<(u16, Map<String, Value>), EngineError> {
+        let token = self.bearer_token().map_err(EngineError::plain)?;
         let base_url = self.base_url.clone();
         let path_owned = path.to_string();
         let timeout = self.request_timeout;
@@ -266,39 +269,45 @@ impl SnowflakeApiClient {
             })
             .await
             .map_err(|e| {
-                format!(
+                EngineError::network(format!(
                     "Snowflake could not be reached while {operation}: {}",
                     e.message
-                )
+                ))
             })?;
-        let resp = exchange.response;
+        let resp = &exchange.response;
         if (300..400).contains(&resp.status) {
-            return Err(format!(
+            return Err(EngineError::plain(format!(
                 "Snowflake returned HTTP {} redirect while {operation}; redirects are not followed.",
                 resp.status
-            ));
+            )));
         }
         let parsed = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
             .and_then(|v| v.as_object().cloned());
         if resp.status >= 400 {
+            let error_code = read_error_code(parsed.as_ref().and_then(|o| o.get("code")));
             let msg = parsed
                 .as_ref()
                 .and_then(|o| o.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or(&resp.body_text);
-            return Err(format!(
+            let message = format!(
                 "Snowflake returned HTTP {} while {operation}: {msg}",
                 resp.status
-            ));
+            );
+            let busy = busy_of_exchange(&exchange, error_code, Utc::now().timestamp_millis());
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
+        let status = resp.status;
         let obj = parsed.ok_or_else(|| {
-            format!(
-                "Snowflake returned non-JSON body (HTTP {}) while {operation}.",
-                resp.status
-            )
+            EngineError::plain(format!(
+                "Snowflake returned non-JSON body (HTTP {status}) while {operation}."
+            ))
         })?;
-        Ok((resp.status, obj))
+        Ok((status, obj))
     }
 
     async fn query(
@@ -306,7 +315,7 @@ impl SnowflakeApiClient {
         statement: &str,
         params: &[String],
         operation: &str,
-    ) -> Result<Vec<Map<String, Value>>, String> {
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let mut payload = Map::new();
         payload.insert("statement".to_string(), json!(statement));
         payload.insert(
@@ -354,7 +363,9 @@ impl SnowflakeApiClient {
                 break;
             }
             if handle.is_empty() {
-                return Err("Snowflake returned 202 without a statementHandle.".to_string());
+                return Err(EngineError::plain(
+                    "Snowflake returned 202 without a statementHandle.",
+                ));
             }
             if !self.poll_wait.is_zero() {
                 tokio::time::sleep(self.poll_wait).await;
@@ -371,7 +382,9 @@ impl SnowflakeApiClient {
             body = next.1;
         }
         if status == 202 {
-            return Err("Snowflake statement did not finish in time.".to_string());
+            return Err(EngineError::plain(
+                "Snowflake statement did not finish in time.",
+            ));
         }
 
         let metadata = body.get("resultSetMetaData");
@@ -406,7 +419,7 @@ impl CheckQueryRunner for SnowflakeApiClient {
         sql: &str,
         params: &[String],
         _max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let rows = self.query(sql, params, "running a check").await?;
         Ok(rows.iter().map(json_map_to_row).collect())
     }
@@ -469,7 +482,8 @@ async fn collect_snowflake_at(
             &[],
             "listing tables (SHOW TABLES)",
         )
-        .await?
+        .await
+        .map_err(EngineError::into_message)?
     {
         let Some(kind) = read_snowflake_table_kind(&row_map) else {
             continue;
@@ -552,7 +566,10 @@ async fn collect_snowflake_at(
                 });
             }
         }
-        Err(err) => warnings.push(format!("Views were left out: {}", utf16_prefix(&err, 200))),
+        Err(err) => warnings.push(format!(
+            "Views were left out: {}",
+            utf16_prefix(&err.message, 200)
+        )),
     }
 
     let mut columns: Vec<ColumnRow> = Vec::new();
@@ -609,7 +626,7 @@ async fn collect_snowflake_at(
             }
             Err(err) => warnings.push(format!(
                 "The columns of {schema} were left out: {}",
-                utf16_prefix(&err, 200)
+                utf16_prefix(&err.message, 200)
             )),
         }
     }
@@ -660,8 +677,14 @@ async fn collect_snowflake_at(
         None
     };
 
+    let restarts = if poll_wait.is_zero() {
+        DataCheckRestarts::new().without_sleep()
+    } else {
+        DataCheckRestarts::new()
+    };
     let (extra_warnings, check_results, freshness_ages) =
-        execute_checks_and_freshness(work, secrets, collected_at, &mut api).await;
+        execute_checks_and_freshness_with_restarts(work, secrets, collected_at, &mut api, restarts)
+            .await;
 
     let catalog = CatalogRead {
         tables,
@@ -827,30 +850,34 @@ mod tests {
             .await
             .err()
             .ok_or("expected 422 error")?;
-        assert!(err_json.contains("HTTP 422"));
-        assert!(err_json.contains("SQL compilation error"));
+        assert!(err_json.message.contains("HTTP 422"));
+        assert!(err_json.message.contains("SQL compilation error"));
+        assert!(err_json.busy.is_none());
 
         let err_plain = client
             .send_api(Method::GET, "/plain-err", None, "testing 502")
             .await
             .err()
             .ok_or("expected 502 error")?;
-        assert!(err_plain.contains("HTTP 502"));
-        assert!(err_plain.contains("upstream unavailable"));
+        assert!(err_plain.message.contains("HTTP 502"));
+        assert!(err_plain.message.contains("upstream unavailable"));
+        assert!(err_plain.busy.is_some());
 
         let err_redir = client
             .send_api(Method::GET, "/redirect", None, "testing 302")
             .await
             .err()
             .ok_or("expected 302 error")?;
-        assert!(err_redir.contains("redirect"));
+        assert!(err_redir.message.contains("redirect"));
+        assert!(err_redir.busy.is_none());
 
         let err_non_json = client
             .send_api(Method::GET, "/not-json", None, "testing non-json")
             .await
             .err()
             .ok_or("expected non-json error")?;
-        assert!(err_non_json.contains("non-JSON"));
+        assert!(err_non_json.message.contains("non-JSON"));
+        assert!(err_non_json.busy.is_none());
         Ok(())
     }
 
@@ -948,8 +975,143 @@ mod tests {
             .await
             .err()
             .ok_or("expected 408 error")?;
-        assert!(err.contains("HTTP 408"));
+        assert!(err.message.contains("HTTP 408"));
+        assert!(err.busy.is_none());
         assert_eq!(timeout_hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snowflake_check_restarts_once_after_exhausted_503_with_fresh_request_id_but_not_422(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_ids: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ids_clone = Arc::clone(&seen_ids);
+        let syntax_hits = Arc::new(AtomicUsize::new(0));
+        let syntax_clone = Arc::clone(&syntax_hits);
+        let app = Router::new().route(
+            "/api/v2/statements",
+            post(
+                move |Query(params): Query<HashMap<String, String>>, Json(body): Json<Value>| {
+                    let seen_ids = Arc::clone(&ids_clone);
+                    let syntax_hits = Arc::clone(&syntax_clone);
+                    async move {
+                        let sql = body
+                            .get("statement")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if sql.contains("BAD_422") {
+                            syntax_hits.fetch_add(1, Ordering::SeqCst);
+                            return (
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                Json(
+                                    json!({ "code": "001003", "message": "SQL compilation error" }),
+                                ),
+                            )
+                                .into_response();
+                        }
+                        let req_id = params.get("requestId").cloned().unwrap_or_default();
+                        let n = if let Ok(mut guard) = seen_ids.lock() {
+                            guard.push(req_id);
+                            guard.len()
+                        } else {
+                            0
+                        };
+                        // First 3 tries exhaust DataSourceHttpRetry with 503; 4th try is the
+                        // DataCheckRestarts restart under a new requestId and succeeds.
+                        if n <= 3 {
+                            (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({ "message": "Warehouse temporarily busy" })),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "statementHandle": "h-restart-ok",
+                                    "resultSetMetaData": { "rowType": [{ "name": "value" }] },
+                                    "data": [["13"]]
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                },
+            ),
+        );
+        let addr = serve(app).await?;
+        let mut client = SnowflakeApiClient::new(
+            test_connection()?,
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        let mk = |id: &str, sql: &str| PlannedDataCheck {
+            check_id: id.to_string(),
+            check_type: "null_rate".to_string(),
+            is_segmented: false,
+            sql: sql.to_string(),
+            params: Vec::new(),
+            sample: None,
+            limits: None,
+        };
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-sf".to_string(),
+            engine: Some("snowflake".to_string()),
+            probe_connection_variable: "SF_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![
+                mk("chk-sf-busy", "SELECT 13 AS value"),
+                mk("chk-sf-422", "SELECT BAD_422"),
+            ],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &[],
+            Utc::now(),
+            &mut client,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 2);
+
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values[0].value, 13.0);
+        assert!(
+            checks[0]
+                .restarted_after
+                .as_deref()
+                .is_some_and(|note| note.contains("HTTP 503")),
+            "expected restarted_after note, got {:?}",
+            checks[0].restarted_after
+        );
+        let recorded = seen_ids.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(recorded.len(), 4);
+        assert_eq!(recorded[0], recorded[1]);
+        assert_eq!(recorded[1], recorded[2]);
+        assert_ne!(
+            recorded[0], recorded[3],
+            "restarted Snowflake check must send a fresh requestId"
+        );
+
+        assert!(checks[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("SQL compilation error") && !e.contains("started again")));
+        assert_eq!(checks[1].restarted_after, None);
+        assert_eq!(syntax_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

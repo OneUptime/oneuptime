@@ -37,15 +37,13 @@ impl CheckQueryRunner for DataverseChecks<'_> {
         sql: &str,
         params: &[String],
         _max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         if self.addresses.is_empty() {
-            self.addresses =
-                resolve_and_pin_host(self.reader.host(), HTTPS_PORT, self.policy).await?;
+            self.addresses = resolve_and_pin_host(self.reader.host(), HTTPS_PORT, self.policy)
+                .await
+                .map_err(EngineError::plain)?;
         }
-        self.reader
-            .query(sql, params, &self.addresses)
-            .await
-            .map_err(EngineError::into_message)
+        self.reader.query(sql, params, &self.addresses).await
     }
 }
 

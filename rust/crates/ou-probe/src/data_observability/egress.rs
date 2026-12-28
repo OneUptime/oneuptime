@@ -4,6 +4,7 @@
 use super::*;
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_data_source_reader::http::{CheckRunError, DataCheckRestarts, EngineError};
 use ou_http_kit::{
     classify_ip, pinned_client, unanswered_reason, AddressTier, AllowlistEntry, SsrfPolicy,
 };
@@ -370,11 +371,11 @@ pub(super) trait CheckQueryRunner {
         sql: &str,
         params: &[String],
         max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String>;
+    ) -> Result<Vec<Row>, EngineError>;
 }
 
-/// Executes all planned checks (with failing-row sampling + masking) and freshness reads
-/// through `runner`.
+/// Executes all planned checks (with failing-row sampling + masking and once-per-check transient
+/// restart via [`DataCheckRestarts`]) and freshness reads through `runner`.
 pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
@@ -385,16 +386,56 @@ pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
     Option<Vec<DataCheckRunResult>>,
     HashMap<String, Option<u64>>,
 ) {
+    execute_checks_and_freshness_with_restarts(
+        work,
+        secrets,
+        collected_at,
+        runner,
+        DataCheckRestarts::new(),
+    )
+    .await
+}
+
+/// Same as [`execute_checks_and_freshness`], with an explicit [`DataCheckRestarts`] controller
+/// (for deterministic no-sleep tests).
+pub(super) async fn execute_checks_and_freshness_with_restarts<R: CheckQueryRunner>(
+    work: &DataObservabilityProbeStoreWork,
+    secrets: &[String],
+    collected_at: DateTime<Utc>,
+    runner: &mut R,
+    mut restarts: DataCheckRestarts,
+) -> (
+    Vec<String>,
+    Option<Vec<DataCheckRunResult>>,
+    HashMap<String, Option<u64>>,
+) {
     let mut extra_warnings = Vec::new();
     let mut check_results = Vec::new();
+    let sanitize = |msg: &str| sanitize_error_message(msg, secrets);
 
     for check in &work.checks {
         let max_bytes = check.limits.as_ref().and_then(|l| l.max_bytes_scanned);
-        match runner
+        let run = match runner
             .run_check_query(&check.sql, &check.params, max_bytes)
             .await
         {
-            Ok(rows) => {
+            Ok(rows) => Ok((rows, None)),
+            Err(first) => match restarts.begin_restart(&first).await {
+                None => Err(CheckRunError {
+                    message: first.into_message(),
+                    restart_note: None,
+                }),
+                Some(wait_ms) => match runner
+                    .run_check_query(&check.sql, &check.params, max_bytes)
+                    .await
+                {
+                    Ok(rows) => Ok((rows, Some(DataCheckRestarts::finish_restart_ok(&first)))),
+                    Err(again) => Err(restarts.finish_restart_err(again, wait_ms)),
+                },
+            },
+        };
+        match run {
+            Ok((rows, restarted_after)) => {
                 let values: Vec<DataCheckSegmentValue> =
                     read_check_rows(&check.check_type, check.is_segmented, &rows)
                         .into_iter()
@@ -423,20 +464,14 @@ pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
                     values,
                     error: None,
                     failing_rows,
-                    restarted_after: None,
+                    restarted_after: restarted_after.map(|msg| sanitize(&msg)),
                 });
             }
             Err(error) => {
                 check_results.push(DataCheckRunResult {
                     check_id: check.check_id.clone(),
                     values: Vec::new(),
-                    error: Some(
-                        utf16_prefix(
-                            &sanitize_error_message(&error, secrets),
-                            MAX_CHECK_ERROR_LENGTH,
-                        )
-                        .to_string(),
-                    ),
+                    error: Some(error.describe(&sanitize, MAX_CHECK_ERROR_LENGTH)),
                     failing_rows: None,
                     restarted_after: None,
                 });
@@ -462,7 +497,7 @@ pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
                 extra_warnings.push(format!(
                     "The freshness column of {} could not be read: {}",
                     read.table_key,
-                    utf16_prefix(&sanitize_error_message(&error, secrets), 200),
+                    utf16_prefix(&sanitize(&error.into_message()), 200),
                 ));
             }
         }
@@ -475,6 +510,8 @@ pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_data_source_reader::http::DataSourceBusy;
+    use std::collections::VecDeque;
 
     struct FakeFreshnessRunner {
         collected_at: DateTime<Utc>,
@@ -487,14 +524,14 @@ mod tests {
             sql: &str,
             _params: &[String],
             _max_bytes_scanned: Option<u64>,
-        ) -> Result<Vec<Row>, String> {
+        ) -> Result<Vec<Row>, EngineError> {
             if sql.contains("OK_TABLE") {
                 let ts = self.collected_at - chrono::Duration::seconds(90);
                 Ok(vec![Row {
                     cells: vec![("value".to_string(), Cell::Time(ts))],
                 }])
             } else {
-                Err("boom with super-secret-pw".to_string())
+                Err(EngineError::plain("boom with super-secret-pw"))
             }
         }
     }
@@ -548,5 +585,127 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("ds.failing"));
         assert!(!warnings[0].contains("super-secret-pw"));
+    }
+
+    struct ScriptedCheckRunner {
+        answers: VecDeque<Result<Vec<Row>, EngineError>>,
+        calls: usize,
+    }
+
+    #[async_trait]
+    impl CheckQueryRunner for ScriptedCheckRunner {
+        async fn run_check_query(
+            &mut self,
+            _sql: &str,
+            _params: &[String],
+            _max_bytes_scanned: Option<u64>,
+        ) -> Result<Vec<Row>, EngineError> {
+            self.calls += 1;
+            self.answers.pop_front().unwrap_or_else(|| Ok(Vec::new()))
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_checks_restarts_once_on_busy_and_marks_outage_on_double_busy(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mk_check = |id: &str| PlannedDataCheck {
+            check_id: id.to_string(),
+            check_type: "null_rate".to_string(),
+            is_segmented: false,
+            sql: "SELECT 1 AS value".to_string(),
+            params: Vec::new(),
+            sample: None,
+            limits: None,
+        };
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-1".to_string(),
+            engine: Some("databricks".to_string()),
+            probe_connection_variable: "DBX_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![
+                mk_check("recover"),
+                mk_check("plain-fail"),
+                mk_check("double-busy"),
+                mk_check("after-outage"),
+            ],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let busy = |msg: &str| {
+            EngineError::busy(
+                msg,
+                DataSourceBusy {
+                    code: Some("TEMPORARILY_UNAVAILABLE".to_string()),
+                    wait_in_ms: None,
+                },
+            )
+        };
+        let ok_row = |v: i64| {
+            Ok(vec![Row {
+                cells: vec![("value".to_string(), Cell::Int(v))],
+            }])
+        };
+
+        let mut runner = ScriptedCheckRunner {
+            answers: VecDeque::from([
+                // 1. recover: fails busy with secret, restarts and succeeds.
+                Err(busy("Warehouse busy with secret-tok")),
+                ok_row(5),
+                // 2. plain-fail: non-busy error does not restart.
+                Err(EngineError::plain("SQL compilation error")),
+                // 3. double-busy: fails busy twice -> restart note + warehouse marked down.
+                Err(busy("First transient outage")),
+                Err(busy("Still unavailable with secret-tok")),
+                // 4. after-outage: warehouse is down so only 1 try (no restart).
+                Err(busy("Still down")),
+            ]),
+            calls: 0,
+        };
+
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &["secret-tok".to_string()],
+            Utc::now(),
+            &mut runner,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 4);
+        assert_eq!(runner.calls, 6, "2 + 1 + 2 + 1 calls expected");
+
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values[0].value, 5.0);
+        let note = checks[0]
+            .restarted_after
+            .as_deref()
+            .ok_or("expected restarted_after")?;
+        assert!(note.contains("Warehouse busy"), "{note}");
+        assert!(!note.contains("secret-tok"), "{note}");
+
+        assert!(checks[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("SQL compilation error") && !e.contains("started again")));
+        assert_eq!(checks[1].restarted_after, None);
+
+        let double_err = checks[2].error.as_deref().ok_or("expected double error")?;
+        assert!(
+            double_err.contains("The check was started again 10 seconds after"),
+            "{double_err}"
+        );
+        assert!(!double_err.contains("secret-tok"), "{double_err}");
+        assert_eq!(checks[2].restarted_after, None);
+
+        assert!(checks[3]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Still down") && !e.contains("started again")));
+        Ok(())
     }
 }

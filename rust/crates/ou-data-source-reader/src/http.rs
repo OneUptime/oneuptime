@@ -973,6 +973,256 @@ pub fn classify_aws_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> 
     None
 }
 
+/// Error types Athena's error catalog calls "Query timed out": one would time out again.
+pub const ATHENA_TIMED_OUT_ERROR_TYPES: [i64; 2] = [206, 210];
+
+/// Query job failure reasons BigQuery's error reference says to retry with a new job ID.
+pub const BIGQUERY_BUSY_JOB_REASONS: &[&str] = &[
+    "backendError",
+    "internalError",
+    "jobBackendError",
+    "jobInternalError",
+    "jobRateLimitExceeded",
+    "rateLimitExceeded",
+    "tableUnavailable",
+];
+
+/// Transient statement failure codes Databricks says to retry.
+pub const DATABRICKS_BUSY_STATEMENT_CODES: &[&str] = &[
+    "TEMPORARILY_UNAVAILABLE",
+    "WORKSPACE_TEMPORARILY_UNAVAILABLE",
+    "SERVICE_UNDER_MAINTENANCE",
+    "ABORTED",
+];
+
+const CLICKHOUSE_TOO_MANY_SIMULTANEOUS_QUERIES: i64 = 202;
+const CLICKHOUSE_NETWORK_ERROR: i64 = 210;
+
+/// Parsed ClickHouse exception header/body (`ClickHouseException`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClickHouseException {
+    pub code: Option<i64>,
+    pub name: Option<String>,
+    pub message: String,
+}
+
+/// Parses ClickHouse exception header and body (`readClickHouseException`).
+pub fn read_clickhouse_exception(response: &HttpResponse) -> ClickHouseException {
+    let line = read_body_text(&response.body_text);
+    let header_code = response
+        .header("x-clickhouse-exception-code")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|c| *c > 0);
+    let (body_code, mut message) = if let Some(rest) = line.strip_prefix("Code:") {
+        let trimmed = rest.trim_start();
+        if let Some((digits, tail)) = trimmed.split_once('.') {
+            if let Ok(code) = digits.trim().parse::<i64>() {
+                let tail = tail.trim_start();
+                let tail = tail
+                    .strip_prefix("DB::Exception:")
+                    .unwrap_or(tail)
+                    .trim_start();
+                (Some(code), tail.to_string())
+            } else {
+                (None, line.clone())
+            }
+        } else {
+            (None, line.clone())
+        }
+    } else {
+        (None, line.clone())
+    };
+    let code = header_code.or(body_code);
+
+    // Strip trailing ` (version ...)`.
+    if let Some(pos) = message.rfind("(version ") {
+        if message.trim_end().ends_with(')') {
+            message = message[..pos].trim_end().to_string();
+        }
+    }
+    // Extract trailing ` (EXCEPTION_NAME)`.
+    let mut name = None;
+    if let Some(open) = message.rfind('(') {
+        if message.trim_end().ends_with(')') {
+            let trimmed_end = message.trim_end();
+            let candidate = &trimmed_end[open + 1..trimmed_end.len() - 1];
+            if candidate.len() >= 3
+                && candidate.len() <= 80
+                && candidate
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_uppercase())
+                && candidate
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                name = Some(candidate.to_string());
+                message = message[..open].trim_end().to_string();
+            }
+        }
+    }
+
+    ClickHouseException {
+        code,
+        name,
+        message: message.trim().to_string(),
+    }
+}
+
+/// Classifies a ClickHouse HTTP response for retry (`classifyClickHouseAnswer`).
+pub fn classify_clickhouse_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    if response.status < 400 {
+        return None;
+    }
+    let exception = read_clickhouse_exception(response);
+    if exception.code == Some(CLICKHOUSE_TOO_MANY_SIMULTANEOUS_QUERIES) {
+        return Some(HttpRetryVerdict::throttled());
+    }
+    if exception.code == Some(CLICKHOUSE_NETWORK_ERROR) || response.status == 503 {
+        return Some(HttpRetryVerdict::unavailable());
+    }
+    if exception.code.is_none() {
+        if response.status == 429 {
+            return Some(HttpRetryVerdict::throttled());
+        }
+        if matches!(response.status, 502 | 504) {
+            return Some(HttpRetryVerdict::unavailable());
+        }
+    }
+    None
+}
+
+/// How long a check waits before it is started again (ms).
+pub const DATA_CHECK_RESTART_WAIT_IN_MS: u64 = 10_000;
+/// Longest wait a warehouse may ask for before a check restart (ms).
+pub const MAX_DATA_CHECK_RESTART_WAIT_IN_MS: u64 = 30_000;
+/// Most a collection waits in all to start checks again (ms).
+pub const DATA_CHECK_RESTART_BUDGET_IN_MS: u64 = 60_000;
+/// Most of the first try's failure a result keeps.
+pub const MAX_RESTARTED_AFTER_LENGTH: usize = 300;
+
+/// Result of one check run through [`DataCheckRestarts`].
+#[derive(Debug)]
+pub struct DataCheckRun<T> {
+    pub value: T,
+    pub restarted_after: Option<String>,
+}
+
+/// Failure after a check was restarted once and failed again.
+#[derive(Debug, Clone)]
+pub struct CheckRunError {
+    pub message: String,
+    pub restart_note: Option<String>,
+}
+
+impl CheckRunError {
+    /// Formats a check failure sanitized and capped at `max_length`, keeping any restart note whole.
+    pub fn describe(&self, sanitize: &dyn Fn(&str) -> String, max_length: usize) -> String {
+        let Some(note) = &self.restart_note else {
+            return substring(&sanitize(&self.message), max_length).to_string();
+        };
+        let room = max_length.saturating_sub(note.encode_utf16().count() + 1);
+        let sentence = as_sentence(&sanitize(&self.message));
+        let failure = substring(&sentence, room);
+        format!("{} {note}", failure.trim()).trim().to_string()
+    }
+}
+
+/// Restarts a check once when its warehouse fails for a transient reason (`DataCheckRestarts`).
+#[derive(Debug, Default)]
+pub struct DataCheckRestarts {
+    waited_in_ms: u64,
+    is_warehouse_down: bool,
+    skip_sleep: bool,
+}
+
+impl DataCheckRestarts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Disables wall-clock sleeps (for deterministic tests).
+    pub fn without_sleep(mut self) -> Self {
+        self.skip_sleep = true;
+        self
+    }
+
+    /// Checks whether a failed attempt may be restarted once, sleeps if needed, and returns the
+    /// reserved wait duration in milliseconds (`None` if no restart is permitted).
+    pub async fn begin_restart(&mut self, first: &EngineError) -> Option<u64> {
+        let wait_ms = self.reserve_wait(first.busy.as_ref())?;
+        if !self.skip_sleep && wait_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        }
+        Some(wait_ms)
+    }
+
+    /// Formats the `restarted_after` note when the second attempt succeeded.
+    pub fn finish_restart_ok(first: &EngineError) -> String {
+        let words = first.reason_or_message().trim();
+        substring(&as_sentence(words), MAX_RESTARTED_AFTER_LENGTH).to_string()
+    }
+
+    /// Records a failed second attempt and builds a [`CheckRunError`].
+    pub fn finish_restart_err(&mut self, again: EngineError, wait_ms: u64) -> CheckRunError {
+        if again.busy.is_some() {
+            self.is_warehouse_down = true;
+        }
+        let secs = (wait_ms + 500) / 1000;
+        let note = format!(
+            "The check was started again {secs} seconds after its first try failed for a moment, and failed again."
+        );
+        CheckRunError {
+            message: again.into_message(),
+            restart_note: Some(note),
+        }
+    }
+
+    pub async fn run<T, F, Fut>(&mut self, mut read: F) -> Result<DataCheckRun<T>, CheckRunError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, EngineError>>,
+    {
+        let first = match read().await {
+            Ok(value) => {
+                return Ok(DataCheckRun {
+                    value,
+                    restarted_after: None,
+                })
+            }
+            Err(err) => err,
+        };
+        let Some(wait_ms) = self.begin_restart(&first).await else {
+            return Err(CheckRunError {
+                message: first.into_message(),
+                restart_note: None,
+            });
+        };
+        match read().await {
+            Ok(value) => Ok(DataCheckRun {
+                value,
+                restarted_after: Some(Self::finish_restart_ok(&first)),
+            }),
+            Err(again) => Err(self.finish_restart_err(again, wait_ms)),
+        }
+    }
+
+    fn reserve_wait(&mut self, busy: Option<&DataSourceBusy>) -> Option<u64> {
+        let busy = busy?;
+        if self.is_warehouse_down {
+            return None;
+        }
+        let wait = DATA_CHECK_RESTART_WAIT_IN_MS.max(busy.wait_in_ms.unwrap_or(0));
+        if wait > MAX_DATA_CHECK_RESTART_WAIT_IN_MS
+            || self.waited_in_ms.saturating_add(wait) > DATA_CHECK_RESTART_BUDGET_IN_MS
+        {
+            return None;
+        }
+        self.waited_in_ms = self.waited_in_ms.saturating_add(wait);
+        Some(wait)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

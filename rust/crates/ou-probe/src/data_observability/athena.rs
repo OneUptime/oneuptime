@@ -2,13 +2,16 @@
 //! (`AthenaApi.ts` and `AthenaCatalog` in `TableHealthCollector.ts`).
 
 use super::egress::{
-    execute_checks_and_freshness, read_count_json, stringify_json, CheckQueryRunner, CollectCtx,
-    GuardedHttpClient,
+    execute_checks_and_freshness_with_restarts, read_count_json, stringify_json, CheckQueryRunner,
+    CollectCtx, GuardedHttpClient,
 };
 use super::*;
 use async_trait::async_trait;
 use http::Method;
-use ou_data_source_reader::http::{classify_aws_answer, DataSourceHttpRetry};
+use ou_data_source_reader::http::{
+    aws_error_code_of, busy_of_exchange, classify_aws_answer, read_error_code, DataCheckRestarts,
+    DataSourceBusy, DataSourceHttpRetry, EngineError, ATHENA_TIMED_OUT_ERROR_TYPES,
+};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::{sign_aws_request, AwsSignInput, SsrfPolicy};
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
@@ -270,7 +273,7 @@ impl AthenaApiClient {
         target: &str,
         body: &Value,
         operation: &str,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, EngineError> {
         let parsed = Url::parse(endpoint).map_err(|e| format!("Invalid AWS endpoint: {e}"))?;
         let host = match parsed.port() {
             Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or_default()),
@@ -331,37 +334,45 @@ impl AthenaApiClient {
             })
             .await
             .map_err(|e| {
-                format!(
+                EngineError::network(format!(
                     "AWS {service} could not be reached while {operation}: {}",
                     e.message
-                )
+                ))
             })?;
-        let resp = exchange.response;
+        let resp = &exchange.response;
         if (300..400).contains(&resp.status) {
-            return Err(format!(
+            return Err(EngineError::plain(format!(
                 "AWS {service} returned HTTP {} redirect while {operation}; redirects are not followed.",
                 resp.status
-            ));
+            )));
         }
         let parsed_body = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
             .and_then(|v| v.as_object().cloned());
         if resp.status >= 400 {
+            let raw_code = aws_error_code_of(&resp.body_text);
+            let error_code =
+                read_error_code((!raw_code.is_empty()).then_some(&Value::String(raw_code)));
             let msg = parsed_body
                 .as_ref()
                 .and_then(|o| o.get("Message").or_else(|| o.get("message")))
                 .and_then(Value::as_str)
                 .unwrap_or(&resp.body_text);
-            return Err(format!(
+            let message = format!(
                 "AWS {service} returned HTTP {} while {operation}: {msg}",
                 resp.status
-            ));
+            );
+            let busy = busy_of_exchange(&exchange, error_code, Utc::now().timestamp_millis());
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
+        let status = resp.status;
         parsed_body.ok_or_else(|| {
-            format!(
-                "AWS {service} returned non-JSON body (HTTP {}) while {operation}.",
-                resp.status
-            )
+            EngineError::plain(format!(
+                "AWS {service} returned non-JSON body (HTTP {status}) while {operation}."
+            ))
         })
     }
 
@@ -377,6 +388,7 @@ impl AthenaApiClient {
         )
         .await
         .map(|_| ())
+        .map_err(EngineError::into_message)
     }
 
     async fn get_tables(&mut self, max_tables: usize) -> Result<Vec<Value>, String> {
@@ -401,7 +413,8 @@ impl AthenaApiClient {
                     &req,
                     "listing Glue tables",
                 )
-                .await?;
+                .await
+                .map_err(EngineError::into_message)?;
             if let Some(list) = body.get("TableList").and_then(Value::as_array) {
                 for item in list {
                     out.push(item.clone());
@@ -430,7 +443,7 @@ impl AthenaApiClient {
         params: &[String],
         max_bytes_scanned: Option<u64>,
         operation: &str,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let endpoint = self.athena_endpoint.clone();
         let statement = interpolate_athena_params(sql, params);
         let mut start_req = json!({
@@ -458,7 +471,9 @@ impl AthenaApiClient {
             .get("QueryExecutionId")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Athena StartQueryExecution returned no QueryExecutionId.".to_string())?
+            .ok_or_else(|| {
+                EngineError::plain("Athena StartQueryExecution returned no QueryExecutionId.")
+            })?
             .to_string();
 
         let started_at = Instant::now();
@@ -472,9 +487,10 @@ impl AthenaApiClient {
                     operation,
                 )
                 .await?;
-            let state = status_body
+            let status = status_body
                 .get("QueryExecution")
-                .and_then(|q| q.get("Status"))
+                .and_then(|q| q.get("Status"));
+            let state = status
                 .and_then(|s| s.get("State"))
                 .and_then(Value::as_str)
                 .unwrap_or_default()
@@ -482,13 +498,33 @@ impl AthenaApiClient {
             match state.as_str() {
                 "SUCCEEDED" => break,
                 "FAILED" | "CANCELLED" => {
-                    let reason = status_body
-                        .get("QueryExecution")
-                        .and_then(|q| q.get("Status"))
+                    let reason = status
                         .and_then(|s| s.get("StateChangeReason"))
                         .and_then(Value::as_str)
                         .unwrap_or("no reason given");
-                    return Err(format!("Athena query {state}: {reason}"));
+                    let message = format!("Athena query {state}: {reason}");
+                    let athena_error = status.and_then(|s| s.get("AthenaError"));
+                    let retryable = athena_error
+                        .and_then(|e| e.get("Retryable"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    let error_type = athena_error.and_then(|e| e.get("ErrorType")).and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    });
+                    if state == "FAILED"
+                        && retryable
+                        && error_type.is_none_or(|t| !ATHENA_TIMED_OUT_ERROR_TYPES.contains(&t))
+                    {
+                        return Err(EngineError::busy(
+                            message,
+                            DataSourceBusy {
+                                code: error_type.map(|t| format!("ErrorType {t}")),
+                                wait_in_ms: None,
+                            },
+                        ));
+                    }
+                    return Err(EngineError::plain(message));
                 }
                 _ => {
                     let scanned = status_body
@@ -510,11 +546,11 @@ impl AthenaApiClient {
                                 "stopping query",
                             )
                             .await;
-                        return Err(if is_over_limit {
+                        return Err(EngineError::plain(if is_over_limit {
                             describe_scan_limit(max_bytes_scanned.unwrap_or(0))
                         } else {
                             "Athena query did not finish in time.".to_string()
-                        });
+                        }));
                     }
                     if !self.poll_wait.is_zero() {
                         tokio::time::sleep(self.poll_wait).await;
@@ -565,7 +601,7 @@ impl CheckQueryRunner for AthenaApiClient {
         sql: &str,
         params: &[String],
         max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         self.query_athena(sql, params, max_bytes_scanned, "running an Athena check")
             .await
     }
@@ -731,8 +767,14 @@ async fn collect_athena_at(
         }
     }
 
+    let restarts = if poll_wait.is_zero() {
+        DataCheckRestarts::new().without_sleep()
+    } else {
+        DataCheckRestarts::new()
+    };
     let (extra_warnings, check_results, freshness_ages) =
-        execute_checks_and_freshness(work, secrets, collected_at, &mut api).await;
+        execute_checks_and_freshness_with_restarts(work, secrets, collected_at, &mut api, restarts)
+            .await;
 
     let catalog = CatalogRead {
         tables,
@@ -964,7 +1006,8 @@ mod tests {
             .await
             .err()
             .ok_or("expected scan limit error")?;
-        assert!(limit_err.contains("2 GB"));
+        assert!(limit_err.message.contains("2 GB"));
+        assert!(limit_err.busy.is_none());
         assert_eq!(stops.load(Ordering::SeqCst), 1);
 
         let failed_err = client
@@ -972,8 +1015,9 @@ mod tests {
             .await
             .err()
             .ok_or("expected failed query error")?;
-        assert!(failed_err.contains("FAILED"));
-        assert!(failed_err.contains("Table not found"));
+        assert!(failed_err.message.contains("FAILED"));
+        assert!(failed_err.message.contains("Table not found"));
+        assert!(failed_err.busy.is_none());
 
         client.query_deadline = Duration::ZERO;
         let timeout_err = client
@@ -981,7 +1025,8 @@ mod tests {
             .await
             .err()
             .ok_or("expected timeout error")?;
-        assert!(timeout_err.contains("did not finish in time"));
+        assert!(timeout_err.message.contains("did not finish in time"));
+        assert!(timeout_err.busy.is_none());
         assert_eq!(stops.load(Ordering::SeqCst), 2);
         Ok(())
     }
@@ -1032,30 +1077,32 @@ mod tests {
             .await
             .err()
             .ok_or("expected 403")?;
-        assert!(err_json.contains("HTTP 403"));
-        assert!(err_json.contains("AccessDeniedException"));
+        assert!(err_json.message.contains("HTTP 403"));
+        assert!(err_json.message.contains("AccessDeniedException"));
+        assert!(err_json.busy.is_none());
 
         let err_plain = client
             .aws_rpc("glue", &format!("{base}/plain-err"), "T", &json!({}), "op")
             .await
             .err()
             .ok_or("expected 503")?;
-        assert!(err_plain.contains("HTTP 503"));
-        assert!(err_plain.contains("throttled"));
+        assert!(err_plain.message.contains("HTTP 503"));
+        assert!(err_plain.message.contains("throttled"));
+        assert!(err_plain.busy.is_some());
 
         let err_redir = client
             .aws_rpc("athena", &format!("{base}/redirect"), "T", &json!({}), "op")
             .await
             .err()
             .ok_or("expected 307")?;
-        assert!(err_redir.contains("redirect"));
+        assert!(err_redir.message.contains("redirect"));
 
         let err_non_json = client
             .aws_rpc("athena", &format!("{base}/not-json"), "T", &json!({}), "op")
             .await
             .err()
             .ok_or("expected non-json")?;
-        assert!(err_non_json.contains("non-JSON"));
+        assert!(err_non_json.message.contains("non-JSON"));
         Ok(())
     }
 
@@ -1217,8 +1264,170 @@ mod tests {
             .await
             .err()
             .ok_or("expected AccessDeniedException error")?;
-        assert!(err.contains("HTTP 400"));
+        assert!(err.message.contains("HTTP 400"));
+        assert!(err.busy.is_none());
         assert_eq!(denied_hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn athena_check_restarts_once_on_retryable_failure_but_not_timeout_error_type(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_tokens: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tokens_clone = Arc::clone(&seen_tokens);
+        let timeout_hits = Arc::new(AtomicUsize::new(0));
+        let timeout_clone = Arc::clone(&timeout_hits);
+        let app = Router::new().route(
+            "/",
+            post(move |headers: axum::http::HeaderMap, body_str: String| {
+                let seen_tokens = Arc::clone(&tokens_clone);
+                let timeout_hits = Arc::clone(&timeout_clone);
+                async move {
+                    let body: Value = serde_json::from_str(&body_str).unwrap_or_default();
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    match target {
+                        "AmazonAthena.StartQueryExecution" => {
+                            let sql = body
+                                .get("QueryString")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if sql.contains("TIMEOUT_206") {
+                                timeout_hits.fetch_add(1, Ordering::SeqCst);
+                                return Json(json!({ "QueryExecutionId": "exec-timeout-206" }));
+                            }
+                            let tok = body
+                                .get("ClientRequestToken")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            let n = if let Ok(mut guard) = seen_tokens.lock() {
+                                guard.push(tok);
+                                guard.len()
+                            } else {
+                                0
+                            };
+                            Json(json!({ "QueryExecutionId": format!("exec-{n}") }))
+                        }
+                        "AmazonAthena.GetQueryExecution" => {
+                            let id = body
+                                .get("QueryExecutionId")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            match id {
+                                "exec-1" => Json(json!({
+                                    "QueryExecution": {
+                                        "Status": {
+                                            "State": "FAILED",
+                                            "StateChangeReason": "Transient internal error",
+                                            "AthenaError": { "Retryable": true, "ErrorType": 100 }
+                                        }
+                                    }
+                                })),
+                                "exec-timeout-206" => Json(json!({
+                                    "QueryExecution": {
+                                        "Status": {
+                                            "State": "FAILED",
+                                            "StateChangeReason": "Query timed out",
+                                            "AthenaError": { "Retryable": true, "ErrorType": 206 }
+                                        }
+                                    }
+                                })),
+                                _ => Json(json!({
+                                    "QueryExecution": { "Status": { "State": "SUCCEEDED" } }
+                                })),
+                            }
+                        }
+                        "AmazonAthena.GetQueryResults" => Json(json!({
+                            "ResultSet": {
+                                "ResultSetMetadata": { "ColumnInfo": [{ "Name": "value" }] },
+                                "Rows": [
+                                    { "Data": [{ "VarCharValue": "value" }] },
+                                    { "Data": [{ "VarCharValue": "11" }] }
+                                ]
+                            }
+                        })),
+                        _ => Json(json!({})),
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let base = format!("http://{addr}");
+        let mut client = AthenaApiClient::new(
+            test_connection(),
+            base.clone(),
+            base,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        let mk = |id: &str, sql: &str| PlannedDataCheck {
+            check_id: id.to_string(),
+            check_type: "null_rate".to_string(),
+            is_segmented: false,
+            sql: sql.to_string(),
+            params: Vec::new(),
+            sample: None,
+            limits: None,
+        };
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-ath".to_string(),
+            engine: Some("athena".to_string()),
+            probe_connection_variable: "ATH_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![
+                mk("chk-retryable", "SELECT 11 AS value"),
+                mk("chk-timeout-206", "SELECT TIMEOUT_206"),
+            ],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &[],
+            Utc::now(),
+            &mut client,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 2);
+
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values[0].value, 11.0);
+        assert!(
+            checks[0]
+                .restarted_after
+                .as_deref()
+                .is_some_and(|note| note.contains("Transient internal error")),
+            "expected restarted_after note, got {:?}",
+            checks[0].restarted_after
+        );
+        let recorded = seen_tokens.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(recorded.len(), 2);
+        assert_ne!(
+            recorded[0], recorded[1],
+            "restarted Athena check must use a fresh ClientRequestToken"
+        );
+
+        // Athena ErrorType 206 ("Query timed out") is excluded even when Retryable=true.
+        assert!(checks[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Query timed out") && !e.contains("started again")));
+        assert_eq!(checks[1].restarted_after, None);
+        assert_eq!(timeout_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

@@ -2,8 +2,8 @@
 //! (`BigQueryApi.ts` and `BigQueryCatalog` in `TableHealthCollector.ts`).
 
 use super::egress::{
-    execute_checks_and_freshness, json_map_to_row, stringify_json, CheckQueryRunner, CollectCtx,
-    GuardedHttpClient,
+    execute_checks_and_freshness_with_restarts, json_map_to_row, stringify_json, CheckQueryRunner,
+    CollectCtx, GuardedHttpClient,
 };
 use super::*;
 use async_trait::async_trait;
@@ -11,7 +11,10 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
-use ou_data_source_reader::http::{classify_bigquery_answer, DataSourceHttpRetry};
+use ou_data_source_reader::http::{
+    busy_of_exchange, classify_bigquery_answer, read_error_code, read_google_error,
+    DataCheckRestarts, DataSourceBusy, DataSourceHttpRetry, EngineError, BIGQUERY_BUSY_JOB_REASONS,
+};
 use ou_http_kit::SsrfPolicy;
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use rustls_pki_types::pem::PemObject;
@@ -259,7 +262,7 @@ impl BigQueryApiClient {
         self
     }
 
-    async fn access_token(&mut self) -> Result<String, String> {
+    async fn access_token(&mut self) -> Result<String, EngineError> {
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
         if let Some((tok, exp_ms)) = &self.token {
@@ -267,7 +270,8 @@ impl BigQueryApiClient {
                 return Ok(tok.clone());
             }
         }
-        let assertion = sign_google_jwt(&self.account, &self.account.token_uri, now)?;
+        let assertion = sign_google_jwt(&self.account, &self.account.token_uri, now)
+            .map_err(EngineError::plain)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
             .append_pair("assertion", &assertion)
@@ -288,23 +292,33 @@ impl BigQueryApiClient {
                 }
             })
             .await
-            .map_err(|e| format!("Google BigQuery OAuth2 sign-in failed: {}", e.message))?;
-        let resp = exchange.response;
+            .map_err(|e| {
+                EngineError::network(format!(
+                    "Google BigQuery OAuth2 sign-in failed: {}",
+                    e.message
+                ))
+            })?;
+        let resp = &exchange.response;
         if resp.status >= 400 {
-            return Err(format!(
+            let message = format!(
                 "Google BigQuery OAuth2 sign-in returned HTTP {}: {}",
                 resp.status,
                 utf16_prefix(&resp.body_text, 200)
-            ));
+            );
+            let busy = busy_of_exchange(&exchange, None, Utc::now().timestamp_millis());
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
         let parsed: Value = serde_json::from_str(&resp.body_text)
-            .map_err(|_| "Google OAuth2 did not return valid JSON.".to_string())?;
+            .map_err(|_| EngineError::plain("Google OAuth2 did not return valid JSON."))?;
         let token = parsed
             .get("access_token")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .ok_or_else(|| "Google OAuth2 response contained no access_token.".to_string())?
+            .ok_or_else(|| EngineError::plain("Google OAuth2 response contained no access_token."))?
             .to_string();
         let lifetime = parsed
             .get("expires_in")
@@ -321,7 +335,7 @@ impl BigQueryApiClient {
         url: &str,
         body: Option<&Value>,
         operation: &str,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, EngineError> {
         let token = self.access_token().await?;
         let url_owned = url.to_string();
         let payload = body.map(Value::to_string);
@@ -346,38 +360,64 @@ impl BigQueryApiClient {
             })
             .await
             .map_err(|e| {
-                format!(
+                EngineError::network(format!(
                     "BigQuery could not be reached while {operation}: {}",
                     e.message
-                )
+                ))
             })?;
-        let resp = exchange.response;
+        let resp = &exchange.response;
         if (300..400).contains(&resp.status) {
-            return Err(format!(
+            return Err(EngineError::plain(format!(
                 "BigQuery returned HTTP {} redirect while {operation}; redirects are not followed.",
                 resp.status
-            ));
+            )));
         }
         let parsed = serde_json::from_str::<Value>(&resp.body_text)
             .ok()
             .and_then(|v| v.as_object().cloned());
         if resp.status >= 400 {
-            let msg = parsed
-                .as_ref()
-                .and_then(|o| o.get("error"))
-                .and_then(|e| e.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or(&resp.body_text);
-            return Err(format!(
+            let (reason, status_name, google_msg) = read_google_error(resp);
+            let raw_code = if !reason.is_empty() {
+                reason.as_str()
+            } else {
+                status_name.as_str()
+            };
+            let error_code = read_error_code(Some(&Value::String(raw_code.to_string())));
+            let msg = if !google_msg.is_empty() {
+                google_msg
+            } else {
+                parsed
+                    .as_ref()
+                    .and_then(|o| o.get("error"))
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&resp.body_text)
+                    .to_string()
+            };
+            let message = format!(
                 "BigQuery returned HTTP {} while {operation}: {msg}",
                 resp.status
-            ));
+            );
+            let busy =
+                busy_of_exchange(&exchange, error_code.clone(), Utc::now().timestamp_millis())
+                    .or_else(|| {
+                        BIGQUERY_BUSY_JOB_REASONS
+                            .contains(&reason.as_str())
+                            .then_some(DataSourceBusy {
+                                code: error_code,
+                                wait_in_ms: None,
+                            })
+                    });
+            return Err(match busy {
+                Some(busy) => EngineError::busy(message, busy),
+                None => EngineError::plain(message),
+            });
         }
+        let status = resp.status;
         parsed.ok_or_else(|| {
-            format!(
-                "BigQuery returned non-JSON body (HTTP {}) while {operation}.",
-                resp.status
-            )
+            EngineError::plain(format!(
+                "BigQuery returned non-JSON body (HTTP {status}) while {operation}."
+            ))
         })
     }
 
@@ -387,7 +427,7 @@ impl BigQueryApiClient {
         params: &[String],
         maximum_bytes_billed: Option<u64>,
         operation: &str,
-    ) -> Result<Vec<Map<String, Value>>, String> {
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let encoded_project: String =
             url::form_urlencoded::byte_serialize(self.connection.project_id.as_bytes()).collect();
         let base = format!(
@@ -504,7 +544,9 @@ impl BigQueryApiClient {
                 )
                 .await?;
         }
-        Err("The BigQuery query did not finish in time.".to_string())
+        Err(EngineError::plain(
+            "The BigQuery query did not finish in time.",
+        ))
     }
 }
 
@@ -515,7 +557,7 @@ impl CheckQueryRunner for BigQueryApiClient {
         sql: &str,
         params: &[String],
         max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let rows = self
             .query(sql, params, max_bytes_scanned, "running a check")
             .await?;
@@ -599,7 +641,8 @@ async fn collect_bigquery_at(
             None,
             "listing tables (__TABLES__)",
         )
-        .await?
+        .await
+        .map_err(EngineError::into_message)?
     {
         let Some(kind) = read_bigquery_kind(row_map.get("type")) else {
             continue;
@@ -655,12 +698,17 @@ async fn collect_bigquery_at(
         }
         Err(err) => warnings.push(format!(
             "Columns were left out (INFORMATION_SCHEMA.COLUMNS could not be read): {}",
-            utf16_prefix(&err, 200)
+            utf16_prefix(&err.message, 200)
         )),
     }
 
+    #[cfg(test)]
+    let restarts = DataCheckRestarts::new().without_sleep();
+    #[cfg(not(test))]
+    let restarts = DataCheckRestarts::new();
     let (extra_warnings, check_results, freshness_ages) =
-        execute_checks_and_freshness(work, secrets, collected_at, &mut api).await;
+        execute_checks_and_freshness_with_restarts(work, secrets, collected_at, &mut api, restarts)
+            .await;
 
     let catalog = CatalogRead {
         tables,
@@ -772,8 +820,9 @@ mod tests {
             .await
             .err()
             .ok_or("expected 403")?;
-        assert!(err_json.contains("HTTP 403"));
-        assert!(err_json.contains("Access Denied"));
+        assert!(err_json.message.contains("HTTP 403"));
+        assert!(err_json.message.contains("Access Denied"));
+        assert!(err_json.busy.is_none());
 
         let err_plain = client
             .request(
@@ -785,22 +834,23 @@ mod tests {
             .await
             .err()
             .ok_or("expected 500")?;
-        assert!(err_plain.contains("HTTP 500"));
-        assert!(err_plain.contains("backend boom"));
+        assert!(err_plain.message.contains("HTTP 500"));
+        assert!(err_plain.message.contains("backend boom"));
+        assert!(err_plain.busy.is_some());
 
         let err_redir = client
             .request(Method::GET, &format!("{origin}/redirect"), None, "querying")
             .await
             .err()
             .ok_or("expected 302")?;
-        assert!(err_redir.contains("redirect"));
+        assert!(err_redir.message.contains("redirect"));
 
         let err_non_json = client
             .request(Method::GET, &format!("{origin}/not-json"), None, "querying")
             .await
             .err()
             .ok_or("expected non-json")?;
-        assert!(err_non_json.contains("non-JSON"));
+        assert!(err_non_json.message.contains("non-JSON"));
         Ok(())
     }
 
@@ -1008,8 +1058,133 @@ mod tests {
             .await
             .err()
             .ok_or("expected 403 quota error")?;
-        assert!(err.contains("HTTP 403"));
+        assert!(err.message.contains("HTTP 403"));
+        assert!(err.busy.is_none());
         assert_eq!(quota_hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bigquery_check_restarts_once_on_job_backend_error_with_fresh_request_id(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_ids: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ids_clone = Arc::clone(&seen_ids);
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "access_token": "tok", "expires_in": 3600 })),
+                    )
+                }),
+            )
+            .route(
+                "/bigquery/v2/projects/my-gcp-project/queries",
+                post(move |Json(body): Json<Value>| {
+                    let seen_ids = Arc::clone(&ids_clone);
+                    async move {
+                        let req_id = body
+                            .get("requestId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let attempt = if let Ok(mut guard) = seen_ids.lock() {
+                            guard.push(req_id);
+                            guard.len()
+                        } else {
+                            0
+                        };
+                        if attempt == 1 {
+                            // 400 jobBackendError is not retried by HTTP retry, but IS marked
+                            // DataSourceBusy so DataCheckRestarts restarts once with a new ID.
+                            (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({
+                                    "error": {
+                                        "code": 400,
+                                        "message": "Job failed in backend",
+                                        "errors": [{ "reason": "jobBackendError" }]
+                                    }
+                                })),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jobComplete": true,
+                                    "jobReference": { "jobId": "job-ok", "location": "US" },
+                                    "schema": { "fields": [{ "name": "value", "type": "INTEGER" }] },
+                                    "rows": [{ "f": [{ "v": "9" }] }]
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        let addr = serve(app).await?;
+        let origin = format!("http://{addr}");
+        let mut client = BigQueryApiClient::new(
+            test_connection()?,
+            origin.clone(),
+            format!("{origin}/token"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .map_err(|e| format!("init: {e}"))?
+        .without_sleep();
+
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-bq".to_string(),
+            engine: Some("bigquery".to_string()),
+            probe_connection_variable: "BQ_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: vec![PlannedDataCheck {
+                check_id: "chk-bq-1".to_string(),
+                check_type: "null_rate".to_string(),
+                is_segmented: false,
+                sql: "SELECT 9 AS value".to_string(),
+                params: Vec::new(),
+                sample: None,
+                limits: None,
+            }],
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let (_, results, _) = execute_checks_and_freshness_with_restarts(
+            &work,
+            &[],
+            Utc::now(),
+            &mut client,
+            DataCheckRestarts::new().without_sleep(),
+        )
+        .await;
+        let checks = results.ok_or("expected check results")?;
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].error, None);
+        assert_eq!(checks[0].values[0].value, 9.0);
+        assert!(
+            checks[0]
+                .restarted_after
+                .as_deref()
+                .is_some_and(|note| note.contains("Job failed in backend")),
+            "expected restarted_after note, got {:?}",
+            checks[0].restarted_after
+        );
+        let recorded = seen_ids.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(recorded.len(), 2);
+        assert_ne!(
+            recorded[0], recorded[1],
+            "restarted BigQuery check must send a fresh requestId"
+        );
         Ok(())
     }
 }

@@ -42,16 +42,7 @@ const QUERY_MAX_ROWS: usize = 10_000;
 const MAX_CALLS: usize = 30;
 const BIGQUERY_LONGEST_JOB_IN_SECONDS: u64 = 6 * 60 * 60;
 
-/// Query job failure reasons BigQuery's error reference says to retry with a new job ID.
-pub const BIGQUERY_BUSY_JOB_REASONS: &[&str] = &[
-    "backendError",
-    "internalError",
-    "jobBackendError",
-    "jobInternalError",
-    "jobRateLimitExceeded",
-    "rateLimitExceeded",
-    "tableUnavailable",
-];
+pub use crate::data_observability::engines::http::BIGQUERY_BUSY_JOB_REASONS;
 
 /// Parsed BigQuery connection (`BigQueryConnection`).
 #[derive(Clone, PartialEq, Eq)]

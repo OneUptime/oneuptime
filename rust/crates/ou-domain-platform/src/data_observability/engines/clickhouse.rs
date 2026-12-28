@@ -4,8 +4,11 @@
 use crate::data_observability::asset_facts::data_table_key;
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::engines::http::{
-    busy_of_exchange, failed_answer_error, read_body_text, read_error_code, read_request_id_header,
-    unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer, HttpRetryVerdict,
+    busy_of_exchange, failed_answer_error, read_error_code, read_request_id_header,
+    unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer,
+};
+pub use crate::data_observability::engines::http::{
+    classify_clickhouse_answer, read_clickhouse_exception, ClickHouseException,
 };
 use crate::data_observability::engines::{
     extract_sql_tables, json_map_to_row, read_column_row, read_count_cell, read_lineage_row,
@@ -22,7 +25,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use http::Method;
 use ou_database_agent::rows::Row;
-use ou_security_connectors::transport::{ConnectorTransport, HttpBody, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{ConnectorTransport, HttpBody, HttpRequest};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,8 +36,6 @@ pub const CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS: u64 = 30;
 const SECURE_PORT: u16 = 8443;
 const PLAIN_PORT: u16 = 8123;
 const NATIVE_PORTS: [u16; 2] = [9000, 9440];
-const TOO_MANY_SIMULTANEOUS_QUERIES: i64 = 202;
-const NETWORK_ERROR: i64 = 210;
 const CLICKHOUSE_SYSTEM_DATABASES: &str = "('system', 'INFORMATION_SCHEMA', 'information_schema')";
 
 const CLICKHOUSE_FOREIGN_ENGINES: &[&str] = &[
@@ -88,14 +89,6 @@ impl std::fmt::Debug for ClickHouseConnection {
             .field("database", &self.database)
             .finish_non_exhaustive()
     }
-}
-
-/// Parsed ClickHouse exception header/body (`ClickHouseException`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClickHouseException {
-    pub code: Option<i64>,
-    pub name: Option<String>,
-    pub message: String,
 }
 
 fn is_valid_host(host: &str) -> bool {
@@ -305,92 +298,6 @@ pub fn read_clickhouse_connection(value: &str) -> Result<ClickHouseConnection, S
         password,
         database: (!database.is_empty()).then_some(database),
     })
-}
-
-/// Parses ClickHouse exception header and body (`readClickHouseException`).
-pub fn read_clickhouse_exception(response: &HttpResponse) -> ClickHouseException {
-    let line = read_body_text(&response.body_text);
-    let header_code = response
-        .header("x-clickhouse-exception-code")
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .filter(|c| *c > 0);
-    let (body_code, mut message) = if let Some(rest) = line.strip_prefix("Code:") {
-        let trimmed = rest.trim_start();
-        if let Some((digits, tail)) = trimmed.split_once('.') {
-            if let Ok(code) = digits.trim().parse::<i64>() {
-                let tail = tail.trim_start();
-                let tail = tail
-                    .strip_prefix("DB::Exception:")
-                    .unwrap_or(tail)
-                    .trim_start();
-                (Some(code), tail.to_string())
-            } else {
-                (None, line.clone())
-            }
-        } else {
-            (None, line.clone())
-        }
-    } else {
-        (None, line.clone())
-    };
-    let code = header_code.or(body_code);
-
-    // Strip trailing ` (version ...)`.
-    if let Some(pos) = message.rfind("(version ") {
-        if message.trim_end().ends_with(')') {
-            message = message[..pos].trim_end().to_string();
-        }
-    }
-    // Extract trailing ` (EXCEPTION_NAME)`.
-    let mut name = None;
-    if let Some(open) = message.rfind('(') {
-        if message.trim_end().ends_with(')') {
-            let trimmed_end = message.trim_end();
-            let candidate = &trimmed_end[open + 1..trimmed_end.len() - 1];
-            if candidate.len() >= 3
-                && candidate.len() <= 80
-                && candidate
-                    .bytes()
-                    .next()
-                    .is_some_and(|b| b.is_ascii_uppercase())
-                && candidate
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-            {
-                name = Some(candidate.to_string());
-                message = message[..open].trim_end().to_string();
-            }
-        }
-    }
-
-    ClickHouseException {
-        code,
-        name,
-        message: message.trim().to_string(),
-    }
-}
-
-/// Classifies a ClickHouse HTTP response for retry (`classifyClickHouseAnswer`).
-pub fn classify_clickhouse_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    if response.status < 400 {
-        return None;
-    }
-    let exception = read_clickhouse_exception(response);
-    if exception.code == Some(TOO_MANY_SIMULTANEOUS_QUERIES) {
-        return Some(HttpRetryVerdict::throttled());
-    }
-    if exception.code == Some(NETWORK_ERROR) || response.status == 503 {
-        return Some(HttpRetryVerdict::unavailable());
-    }
-    if exception.code.is_none() {
-        if response.status == 429 {
-            return Some(HttpRetryVerdict::throttled());
-        }
-        if matches!(response.status, 502 | 504) {
-            return Some(HttpRetryVerdict::unavailable());
-        }
-    }
-    None
 }
 
 /// Appends `FORMAT JSON` if the statement doesn't already declare a format.
@@ -1358,6 +1265,7 @@ impl std::fmt::Debug for ClickHouseCatalog {
 mod tests {
     use super::*;
     use ou_security_connectors::testing::{answer, timed_out, with_header, FakeApi};
+    use ou_security_connectors::transport::HttpResponse;
     use serde_json::json;
     use std::collections::BTreeMap;
 

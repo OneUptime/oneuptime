@@ -4,6 +4,7 @@
 use super::egress::{execute_checks_and_freshness, resolve_and_pin_host, CheckQueryRunner};
 use super::*;
 use async_trait::async_trait;
+use ou_data_source_reader::http::EngineError;
 use ou_http_kit::SsrfPolicy;
 use ou_oracle_reader::{Bind as OracleBind, Login, OracleReader};
 use tokio::sync::{mpsc, oneshot};
@@ -339,9 +340,9 @@ impl CheckQueryRunner for OracleWorker {
         sql: &str,
         params: &[String],
         _max_bytes_scanned: Option<u64>,
-    ) -> Result<Vec<Row>, String> {
+    ) -> Result<Vec<Row>, EngineError> {
         let binds = params.iter().cloned().map(OracleBind::Text).collect();
-        self.query(sql, binds).await
+        self.query(sql, binds).await.map_err(EngineError::plain)
     }
 }
 
@@ -617,9 +618,9 @@ mod tests {
             sql: &str,
             params: &[String],
             _max_bytes_scanned: Option<u64>,
-        ) -> Result<Vec<Row>, String> {
+        ) -> Result<Vec<Row>, EngineError> {
             let binds = params.iter().cloned().map(OracleBind::Text).collect();
-            self.query(sql, binds).await
+            self.query(sql, binds).await.map_err(EngineError::plain)
         }
     }
 
