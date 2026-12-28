@@ -694,6 +694,8 @@ async fn apply_bulk_profile_row_pg(
     }
     let new_id = Uuid::new_v4();
     let slug = Slug::get_slug(email_lower, Some(100));
+    let is_email_verified =
+        crate::is_email_verified_for_new_account_by_email(state.config.billing_enabled);
     let res = sqlx::query(
         r#"INSERT INTO "User" (
                "_id", "email", "slug", "name", "companyPhoneNumber",
@@ -703,8 +705,8 @@ async fn apply_bulk_profile_row_pg(
                "createdByUserId", "version", "createdAt", "updatedAt"
            ) VALUES (
                $1, $2, $3, $4, $5, $6, $7, $8,
-               false, false, false, false, false,
-               $9, 1, now(), now()
+               $9, false, false, false, false,
+               $10, 1, now(), now()
            )"#,
     )
     .bind(new_id)
@@ -715,6 +717,7 @@ async fn apply_bulk_profile_row_pg(
     .bind(row.phone.is_some())
     .bind(row.timezone.as_deref())
     .bind(normalized_language)
+    .bind(is_email_verified)
     .bind(actor_uid)
     .execute(pool)
     .await;
@@ -809,6 +812,8 @@ async fn apply_bulk_profile_row_store(
         email_lower,
         row.name.as_deref().unwrap_or(""),
     );
+    created.is_email_verified =
+        crate::is_email_verified_for_new_account_by_email(state.config.billing_enabled);
     created.timezone = row.timezone.clone();
     state.store.upsert_user(created).await?;
     outcome.created_count += 1;

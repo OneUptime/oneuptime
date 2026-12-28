@@ -185,7 +185,7 @@ impl PgCoreStore {
     }
 
     /// The environment, with the secrets this store reads by.
-    fn env(&self) -> EnvSource {
+    pub(super) fn env(&self) -> EnvSource {
         let mut env = match &self.env {
             Some(env) => env.as_ref().clone(),
             None => EnvSource::from_process_env().unwrap_or_default(),

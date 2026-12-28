@@ -238,6 +238,13 @@ pub enum DomainError {
     QueryTimeout(String),
 }
 
+/// Whether an account created by email address (team invitation, direct member add, or bulk
+/// profile import) starts with a verified email address (`UserService.createByEmail`): verified
+/// on self-hosted installations where billing is off, unverified on billing-enabled cloud.
+pub const fn is_email_verified_for_new_account_by_email(is_billing_enabled: bool) -> bool {
+    !is_billing_enabled
+}
+
 impl DomainError {
     /// Returns the exact OneUptime `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {

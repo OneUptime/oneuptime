@@ -510,6 +510,9 @@ impl ModelHooks for TeamMemberHooks {
                     name: invited_name.as_deref(),
                     phone: invited_phone.as_deref(),
                     invited_by: create_by.props.user_id.as_deref(),
+                    is_email_verified: crate::is_email_verified_for_new_account_by_email(
+                        self.is_billing_enabled(&ctx),
+                    ),
                 };
                 match create_placeholder_invited_user(ctx, account).await {
                     Ok(created_id) => {
@@ -1275,19 +1278,28 @@ struct NewAccount<'a> {
     name: Option<&'a str>,
     phone: Option<&'a str>,
     invited_by: Option<&'a str>,
+    is_email_verified: bool,
 }
 
 async fn create_placeholder_invited_user(
     ctx: HookContext<'_>,
     account: NewAccount<'_>,
 ) -> Result<Option<String>, DbError> {
-    let NewAccount { email, name, .. } = account;
+    let NewAccount {
+        email,
+        name,
+        is_email_verified,
+        ..
+    } = account;
     let Some(user_table) = find_table("User") else {
         return Ok(None);
     };
     let mut user_data = Map::new();
     user_data.insert("email".to_string(), Value::String(email.to_string()));
-    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
+    user_data.insert(
+        "isEmailVerified".to_string(),
+        Value::Bool(is_email_verified),
+    );
     user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
     if let Some(name) = name {
         user_data.insert("name".to_string(), Value::String(name.to_string()));

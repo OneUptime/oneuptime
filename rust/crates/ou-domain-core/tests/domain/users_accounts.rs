@@ -234,6 +234,15 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
         (saved.name.as_str(), saved.timezone.as_deref()),
         ("Olivia", Some("Europe/Oslo"))
     );
+    let imported = fx
+        .store
+        .find_user_by_email("newperson@acme.test")
+        .await?
+        .ok_or("imported user missing")?;
+    assert!(
+        imported.is_email_verified,
+        "self-hosted bulk profile import should mark created users verified"
+    );
     Ok(())
 }
 

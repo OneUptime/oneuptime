@@ -496,7 +496,7 @@ async fn team_members_are_node_rows_and_an_invitee_gets_an_account() -> TestResu
     .fetch_one(&pool)
     .await?;
     assert_eq!(row.try_get::<String, _>("email")?, "new@acme.test");
-    assert!(!row.try_get::<bool, _>("isEmailVerified")?);
+    assert!(row.try_get::<bool, _>("isEmailVerified")?);
     assert_eq!(row.try_get::<Option<String>, _>("password")?, None);
     assert!(!invited.has_signed_up);
     assert_eq!(
