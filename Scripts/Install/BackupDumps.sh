@@ -314,13 +314,13 @@ backup_dump_describe() {
 # Bytes free on the file system that holds <folder>, or nothing when df
 # cannot say.
 backup_dumps_free_bytes() {
-    df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }'
+    df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", $4 * 1024 }'
 }
 
 # The size of the file system that holds <folder>, in bytes, or nothing when
 # df cannot say.
 backup_dumps_disk_bytes() {
-    df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }'
+    df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ { printf "%.0f\n", $2 * 1024 }'
 }
 
 # What a scheduled backup leaves free on the disk of <folder> besides its

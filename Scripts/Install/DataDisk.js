@@ -79,7 +79,7 @@ const diskAt = (runCommand, directory) => {
     return null;
   }
 
-  const result = runCommand("df", ["-Pk", directory]);
+  const result = runCommand("df", ["-Pk", "--", directory]);
 
   if (!result || result.error || result.status !== 0) {
     return null;

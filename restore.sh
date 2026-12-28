@@ -848,7 +848,8 @@ fi
 if [ "$SAFETY_BACKUP" = "true" ]; then
     restore_step "Saving the current database to $SAFETY_NAME"
 
-    mkdir -p "$BACKUPS_FOLDER"
+    mkdir -p -m 700 "$BACKUPS_FOLDER"
+    chmod 700 "$BACKUPS_FOLDER" 2>/dev/null || true
 
     if ! RESTORE_ROOM="$(backup_dumps_have_room "$BACKUPS_FOLDER")"; then
         restore_fail "$RESTORE_ROOM Free some space there, or run npm run restore -- --no-safety-backup to restore without saving it: the current database is kept beside the restored one either way."
@@ -866,6 +867,7 @@ if [ "$SAFETY_BACKUP" = "true" ]; then
         restore_fail "pg_dump did not save the current database (it exited with $SAFETY_STATUS)."
     fi
 
+    chmod 600 "$BACKUPS_FOLDER/$SAFETY_NAME" 2>/dev/null || true
     echo "Saved: $BACKUPS_FOLDER/$SAFETY_NAME"
 fi
 

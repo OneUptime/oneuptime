@@ -373,7 +373,7 @@ fn disk_docker_boot_proxy_ports_and_scale_tiers_cover_all_branches() -> TestResu
     assert_eq!(parsed_disks[2].mount_point, "/mnt/big data");
 
     let runner_df = FakeRunner::new(&[
-        ("df -Pk /var/lib/docker", Finished::exited(0, df_out)),
+        ("df -Pk -- /var/lib/docker", Finished::exited(0, df_out)),
         ("df -Pkl", Finished::exited(0, df_out)),
     ]);
     assert!(disk_at(&runner_df, "  ").is_none());

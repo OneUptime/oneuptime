@@ -614,7 +614,7 @@ fn collect_docker_and_disk_findings(
         } else {
             let res = context
                 .runner
-                .run(&Command::new("df", ["-Pk", root]).timeout(COMMAND_TIMEOUT));
+                .run(&Command::new("df", ["-Pk", "--", root]).timeout(COMMAND_TIMEOUT));
             res.succeeded()
                 .then(|| disk_entry_of(&res.stdout))
                 .flatten()

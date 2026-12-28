@@ -2771,9 +2771,9 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
         return call.indexOf("docker compose exec ") === 0;
       }),
     ).toEqual([
-      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
-      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
-      "docker compose exec -T valkey df -Pk /data",
+      "docker compose exec -T postgres df -Pk -- /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk -- /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk -- /data",
     ]);
   });
 

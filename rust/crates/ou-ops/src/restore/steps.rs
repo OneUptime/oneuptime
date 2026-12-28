@@ -560,7 +560,7 @@ pub(super) async fn stop_services_and_save_safety_backup(
             &format!("Saving the current database to {}", plan.safety_name),
             console,
         );
-        let _ = fs::create_dir_all(&plan.backups);
+        let _ = crate::files::create_private_dir_all(&plan.backups);
         if let Err(room) = have_room(r.context.runner, &plan.backups, 0, None) {
             if let Some(code) = check_interrupted(interrupt, r, console).await {
                 return Some(code);
@@ -603,6 +603,7 @@ pub(super) async fn stop_services_and_save_safety_backup(
                 .await,
             );
         }
+        let _ = crate::files::set_private_file_mode(&plan.backups.join(&plan.safety_name));
         console.say(&format!(
             "Saved: {}",
             plan.backups.join(&plan.safety_name).display()

@@ -650,8 +650,18 @@ fn configure_first_admin(
         configured.warn("A password that starts or ends with a space, or is in quotes, cannot be kept in config.env as typed, so the admin account was not set up. Create it with the sign-up link npm start prints.");
         return;
     }
-    configured.set_literal("ONEUPTIME_FIRST_ADMIN_EMAIL", &email);
-    configured.set_literal("ONEUPTIME_FIRST_ADMIN_PASSWORD", &password);
+    let Some(safe_email) = written_alike(&email) else {
+        configured.warn(&format!(
+            "\"{email}\" cannot be kept in config.env safely, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        ));
+        return;
+    };
+    let Some(safe_password) = written_alike(&password) else {
+        configured.warn("The admin's password cannot be kept in config.env as typed, so the admin account was not set up. Create it with the sign-up link npm start prints.");
+        return;
+    };
+    configured.set_literal("ONEUPTIME_FIRST_ADMIN_EMAIL", &safe_email);
+    configured.set_literal("ONEUPTIME_FIRST_ADMIN_PASSWORD", &safe_password);
     configured.done(&format!(
         "OneUptime creates the admin account {email} as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
     ));
@@ -755,14 +765,38 @@ fn configure_email(
         ));
         return;
     }
+    let Some(safe_username) = written_alike(&smtp_username) else {
+        configured.warn(&format!(
+            "The mail server's username cannot be kept in config.env as typed, so email was not set up. {later}"
+        ));
+        return;
+    };
+    let Some(safe_password) = written_alike(&smtp_password) else {
+        configured.warn(&format!(
+            "The mail server's password cannot be kept in config.env as typed, so email was not set up. {later}"
+        ));
+        return;
+    };
+    let Some(safe_from_email) = written_alike(&from_email) else {
+        configured.warn(&format!(
+            "The sender email address cannot be kept in config.env as typed, so email was not set up. {later}"
+        ));
+        return;
+    };
+    let Some(safe_from_name) = written_alike(&from_name) else {
+        configured.warn(&format!(
+            "The sender name cannot be kept in config.env as typed, so email was not set up. {later}"
+        ));
+        return;
+    };
 
     configured.set("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp");
     configured.set("GLOBAL_EMAIL_SMTP_HOST", &smtp_host);
     configured.set("GLOBAL_EMAIL_SMTP_PORT", &smtp_port);
-    configured.set_literal("GLOBAL_EMAIL_SMTP_USERNAME", &smtp_username);
-    configured.set_literal("GLOBAL_EMAIL_SMTP_PASSWORD", &smtp_password);
-    configured.set_literal("GLOBAL_EMAIL_FROM_EMAIL", &from_email);
-    configured.set_literal("GLOBAL_EMAIL_FROM_NAME", &from_name);
+    configured.set_literal("GLOBAL_EMAIL_SMTP_USERNAME", &safe_username);
+    configured.set_literal("GLOBAL_EMAIL_SMTP_PASSWORD", &safe_password);
+    configured.set_literal("GLOBAL_EMAIL_FROM_EMAIL", &safe_from_email);
+    configured.set_literal("GLOBAL_EMAIL_FROM_NAME", &safe_from_name);
     configured.done(&format!(
         "OneUptime emails through {smtp_host}:{smtp_port}, from {from_email} (the GLOBAL_EMAIL_ settings in config.env). Once it is up, it sends the admin a test email."
     ));

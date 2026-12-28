@@ -619,7 +619,7 @@ fn planned_move<'a>(
     }
 
     let backups_dir = install.directory(&install.env.or("DATABASE_BACKUP_DIRECTORY", "./Backups"));
-    if let Err(err) = fs::create_dir_all(&backups_dir) {
+    if let Err(err) = crate::files::create_private_dir_all(&backups_dir) {
         console.say(&format!(
             "  {STOP} The dump goes to {}, which could not be made: {err}. Set DATABASE_BACKUP_DIRECTORY in {CONFIG_FILE} to a folder with room for the database. Nothing changed.",
             backups_dir.display()

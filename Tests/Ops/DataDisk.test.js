@@ -105,7 +105,7 @@ describe("df's answers", () => {
   });
 
   test("the disk at a directory, and none where df cannot read it, as for Docker Desktop's data root", () => {
-    const answers = df({ "df -Pk /var/lib/docker": answered([ROOT]) });
+    const answers = df({ "df -Pk -- /var/lib/docker": answered([ROOT]) });
 
     expect(diskAt(answers.runCommand, "/var/lib/docker")).toEqual({
       device: "/dev/nvme0n1p1",
@@ -113,7 +113,7 @@ describe("df's answers", () => {
       freeBytes: Math.round((18 * GB) / 1024) * 1024,
       mountPoint: "/",
     });
-    expect(answers.calls).toEqual(["df -Pk /var/lib/docker"]);
+    expect(answers.calls).toEqual(["df -Pk -- /var/lib/docker"]);
     expect(diskAt(df({}).runCommand, "/var/lib/docker")).toBeNull();
     expect(diskAt(answers.runCommand, "")).toBeNull();
   });
@@ -195,7 +195,7 @@ describe("a data root on a small disk while a larger one is mounted (#12919)", (
       dataDiskFindings(
         answers.runCommand,
         diskAt(
-          df({ "df -Pk /var/lib/docker": answered([ROOT]) }).runCommand,
+          df({ "df -Pk -- /var/lib/docker": answered([ROOT]) }).runCommand,
           "/var/lib/docker",
         ),
         "/var/lib/docker",

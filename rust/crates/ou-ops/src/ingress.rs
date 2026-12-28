@@ -1,6 +1,8 @@
 //! Where the install scripts ask OneUptime on this server: the ingress, where
 //! ONEUPTIME_HTTP_PORT publishes it (FollowIngressPort.js), never at HOST.
 
+use std::net::IpAddr;
+
 use crate::settings::{assigned_key_of, split_line_ending, unquoted, with_new_value, Settings};
 
 /// The URL settings of the services that reach OneUptime over the host's network.
@@ -27,7 +29,7 @@ fn is_port_number(text: &str) -> bool {
 
 /// Where Compose publishes the ingress: (address, port), the address in
 /// brackets for IPv6 and "" for none; `None` when the setting is neither a
-/// port nor an address and a port.
+/// port nor an IP address and a port.
 pub fn published_ingress_of(value: Option<&str>) -> Option<(String, u32)> {
     let given = value.unwrap_or("80").trim();
     let text = if given.is_empty() { "80" } else { given };
@@ -41,16 +43,23 @@ pub fn published_ingress_of(value: Option<&str>) -> Option<(String, u32)> {
         }
         (&text[..colon], port)
     };
+    let port_num: u32 = port.parse().ok()?;
+    if !(1..=65535).contains(&port_num) {
+        return None;
+    }
     let bare = address
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(address);
+    if !bare.is_empty() && bare.parse::<IpAddr>().is_err() {
+        return None;
+    }
     let address = if bare.contains(':') {
         format!("[{bare}]")
     } else {
         bare.to_string()
     };
-    Some((address, port.parse().unwrap_or_default()))
+    Some((address, port_num))
 }
 
 /// The address this server reaches the ingress at.

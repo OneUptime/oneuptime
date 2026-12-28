@@ -287,7 +287,11 @@ pub fn describe(folder: &Path, name: &str, now: DateTime<Utc>) -> String {
 pub fn disk_space(runner: &dyn Runner, folder: &Path) -> Option<(u64, u64)> {
     let df = runner.run(&Command::new(
         "df",
-        ["-Pk".to_string(), folder.display().to_string()],
+        [
+            "-Pk".to_string(),
+            "--".to_string(),
+            folder.display().to_string(),
+        ],
     ));
     let line = df.stdout.split('\n').nth(1)?;
     let fields: Vec<&str> = line.split_whitespace().collect();

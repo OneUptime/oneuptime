@@ -1922,7 +1922,7 @@ describe("memory and disk", () => {
     expect(freeDiskBytes(docker.runCommand, "/var/lib/docker")).toBe(
       117187500 * 1024,
     );
-    expect(docker.calls[0].line).toBe("df -Pk /var/lib/docker");
+    expect(docker.calls[0].line).toBe("df -Pk -- /var/lib/docker");
     expect(
       freeDiskBytes(
         commands({
@@ -1959,7 +1959,7 @@ describe("npm start and the disk Docker keeps OneUptime's data on (#12919)", () 
     const result = await runWith({
       config: TEMPLATE,
       docker: healthyDocker({
-        "df -Pk /var/lib/docker": mounted([ROOT]),
+        "df -Pk -- /var/lib/docker": mounted([ROOT]),
         "df -Pkl": mounted([ROOT, "tmpfs 3274240 0 3274240 0% /dev/shm", DATA]),
       }),
     });
@@ -1976,7 +1976,7 @@ describe("npm start and the disk Docker keeps OneUptime's data on (#12919)", () 
   test("less than a fifth of a large disk free: said, with the guide's section, and df lists no other disk", async () => {
     const docker = healthyDocker({
       // 60 GB free of 500 GB: 12%.
-      "df -Pk /var/lib/docker": mounted([
+      "df -Pk -- /var/lib/docker": mounted([
         "/dev/vda1 488281250 429687500 58593750 88% /",
       ]),
     });

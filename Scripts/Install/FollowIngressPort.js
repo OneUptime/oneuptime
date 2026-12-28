@@ -2,6 +2,7 @@
 // on, when config.env moves the ingress off port 80 or onto one address.
 
 const fs = require("fs");
+const net = require("net");
 const { assignedKeyOf, readSettings } = require("./ReplacePlaceholderSecrets");
 const { ok, listed } = require("./StartOutput");
 const { writeFileAtomically } = require("./WriteConfig");
@@ -112,14 +113,24 @@ const publishedIngressOf = (value) => {
     port = text.slice(colon + 1);
   }
 
+  const portNumber = Number(port);
+
+  if (portNumber < 1 || portNumber > 65535) {
+    return null;
+  }
+
   const bare =
     address.startsWith("[") && address.endsWith("]")
       ? address.slice(1, -1)
       : address;
 
+  if (bare !== "" && net.isIP(bare) === 0) {
+    return null;
+  }
+
   return {
     address: bare.indexOf(":") !== -1 ? `[${bare}]` : bare,
-    port: Number(port),
+    port: portNumber,
   };
 };
 

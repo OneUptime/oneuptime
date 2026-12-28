@@ -3104,7 +3104,7 @@ const run = async (options) => {
 
     // The disk each database's volume is on, read inside its container (#12825).
     const rootDf = docker.docker.rootDirectory
-      ? runInCwd("df", ["-Pk", docker.docker.rootDirectory])
+      ? runInCwd("df", ["-Pk", "--", docker.docker.rootDirectory])
       : null;
 
     const volumeDisks = volumeDiskFindings(

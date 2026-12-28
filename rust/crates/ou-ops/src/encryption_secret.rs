@@ -110,6 +110,22 @@ pub fn generate_secret() -> String {
     hex::encode(bytes)
 }
 
+/// Extracts the raw right-hand side of the last assignment to `name` in `contents`
+/// verbatim (preserving quotes, `$`, ` #`, and edge spaces) so copying a secret to
+/// `ENCRYPTION_SECRET_PREVIOUS` never alters how Docker Compose reads it.
+pub fn raw_setting_value(contents: &str, name: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in contents.split('\n') {
+        let (body, _) = split_line_ending(line);
+        if assigned_key_of(body).as_deref() == Some(name) {
+            if let Some((_, rhs)) = body.split_once('=') {
+                found = Some(rhs.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// Sets `name=value` on its last line, or inserts it immediately after `after`,
 /// or appends it at the end (`RotateEncryptionSecret.js::withSetting`).
 pub fn with_setting(contents: &str, name: &str, value: &str, after: Option<&str>) -> String {
@@ -1411,10 +1427,13 @@ pub async fn run_rotate(
 
         let backup_path = rotation_backup_path(&config_path, context.now);
         let new_secret = generate_secret();
+        let previous_raw = raw_setting_value(&contents, SETTING)
+            .filter(|raw| !raw.trim().is_empty())
+            .unwrap_or_else(|| current.clone());
         let rotated = with_setting(
             &with_setting(&contents, SETTING, &new_secret, None),
             PREVIOUS_SETTING,
-            &current,
+            &previous_raw,
             Some(SETTING),
         );
         if let Err(err) = write_file_atomically(&backup_path, &contents, PRIVATE_MODE)

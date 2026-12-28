@@ -1,6 +1,7 @@
 // Writes config.env whole or not at all, after keeping a copy of what it
 // held.
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
@@ -144,24 +145,48 @@ const writeFileAtomically = (filePath, contents, options) => {
     fileSystem.accessSync(target, fs.constants.W_OK);
   }
 
-  const temporary = path.join(
-    path.dirname(target),
-    `${path.basename(target)}.tmp-${process.pid}`,
-  );
   const mode = existing
     ? existing.mode & 0o7777
     : given.mode === undefined
-      ? 0o666
+      ? 0o600
       : given.mode;
+  let temporary = null;
   let descriptor = null;
 
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const candidate = path.join(
+      path.dirname(target),
+      `${path.basename(target)}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
+    );
+
+    try {
+      descriptor = fileSystem.openSync(candidate, "wx", mode);
+      temporary = candidate;
+      break;
+    } catch (error) {
+      if (error && error.code === "EEXIST") {
+        continue;
+      }
+
+      throw error;
+    }
+  }
+
+  if (descriptor === null || temporary === null) {
+    const error = new Error(
+      `Could not create a temporary file beside ${target} after 100 attempts.`,
+    );
+    error.code = "EEXIST";
+    throw error;
+  }
+
   try {
-    descriptor = fileSystem.openSync(temporary, "w", mode);
+    // The mode exactly, whatever the umask, and the owner where allowed.
+    if (typeof fileSystem.fchmodSync === "function") {
+      fileSystem.fchmodSync(descriptor, mode);
+    }
 
     if (existing) {
-      // The mode exactly, whatever the umask, and the owner where allowed.
-      fileSystem.fchmodSync(descriptor, mode);
-
       try {
         fileSystem.fchownSync(descriptor, existing.uid, existing.gid);
       } catch (_error) {

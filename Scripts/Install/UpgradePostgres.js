@@ -154,9 +154,14 @@ const defaultRunCommand = (command, args, options) => {
     }
 
     const stdout = options.stdoutFile
-      ? fs.openSync(options.stdoutFile, "w")
+      ? fs.openSync(options.stdoutFile, "w", 0o600)
       : "pipe";
     if (typeof stdout === "number") {
+      try {
+        fs.fchmodSync(stdout, 0o600);
+      } catch (_error) {
+        // Non-POSIX filesystems ignore chmod.
+      }
       descriptors.push(stdout);
     }
 
@@ -463,7 +468,14 @@ const upgradePostgres = (given) => {
   );
 
   try {
-    fileSystem.mkdirSync(backupFolder, { recursive: true });
+    fileSystem.mkdirSync(backupFolder, { recursive: true, mode: 0o700 });
+    if (typeof fileSystem.chmodSync === "function") {
+      try {
+        fileSystem.chmodSync(backupFolder, 0o700);
+      } catch (_chmodError) {
+        // Non-POSIX filesystems ignore chmod.
+      }
+    }
   } catch (error) {
     log(
       stop(

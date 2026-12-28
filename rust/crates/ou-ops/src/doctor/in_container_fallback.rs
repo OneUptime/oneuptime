@@ -726,7 +726,7 @@ pub fn volume_disks_of(
                 &compose(
                     folder,
                     env,
-                    &words(&["exec", "-T", service, "df", "-Pk", dir]),
+                    &words(&["exec", "-T", service, "df", "-Pk", "--", dir]),
                 )
                 .timeout(COMMAND_TIMEOUT),
             );
