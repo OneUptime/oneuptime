@@ -435,6 +435,20 @@ impl QueueName {
         );
         usize::try_from(parsed).unwrap_or(policy.default_concurrency)
     }
+
+    /// Maximum concurrent running jobs allowed for any single project on `self`, given the
+    /// queue's total concurrency `at_once`. `RecordCreatedFollowUp` caps each project to a
+    /// quarter of the queue's slots (at least 1) so one project's hung chat server cannot
+    /// occupy every follow-up slot and starve other projects.
+    pub const fn max_per_project_for(self, at_once: usize) -> Option<usize> {
+        match self {
+            Self::RecordCreatedFollowUp => {
+                let quarter = at_once / 4;
+                Some(if quarter == 0 { 1 } else { quarter })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for QueueName {

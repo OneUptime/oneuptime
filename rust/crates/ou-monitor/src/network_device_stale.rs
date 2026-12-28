@@ -146,14 +146,24 @@ impl StalePollSweepSummary {
     }
 }
 
-/// Computes the staleness threshold in minutes: `max(3 * interval, 10)`.
+/// Maximum polling interval accepted for stale-poll cutoff arithmetic (1 year = 525,600 minutes).
+pub const MAX_POLLING_INTERVAL_IN_MINUTES: i32 = 525_600;
+
+/// Maximum staleness window in minutes (`3 * MAX_POLLING_INTERVAL_IN_MINUTES` = 3 years), ensuring
+/// cutoff timestamps stay well within PostgreSQL's valid `timestamptz` range.
+pub const MAX_STALE_AFTER_IN_MINUTES: i64 =
+    (MAX_POLLING_INTERVAL_IN_MINUTES as i64) * MISSED_POLLS_BEFORE_STALE;
+
+/// Computes the staleness threshold in minutes: `max(3 * clamped_interval, 10)`, bounded above by
+/// [`MAX_STALE_AFTER_IN_MINUTES`] so a huge polling interval cannot underflow PostgreSQL timestamps.
 pub fn stale_after_in_minutes(interval: Option<i32>) -> i64 {
     let iv = i64::from(
         interval
             .unwrap_or(DEFAULT_POLLING_INTERVAL_IN_MINUTES)
-            .max(1),
+            .clamp(1, MAX_POLLING_INTERVAL_IN_MINUTES),
     );
-    (iv * MISSED_POLLS_BEFORE_STALE).max(MIN_STALE_AFTER_IN_MINUTES)
+    iv.saturating_mul(MISSED_POLLS_BEFORE_STALE)
+        .clamp(MIN_STALE_AFTER_IN_MINUTES, MAX_STALE_AFTER_IN_MINUTES)
 }
 
 /// Computes extra minutes to wait for a connected probe that is currently behind on device polls:
@@ -480,8 +490,17 @@ impl Sweep<'_> {
                 }
                 summary.devices_checked += 1;
                 let probe = device.probe_id.and_then(|pid| probe_cache.get(&pid));
-                self.judge_silent_device(device, probe, cutoffs, summary)
-                    .await?;
+                if let Err(err) = self
+                    .judge_silent_device(device, probe, cutoffs, summary)
+                    .await
+                {
+                    tracing::error!(
+                        device_id = %device.id,
+                        project_id = %device.project_id,
+                        error = %err,
+                        "NetworkDeviceMonitor:CheckStalePolls failed for device; continuing sweep for remaining devices"
+                    );
+                }
             }
             if is_last_page {
                 return Ok(());
@@ -502,7 +521,12 @@ impl Sweep<'_> {
         let base_minutes = stale_after_in_minutes(device.polling_interval_in_minutes);
         let base_cutoff = cutoffs.of(base_minutes).await?;
         let backlog_cutoff = match probe.and_then(probe_backlog_in_minutes) {
-            Some(extra) => Some(cutoffs.of(base_minutes + extra).await?),
+            Some(extra) => {
+                let bounded = base_minutes
+                    .saturating_add(extra.max(0))
+                    .min(MAX_STALE_AFTER_IN_MINUTES);
+                Some(cutoffs.of(bounded).await?)
+            }
             None => None,
         };
         let monitors = sqlx::query(
@@ -817,5 +841,24 @@ mod tests {
         let said =
             "No poll of this device has arrived for 16 minutes. No probe is assigned to poll it.";
         assert_eq!(silent.reason.as_deref(), Some(said));
+    }
+
+    #[test]
+    fn stale_after_in_minutes_clamps_huge_and_non_positive_intervals() {
+        assert_eq!(stale_after_in_minutes(None), 15);
+        assert_eq!(stale_after_in_minutes(Some(0)), MIN_STALE_AFTER_IN_MINUTES);
+        assert_eq!(
+            stale_after_in_minutes(Some(-10)),
+            MIN_STALE_AFTER_IN_MINUTES
+        );
+        assert_eq!(stale_after_in_minutes(Some(5)), 15);
+        assert_eq!(
+            stale_after_in_minutes(Some(MAX_POLLING_INTERVAL_IN_MINUTES)),
+            MAX_STALE_AFTER_IN_MINUTES
+        );
+        assert_eq!(
+            stale_after_in_minutes(Some(i32::MAX)),
+            MAX_STALE_AFTER_IN_MINUTES
+        );
     }
 }

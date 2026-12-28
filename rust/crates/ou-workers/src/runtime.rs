@@ -814,11 +814,24 @@ impl WorkerRuntime {
         if self.config.disable_queue_workers || !self.config.worker_queues.is_worked_here(queue) {
             return Ok(None);
         }
-        if takes == JobsToTake::Any {
-            let worker = &self.config.worker_id;
-            return self.queue_backend.claim_next(queue, worker, lease).await;
+        let at_once = self.config.concurrency_for(queue).max(1);
+        let max_per_project = queue.max_per_project_for(at_once);
+        let worker = &self.config.worker_id;
+        match (takes, max_per_project) {
+            (JobsToTake::Any, Some(cap)) => {
+                self.queue_backend
+                    .claim_next_capped(queue, worker, lease, cap)
+                    .await
+            }
+            (JobsToTake::Small, Some(cap)) => {
+                self.queue_backend
+                    .claim_raw_next_small_capped(queue.as_str(), worker, lease, cap)
+                    .await
+            }
+            (JobsToTake::Any, None) => self.queue_backend.claim_next(queue, worker, lease).await,
+            (JobsToTake::Small, None) => self.claim_raw_job_of(queue.as_str(), lease, takes).await,
+            (JobsToTake::None, _) => Ok(None),
         }
-        self.claim_raw_job_of(queue.as_str(), lease, takes).await
     }
 
     /// The next job of `raw_queue`, of those that its worker takes now.

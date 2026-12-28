@@ -533,6 +533,9 @@ impl MonitorRecords {
             data.insert("stateChangeLog".to_string(), to_storable_json(&log));
         }
         let mut misc = Map::new();
+        // Post resolution messages to chat workspaces on the follow-up queue rather than awaiting
+        // external workspace HTTP calls (Mattermost/Matrix/Slack/Teams) inside MonitorIngest.
+        misc.insert("deferStateChangeFeed".to_string(), json!(true));
         if kind == RecordKind::Incident && resolving.status_is_decided {
             misc.insert(
                 STATUS_DECIDED_BY_CHECK_OF.to_string(),

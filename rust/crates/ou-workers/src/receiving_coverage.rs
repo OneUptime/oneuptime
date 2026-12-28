@@ -887,9 +887,14 @@ impl ReceivingCoverage {
         silence_in_minutes: i64,
         now: DateTime<Utc>,
     ) -> Result<DateTime<Utc>, sqlx::Error> {
-        let receiving_ms = silence_in_minutes.max(0) * 60_000;
-        let starts_at =
-            now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
+        const MAX_SILENCE_CUTOFF_MINUTES: i64 = 10 * 365 * 24 * 60;
+        let receiving_ms = silence_in_minutes
+            .clamp(0, MAX_SILENCE_CUTOFF_MINUTES)
+            .saturating_mul(60_000);
+        let starts_at = now
+            - ChronoDuration::milliseconds(
+                receiving_ms.saturating_add(MAX_RECEIVING_LOOKBACK_EXTENSION_MS),
+            );
         let gaps = self.get_gaps_of_arrivals(starts_at, now, now).await?;
         Ok(get_receiving_window_start(&gaps, now, receiving_ms, None))
     }
@@ -904,10 +909,14 @@ impl ReceivingCoverage {
         now: DateTime<Utc>,
         comes_back: ComesBack,
     ) -> Result<DateTime<Utc>, sqlx::Error> {
-        let window = ChronoDuration::minutes(silence_in_minutes.max(0));
+        const MAX_SILENCE_CUTOFF_MINUTES: i64 = 10 * 365 * 24 * 60;
+        let window =
+            ChronoDuration::minutes(silence_in_minutes.clamp(0, MAX_SILENCE_CUTOFF_MINUTES));
         let receiving_ms = window.num_milliseconds();
-        let starts_at =
-            now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
+        let starts_at = now
+            - ChronoDuration::milliseconds(
+                receiving_ms.saturating_add(MAX_RECEIVING_LOOKBACK_EXTENSION_MS),
+            );
         let gaps = self.get_ledger_gaps(starts_at, now, now).await?;
         let counts_until = comes_back
             .waited_for_since(&gaps, starts_at, now, window)

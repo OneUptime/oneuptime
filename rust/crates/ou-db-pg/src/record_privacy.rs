@@ -494,6 +494,49 @@ fn unseen_by(
     ))
 }
 
+/// Compiles `PrivateRecordCondition::Readable` for [`RecordReach::Names`] using one-row scalar
+/// sub-selects (`(SELECT 1 ... LIMIT 1) IS NULL`) so PostgreSQL plans each check once instead of
+/// multiplying planner work across nested `OR` branches inside AI run privacy filters.
+pub(crate) fn compile_named_one_row(
+    kind: PrivateRecordKind,
+    alias: &str,
+    column: &str,
+    user_id: Option<Uuid>,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let table = quote_ident(kind.table)?;
+    let column = format!("{alias}.{}", quote_ident(column)?);
+    let record = binder.next_alias("pr");
+    let unseen = match user_id {
+        None => String::new(),
+        Some(user_id) => {
+            let user = binder.push(SqlParam::Uuid(user_id));
+            let key = quote_ident(kind.key)?;
+            let owner_users = quote_ident(kind.owner_user_table)?;
+            let owner_teams = quote_ident(kind.owner_team_table)?;
+            let (owner_user, owner_team, member) = (
+                binder.next_alias("prou"),
+                binder.next_alias("prot"),
+                binder.next_alias("prtm"),
+            );
+            format!(
+                " AND ((SELECT 1 FROM {owner_users} {owner_user} WHERE {owner_user}.{key} = \
+                 {record}.\"_id\" AND {owner_user}.\"userId\" = {user} AND \
+                 {owner_user}.\"deletedAt\" IS NULL LIMIT 1) IS NULL) AND ((SELECT 1 FROM \
+                 {owner_teams} {owner_team} INNER JOIN \"TeamMember\" {member} ON \
+                 {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {owner_team}.{key} = \
+                 {record}.\"_id\" AND {member}.\"userId\" = {user} AND \
+                 {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE AND \
+                 {owner_team}.\"deletedAt\" IS NULL LIMIT 1) IS NULL)"
+            )
+        }
+    };
+    Ok(format!(
+        "({column} IS NULL OR ((SELECT 1 FROM {table} {record} WHERE {record}.\"_id\" = {column} \
+         AND {record}.\"isPrivate\" = TRUE{unseen} LIMIT 1) IS NULL))"
+    ))
+}
+
 /// The private records of `kind` a write with `reach` owns, as a condition on the record
 /// aliased `record`: the person's own, and each team's - a labelled team's carrying one of its
 /// labels (`getOwnedSql`). None when the reach owns nothing: then no private record is

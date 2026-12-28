@@ -93,6 +93,31 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError>;
 
+    /// [`Self::claim_next`], skipping projects that already have `max_per_project` running jobs
+    /// on `queue`. Defaults to [`Self::claim_next`] for backends without per-project tracking.
+    async fn claim_next_capped(
+        &self,
+        queue: QueueName,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        let _ = max_per_project;
+        self.claim_next(queue, worker_id, lease).await
+    }
+
+    /// [`Self::claim_raw_next_small`] with a per-project running cap.
+    async fn claim_raw_next_small_capped(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        let _ = max_per_project;
+        self.claim_raw_next_small(raw_queue, worker_id, lease).await
+    }
+
     /// Atomically claims the highest-priority ready job on an arbitrary raw
     /// `ou_jobs.queue` partition name (e.g. `"probe-offline-report"`).
     async fn claim_raw_next(
@@ -331,6 +356,32 @@ impl WorkerQueueBackend for PgQueueBackend {
     ) -> Result<Option<ClaimedJob>, WorkerError> {
         self.inner
             .claim_next(queue.as_str(), worker_id, lease)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn claim_next_capped(
+        &self,
+        queue: QueueName,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.inner
+            .claim_next_capped_per_project(queue.as_str(), worker_id, lease, max_per_project)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn claim_raw_next_small_capped(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.inner
+            .claim_next_small_capped_per_project(raw_queue, worker_id, lease, max_per_project)
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }

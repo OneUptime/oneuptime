@@ -6,7 +6,7 @@ use crate::tries::{asked_wait, Failure, NotDone, WayOut};
 use crate::webhook_target::{
     allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
 };
-use ou_http_kit::{read_answer, PinnedRequestError};
+use ou_http_kit::{connecting_within, read_answer, PinnedRequestError};
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::StatusCode;
 
@@ -93,9 +93,12 @@ pub(super) async fn call_pinned_server(
                 .to_owned(),
         ));
     }
-    let builder = trusting_process_roots(Client::builder())
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(30));
+    let builder = connecting_within(
+        trusting_process_roots(Client::builder()),
+        Duration::from_secs(10),
+    )
+    .redirect(redirect::Policy::none())
+    .timeout(Duration::from_secs(30));
     let client = pinned_client(builder, &validated, resolved_ips.clone())
         .build()
         .map_err(|err| refused(format!("Failed to build HTTP client: {err}")))?;

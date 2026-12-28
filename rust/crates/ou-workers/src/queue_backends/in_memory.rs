@@ -133,16 +133,36 @@ impl InMemoryQueueBackend {
     }
 
     /// The next job of `raw_queue`, claimed; where `most_bytes` is given, of those whose data
-    /// takes no more.
+    /// takes no more; where `max_per_project` is given, skipping any project that already holds
+    /// that many running jobs on `raw_queue`.
     fn claim(
         &self,
         raw_queue: &str,
         worker_id: &str,
         lease: Duration,
         most_bytes: Option<usize>,
+        max_per_project: Option<usize>,
     ) -> Option<ClaimedJob> {
         let now = Utc::now();
         let mut guard = self.jobs.lock();
+        let running_by_project: HashMap<String, usize> = if max_per_project.is_some() {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for row in guard
+                .values()
+                .filter(|j| j.queue == raw_queue && j.status == InMemoryJobStatus::Running)
+            {
+                if let Some(pid) = row
+                    .payload
+                    .pointer("/data/projectId")
+                    .and_then(Value::as_str)
+                {
+                    *counts.entry(pid.to_ascii_lowercase()).or_insert(0) += 1;
+                }
+            }
+            counts
+        } else {
+            HashMap::new()
+        };
         let id = guard
             .values()
             .filter(|j| {
@@ -150,6 +170,18 @@ impl InMemoryQueueBackend {
                     && j.status == InMemoryJobStatus::Queued
                     && j.available_at <= now
                     && most_bytes.is_none_or(|most| json_memory(&j.payload) <= most)
+                    && max_per_project.is_none_or(|cap| {
+                        j.payload
+                            .pointer("/data/projectId")
+                            .and_then(Value::as_str)
+                            .is_none_or(|pid| {
+                                running_by_project
+                                    .get(&pid.to_ascii_lowercase())
+                                    .copied()
+                                    .unwrap_or(0)
+                                    < cap
+                            })
+                    })
             })
             // Highest priority first, then the longest due, then the oldest.
             .min_by_key(|j| (std::cmp::Reverse(j.priority), j.available_at, j.id))?
@@ -319,13 +351,29 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         self.claim_raw_next(queue.as_str(), worker_id, lease).await
     }
 
+    async fn claim_next_capped(
+        &self,
+        queue: QueueName,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        Ok(self.claim(
+            queue.as_str(),
+            worker_id,
+            lease,
+            None,
+            Some(max_per_project.max(1)),
+        ))
+    }
+
     async fn claim_raw_next(
         &self,
         raw_queue: &str,
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
-        Ok(self.claim(raw_queue, worker_id, lease, None))
+        Ok(self.claim(raw_queue, worker_id, lease, None, None))
     }
 
     async fn claim_raw_next_small(
@@ -334,7 +382,23 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
-        Ok(self.claim(raw_queue, worker_id, lease, Some(SMALL_JOB_BYTES)))
+        Ok(self.claim(raw_queue, worker_id, lease, Some(SMALL_JOB_BYTES), None))
+    }
+
+    async fn claim_raw_next_small_capped(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        Ok(self.claim(
+            raw_queue,
+            worker_id,
+            lease,
+            Some(SMALL_JOB_BYTES),
+            Some(max_per_project.max(1)),
+        ))
     }
 
     async fn ack(&self, job_id: i64, worker_id: &str) -> Result<bool, WorkerError> {
@@ -679,4 +743,86 @@ fn waits_for_its_due_time(
     now: DateTime<Utc>,
 ) -> bool {
     available_at > now && idempotency_key.is_some_and(|key| key.starts_with("repeat:"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_created_follow_up_caps_running_jobs_per_project(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            QueueName::RecordCreatedFollowUp.max_per_project_for(20),
+            Some(5)
+        );
+        assert_eq!(
+            QueueName::RecordCreatedFollowUp.max_per_project_for(1),
+            Some(1)
+        );
+        assert_eq!(QueueName::Worker.max_per_project_for(20), None);
+
+        let backend = InMemoryQueueBackend::new();
+        for seq in 0..4 {
+            backend
+                .enqueue(&EnqueueJob::new(
+                    QueueName::RecordCreatedFollowUp.as_str(),
+                    json!({
+                        "jobName": "RecordStateChangeFollowUp",
+                        "data": { "projectId": "proj-a", "seq": seq }
+                    }),
+                ))
+                .await?;
+        }
+        backend
+            .enqueue(&EnqueueJob::new(
+                QueueName::RecordCreatedFollowUp.as_str(),
+                json!({
+                    "jobName": "RecordStateChangeFollowUp",
+                    "data": { "projectId": "proj-b", "seq": 0 }
+                }),
+            ))
+            .await?;
+
+        let lease = Duration::from_secs(30);
+        let pid = |job: &ClaimedJob| {
+            job.payload
+                .pointer("/data/projectId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        let a1 = backend
+            .claim_next_capped(QueueName::RecordCreatedFollowUp, "w1", lease, 2)
+            .await?
+            .ok_or("a1")?;
+        let a2 = backend
+            .claim_next_capped(QueueName::RecordCreatedFollowUp, "w1", lease, 2)
+            .await?
+            .ok_or("a2")?;
+        assert_eq!(pid(&a1), "proj-a");
+        assert_eq!(pid(&a2), "proj-a");
+
+        // Project A is at its cap of 2: the next claim skips Project A and runs Project B.
+        let b1 = backend
+            .claim_next_capped(QueueName::RecordCreatedFollowUp, "w1", lease, 2)
+            .await?
+            .ok_or("b1")?;
+        assert_eq!(pid(&b1), "proj-b");
+
+        // No other project has queued work; Project A waits until one of its slots finishes.
+        assert!(backend
+            .claim_next_capped(QueueName::RecordCreatedFollowUp, "w1", lease, 2)
+            .await?
+            .is_none());
+
+        assert!(backend.ack(a1.id, "w1").await?);
+        let a3 = backend
+            .claim_next_capped(QueueName::RecordCreatedFollowUp, "w1", lease, 2)
+            .await?
+            .ok_or("a3")?;
+        assert_eq!(pid(&a3), "proj-a");
+        Ok(())
+    }
 }

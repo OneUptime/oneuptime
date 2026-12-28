@@ -1338,3 +1338,28 @@ async fn a_silence_that_node_told_of_is_not_told_again() -> TestResult {
     assert_eq!((swept.deduplicated, swept.monitors_evaluated), (1, 0));
     Ok(())
 }
+
+/// A pre-existing device with a huge `pollingIntervalInMinutes` (`i32::MAX`) cannot fail the
+/// stale-poll sweep with PostgreSQL `timestamp out of range` or skip devices ordered after it.
+#[tokio::test]
+async fn a_device_with_a_huge_polling_interval_does_not_stall_other_devices() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let d1 = network.device().await?;
+    let d2 = network.device().await?;
+    let (first_id, second_id) = if d1 < d2 { (d1, d2) } else { (d2, d1) };
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "pollingIntervalInMinutes" = $2 WHERE "_id" = $1"#)
+        .bind(first_id)
+        .bind(i32::MAX)
+        .execute(&network.pool)
+        .await?;
+    network.last_polled(first_id, 20).await?;
+    network.watched_for(second_id, is_down()).await?;
+    network.last_polled(second_id, 20).await?;
+
+    let swept = network.swept(&LocalCacheBackend::new(100)).await?;
+    assert_eq!(swept.devices_checked, 2);
+    assert_eq!(swept.monitors_evaluated, 1);
+    Ok(())
+}

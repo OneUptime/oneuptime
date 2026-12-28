@@ -82,19 +82,19 @@ mod tests {
         let mut binder = ParamBinder::new();
         let sql = run_about_sql("\"AIRun\"", &props, &mut binder)?.unwrap_or_default();
         for needle in [
-            "\"AIRun\".\"triggeredByIncidentId\" IS NULL",
-            "\"AIRun\".\"triggeredByAlertId\" IS NULL",
+            ".\"triggeredByIncidentId\" IS NULL",
+            ".\"triggeredByAlertId\" IS NULL",
             "\"AutoRemediationSuggestion\"",
-            "\"AIRun\".\"carriedIncidentIds\" IS NULL",
-            "\"AIRun\".\"triggeredByDataSecurityIssueId\" IS NULL",
-            "\"AIRun\".\"codeTaskId\" IS NULL OR EXISTS",
+            ".\"carriedIncidentIds\" IS NULL",
+            ".\"triggeredByDataSecurityIssueId\" IS NULL",
+            "SELECT \"AIRun\".\"codeTaskId\" WHERE \"AIRun\".\"codeTaskId\" IS NOT NULL",
         ] {
             assert!(sql.contains(needle), "{needle} missing from {sql}");
         }
         let runs =
             readable_runs_sql("\"pr\".\"aiRunId\"", &props, &mut binder)?.unwrap_or_default();
         assert!(
-            runs.starts_with("(\"pr\".\"aiRunId\" IS NULL OR EXISTS"),
+            runs.starts_with("(\"pr\".\"aiRunId\" IS NULL OR ((SELECT 1 FROM \"AIRun\""),
             "{runs}"
         );
         let carried = carried_records_sql("\"pr\"", &props, &mut binder)?.unwrap_or_default();

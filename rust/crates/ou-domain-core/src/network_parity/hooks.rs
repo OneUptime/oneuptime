@@ -143,13 +143,25 @@ const POLL_CONFIG_COLUMNS: [&str; 20] = [
 /// What turning on the polling of a device that takes its status from a monitor is told.
 const MONITOR_BACKED_IS_NOT_POLLED_MESSAGE: &str = "This device is monitor-backed, so there is nothing to poll: the status of its bound monitor is its status. Switch its monitoring method to Probe first.";
 
+/// Maximum allowed polling interval for a network device (1 year = 525,600 minutes) so stale-poll
+/// cutoff arithmetic cannot underflow PostgreSQL's timestamp range.
+const MAX_POLLING_INTERVAL_IN_MINUTES: i32 = 525_600;
+
 /// What a save is refused with that has a device polled at no interval.
 const POLLING_INTERVAL_ERROR: &str = "Polling Interval must be at least 1 minute.";
+
+/// What a save is refused with when a polling interval exceeds [`MAX_POLLING_INTERVAL_IN_MINUTES`].
+const POLLING_INTERVAL_MAX_ERROR: &str = "Polling Interval must be at most 525600 minutes.";
 
 /// Whether `minutes`, a device's polling interval, is none that it could be polled at. Without one
 /// it is polled every five minutes.
 fn is_no_interval(minutes: Option<&Value>) -> bool {
     number(minutes).is_some_and(|minutes| minutes < 1.0)
+}
+
+/// Whether `minutes` exceeds [`MAX_POLLING_INTERVAL_IN_MINUTES`].
+fn is_interval_too_large(minutes: Option<&Value>) -> bool {
+    number(minutes).is_some_and(|minutes| minutes > f64::from(MAX_POLLING_INTERVAL_IN_MINUTES))
 }
 
 /// What the probe found last says nothing of a device that its monitor speaks for from now on
@@ -411,6 +423,9 @@ impl ModelHooks for NetworkDeviceHooks {
         if is_no_interval(create_by.data.get("pollingIntervalInMinutes")) {
             return Err(DbError::BadData(POLLING_INTERVAL_ERROR.to_string()));
         }
+        if is_interval_too_large(create_by.data.get("pollingIntervalInMinutes")) {
+            return Err(DbError::BadData(POLLING_INTERVAL_MAX_ERROR.to_string()));
+        }
         settle_name(&mut create_by.data);
         record_discovered_name(&mut create_by.data)?;
         let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
@@ -473,6 +488,9 @@ impl ModelHooks for NetworkDeviceHooks {
                 .insert("isMacAddressLearned".to_string(), Value::Bool(false));
         }
         read_own_tables(&mut update_by.data)?;
+        if is_interval_too_large(update_by.data.get("pollingIntervalInMinutes")) {
+            return Err(DbError::BadData(POLLING_INTERVAL_MAX_ERROR.to_string()));
+        }
 
         let becomes_monitor_backed = has_monitor_method(&update_by.data);
         let becomes_polled = !becomes_monitor_backed && writes(&update_by, &["monitoringMethod"]);

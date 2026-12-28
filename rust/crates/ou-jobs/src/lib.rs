@@ -410,6 +410,54 @@ const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
    RETURNING j."id", j."queue", j."payload"::text AS "payload", j."attempts", j."max_attempts",
              j."lease_expires_at", j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
 
+const CLAIM_NEXT_CAPPED_PER_PROJECT_SQL: &str = r#"WITH running_at_cap AS (
+       SELECT lower("payload" #>> '{data,projectId}') AS "project_id"
+       FROM "ou_jobs"
+       WHERE "queue" = $1
+         AND "status" = 'running'
+         AND "payload" #>> '{data,projectId}' IS NOT NULL
+       GROUP BY 1
+       HAVING COUNT(*) >= $5
+   ),
+   next_job AS (
+       SELECT "id"
+       FROM "ou_jobs"
+       WHERE "queue" = $1
+         AND "status" = 'queued'
+         AND "available_at" <= NOW()
+         AND ($4::int4 IS NULL OR pg_column_size("payload") <= $4)
+         AND (
+             "waiting_dedup_key" IS NULL
+             OR NOT EXISTS (
+                 SELECT 1 FROM "ou_jobs" r
+                 WHERE r."queue" = "ou_jobs"."queue"
+                   AND r."waiting_dedup_key" = "ou_jobs"."waiting_dedup_key"
+                   AND r."status" = 'running'
+             )
+         )
+         AND (
+             "payload" #>> '{data,projectId}' IS NULL
+             OR lower("payload" #>> '{data,projectId}') NOT IN (SELECT "project_id" FROM running_at_cap)
+         )
+       ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
+       FOR UPDATE SKIP LOCKED
+       LIMIT 1
+   )
+   UPDATE "ou_jobs" j
+   SET "status" = 'running',
+       "locked_by" = $2,
+       "lease_expires_at" = NOW() + make_interval(secs => $3),
+       "attempts" = j."attempts" + 1,
+       "processed_at" = NOW(),
+       "updated_at" = NOW()
+   FROM next_job
+   WHERE j."id" = next_job."id"
+   RETURNING j."id", j."queue", j."payload"::text AS "payload", j."attempts", j."max_attempts",
+             j."lease_expires_at", j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
+
+/// Queue name whose running jobs are bounded per project, so finishing one wakes waiting peers.
+const RECORD_FOLLOW_UP_QUEUE_NAME: &str = "RecordCreatedFollowUp";
+
 /// The columns a job keeps of its failed attempts, beside those [`JOB_TABLES`]
 /// creates `ou_jobs` with: added to a table an
 /// earlier release created, nullable and without a default, so adding one
@@ -896,7 +944,7 @@ impl PgJobQueue {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, JobError> {
-        self.claim(queue, worker_id, lease, None).await
+        self.claim(queue, worker_id, lease, None, None).await
     }
 
     /// [`Self::claim_next`] of the jobs whose payload takes no more than
@@ -907,8 +955,47 @@ impl PgJobQueue {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, JobError> {
-        self.claim(queue, worker_id, lease, Some(SMALL_JOB_STORED_BYTES))
+        self.claim(queue, worker_id, lease, Some(SMALL_JOB_STORED_BYTES), None)
             .await
+    }
+
+    /// [`Self::claim_next`], skipping queued jobs whose `payload.data.projectId` already has at
+    /// least `max_per_project` running jobs on `queue` across all workers, so one project's slow
+    /// downstream server cannot monopolize the queue.
+    pub async fn claim_next_capped_per_project(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, JobError> {
+        self.claim(
+            queue,
+            worker_id,
+            lease,
+            None,
+            Some(i64::try_from(max_per_project.max(1)).unwrap_or(i64::MAX)),
+        )
+        .await
+    }
+
+    /// [`Self::claim_next_small`] with the per-project running cap of
+    /// [`Self::claim_next_capped_per_project`].
+    pub async fn claim_next_small_capped_per_project(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        max_per_project: usize,
+    ) -> Result<Option<ClaimedJob>, JobError> {
+        self.claim(
+            queue,
+            worker_id,
+            lease,
+            Some(SMALL_JOB_STORED_BYTES),
+            Some(i64::try_from(max_per_project.max(1)).unwrap_or(i64::MAX)),
+        )
+        .await
     }
 
     async fn claim(
@@ -917,15 +1004,30 @@ impl PgJobQueue {
         worker_id: &str,
         lease: Duration,
         most_stored_bytes: Option<i32>,
+        max_per_project: Option<i64>,
     ) -> Result<Option<ClaimedJob>, JobError> {
         let lease_secs = lease.as_secs_f64().max(0.001);
-        let row = sqlx::query(CLAIM_NEXT_SQL)
-            .bind(queue)
-            .bind(worker_id)
-            .bind(lease_secs)
-            .bind(most_stored_bytes)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = match max_per_project {
+            Some(cap) => {
+                sqlx::query(CLAIM_NEXT_CAPPED_PER_PROJECT_SQL)
+                    .bind(queue)
+                    .bind(worker_id)
+                    .bind(lease_secs)
+                    .bind(most_stored_bytes)
+                    .bind(cap)
+                    .fetch_optional(&self.pool)
+                    .await?
+            }
+            None => {
+                sqlx::query(CLAIM_NEXT_SQL)
+                    .bind(queue)
+                    .bind(worker_id)
+                    .bind(lease_secs)
+                    .bind(most_stored_bytes)
+                    .fetch_optional(&self.pool)
+                    .await?
+            }
+        };
 
         let Some(row) = row else {
             return Ok(None);
@@ -968,8 +1070,8 @@ impl PgJobQueue {
             return Ok(false);
         };
         let waiting_dedup_key: Option<String> = row.try_get("waiting_dedup_key")?;
-        if waiting_dedup_key.is_some() {
-            let queue: String = row.try_get("queue")?;
+        let queue: String = row.try_get("queue")?;
+        if waiting_dedup_key.is_some() || queue == RECORD_FOLLOW_UP_QUEUE_NAME {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
                 .bind(&queue)
@@ -1085,7 +1187,7 @@ impl PgJobQueue {
             .await?;
 
             tx.commit().await?;
-            if waiting_dedup_key.is_some() {
+            if waiting_dedup_key.is_some() || queue == RECORD_FOLLOW_UP_QUEUE_NAME {
                 sqlx::query("SELECT pg_notify($1, $2)")
                     .bind(JOBS_NOTIFY_CHANNEL)
                     .bind(&queue)
@@ -1167,7 +1269,7 @@ impl PgJobQueue {
         }
 
         tx.commit().await?;
-        if superseded {
+        if superseded || queue == RECORD_FOLLOW_UP_QUEUE_NAME {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
                 .bind(&queue)
@@ -2272,6 +2374,115 @@ mod tests {
             assert!(!claim.contains("Seq Scan"), "{claim}");
             assert!(!claim.contains("Sort"), "{claim}");
         }
+
+        Ok(())
+    }
+
+    /// `claim_next_capped_per_project` skips projects at their running cap so one project's
+    /// backlog cannot starve other projects on `RecordCreatedFollowUp`, while reading the ready
+    /// and running indexes without a sequential scan or sort.
+    #[tokio::test]
+    async fn claim_next_capped_per_project_enforces_cap_and_reads_indexes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        for fill in [
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts")
+               SELECT 'RecordCreatedFollowUp', '{}', 'completed', 1 FROM generate_series(1, 5000)"#,
+            r#"ANALYZE "ou_jobs""#,
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(fill))
+                .execute(&pool)
+                .await?;
+        }
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {CLAIM_NEXT_CAPPED_PER_PROJECT_SQL}"
+        )))
+        .bind(RECORD_FOLLOW_UP_QUEUE_NAME)
+        .bind("worker-1")
+        .bind(30.0_f64)
+        .bind(None::<i32>)
+        .bind(2_i64)
+        .fetch_all(&pool)
+        .await?;
+        let plan = plan.join("\n");
+        assert!(plan.contains("idx_ou_jobs_ready"), "{plan}");
+        assert!(!plan.contains("Seq Scan"), "{plan}");
+        assert!(!plan.contains("Sort"), "{plan}");
+
+        // Project A queues 5 jobs ahead of Project B's 2 jobs.
+        for i in 0..5 {
+            queue
+                .enqueue(&EnqueueJob::new(
+                    RECORD_FOLLOW_UP_QUEUE_NAME,
+                    serde_json::json!({
+                        "jobName": "RecordStateChangeFollowUp",
+                        "data": { "projectId": "proj-a", "seq": i }
+                    }),
+                ))
+                .await?;
+        }
+        for i in 0..2 {
+            queue
+                .enqueue(&EnqueueJob::new(
+                    RECORD_FOLLOW_UP_QUEUE_NAME,
+                    serde_json::json!({
+                        "jobName": "RecordStateChangeFollowUp",
+                        "data": { "projectId": "proj-b", "seq": i }
+                    }),
+                ))
+                .await?;
+        }
+
+        let lease = Duration::from_secs(60);
+        let pid_of = |job: &ClaimedJob| {
+            job.payload
+                .pointer("/data/projectId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        // First two claims take Project A up to its cap of 2.
+        let a1 = queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .ok_or("a1")?;
+        let a2 = queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .ok_or("a2")?;
+        assert_eq!(pid_of(&a1), "proj-a");
+        assert_eq!(pid_of(&a2), "proj-a");
+
+        // Next two claims skip Project A's 3 remaining jobs and serve Project B immediately.
+        let b1 = queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .ok_or("b1")?;
+        let b2 = queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .ok_or("b2")?;
+        assert_eq!(pid_of(&b1), "proj-b");
+        assert_eq!(pid_of(&b2), "proj-b");
+
+        // While Project A still holds 2 running jobs, no further job of Project A is claimed.
+        assert!(queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .is_none());
+
+        // Once one of Project A's jobs finishes, its next waiting job is claimable immediately.
+        assert!(queue.ack(a1.id, "w1").await?);
+        let a3 = queue
+            .claim_next_capped_per_project(RECORD_FOLLOW_UP_QUEUE_NAME, "w1", lease, 2)
+            .await?
+            .ok_or("a3")?;
+        assert_eq!(pid_of(&a3), "proj-a");
 
         Ok(())
     }
