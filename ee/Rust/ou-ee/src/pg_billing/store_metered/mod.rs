@@ -324,16 +324,18 @@ impl PgBillingStore {
             })
             .collect();
 
-        if plan_ids.is_empty() && provider.is_none() {
-            return self
-                .update_team_members_if_null()
-                .await
-                .map_err(billing_err_str);
+        if plan_ids.is_empty() {
+            if provider.is_none() {
+                return self
+                    .update_team_members_if_null()
+                    .await
+                    .map_err(billing_err_str);
+            }
+            return Ok(0);
         }
 
         let mut after = Uuid::nil();
         let mut synced = 0u64;
-        let plan_filter: Option<&[String]> = (!plan_ids.is_empty()).then_some(plan_ids.as_slice());
         loop {
             let drifted: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT p._id
@@ -341,7 +343,7 @@ impl PgBillingStore {
                    WHERE p."deletedAt" IS NULL
                      AND p."billingMarketplace" IS NULL
                      AND p."paymentProviderSubscriptionId" IS NOT NULL
-                     AND ($1::text[] IS NULL OR p."paymentProviderPlanId" = ANY($1::text[]))
+                     AND p."paymentProviderPlanId" = ANY($1::text[])
                      AND p._id > $2
                      AND p."paymentProviderSubscriptionSeats" IS DISTINCT FROM GREATEST(
                          1,
@@ -352,7 +354,7 @@ impl PgBillingStore {
                    ORDER BY p._id ASC
                    LIMIT 500"#,
             )
-            .bind(plan_filter)
+            .bind(&plan_ids)
             .bind(after)
             .fetch_all(&self.pool)
             .await
@@ -491,36 +493,53 @@ impl PgBillingStore {
         .map_err(billing_err_str)?;
         let seats_u64 = u64::try_from(seats.max(1)).unwrap_or(1);
 
-        if let (Some(prov), Some(proj)) = (
-            provider,
-            self.get_project_billing(project_id)
-                .await
-                .map_err(billing_err_str)?,
-        ) {
-            if let (Some(sub_id), Some(plan_id)) = (proj.subscription_id, proj.plan_id) {
-                // Mark seats unknown before calling Stripe so a mid-call failure is reconciled later.
-                sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "paymentProviderSubscriptionSeats" = NULL
-                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .execute(&self.pool)
+        let proj = self
+            .get_project_billing(project_id)
+            .await
+            .map_err(billing_err_str)?;
+        let synced_sub = proj.as_ref().and_then(|p| {
+            let is_marketplace = p
+                .billing_marketplace
+                .as_deref()
+                .is_some_and(|m| !m.is_empty());
+            if is_marketplace {
+                return None;
+            }
+            let sub_id = p.subscription_id.as_deref().filter(|s| !s.is_empty())?;
+            let plan_id = p.plan_id.as_deref().filter(|s| !s.is_empty())?;
+            Some((sub_id.to_string(), plan_id.to_string()))
+        });
+
+        if let (Some(prov), Some((sub_id, plan_id))) = (provider, synced_sub.as_ref()) {
+            // Mark seats unknown before calling Stripe so a mid-call failure is reconciled later.
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderSubscriptionSeats" = NULL
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .execute(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+            prov.change_quantity(sub_id, seats_u64, plan_id)
                 .await
                 .map_err(billing_err_str)?;
-                prov.change_quantity(&sub_id, seats_u64, &plan_id)
-                    .await
-                    .map_err(billing_err_str)?;
-            }
         }
 
+        let expected_sub = proj.as_ref().and_then(|p| p.subscription_id.as_deref());
+        let expected_plan = proj.as_ref().and_then(|p| p.plan_id.as_deref());
         sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderSubscriptionSeats" = $2, "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+               WHERE _id = $1
+                 AND "deletedAt" IS NULL
+                 AND "paymentProviderSubscriptionId" IS NOT DISTINCT FROM $3
+                 AND "paymentProviderPlanId" IS NOT DISTINCT FROM $4"#,
         )
         .bind(project_id)
         .bind(i32::try_from(seats_u64).unwrap_or(i32::MAX))
+        .bind(expected_sub)
+        .bind(expected_plan)
         .execute(&self.pool)
         .await
         .map_err(billing_err_str)?;
