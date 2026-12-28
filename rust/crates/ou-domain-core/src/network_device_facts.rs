@@ -190,6 +190,7 @@ impl<'a> Device<'a> {
             sys_object_id: self.answered("sysObjectId", "sysObjectId"),
             vendor: self.readings.stored_vendor(),
             model: self.model(),
+            platform: None,
             name: self.column("name"),
             sys_name: self
                 .answered("sysName", "sysName")

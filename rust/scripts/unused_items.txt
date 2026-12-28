@@ -18,6 +18,9 @@ ee/Rust/ou-ee/src/pg_license.rs
 ee/Rust/ou-ee/src/pg_scim.rs
   build_pg_scim_identity_router - leftover
 
+rust/crates/ou-agent/src/spawn_sandbox.rs
+  NUL_REPLACEMENT - leftover
+
 rust/crates/ou-ai/src/code_fix/fix_production/check.rs
   FixProductionCheck::is_checked_here - leftover
 
@@ -38,6 +41,10 @@ rust/crates/ou-db-ch/src/client/wal_flush.rs
 rust/crates/ou-db-pg/src/rbac/mod.rs
   ColumnWithholdingPlan::apply_to_row - leftover
 
+rust/crates/ou-db-pg/src/storable.rs
+  StorableJson::to_json_string - leftover
+  StorableText::truncated_chars - leftover
+
 rust/crates/ou-domain-core/src/claim_set_aside.rs
   SET_ASIDE_FIRST_RULE_PARAMETER - leftover
 
@@ -53,8 +60,14 @@ rust/crates/ou-domain-incidents/src/readiness/removal.rs
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
 
+rust/crates/ou-domain-platform/src/public_dashboard_promql.rs
+  resolve_public_slo_history_variables - leftover
+
 rust/crates/ou-domain-platform/src/security_data_hooks/common.rs
   enqueue_runbook_execution_job - leftover
+
+rust/crates/ou-http-kit/src/client.rs
+  PinnedRequest::send_direct_trusting - leftover
 
 rust/crates/ou-kubernetes/src/compliance/node_benchmark_scoring.rs
   get_node_benchmark_scope - leftover
