@@ -37,8 +37,9 @@ mod no_such_field;
 mod values;
 mod where_clause;
 
+pub(crate) use values::stringify_json_text_columns;
 #[cfg(test)]
-use values::value_to_plain_string;
+use values::{accepts_json_text_on_write, value_to_plain_string};
 use values::{bind_column_array, bind_compared_value};
 pub use values::{
     bind_column_value, decode_bytea_value, decode_pg_bytea_hex, unwrap_typed_wire_scalar,
@@ -2622,9 +2623,15 @@ mod tests {
         assert!(compile_update(incident, &[branch(json!({}))], &Map::new(), &props).is_ok());
         let buf_wire = json!({"_type": "Buffer", "value": {"type": "Buffer", "data": [1, 2]}});
         assert_eq!(unwrap_typed_wire_scalar(&buf_wire)?, buf_wire);
-        assert_eq!(value_to_plain_string(&json!(true))?, "true");
-        assert_eq!(value_to_plain_string(&json!(42))?, "42");
-        assert!(value_to_plain_string(&json!([1])).is_err());
+        assert_eq!(value_to_plain_string("title", &json!(true))?, "true");
+        assert_eq!(value_to_plain_string("title", &json!(42))?, "42");
+        assert_eq!(
+            value_to_plain_string("title", &json!([1])),
+            Err(DbError::BadData(
+                "Invalid value for column 'title'. Expected a scalar text, number, or boolean value."
+                    .to_string()
+            ))
+        );
 
         Ok(())
     }
@@ -3020,7 +3027,9 @@ mod tests {
         ] {
             assert_eq!(
                 where_sql(incident, column(op), &props),
-                bad("Expected a scalar text, number, or boolean value.")
+                bad(
+                    "Invalid value for column 'title'. Expected a scalar text, number, or boolean value."
+                )
             );
         }
         // A many-to-one relation that is null is its column that is null.
@@ -3080,11 +3089,13 @@ mod tests {
         Ok(())
     }
 
-    /// What a filter compares with is no value: written to a column of any kind but json, which
-    /// keeps what it is given, it is refused.
+    /// What a filter compares with is no value: refused for every column except jsonb in filters,
+    /// refused when writing to any non-freeform column, and refused even on freeform text columns
+    /// when it is a query operator or malformed typed wire envelope. Plain JSON objects and arrays
+    /// written to freeform text columns serialize as JSON text, matching Node.
     #[test]
-    fn a_condition_is_not_written_as_a_value() {
-        let conditions = [
+    fn a_condition_is_not_written_as_a_value() -> Result<(), Box<dyn std::error::Error>> {
+        let operator_conditions = [
             json!({"_type": "NotNull"}),
             json!({"_type": "IsNull"}),
             json!({"_type": "NotEqual", "value": "x"}),
@@ -3092,22 +3103,88 @@ mod tests {
             json!({"_type": "Search", "value": "x"}),
             json!({"_type": "ObjectID", "value": {"_type": "NotNull"}}),
             json!({"_type": "HashedString", "value": ["x"]}),
-            json!({"$ne": "x"}),
-            json!({}),
-            json!([U1]),
         ];
+        let structured_values = [json!({"$ne": "x"}), json!({}), json!([U1])];
         let columns = ou_schema_ir::pg_tables().iter().flat_map(|t| t.columns());
         let kinds: BTreeMap<_, _> = columns.map(|column| (column.sql_type, column)).collect();
         assert!(kinds.len() > 6, "{:?}", kinds.keys());
         for (kind, column) in kinds.into_iter().filter(|(kind, _)| *kind != "jsonb") {
-            for condition in &conditions {
+            for condition in operator_conditions.iter().chain(&structured_values) {
+                let compared = bind_compared_value(column, condition, &mut ParamBinder::new());
+                assert!(
+                    matches!(compared, Err(DbError::BadData(ref msg)) if msg.contains(column.name)),
+                    "filter {kind}.{}, {condition}: {compared:?}",
+                    column.name
+                );
+            }
+            for condition in &operator_conditions {
                 let written = bind_column_value(column, condition, &mut ParamBinder::new());
                 assert!(
-                    matches!(written, Err(DbError::BadData(_))),
-                    "{kind}, {condition}: {written:?}"
+                    matches!(written, Err(DbError::BadData(ref msg)) if msg.contains(column.name)),
+                    "write operator {kind}.{}, {condition}: {written:?}",
+                    column.name
+                );
+            }
+            if !accepts_json_text_on_write(column) {
+                for value in &structured_values {
+                    let written = bind_column_value(column, value, &mut ParamBinder::new());
+                    assert!(
+                        matches!(written, Err(DbError::BadData(ref msg)) if msg.contains(column.name)),
+                        "write non-text {kind}.{}, {value}: {written:?}",
+                        column.name
+                    );
+                }
+            }
+        }
+
+        // Typed/hashed/encrypted string columns still refuse objects and arrays on write, naming
+        // the column.
+        for (table_name, col_name) in [
+            ("ProjectSMTPConfig", "fromEmail"),
+            ("Label", "color"),
+            ("Service", "runbookUrl"),
+            ("User", "password"),
+            ("Monitor", "incomingRequestSecretKey"),
+        ] {
+            let col = find_pg_table(table_name)
+                .and_then(|table| find_column(table, col_name))
+                .ok_or_else(|| format!("missing {table_name}.{col_name}"))?;
+            for value in &structured_values {
+                let written = bind_column_value(col, value, &mut ParamBinder::new());
+                assert!(
+                    matches!(written, Err(DbError::BadData(ref msg)) if msg.contains(col.name)),
+                    "typed {table_name}.{col_name}, {value}: {written:?}"
                 );
             }
         }
+
+        // Freeform text/markdown columns serialize plain JSON objects and arrays as compact JSON
+        // text on write, while filters on those same columns refuse them and name the column.
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let description = find_column(incident, "description").ok_or("Incident.description")?;
+        let root_cause = find_column(incident, "rootCause").ok_or("Incident.rootCause")?;
+        let payload = json!({"k": "v", "n": [1, null]});
+        let list_payload = json!(["a", 2, null]);
+        let mut binder = ParamBinder::new();
+        assert_eq!(bind_column_value(description, &payload, &mut binder)?, "$1");
+        assert_eq!(
+            bind_column_value(root_cause, &list_payload, &mut binder)?,
+            "$2"
+        );
+        assert_eq!(
+            binder.into_params(),
+            vec![
+                SqlParam::Text(serde_json::to_string(&payload)?),
+                SqlParam::Text(serde_json::to_string(&list_payload)?),
+            ]
+        );
+        assert_eq!(
+            bind_compared_value(description, &payload, &mut ParamBinder::new()),
+            bad(
+                "Invalid value for column 'description'. Expected a scalar text, number, or boolean value."
+            )
+        );
+        Ok(())
     }
 
     #[test]

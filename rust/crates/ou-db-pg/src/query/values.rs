@@ -5,9 +5,142 @@ use crate::id_values::{invalid_id_in_data, invalid_id_in_query};
 use crate::props::DbError;
 use crate::stored_boolean::{not_a_boolean, to_stored_boolean};
 use chrono::{DateTime, Utc};
-use ou_schema_ir::PgColumnDescriptor;
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::{bytes_of_buffer, whole_number, ObjectType};
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+/// Whether `tag` is one of the typed scalar OneUptime wire envelopes unwrapped by
+/// [`unwrap_typed_wire_scalar`].
+fn is_scalar_wire_envelope_tag(tag: &str) -> bool {
+    matches!(
+        ObjectType::parse(tag),
+        Some(
+            ObjectType::ObjectID
+                | ObjectType::Decimal
+                | ObjectType::Name
+                | ObjectType::Email
+                | ObjectType::Phone
+                | ObjectType::Color
+                | ObjectType::Domain
+                | ObjectType::Version
+                | ObjectType::IP
+                | ObjectType::Route
+                | ObjectType::URL
+                | ObjectType::Permission
+                | ObjectType::Port
+                | ObjectType::Hostname
+                | ObjectType::HashedString
+                | ObjectType::DateTime
+                | ObjectType::PositiveNumber
+        )
+    )
+}
+
+/// Whether `val` is a typed scalar wire envelope (`{"_type": "ObjectID", ...}`, etc.).
+fn is_unwrapped_scalar_envelope(val: &Value) -> bool {
+    val.as_object()
+        .and_then(|map| map.get("_type"))
+        .and_then(Value::as_str)
+        .is_some_and(is_scalar_wire_envelope_tag)
+}
+
+/// Whether `val` is a OneUptime query operator envelope (`{"_type": "NotNull"}`, etc.).
+fn is_query_operator_object(val: &Value) -> bool {
+    val.as_object()
+        .and_then(|map| map.get("_type"))
+        .and_then(Value::as_str)
+        .and_then(ObjectType::parse)
+        .is_some_and(|tag| {
+            matches!(
+                tag,
+                ObjectType::EqualTo
+                    | ObjectType::EqualToOrNull
+                    | ObjectType::NotEqual
+                    | ObjectType::NotEqualOrNull
+                    | ObjectType::GreaterThan
+                    | ObjectType::GreaterThanOrEqual
+                    | ObjectType::GreaterThanOrNull
+                    | ObjectType::LessThan
+                    | ObjectType::LessThanOrEqual
+                    | ObjectType::LessThanOrNull
+                    | ObjectType::InBetween
+                    | ObjectType::NotNull
+                    | ObjectType::IsNull
+                    | ObjectType::Search
+                    | ObjectType::MultiSearch
+                    | ObjectType::Includes
+                    | ObjectType::IncludesAll
+                    | ObjectType::IncludesAnyOfGroups
+                    | ObjectType::IncludesNone
+                    | ObjectType::IncludesNoneOrNull
+                    | ObjectType::StartsWith
+                    | ObjectType::EndsWith
+                    | ObjectType::NotContains
+                    | ObjectType::Wildcard
+                    | ObjectType::NotWildcard
+                    | ObjectType::OnWatchlist
+                    | ObjectType::NotOnWatchlist
+                    | ObjectType::OwnedBy
+                    | ObjectType::LinkedTo
+                    | ObjectType::FilterGroups
+            )
+        })
+}
+
+/// Whether writing a plain JSON object or array to `col` serializes it as JSON text, matching
+/// Node's TypeORM/`pg` driver for freeform text columns without relaxing typed, hashed, or
+/// encrypted string columns.
+pub(crate) fn accepts_json_text_on_write(col: &PgColumnDescriptor) -> bool {
+    matches!(col.sql_type, "text" | "varchar")
+        && !col.hashed
+        && !col.encrypted
+        && matches!(
+            col.column_type,
+            None | Some(
+                "Text"
+                    | "Long Text"
+                    | "Very Long Text"
+                    | "Description"
+                    | "Markdown"
+                    | "HTML"
+                    | "CSS"
+                    | "JavaSCript"
+            )
+        )
+}
+
+/// Serializes a plain JSON object or array into compact JSON text when `col` is a freeform text
+/// column and `raw` is not a malformed scalar wire envelope or query operator.
+pub(crate) fn json_text_for_write(col: &PgColumnDescriptor, raw: &Value) -> Option<String> {
+    if !accepts_json_text_on_write(col)
+        || !(raw.is_object() || raw.is_array())
+        || is_unwrapped_scalar_envelope(raw)
+        || is_query_operator_object(raw)
+    {
+        return None;
+    }
+    serde_json::to_string(raw).ok()
+}
+
+/// Normalizes plain JSON objects and arrays written into freeform text columns into their compact
+/// JSON text form so length checks, hooks, returned records, and in-memory executors observe the
+/// exact text persisted to PostgreSQL.
+pub(crate) fn stringify_json_text_columns(table: &PgTableDescriptor, row: &mut Map<String, Value>) {
+    for (key, val) in row.iter_mut() {
+        let Some(col) = table.find_column(key) else {
+            continue;
+        };
+        if let Some(text) = json_text_for_write(col, val) {
+            *val = Value::String(text);
+        }
+    }
+}
+
+fn not_a_scalar_value(column: &str) -> DbError {
+    DbError::BadData(format!(
+        "Invalid value for column '{column}'. Expected a scalar text, number, or boolean value."
+    ))
+}
 
 /// Unwraps typed scalar OneUptime wire envelopes (`ObjectID`, `Name`, `Email`, `DateTime`, `Port`, etc.).
 pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
@@ -52,14 +185,12 @@ pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
     }
 }
 
-pub(super) fn value_to_plain_string(val: &Value) -> Result<String, DbError> {
+pub(super) fn value_to_plain_string(column: &str, val: &Value) -> Result<String, DbError> {
     match val {
         Value::String(s) => Ok(s.clone()),
         Value::Bool(b) => Ok(b.to_string()),
         Value::Number(n) => Ok(n.to_string()),
-        _ => Err(DbError::BadData(
-            "Expected a scalar text, number, or boolean value.".to_string(),
-        )),
+        _ => Err(not_a_scalar_value(column)),
     }
 }
 
@@ -153,11 +284,20 @@ pub fn written_boolean(raw: &Value) -> Option<bool> {
     to_stored_boolean(Some(&unwrap_typed_wire_scalar(raw).ok()?))
 }
 
-/// Binds a value according to `col.sql_type` into `ParamBinder`.
+/// Binds a value according to `col.sql_type` into `ParamBinder` for an `INSERT` or `UPDATE`.
 pub fn bind_column_value(
     col: &PgColumnDescriptor,
     raw: &Value,
     binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    bind_value(col, raw, binder, true)
+}
+
+fn bind_value(
+    col: &PgColumnDescriptor,
+    raw: &Value,
+    binder: &mut ParamBinder,
+    allow_json_text: bool,
 ) -> Result<String, DbError> {
     let val = unwrap_typed_wire_scalar(raw)?;
     match col.sql_type {
@@ -215,7 +355,12 @@ pub fn bind_column_value(
             Ok(binder.push(SqlParam::Bytes(bytes)))
         }
         _ => {
-            let s = value_to_plain_string(&val)?;
+            if allow_json_text {
+                if let Some(json_text) = json_text_for_write(col, raw) {
+                    return Ok(binder.push(SqlParam::Text(json_text)));
+                }
+            }
+            let s = value_to_plain_string(col.name, &val)?;
             Ok(binder.push(SqlParam::Text(s)))
         }
     }
@@ -230,7 +375,7 @@ pub(super) fn bind_compared_value(
     if col.sql_type == "uuid" && !raw.is_null() && extract_uuid(raw).is_err() {
         return Err(invalid_id_in_query(col.name, raw));
     }
-    bind_column_value(col, raw, binder)
+    bind_value(col, raw, binder, false)
 }
 
 /// The whole number a value sent for `column` is.
@@ -299,17 +444,13 @@ pub(super) fn bind_column_array(
     let mut texts = Vec::with_capacity(items.len());
     for item in items {
         let mut value = ParamBinder::new();
-        bind_column_value(col, item, &mut value)?;
+        bind_value(col, item, &mut value, false)?;
         texts.push(match value.into_params().pop() {
             Some(SqlParam::Text(text)) => text,
             Some(SqlParam::I64(number)) => number.to_string(),
             Some(SqlParam::Bool(flag)) => flag.to_string(),
             Some(SqlParam::Timestamp(at)) => at.to_rfc3339(),
-            _ => {
-                return Err(DbError::BadData(
-                    "Expected a scalar text, number, or boolean value.".to_string(),
-                ))
-            }
+            _ => return Err(not_a_scalar_value(col.name)),
         });
     }
     let p = binder.push(SqlParam::TextArray(texts));
