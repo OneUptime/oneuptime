@@ -11,6 +11,7 @@
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_security::email_domain_blocklist;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 /// What whoever would have OneUptime Cloud make an account at `email` is told, in the words of a
 /// sign-up; `None` when it may have one.
@@ -35,11 +36,10 @@ pub(crate) async fn blocked_email_domains(service: &PgService) -> Result<Option<
     let select = Map::from_iter([("blockedEmailDomains".to_string(), Value::Bool(true))]);
     let root = InteractionProps::root_no_hooks();
     let found = service
-        .find_by(table, Map::new(), Some(&select), None, 0, 1, &root, false)
+        .find_one_by_id(table, Uuid::nil(), Some(&select), &root)
         .await?;
     Ok(found
-        .rows
-        .first()
+        .as_ref()
         .and_then(|row| row.get("blockedEmailDomains"))
         .and_then(Value::as_str)
         .map(str::to_string))

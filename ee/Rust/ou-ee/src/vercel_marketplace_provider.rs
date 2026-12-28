@@ -1091,7 +1091,8 @@ impl VercelProvider {
         }
         let settings: Option<(Option<bool>, Option<bool>, Option<String>)> = sqlx::query_as(
             r#"SELECT "disableSignup", "disableUserProjectCreation", "blockedEmailDomains"
-               FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+               FROM "GlobalConfig"
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(&mut **tx)
         .await?;

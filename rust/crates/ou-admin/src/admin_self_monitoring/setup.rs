@@ -166,9 +166,8 @@ async fn write_stored_settings(
         r#"
         SELECT "_id"
         FROM "GlobalConfig"
-        WHERE "deletedAt" IS NULL
-        ORDER BY "createdAt" ASC
-        LIMIT 1
+        WHERE "_id" = '00000000-0000-0000-0000-000000000000'
+          AND "deletedAt" IS NULL
         "#,
     )
     .fetch_optional(pool)
@@ -197,7 +196,7 @@ async fn write_stored_settings(
             VALUES ($1, NOW(), NOW(), 1, $2, 'System')
             "#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::nil())
         .bind(&payload)
         .execute(pool)
         .await?;

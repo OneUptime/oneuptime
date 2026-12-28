@@ -602,7 +602,7 @@ pub(super) fn describe_paged_for_person(
 /// Checks whether this server's `GlobalConfig.helpAndSupport` hides the mobile app offer.
 pub(super) async fn is_mobile_app_offered(ctx: &SetupActionContext) -> bool {
     let setting: Option<Value> = sqlx::query_scalar(
-        r#"SELECT "helpAndSupport" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        r#"SELECT "helpAndSupport" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(&ctx.pool)
     .await

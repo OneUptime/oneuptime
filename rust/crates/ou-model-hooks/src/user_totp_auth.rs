@@ -31,6 +31,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use url::form_urlencoded;
+use uuid::Uuid;
 
 const PROTECTED_UPDATE_COLUMNS: &[&str] = &[
     "twoFactorSecret",
@@ -230,20 +231,15 @@ pub(crate) async fn is_master_admin_two_factor_required(
     )]);
     let found = ctx
         .service
-        .find_by(
+        .find_one_by_id(
             gc_table,
-            Map::new(),
+            Uuid::nil(),
             Some(&select),
-            None,
-            0,
-            1,
             &InteractionProps::root_no_hooks(),
-            false,
         )
         .await?;
     Ok(found
-        .rows
-        .first()
+        .as_ref()
         .and_then(|row| row.get("requireTwoFactorAuthForMasterAdmins"))
         .and_then(Value::as_bool)
         .unwrap_or(false))

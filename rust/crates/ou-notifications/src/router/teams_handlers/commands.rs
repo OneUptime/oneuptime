@@ -534,7 +534,7 @@ async fn help_links(state: &NotificationRouterState, is_connected: bool) -> Vec<
     if let Some((pool, _)) = database_of(state) {
         let takes_nobody: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
             r#"SELECT COALESCE("disableSignup", FALSE) FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL LIMIT 1"#,
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(pool)
         .await;

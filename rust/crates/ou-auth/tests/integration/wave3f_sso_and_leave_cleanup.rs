@@ -380,7 +380,7 @@ async fn pg_sso_anti_lockout_guards() -> TestResult {
             .await?;
         existing_id
     } else {
-        let id = Uuid::new_v4();
+        let id = Uuid::nil();
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" (_id, version, "requireSsoForLogin") VALUES ($1, 1, false)"#,
         )

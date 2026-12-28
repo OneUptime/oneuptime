@@ -510,9 +510,8 @@ async fn read_server_rule(executor: impl PgExecutor<'_>) -> Result<bool, DbError
     let is_required: Option<bool> = sqlx::query_scalar(
         r#"SELECT COALESCE("requireSsoForLogin", false)
            FROM "GlobalConfig"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT 1"#,
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'
+             AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(executor)
     .await

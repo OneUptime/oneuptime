@@ -597,7 +597,8 @@ pub fn read_backup_script_run(value: Option<&Value>) -> Option<BackupScriptRun> 
 pub async fn changed_command_notice(pool: &PgPool) -> Option<&'static str> {
     let last_run: Option<Value> = sqlx::query_scalar(
         r#"SELECT "backupScriptLastRun" FROM "GlobalConfig"
-            WHERE "deletedAt" IS NULL AND "backupScriptLastRun" IS NOT NULL LIMIT 1"#,
+            WHERE "_id" = '00000000-0000-0000-0000-000000000000'
+              AND "deletedAt" IS NULL AND "backupScriptLastRun" IS NOT NULL"#,
     )
     .fetch_optional(pool)
     .await

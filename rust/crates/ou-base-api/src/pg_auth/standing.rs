@@ -311,8 +311,9 @@ impl PgAuthResolver {
                         .execute_with(|conn| {
                             Box::pin(async move {
                                 sqlx::query_scalar(
-                                    r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" WHERE "deletedAt" IS NULL
-                                    ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#,
+                                    r#"SELECT "requireSsoForLogin" FROM "GlobalConfig"
+                                    WHERE "_id" = '00000000-0000-0000-0000-000000000000'
+                                      AND "deletedAt" IS NULL"#,
                                 )
                                 .fetch_optional(conn)
                                 .await

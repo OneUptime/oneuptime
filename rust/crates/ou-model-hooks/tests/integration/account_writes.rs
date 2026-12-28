@@ -1017,3 +1017,242 @@ async fn seat_limit_checker_blocks_user_create_even_as_root() -> TestResult {
     assert_eq!(count, 0, "no User row may be inserted when seat cap blocks");
     Ok(())
 }
+
+#[tokio::test]
+async fn global_config_singleton_rejects_api_create_delete_and_ignores_shadow_rows() -> TestResult {
+    let Some(world) = world().await? else {
+        return Ok(());
+    };
+    let admin = world.person(true).await?;
+    let member = world.person(false).await?;
+    let master_key = Uuid::new_v4().to_string();
+    let master_key_hash = ou_crypto::legacy_hash_bare(&master_key, SECRET);
+
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "isMasterApiKeyEnabled" = true,
+               "masterApiKey" = $2,
+               "requireTwoFactorAuthForMasterAdmins" = true,
+               "requireSsoForLogin" = true,
+               "disableUserProjectCreation" = true,
+               "blockedEmailDomains" = 'blocked.example'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .bind(&master_key_hash)
+    .execute(&world.pool)
+    .await?;
+
+    let ask_master_key = |method: Method, path: &str, body: Value| {
+        let app = world.app.clone();
+        let key = master_key.clone();
+        let uri = format!("/api/{path}");
+        async move {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("apikey", key)
+                .body(Body::from(serde_json::to_vec(&body)?))?;
+            let response =
+                tokio::time::timeout(Duration::from_secs(60), app.oneshot(request)).await??;
+            let status = response.status();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<Answer, Box<dyn std::error::Error>>(Answer { status, body })
+        }
+    };
+
+    let shadow_payload = json!({
+        "data": {
+            "disableSignup": true,
+            "requireTwoFactorAuthForMasterAdmins": false,
+            "requireSsoForLogin": false,
+            "disableUserProjectCreation": false,
+        }
+    });
+    let singleton_path = format!("global-config/{GLOBAL_CONFIG_ID}");
+    let delete_item_path = format!("{singleton_path}/delete-item");
+
+    // 1. Unconfirmed master admin cannot create or delete GlobalConfig.
+    for (method, path, body) in [
+        (Method::POST, "global-config", shadow_payload.clone()),
+        (Method::DELETE, singleton_path.as_str(), json!({})),
+        (Method::POST, delete_item_path.as_str(), json!({})),
+    ] {
+        let refused = world.ask(&admin, method, path, body).await?;
+        assert!(
+            refused.status.is_client_error(),
+            "unconfirmed admin {path} must fail with 4xx: {refused:?}"
+        );
+    }
+
+    // 2. Confirmed master admin still cannot create or delete GlobalConfig.
+    world.confirms(&admin).await?;
+    for (method, path, body) in [
+        (Method::POST, "global-config", shadow_payload.clone()),
+        (Method::DELETE, singleton_path.as_str(), json!({})),
+        (Method::POST, delete_item_path.as_str(), json!({})),
+    ] {
+        let refused = world.ask(&admin, method, path, body).await?;
+        assert!(
+            refused.status.is_client_error(),
+            "confirmed admin {path} must fail with 4xx: {refused:?}"
+        );
+    }
+
+    // 3. Master API Key cannot create, delete, or disable 2FA on GlobalConfig.
+    for (method, path, body) in [
+        (Method::POST, "global-config", shadow_payload),
+        (Method::DELETE, singleton_path.as_str(), json!({})),
+        (Method::POST, delete_item_path.as_str(), json!({})),
+        (
+            Method::PUT,
+            singleton_path.as_str(),
+            json!({ "data": { "requireTwoFactorAuthForMasterAdmins": false } }),
+        ),
+    ] {
+        let refused = ask_master_key(method, path, body).await?;
+        assert!(
+            refused.status.is_client_error(),
+            "master API key {path} must fail with 4xx: {refused:?}"
+        );
+    }
+
+    let live_count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "GlobalConfig" WHERE "deletedAt" IS NULL"#)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(
+        live_count, 1,
+        "only the nil singleton GlobalConfig may exist"
+    );
+
+    // 4. Even if a stray newer GlobalConfig row exists with all protections turned off,
+    // all security readers remain pinned to the nil singleton row.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (
+               "_id", "version", "createdAt", "updatedAt",
+               "disableSignup", "requireTwoFactorAuthForMasterAdmins", "requireSsoForLogin",
+               "disableUserProjectCreation", "blockedEmailDomains"
+           ) VALUES (
+               $1, 1, NOW() + interval '1 hour', NOW() + interval '1 hour',
+               true, false, false, false, ''
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&world.pool)
+    .await?;
+
+    // 4a. `is_master_admin_two_factor_required` still refuses disabling master admin 2FA.
+    sqlx::query(r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE "_id" = $1::uuid"#)
+        .bind(&admin.id)
+        .execute(&world.pool)
+        .await?;
+    let keep_2fa = world
+        .change(&admin, &admin.id, json!({ "enableTwoFactorAuth": false }))
+        .await?;
+    assert_eq!(keep_2fa.status, StatusCode::BAD_REQUEST, "{keep_2fa:?}");
+
+    // 4b. `assert_may_change_local_sign_in` still enforces singleton `requireSsoForLogin = true`.
+    world.confirms(&member).await?;
+    let sso_locked = world
+        .change(&member, &member.id, json!({ "password": NEW_PASSWORD }))
+        .await?;
+    assert_eq!(sso_locked.status, StatusCode::BAD_REQUEST, "{sso_locked:?}");
+    assert!(
+        sso_locked.message().contains("single sign-on"),
+        "{sso_locked:?}"
+    );
+
+    // 4c. `PgAuthResolver::global_require_sso` still rejects non-SSO project requests.
+    let project_id = Uuid::new_v4().to_string();
+    let team_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1::uuid, 1, 'Pinned', $1)"#,
+    )
+    .bind(&project_id)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'Members', $1)"#,
+    )
+    .bind(&team_id)
+    .bind(&project_id)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, 'ProjectOwner', false)"#,
+    )
+    .bind(&project_id)
+    .bind(&team_id)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3::uuid, true)"#,
+    )
+    .bind(&project_id)
+    .bind(&team_id)
+    .bind(&member.id)
+    .execute(&world.pool)
+    .await?;
+
+    let fresh_resolver = PgAuthResolver::with_signing_key(
+        world.pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        SECRET.to_string(),
+    );
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_str(&format!("Bearer {}", member.token))?,
+    );
+    headers.insert("tenantid", http::HeaderValue::from_str(&project_id)?);
+    let auth_input = ou_base_api::auth::AuthRequestInput {
+        path_params: std::collections::HashMap::new(),
+        query_params: std::collections::HashMap::new(),
+        headers,
+        body: None,
+    };
+    let sso_err = ou_base_api::auth::authenticate_request(&fresh_resolver, &auth_input)
+        .await
+        .err()
+        .ok_or(
+            "non-SSO session must fail with SsoRequired while singleton requireSsoForLogin is true, ignoring newer shadow row",
+        )?;
+    assert!(
+        matches!(sso_err, DbError::SsoRequired(_)),
+        "expected SsoRequired from pinned singleton requireSsoForLogin, got: {sso_err:?}"
+    );
+
+    // 4d. `blocked_email_domains` still reads singleton `blockedEmailDomains`.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = false WHERE "_id" = $1::uuid"#)
+        .bind(GLOBAL_CONFIG_ID)
+        .execute(&world.pool)
+        .await?;
+    let blocked_email = world
+        .change(
+            &member,
+            &member.id,
+            json!({ "email": "person@blocked.example" }),
+        )
+        .await?;
+    assert_eq!(
+        blocked_email.status,
+        StatusCode::BAD_REQUEST,
+        "{blocked_email:?}"
+    );
+
+    Ok(())
+}

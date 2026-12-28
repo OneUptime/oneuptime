@@ -282,7 +282,7 @@ async fn covers_live_postgres_usable_methods_unverified_admin_phone_and_save_lif
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" ("_id", "version", "allowUnverifiedAdminPhoneNotifications") VALUES ($1, 1, TRUE)"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::nil())
         .execute(&pool)
         .await?;
     }

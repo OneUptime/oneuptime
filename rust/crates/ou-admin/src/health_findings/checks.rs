@@ -389,7 +389,7 @@ impl PgInstallationHealthFindings {
     pub(super) async fn is_clickhouse_pruning_off(&self) -> bool {
         sqlx::query_scalar::<_, Option<bool>>(
             r#"SELECT "clickhouseDataPruningEnabled" FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL LIMIT 1"#,
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(&self.pool)
         .await
@@ -614,9 +614,8 @@ impl PgInstallationHealthFindings {
             r#"
             SELECT "lastMigratedVersion"
             FROM "GlobalConfig"
-            WHERE "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            LIMIT 1
+            WHERE "_id" = '00000000-0000-0000-0000-000000000000'
+              AND "deletedAt" IS NULL
             "#,
         )
         .fetch_optional(&self.pool)
@@ -865,7 +864,7 @@ impl PgInstallationHealthFindings {
     pub(super) async fn is_probes_step_skipped(&self) -> bool {
         let choices: Option<Option<Value>> = sqlx::query_scalar(
             r#"SELECT "serverSetupChoices" FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(&self.pool)
         .await
@@ -1207,7 +1206,7 @@ impl PgInstallationHealthFindings {
     pub(super) async fn check_version(&self, checks: &mut Checks, upgrade: Option<&Upgrade>) {
         let latest = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT "latestReleaseVersion" FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+               WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(&self.pool)
         .await;

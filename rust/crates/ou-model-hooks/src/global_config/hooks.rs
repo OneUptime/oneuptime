@@ -8,8 +8,8 @@ use crate::js;
 use crate::settings_changes::{record_settings_saved, remember_settings_before, SettingsBefore};
 use async_trait::async_trait;
 use ou_db_pg::{
-    AccessChange, CarryForward, CreateBy, DbError, FindBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnFind, OnUpdate, PgRow, UpdateBy,
+    AccessChange, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -88,13 +88,36 @@ impl ModelHooks for GlobalConfigHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            return Err(DbError::NotAuthorized(
+                "GlobalConfig cannot be created through the API.".to_string(),
+            ));
+        }
         check_no_root_only_writes(&create_by.data, &create_by.props)?;
         let props = create_by.props.clone();
         validate_config_write(ctx, &mut create_by.data, &props, None).await?;
         settle(&PgRow::new(), &mut create_by.data, &self.webhook_addresses).await?;
-        self.confirmed_when(turns_master_api_key_on(&create_by.data), &props)
-            .await?;
+        self.confirmed_when(
+            touches_any(&create_by.data, EMAIL_SETTINGS_COLUMNS)
+                || turns_master_api_key_on(&create_by.data)
+                || turns_master_admin_two_factor_off(&create_by.data),
+            &props,
+        )
+        .await?;
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root {
+            return Err(DbError::NotAuthorized(
+                "GlobalConfig cannot be deleted.".to_string(),
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
     }
 
     async fn on_before_update(
