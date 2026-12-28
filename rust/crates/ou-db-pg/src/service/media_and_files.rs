@@ -107,7 +107,17 @@ impl PgService {
         if ids.is_empty() || !update_affects_published_images(table.table_name, written_scalars) {
             return HashMap::new();
         }
-        read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await
+        match read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                tracing::error!(
+                    table = table.table_name,
+                    %error,
+                    "Could not read published images before update; keeping current image visibility"
+                );
+                HashMap::new()
+            }
+        }
     }
 
     pub(super) async fn after_update_media(
@@ -142,21 +152,52 @@ impl PgService {
             }
             if !tokens.is_empty() {
                 if let Some(tc) = table.tenant_column {
-                    let row_projects =
-                        fetch_record_project_pairs(pool, table.table_name, tc, updated_ids).await;
-                    if !row_projects.is_empty() {
-                        exec_record_shown_images(pool, table.table_name, &row_projects, &tokens)
+                    match fetch_record_project_pairs(pool, table.table_name, tc, updated_ids).await
+                    {
+                        Ok(row_projects) if !row_projects.is_empty() => {
+                            exec_record_shown_images(
+                                pool,
+                                table.table_name,
+                                &row_projects,
+                                &tokens,
+                            )
                             .await;
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::error!(
+                                table = table.table_name,
+                                %error,
+                                "Could not read project ids for updated records to record shown images"
+                            );
+                        }
                     }
                 }
             }
         }
 
         // 2. PublishedImages: publish newly shown tokens and unpublish dropped tokens.
+        // If reading the post-update rows fails, keep every image as it is rather than treating
+        // the failed read as "no images shown" (#21738).
         if update_affects_published_images(table.table_name, written_scalars) {
-            let after_published =
-                read_currently_published_tokens_for_rows(pool, table.table_name, updated_ids, true)
-                    .await;
+            let after_published = match read_currently_published_tokens_for_rows(
+                pool,
+                table.table_name,
+                updated_ids,
+                true,
+            )
+            .await
+            {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    tracing::error!(
+                        table = table.table_name,
+                        %error,
+                        "Could not read published images after update; keeping images as they are"
+                    );
+                    return;
+                }
+            };
             for (pid, tokens) in &after_published {
                 if !tokens.is_empty() {
                     let tok_list: Vec<String> = tokens.iter().cloned().collect();
@@ -211,7 +252,17 @@ impl PgService {
         if ids.is_empty() || !delete_affects_published_images(table.table_name) {
             return HashMap::new();
         }
-        read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await
+        match read_currently_published_tokens_for_rows(pool, table.table_name, ids, true).await {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                tracing::error!(
+                    table = table.table_name,
+                    %error,
+                    "Could not read published images before delete; keeping current image visibility"
+                );
+                HashMap::new()
+            }
+        }
     }
 
     /// Deletes those of `files`, which the custom fields of `project_id`'s records held until now,
@@ -694,13 +745,20 @@ async fn exec_record_shown_images(
                   AND "file"."imageAccessToken" = ANY($4::text[])
                   AND "file"."deletedAt" IS NULL
                  ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING"#;
-    let _ = sqlx::query(sql)
+    if let Err(error) = sqlx::query(sql)
         .bind(table_name)
         .bind(&record_ids)
         .bind(&project_ids)
         .bind(tokens)
         .execute(pool)
-        .await;
+        .await
+    {
+        tracing::error!(
+            table = table_name,
+            %error,
+            "Could not record shown images in ShownImage"
+        );
+    }
 }
 
 async fn record_shown_images_for_rows(
@@ -735,22 +793,22 @@ async fn fetch_record_project_pairs(
     table_name: &str,
     tenant_column: &str,
     ids: &[Uuid],
-) -> Vec<(Uuid, Uuid)> {
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
     let sql = format!(
         r#"SELECT "_id", "{tenant_column}" FROM "{table_name}" WHERE "_id" = ANY($1::uuid[]) AND "{tenant_column}" IS NOT NULL"#
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .fetch_all(pool)
-        .await
-        .unwrap_or_default()
+        .await?;
+    Ok(rows
         .into_iter()
         .filter_map(|row| {
             let rid: Uuid = row.try_get("_id").ok()?;
             let pid: Uuid = row.try_get(tenant_column).ok()?;
             Some((rid, pid))
         })
-        .collect()
+        .collect())
 }
 
 fn update_affects_published_images(table_name: &str, written: &PgRow) -> bool {
@@ -820,9 +878,9 @@ async fn read_tokens_from_surface_rows(
     id_filter_column: &str,
     ids: &[Uuid],
     out: &mut HashMap<Uuid, HashSet<String>>,
-) {
+) -> Result<(), sqlx::Error> {
     if ids.is_empty() {
-        return;
+        return Ok(());
     }
     let col_selects: Vec<String> = spec
         .markdown_columns
@@ -849,8 +907,7 @@ async fn read_tokens_from_surface_rows(
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        .await?;
     for row in rows {
         let Ok(pid) = row.try_get::<Uuid, _>("projectId") else {
             continue;
@@ -863,6 +920,7 @@ async fn read_tokens_from_surface_rows(
             }
         }
     }
+    Ok(())
 }
 
 /// Walks `PUBLISHED_CASCADES` level by level from `(root_table, root_ids)` so multi-hop
@@ -872,7 +930,7 @@ async fn collect_cascaded_rows(
     pool: &PgPool,
     root_table: &str,
     root_ids: &[Uuid],
-) -> HashMap<&'static str, Vec<Uuid>> {
+) -> Result<HashMap<&'static str, Vec<Uuid>>, sqlx::Error> {
     let mut seen: HashSet<(&str, Uuid)> = root_ids.iter().map(|&id| (root_table, id)).collect();
     let mut pending: Vec<(&str, Vec<Uuid>)> = vec![(root_table, root_ids.to_vec())];
     let mut cascaded: HashMap<&'static str, Vec<Uuid>> = HashMap::new();
@@ -890,22 +948,10 @@ async fn collect_cascaded_rows(
                 let sql = format!(
                     r#"SELECT "_id" FROM "{child_table}" WHERE "{fk_col}" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
                 );
-                let child_ids: Vec<Uuid> = match sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                let child_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                     .bind(&parent_ids)
                     .fetch_all(pool)
-                    .await
-                {
-                    Ok(ids) => ids,
-                    Err(error) => {
-                        tracing::error!(
-                            parent_table,
-                            child_table,
-                            %error,
-                            "Failed to read cascaded rows for published images before delete"
-                        );
-                        continue;
-                    }
-                };
+                    .await?;
                 for cid in child_ids {
                     if seen.insert((child_table, cid)) {
                         cascaded.entry(child_table).or_default().push(cid);
@@ -917,7 +963,7 @@ async fn collect_cascaded_rows(
         pending = next.into_iter().collect();
     }
 
-    cascaded
+    Ok(cascaded)
 }
 
 async fn read_currently_published_tokens_for_rows(
@@ -925,24 +971,24 @@ async fn read_currently_published_tokens_for_rows(
     table_name: &str,
     ids: &[Uuid],
     include_cascaded_children: bool,
-) -> HashMap<Uuid, HashSet<String>> {
+) -> Result<HashMap<Uuid, HashSet<String>>, sqlx::Error> {
     let mut out: HashMap<Uuid, HashSet<String>> = HashMap::new();
     for spec in PUBLISHED_SURFACES {
         if spec.table_name == table_name {
-            read_tokens_from_surface_rows(pool, spec, "_id", ids, &mut out).await;
+            read_tokens_from_surface_rows(pool, spec, "_id", ids, &mut out).await?;
         }
     }
     if include_cascaded_children {
-        let cascaded = collect_cascaded_rows(pool, table_name, ids).await;
+        let cascaded = collect_cascaded_rows(pool, table_name, ids).await?;
         for (child_table, child_ids) in cascaded {
             for spec in PUBLISHED_SURFACES {
                 if spec.table_name == child_table {
-                    read_tokens_from_surface_rows(pool, spec, "_id", &child_ids, &mut out).await;
+                    read_tokens_from_surface_rows(pool, spec, "_id", &child_ids, &mut out).await?;
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Marks every public file belonging to a deleted project private (`PROJECT_FILES_PRIVATE_SQL`),
@@ -1024,8 +1070,26 @@ async fn publish_images_after_create(
     {
         return;
     }
-    let shown =
-        read_currently_published_tokens_for_rows(pool, table.table_name, &[record_id], false).await;
+    let shown = match read_currently_published_tokens_for_rows(
+        pool,
+        table.table_name,
+        &[record_id],
+        false,
+    )
+    .await
+    {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            tracing::error!(
+                table = table.table_name,
+                %record_id,
+                %project_id,
+                %error,
+                "Could not read published images after create; images may remain private until saved again"
+            );
+            return;
+        }
+    };
     if let Some(tokens) = shown.get(&project_id) {
         if !tokens.is_empty() {
             let tok_list: Vec<String> = tokens.iter().cloned().collect();
@@ -1034,10 +1098,14 @@ async fn publish_images_after_create(
     }
 }
 
-async fn unpublish_tokens_if_unused(pool: &PgPool, project_id: Uuid, candidates: &[String]) {
-    if candidates.is_empty() {
-        return;
-    }
+/// Checks every public surface table for whether any token in `candidates` is still shown.
+/// Returns `Err` on any database read failure so the caller keeps all candidate images as they
+/// are rather than making an image private on a guess (Node `PublishedImages.findStillShown`, `#21738`).
+async fn find_still_shown_tokens(
+    pool: &PgPool,
+    project_id: Uuid,
+    candidates: &[String],
+) -> Result<HashSet<String>, sqlx::Error> {
     let mut still_shown: HashSet<String> = HashSet::new();
     let candidate_patterns: Vec<String> = candidates
         .iter()
@@ -1083,8 +1151,7 @@ async fn unpublish_tokens_if_unused(pool: &PgPool, project_id: Uuid, candidates:
             .bind(project_id)
             .bind(&candidate_patterns)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
         for row in rows {
             for col in spec.markdown_columns {
                 if let Ok(Some(text)) = row.try_get::<Option<String>, _>(*col) {
@@ -1097,6 +1164,25 @@ async fn unpublish_tokens_if_unused(pool: &PgPool, project_id: Uuid, candidates:
             }
         }
     }
+
+    Ok(still_shown)
+}
+
+async fn unpublish_tokens_if_unused(pool: &PgPool, project_id: Uuid, candidates: &[String]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let still_shown = match find_still_shown_tokens(pool, project_id, candidates).await {
+        Ok(shown) => shown,
+        Err(error) => {
+            tracing::error!(
+                %project_id,
+                %error,
+                "Could not tell whether images are still shown, so they are kept as they are"
+            );
+            return;
+        }
+    };
 
     let to_hide: Vec<String> = candidates
         .iter()
@@ -1158,18 +1244,28 @@ async fn collect_released_files_for_deleted_rows(
                 src.join_table, src.join_column
             ),
         };
-        if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        match sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(ids)
             .fetch_all(pool)
             .await
         {
-            for row in rows {
-                if let (Ok(fid), Ok(pid)) = (
-                    row.try_get::<Uuid, _>("fileId"),
-                    row.try_get::<Uuid, _>("projectId"),
-                ) {
-                    released.entry(pid).or_default().insert(fid);
+            Ok(rows) => {
+                for row in rows {
+                    if let (Ok(fid), Ok(pid)) = (
+                        row.try_get::<Uuid, _>("fileId"),
+                        row.try_get::<Uuid, _>("projectId"),
+                    ) {
+                        released.entry(pid).or_default().insert(fid);
+                    }
                 }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    table = table_name,
+                    join_table = src.join_table,
+                    %error,
+                    "Could not read attached files of deleted records; leaving them alone"
+                );
             }
         }
     }
@@ -1182,35 +1278,54 @@ async fn collect_released_files_for_deleted_rows(
                  AND "projectId" IS NOT NULL
                  AND "customFields" IS NOT NULL"#
         );
-        if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        match sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(ids)
             .fetch_all(pool)
             .await
         {
-            for row in rows {
-                let Ok(pid) = row.try_get::<Uuid, _>("projectId") else {
-                    continue;
-                };
-                let Ok(Some(cf)) = row.try_get::<Option<Value>, _>("customFields") else {
-                    continue;
-                };
-                let mut candidates = HashSet::new();
-                collect_uuids_in_json(&cf, &mut candidates);
-                if !candidates.is_empty() {
-                    let cand_vec: Vec<Uuid> = candidates.into_iter().collect();
-                    if let Ok(real_files) = sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "_id" FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#,
-                    )
-                    .bind(&cand_vec)
-                    .bind(pid)
-                    .fetch_all(pool)
-                    .await
-                    {
-                        for fid in real_files {
-                            released.entry(pid).or_default().insert(fid);
+            Ok(rows) => {
+                for row in rows {
+                    let Ok(pid) = row.try_get::<Uuid, _>("projectId") else {
+                        continue;
+                    };
+                    let Ok(Some(cf)) = row.try_get::<Option<Value>, _>("customFields") else {
+                        continue;
+                    };
+                    let mut candidates = HashSet::new();
+                    collect_uuids_in_json(&cf, &mut candidates);
+                    if !candidates.is_empty() {
+                        let cand_vec: Vec<Uuid> = candidates.into_iter().collect();
+                        match sqlx::query_scalar::<_, Uuid>(
+                            r#"SELECT "_id" FROM "File" WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2"#,
+                        )
+                        .bind(&cand_vec)
+                        .bind(pid)
+                        .fetch_all(pool)
+                        .await
+                        {
+                            Ok(real_files) => {
+                                for fid in real_files {
+                                    released.entry(pid).or_default().insert(fid);
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    table = table_name,
+                                    project_id = %pid,
+                                    %error,
+                                    "Could not read custom-field file references of deleted records; leaving them alone"
+                                );
+                            }
                         }
                     }
                 }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    table = table_name,
+                    %error,
+                    "Could not read customFields of deleted records; leaving files alone"
+                );
             }
         }
     }
