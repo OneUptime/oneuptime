@@ -78,6 +78,50 @@ pub const NEVER_GIVEN_TO_TEAMS_OR_API_KEYS: &[&str] = &[
     "User",
 ];
 
+/// Assignable permissions that `ProjectAdmin` does NOT cover (`PermissionHelper
+/// .isCoveredByProjectAdmin` is false): `ProjectOwner`, the Billing group, deleting/editing the
+/// project, and editing/inviting team members (which update `TeamMember` rows that `ProjectAdmin`
+/// cannot update). Sorted.
+pub const NOT_COVERED_BY_PROJECT_ADMIN: &[&str] = &[
+    "BillingAdmin",
+    "BillingMember",
+    "BillingViewer",
+    "CreateBillingPaymentMethod",
+    "DeleteBillingPaymentMethod",
+    "DeleteProject",
+    "EditBillingPaymentMethod",
+    "EditInvoices",
+    "EditProject",
+    "EditProjectTeam",
+    "InviteProjectTeamMembers",
+    "ManageProjectBilling",
+    "ProjectOwner",
+    "ReadBillingPaymentMethod",
+    "ReadInvoices",
+];
+
+/// Whether `permission` is assignable to a team or API key and is already covered everywhere in
+/// the schema by `ProjectAdmin` (Node's `PermissionHelper.isCoveredByProjectAdmin`).
+pub fn is_covered_by_project_admin(permission: &str) -> bool {
+    is_assignable_to_tenant(permission)
+        && NOT_COVERED_BY_PROJECT_ADMIN
+            .binary_search(&permission)
+            .is_err()
+}
+
+/// Whether `allows` holds `ProjectAdmin` for the whole project and `blocks` has no block row at
+/// all (Node's `holdsProjectAdminWithNothingBlocked`). Any block narrows what the admin can do
+/// and holds them back to exact-permission delegation.
+pub fn holds_project_admin_with_no_blocks(
+    allows: &[UserPermission],
+    blocks: &[UserPermission],
+) -> bool {
+    blocks.is_empty()
+        && allows
+            .iter()
+            .any(|row| row.permission == "ProjectAdmin" && is_unrestricted(row))
+}
+
 /// Whether `permission` is a value of Node's `Permission` enum: one with a row of
 /// `PermissionHelper`'s (its title), or one of OneUptime's own markers.
 pub fn is_permission(permission: &str) -> bool {
@@ -245,8 +289,9 @@ pub const API_KEY_GRANT_REFUSED_MESSAGE: &str =
 /// whole project) - Node's `ApiKeyPermissionService.assertCallerCanGrantPermission`, which
 /// refuses with [`API_KEY_GRANT_REFUSED_MESSAGE`]. OneUptime's own writes and a master admin
 /// may give anything, and so may whoever holds Project Owner over the whole project, unblocked.
-/// Anyone else - a Project Admin too: Project Admin implies no other permission - holds the
-/// exact permission over every label they give it for.
+/// Whoever holds Project Admin over the whole project with no block row at all may give any
+/// permission covered by [`is_covered_by_project_admin`]. Anyone else holds the exact permission
+/// over every label they give it for.
 pub fn may_give_api_key_permission(
     props: &InteractionProps,
     project_id: &str,
@@ -259,6 +304,8 @@ pub fn may_give_api_key_permission(
     let allows = caller_rows(props, project_id, false);
     let blocks = caller_rows(props, project_id, true);
     api_key_grant_within_authority(&allows, &blocks, "ProjectOwner", &[])
+        || (is_covered_by_project_admin(permission)
+            && holds_project_admin_with_no_blocks(&allows, &blocks))
         || api_key_grant_within_authority(&allows, &blocks, permission, labels)
 }
 
@@ -436,8 +483,9 @@ pub fn can_grant_every_permission_in(props: &InteractionProps, project_id: &str)
 /// Whether `props` may give a team of the project it acts in `permission` at `scope` with
 /// `labels` (Node's `TeamPermissionService.assertCanGrantPermission`): they hold it at the same
 /// or a broader scope, and no block of it reaches the row. Project Owner, held unblocked, hands
-/// on anything; Project Admin is no such grant. `joined_team` is the team whose row it is when
-/// it is handed on by adding someone to that team: the caller's own copy of the row, held
+/// on anything; Project Admin, held for the whole project with no block row at all, hands on any
+/// permission covered by [`is_covered_by_project_admin`]. `joined_team` is the team whose row it
+/// is when it is handed on by adding someone to that team: the caller's own copy of the row, held
 /// through the same team, covers it.
 pub fn may_give_team_permission(
     props: &InteractionProps,
@@ -470,7 +518,14 @@ pub fn may_give_team_permission_in(
         return true;
     }
     let project = project_id.trim().to_ascii_lowercase();
-    let can_delegate = caller_rows(props, &project, false)
+    let allows = caller_rows(props, &project, false);
+    let blocks = caller_rows(props, &project, true);
+    if is_covered_by_project_admin(permission)
+        && holds_project_admin_with_no_blocks(&allows, &blocks)
+    {
+        return true;
+    }
+    let can_delegate = allows
         .iter()
         .filter(|held| held.permission == permission)
         .any(|held| {
@@ -484,7 +539,7 @@ pub fn may_give_team_permission_in(
     };
     // The row reaches only the records its labels name, as the server reads it.
     let target_has_label_scope = target.is_limited_to_labels();
-    let is_blocked = caller_rows(props, &project, true)
+    let is_blocked = blocks
         .iter()
         .filter(|held| held.permission == permission)
         .any(|held| {
@@ -1921,25 +1976,73 @@ mod tests {
     }
 
     #[test]
-    fn a_project_admin_gives_only_what_they_hold_themselves() {
+    fn a_project_admin_hands_on_what_project_admin_covers_when_unblocked() {
         let admin = person_holding(vec![UserPermission::allow("ProjectAdmin")]);
+        for covered in [
+            "ProjectAdmin",
+            "ProjectMember",
+            "Viewer",
+            "ReadProjectIncident",
+            "IncidentMember",
+            "MonitorViewer",
+        ] {
+            assert!(
+                may_give_api_key_permission(&admin, PROJECT, covered, &[]),
+                "API key grant should allow {covered}"
+            );
+            assert!(
+                may_give_team_permission(&admin, covered, Some(PermissionScope::All), &[], None),
+                "team grant should allow {covered}"
+            );
+            assert!(
+                may_give_team_permission(&admin, covered, Some(PermissionScope::Owned), &[], None),
+                "owned team grant should allow {covered}"
+            );
+        }
+        // Owner-only, billing, and team-membership-editing permissions are still refused.
+        for excluded in NOT_COVERED_BY_PROJECT_ADMIN {
+            assert!(
+                !may_give_api_key_permission(&admin, PROJECT, excluded, &[]),
+                "API key grant must refuse {excluded}"
+            );
+            assert!(
+                !may_give_team_permission(&admin, excluded, Some(PermissionScope::All), &[], None),
+                "team grant must refuse {excluded}"
+            );
+        }
+        // Any block row holds a Project Admin back to exact-permission delegation.
+        let blocked_admin = person_holding(vec![
+            UserPermission::allow("ProjectAdmin"),
+            UserPermission::block("ReadProjectIncident"),
+        ]);
         assert!(may_give_api_key_permission(
-            &admin,
+            &blocked_admin,
             PROJECT,
             "ProjectAdmin",
             &[]
         ));
         assert!(!may_give_api_key_permission(
-            &admin,
+            &blocked_admin,
             PROJECT,
-            "ProjectOwner",
+            "ProjectMember",
             &[]
         ));
-        assert!(!may_give_api_key_permission(
-            &admin,
-            PROJECT,
-            "ReadProjectIncident",
-            &[]
+        assert!(!may_give_team_permission(
+            &blocked_admin,
+            "ProjectMember",
+            Some(PermissionScope::All),
+            &[],
+            None
+        ));
+        // A label-scoped Project Admin cannot delegate arbitrary covered permissions either.
+        let labelled_admin =
+            person_holding(vec![scoped("ProjectAdmin", PermissionScope::Labels, &[L1])]);
+        assert!(!may_give_team_permission(
+            &labelled_admin,
+            "ProjectMember",
+            Some(PermissionScope::All),
+            &[],
+            None
         ));
         // Held in another project only is not held here.
         assert!(!may_give_api_key_permission(
@@ -1948,6 +2051,121 @@ mod tests {
             "ProjectAdmin",
             &[]
         ));
+        assert!(!may_give_api_key_permission(
+            &admin,
+            "b1000000-0000-4000-8000-000000000002",
+            "ProjectMember",
+            &[]
+        ));
+    }
+
+    /// Guard: `NOT_COVERED_BY_PROJECT_ADMIN` is sorted, and every permission
+    /// `is_covered_by_project_admin` returns `true` for is accompanied by `ProjectAdmin` in every
+    /// table, column, and relation access-control list in the schema SSoT.
+    #[test]
+    fn every_permission_covered_by_project_admin_is_accompanied_by_project_admin_in_schema() {
+        let mut sorted = NOT_COVERED_BY_PROJECT_ADMIN.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, NOT_COVERED_BY_PROJECT_ADMIN);
+        for excluded in NOT_COVERED_BY_PROJECT_ADMIN {
+            assert!(is_assignable_to_tenant(excluded), "{excluded}");
+            assert!(!is_covered_by_project_admin(excluded), "{excluded}");
+        }
+
+        let mut uncovered = Vec::new();
+        let mut check_list = |place: String, perms: &[&str]| {
+            if perms.contains(&"ProjectAdmin") {
+                return;
+            }
+            for perm in perms {
+                if is_covered_by_project_admin(perm) {
+                    uncovered.push(format!("{place}: {perm}"));
+                }
+            }
+        };
+        for table in ou_schema_ir::pg_tables() {
+            check_list(
+                format!("pg:{}.create", table.table_name),
+                table.create_permissions(),
+            );
+            check_list(
+                format!("pg:{}.read", table.table_name),
+                table.read_permissions(),
+            );
+            check_list(
+                format!("pg:{}.update", table.table_name),
+                table.update_permissions(),
+            );
+            check_list(
+                format!("pg:{}.delete", table.table_name),
+                table.delete_permissions(),
+            );
+            for col in table.columns() {
+                check_list(
+                    format!("pg:{}.{}.create", table.table_name, col.name),
+                    col.create_permissions(),
+                );
+                check_list(
+                    format!("pg:{}.{}.read", table.table_name, col.name),
+                    col.read_permissions(),
+                );
+                check_list(
+                    format!("pg:{}.{}.update", table.table_name, col.name),
+                    col.update_permissions(),
+                );
+            }
+            for rel in table.relations() {
+                check_list(
+                    format!("pg:{}.rel.{}.create", table.table_name, rel.property_name),
+                    rel.create_permissions(),
+                );
+                check_list(
+                    format!("pg:{}.rel.{}.read", table.table_name, rel.property_name),
+                    rel.read_permissions(),
+                );
+                check_list(
+                    format!("pg:{}.rel.{}.update", table.table_name, rel.property_name),
+                    rel.update_permissions(),
+                );
+            }
+        }
+        for table in ou_schema_ir::ch_tables() {
+            check_list(
+                format!("ch:{}.create", table.table_name),
+                table.create_permissions(),
+            );
+            check_list(
+                format!("ch:{}.read", table.table_name),
+                table.read_permissions(),
+            );
+            check_list(
+                format!("ch:{}.update", table.table_name),
+                table.update_permissions(),
+            );
+            check_list(
+                format!("ch:{}.delete", table.table_name),
+                table.delete_permissions(),
+            );
+            for col in table.columns() {
+                check_list(
+                    format!("ch:{}.{}.create", table.table_name, col.key),
+                    col.create_permissions(),
+                );
+                check_list(
+                    format!("ch:{}.{}.read", table.table_name, col.key),
+                    col.read_permissions(),
+                );
+                check_list(
+                    format!("ch:{}.{}.update", table.table_name, col.key),
+                    col.update_permissions(),
+                );
+            }
+        }
+        assert!(
+            uncovered.is_empty(),
+            "permissions covered by ProjectAdmin but listed without ProjectAdmin: {uncovered:?}"
+        );
     }
 
     #[test]

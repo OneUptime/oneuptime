@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * THE ACCESS QUESTION A NEW API KEY OR TEAM IS CREATED WITH
@@ -564,16 +565,36 @@ describe("the cards for the signed-in user", () => {
       ],
     ],
     [
-      "a Project Admin: the role they hold, as the server allows",
+      "a Project Admin: Project Admin does all three, as the server allows",
       [Permission.ProjectAdmin],
-      [Permission.ProjectAdmin, ROLE_ACCESS_LATER],
-      [Permission.ProjectAdmin, ROLE_ACCESS_LATER],
+      [
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.Viewer,
+        ROLE_ACCESS_LATER,
+      ],
+      [
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.Viewer,
+        ROLE_ACCESS_LATER,
+      ],
     ],
     [
       "a Project Admin also in Members",
       [Permission.ProjectAdmin, Permission.ProjectMember],
-      [Permission.ProjectAdmin, Permission.ProjectMember, ROLE_ACCESS_LATER],
-      [Permission.ProjectAdmin, Permission.ProjectMember, ROLE_ACCESS_LATER],
+      [
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.Viewer,
+        ROLE_ACCESS_LATER,
+      ],
+      [
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.Viewer,
+        ROLE_ACCESS_LATER,
+      ],
     ],
     [
       "someone who may only create teams",
@@ -1115,7 +1136,10 @@ describe("giving a new record its access", () => {
   });
 
   test("goes through the shared ModelAPI when none is handed in", async () => {
-    const create: jest.Spied<typeof ModelAPI.create> = jest
+    type MethodOf<Method extends (...args: Array<never>) => unknown> = (
+      ...args: Parameters<Method>
+    ) => ReturnType<Method>;
+    const create: SpyInstance<MethodOf<typeof ModelAPI.create>> = jest
       .spyOn(ModelAPI, "create")
       .mockResolvedValue(new HTTPResponse<JSONObject>(200, {}, {}));
 
