@@ -40,7 +40,7 @@ use ou_db_pg::testing::{fresh_pool, owed_notices};
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, HookContext,
     InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, StepsLeft, UpdateBy,
+    PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, StepsLeft, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::{
@@ -5672,6 +5672,433 @@ async fn delete_project_routes_through_pg_service_hooks_orders_stripe_after_db_a
         .fetch_one(&pool)
         .await?;
     assert_eq!(kept, 0);
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct CountingCreateBillingProvider {
+    customers: AtomicUsize,
+    subscriptions: AtomicUsize,
+}
+
+#[async_trait]
+impl BillingProvider for CountingCreateBillingProvider {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        let n = self.customers.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(format!("cus_plan_{n}"))
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        let n = self.subscriptions.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(PlanSubscription {
+            subscription_id: format!("sub_flat_{n}"),
+            metered_subscription_id: format!("sub_metered_{n}"),
+            trial_ends_at: None,
+        })
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        let n = self.subscriptions.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(MeteredSubscription {
+            metered_subscription_id: format!("sub_metered_{n}"),
+            trial_ends_at: None,
+        })
+    }
+
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+
+    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn pay_invoice(&self, id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Ok(InvoicePaymentResult {
+            invoice_id: id.to_string(),
+            status: "paid".to_string(),
+        })
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+
+    async fn change_plan(
+        &self,
+        sub_id: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: sub_id.to_string(),
+            customer_id: "cus_plan".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: None,
+            collection_method: None,
+        })
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn extend_trial(&self, _: &str, days: u32, now_unix: i64) -> Result<i64, BillingError> {
+        Ok(now_unix + i64::from(days) * 86_400)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_subscription(&self, sub_id: &str) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: sub_id.to_string(),
+            customer_id: "cus_plan".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: None,
+            collection_method: None,
+        })
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Active)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_plan".to_string())
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Ok(Vec::new())
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+}
+
+/// Regression test for `#21240`: creating a `Project` through `PgService` + `ProjectHooks`
+/// must enforce `@ColumnBillingAccessControl` against the new project's `paymentProviderPlanId`
+/// rather than skipping the check when no `tenantid` is sent or checking the sender's prior
+/// project plan, and must refuse before creating Stripe customers or subscriptions.
+#[tokio::test]
+async fn project_hooks_create_checks_plan_gated_columns_against_new_project_plan() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(
+        &pool,
+        "plan-create-21240@example.com",
+        "Plan Creator",
+        false,
+    )
+    .await?;
+    let user_str = user_id.to_string();
+    let other_project = Uuid::new_v4().to_string();
+
+    let plans = SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_m,price_scale_y,99,990,3,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+            "Enterprise,price_ent_m,price_ent_y,-1,-1,4,14",
+        ),
+    ]);
+    let provider = Arc::new(CountingCreateBillingProvider::default());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "Project",
+        Arc::new(ProjectHooks::with_billing_config(ProjectBillingConfig {
+            billing_enabled: true,
+            billing_settings: BillingSettings {
+                enabled: true,
+                ..BillingSettings::default()
+            },
+            subscription_plans: plans,
+            billing_provider: Some(Arc::clone(&provider) as Arc<dyn BillingProvider>),
+            pool: Some(pool.clone()),
+            ..ProjectBillingConfig::default()
+        })),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let project_table = find_table("Project").ok_or("Project table")?;
+
+    let make_row = |name: &str, plan_id: &str, extras: Value| -> PgRow {
+        let mut row = Map::new();
+        row.insert("name".to_string(), json!(name));
+        row.insert("paymentProviderPlanId".to_string(), json!(plan_id));
+        if let Some(map) = extras.as_object() {
+            for (k, v) in map {
+                row.insert(k.clone(), v.clone());
+            }
+        }
+        row
+    };
+
+    let signed_in_user = |tenant: Option<&str>, plan: Option<PlanType>| -> InteractionProps {
+        let mut props = InteractionProps::for_user(&user_str, tenant);
+        props.current_plan = plan;
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: tenant.into_iter().map(str::to_string).collect(),
+            global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
+        });
+        props
+    };
+
+    // 1. Free project with Enterprise audit logs and NO tenantid: refused with 402 before Stripe.
+    let no_tenant = signed_in_user(None, None);
+    let err = service
+        .create(
+            project_table,
+            make_row(
+                "Free Audit No Tenant",
+                "price_free_m",
+                json!({ "enableAuditLogs": true }),
+            ),
+            &no_tenant,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Free project with enableAuditLogs without tenantid must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+    assert_eq!(provider.customers.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.subscriptions.load(Ordering::SeqCst), 0);
+
+    // 2. Free/Growth/Scale project from an existing Enterprise project's session: refused with 402
+    //    before Stripe.
+    let from_enterprise = signed_in_user(Some(&other_project), Some(PlanType::Enterprise));
+    let err = service
+        .create(
+            project_table,
+            make_row(
+                "Free Audit From Ent",
+                "price_free_m",
+                json!({ "enableAuditLogs": true, "storeSystemEventsInAuditLogs": true }),
+            ),
+            &from_enterprise,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Free project from Enterprise session with enableAuditLogs must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+    let err = service
+        .create(
+            project_table,
+            make_row(
+                "Growth Audit Retention From Ent",
+                "price_growth_m",
+                json!({ "auditLogsRetentionInDays": 90 }),
+            ),
+            &from_enterprise,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Growth project from Enterprise session with auditLogsRetentionInDays must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+    let err = service
+        .create(
+            project_table,
+            make_row(
+                "Scale Audit From Ent",
+                "price_scale_m",
+                json!({ "enableAuditLogs": true }),
+            ),
+            &from_enterprise,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("Scale project from Enterprise session with enableAuditLogs must fail")?;
+    assert!(
+        matches!(err, DbError::PaymentRequired(_)),
+        "expected 402 PaymentRequired, got {err:?}"
+    );
+    assert_eq!(provider.customers.load(Ordering::SeqCst), 0);
+    assert_eq!(provider.subscriptions.load(Ordering::SeqCst), 0);
+
+    let count_after_refusals: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Project""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count_after_refusals, 0);
+
+    // 3. Enterprise project created from a Free project's session: allowed (no false 402).
+    let from_free = signed_in_user(Some(&other_project), Some(PlanType::Free));
+    let created_ent = service
+        .create(
+            project_table,
+            make_row(
+                "Enterprise From Free Session",
+                "price_ent_m",
+                json!({ "enableAuditLogs": true, "auditLogsRetentionInDays": 90 }),
+            ),
+            &from_free,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        created_ent.record.get("enableAuditLogs"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        created_ent.record.get("planName"),
+        Some(&json!("Enterprise"))
+    );
+
+    // 4. Enterprise project created from a session whose existing project plan is unknown: allowed.
+    let from_unknown_plan = signed_in_user(Some(&other_project), None);
+    let created_unknown = service
+        .create(
+            project_table,
+            make_row(
+                "Enterprise From Unknown Plan Session",
+                "price_ent_m",
+                json!({ "enableAuditLogs": true }),
+            ),
+            &from_unknown_plan,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        created_unknown.record.get("enableAuditLogs"),
+        Some(&json!(true))
+    );
+
+    // 5. Free project with default (off) settings succeeds.
+    let created_free = service
+        .create(
+            project_table,
+            make_row(
+                "Free With Defaults",
+                "price_free_m",
+                json!({
+                    "enableAuditLogs": false,
+                    "storeSystemEventsInAuditLogs": false
+                }),
+            ),
+            &no_tenant,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created_free.record.get("planName"), Some(&json!("Free")));
+
+    // 6. Master admin bypasses column billing gates on Free plan.
+    let mut master = signed_in_user(None, None);
+    master.is_master_admin = true;
+    let created_master = service
+        .create(
+            project_table,
+            make_row(
+                "Master Admin Free Audit",
+                "price_free_m",
+                json!({ "enableAuditLogs": true }),
+            ),
+            &master,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        created_master.record.get("enableAuditLogs"),
+        Some(&json!(true))
+    );
 
     Ok(())
 }

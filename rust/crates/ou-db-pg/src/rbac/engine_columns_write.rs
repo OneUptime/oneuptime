@@ -1047,6 +1047,27 @@ impl RbacEngine {
         props: &InteractionProps,
         initial_fields_left_out: Vec<String>,
     ) -> Result<RbacCreateResult, DbError> {
+        self.check_create_permission_with_column_billing(
+            table,
+            raw_data,
+            props,
+            initial_fields_left_out,
+            true,
+        )
+    }
+
+    /// Runs [`Self::check_create_permission`], optionally deferring per-column
+    /// `@ColumnBillingAccessControl` checks so `PgService::create_pipeline` can run them
+    /// against the new project's resolved plan after `ProjectHooks::on_before_create`
+    /// (`#21240`, matching Node's `ProjectService.getNewProjectProps` + `ColumnPermission`).
+    pub(crate) fn check_create_permission_with_column_billing(
+        &self,
+        table: &PgTableDescriptor,
+        raw_data: &Map<String, Value>,
+        props: &InteractionProps,
+        initial_fields_left_out: Vec<String>,
+        check_column_billing: bool,
+    ) -> Result<RbacCreateResult, DbError> {
         Self::assert_credential_can_write(props, DatabaseRequestType::Create)?;
         self.check_edition_permissions(table, props, DatabaseRequestType::Create, Some(raw_data))?;
 
@@ -1146,13 +1167,15 @@ impl RbacEngine {
                             &perms,
                         )));
                     }
-                    self.check_column_billing_permission(
-                        table,
-                        col,
-                        val,
-                        props,
-                        DatabaseRequestType::Create,
-                    )?;
+                    if check_column_billing {
+                        self.check_column_billing_permission(
+                            table,
+                            col,
+                            val,
+                            props,
+                            DatabaseRequestType::Create,
+                        )?;
+                    }
                 }
                 data.insert(key.clone(), val.clone());
             } else if let Some(rel) = find_relation(table, key) {
@@ -1194,6 +1217,43 @@ impl RbacEngine {
             data,
             fields_left_out,
         })
+    }
+
+    /// Checks `@ColumnBillingAccessControl` for every non-server-owned column present in
+    /// `data` that a caller may set on `Create`, using `props` (`#21240`).
+    ///
+    /// Called by `PgService::create_pipeline` after `on_before_create` when a new `Project`
+    /// resolves its own plan into `create_by.props.current_plan` (or whenever a hook changes
+    /// `current_plan`), matching Node's `ProjectService.getNewProjectProps` + `ColumnPermission`.
+    pub(crate) fn check_create_column_billing_permissions(
+        &self,
+        table: &PgTableDescriptor,
+        data: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        for (key, val) in data {
+            let Some(col) = find_column(table, key) else {
+                continue;
+            };
+            if is_server_owned_on_create(col) || is_replaced_on_create(table.table_name, col) {
+                continue;
+            }
+            let perms = effective_column_permissions(table, col, DatabaseRequestType::Create);
+            if perms.is_empty() {
+                continue;
+            }
+            self.check_column_billing_permission(
+                table,
+                col,
+                val,
+                props,
+                DatabaseRequestType::Create,
+            )?;
+        }
+        Ok(())
     }
 
     /// Whether an update may change `lists` entry by entry (`addToList`, `removeFromList`):
