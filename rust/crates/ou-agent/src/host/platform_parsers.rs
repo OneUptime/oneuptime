@@ -156,6 +156,27 @@ pub(super) struct ProcessCpuReading {
     at: Instant,
 }
 
+/// How long static Linux host facts (`os-release`, kernel version, `machine-id`,
+/// virtualization) are cached before being re-read (`#12465`, `#21313`).
+pub const LINUX_HOST_FACTS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Clone)]
+struct StaticLinuxHostFacts {
+    platform: String,
+    platform_family: String,
+    platform_version: String,
+    kernel_version: String,
+    host_id: String,
+    virtualization_system: String,
+    virtualization_role: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedLinuxHostFacts {
+    facts: StaticLinuxHostFacts,
+    read_at: Instant,
+}
+
 /// Stateful Linux `/proc` & `/sys` collector that tracks interval deltas for CPU
 /// and per-process CPU% across 30s ticks.
 #[derive(Debug)]
@@ -166,6 +187,7 @@ pub struct LinuxMetricsReader {
     page_size: u64,
     prev_cpu: Mutex<Option<ProcStatSnapshot>>,
     prev_procs: Mutex<HashMap<i32, ProcessCpuReading>>,
+    cached_host_facts: Mutex<Option<CachedLinuxHostFacts>>,
     passwd_cache: HashMap<u32, String>,
 }
 
@@ -191,6 +213,7 @@ impl LinuxMetricsReader {
             page_size,
             prev_cpu: Mutex::new(None),
             prev_procs: Mutex::new(HashMap::new()),
+            cached_host_facts: Mutex::new(None),
             passwd_cache,
         }
     }
@@ -324,8 +347,7 @@ impl LinuxMetricsReader {
         Some(out)
     }
 
-    /// Reads host identity and uptime metadata.
-    pub fn read_host(&self, num_processes: u64) -> HostMetrics {
+    fn read_static_host_facts(&self) -> StaticLinuxHostFacts {
         let (platform, platform_family, platform_version) =
             fs::read_to_string(self.etc_root.join("os-release"))
                 .map(|c| parse_os_release(&c))
@@ -333,11 +355,6 @@ impl LinuxMetricsReader {
         let kernel_version = fs::read_to_string(self.proc_root.join("sys/kernel/osrelease"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let uptime_seconds = fs::read_to_string(self.proc_root.join("uptime"))
-            .ok()
-            .and_then(|s| parse_proc_uptime(&s))
-            .unwrap_or(0);
-        let boot_time = self.prev_cpu.lock().as_ref().map_or(0, |s| s.boot_time);
         let host_id = fs::read_to_string(self.etc_root.join("machine-id"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
@@ -362,6 +379,52 @@ impl LinuxMetricsReader {
             cpuinfo.as_deref(),
             has_dockerenv,
         );
+        StaticLinuxHostFacts {
+            platform,
+            platform_family,
+            platform_version,
+            kernel_version,
+            host_id,
+            virtualization_system,
+            virtualization_role,
+        }
+    }
+
+    fn static_host_facts_at(&self, now: Instant) -> StaticLinuxHostFacts {
+        if let Some(cached) = self.cached_host_facts.lock().as_ref() {
+            if now.saturating_duration_since(cached.read_at) < LINUX_HOST_FACTS_MAX_AGE {
+                return cached.facts.clone();
+            }
+        }
+        let facts = self.read_static_host_facts();
+        *self.cached_host_facts.lock() = Some(CachedLinuxHostFacts {
+            facts: facts.clone(),
+            read_at: now,
+        });
+        facts
+    }
+
+    /// Reads host identity and uptime metadata, reusing static host facts for
+    /// [`LINUX_HOST_FACTS_MAX_AGE`] while refreshing uptime and process count on every tick.
+    pub fn read_host(&self, num_processes: u64) -> HostMetrics {
+        self.read_host_at(num_processes, Instant::now())
+    }
+
+    pub(super) fn read_host_at(&self, num_processes: u64, now: Instant) -> HostMetrics {
+        let StaticLinuxHostFacts {
+            platform,
+            platform_family,
+            platform_version,
+            kernel_version,
+            host_id,
+            virtualization_system,
+            virtualization_role,
+        } = self.static_host_facts_at(now);
+        let uptime_seconds = fs::read_to_string(self.proc_root.join("uptime"))
+            .ok()
+            .and_then(|s| parse_proc_uptime(&s))
+            .unwrap_or(0);
+        let boot_time = self.prev_cpu.lock().as_ref().map_or(0, |s| s.boot_time);
         HostMetrics {
             platform,
             platform_family,
