@@ -2346,11 +2346,26 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         )
         .await?;
 
-    // 3e. reconcile_drifted_seats per-project error isolation
+    // 3e. reconcile_drifted_seats per-project error isolation, failure reporting, and deadline
+    // stop (#21808): failing seat sync records a job failure ("projects whose seats had drifted")
+    // and an already-expired deadline stops before calling the provider.
     sqlx::query(r#"UPDATE "Project" SET "paymentProviderSubscriptionSeats" = 99 WHERE _id = $1"#)
         .bind(iso_p2)
         .execute(&pool)
         .await?;
+    let expired_deadline = JobDeadline::none();
+    expired_deadline.end(ou_workers::execution::DeadlineReason::Timeout(
+        "test deadline".to_string(),
+    ));
+    let stopped_early = store
+        .reconcile_drifted_seats(
+            Some(stripe_prov.as_ref()),
+            &plans,
+            &semaphore,
+            &expired_deadline,
+        )
+        .await?;
+    assert_eq!(stopped_early, 0);
     mock.on(
         "GET /subscriptions/sub_iso2",
         vec![
@@ -2359,9 +2374,21 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             refusal(500, "api_error", None, "seat err"),
         ],
     );
-    let _ = store
-        .reconcile_drifted_seats(Some(stripe_prov.as_ref()), &plans, &semaphore)
-        .await?;
+    let (synced_drifted, seat_failures) =
+        ou_runtime::job_failures::heard(store.reconcile_drifted_seats(
+            Some(stripe_prov.as_ref()),
+            &plans,
+            &semaphore,
+            &JobDeadline::none(),
+        ))
+        .await;
+    assert_eq!(synced_drifted?, 0);
+    assert!(
+        seat_failures
+            .iter()
+            .any(|f| f.what == "projects whose seats had drifted"),
+        "reconcile_drifted_seats must record failed seat syncs: {seat_failures:?}"
+    );
 
     // 3f. report_telemetry_metered_plan_with_provider: claimed.is_empty() trigger, provider error isolation
     owe_for_logs(&pool, sp_proj, 20.0).await?;

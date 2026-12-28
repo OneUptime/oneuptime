@@ -178,7 +178,7 @@ async fn pre17_monitors_network_private_helpers_and_fail_safe_branches() -> Test
     }
     assert!(
         load_resolved_and_unresolved_state_ids(&pool, "IncidentState", empty_proj)
-            .await
+            .await?
             .is_none()
     );
     sqlx::query(
@@ -191,7 +191,7 @@ async fn pre17_monitors_network_private_helpers_and_fail_safe_branches() -> Test
     .await?;
     assert!(
         load_resolved_and_unresolved_state_ids(&pool, "IncidentState", res_only_proj)
-            .await
+            .await?
             .is_none()
     );
 
@@ -209,7 +209,7 @@ async fn pre17_monitors_network_private_helpers_and_fail_safe_branches() -> Test
     .execute(&pool)
     .await?;
     let loaded = load_resolved_and_unresolved_state_ids(&pool, "IncidentState", null_ord_proj)
-        .await
+        .await?
         .ok_or("expected states")?;
     assert_eq!(loaded, (res_null, vec![open_null]));
 
@@ -312,7 +312,7 @@ async fn pre17_monitors_network_private_helpers_and_fail_safe_branches() -> Test
     assert!(
         load_resolved_and_unresolved_state_ids(&dead_pool, "IncidentState", null_ord_proj)
             .await
-            .is_none()
+            .is_err()
     );
     assert!(has_person_worked_on_incident(&dead_pool, inc_tl).await);
     assert!(has_person_worked_on_alert(&dead_pool, al_tl).await);

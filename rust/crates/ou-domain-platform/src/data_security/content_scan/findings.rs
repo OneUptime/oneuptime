@@ -598,7 +598,7 @@ async fn record_scan_with_kind(
         .bind(scan.data_store_id)
         .fetch_optional(pool)
         .await
-        .ok();
+        .map_err(|error| error.to_string())?;
         columns.insert(
             "fieldSuggestionState".to_string(),
             with_pending_fields(prev_state.flatten().as_ref(), &result.unplaced_fields, now),

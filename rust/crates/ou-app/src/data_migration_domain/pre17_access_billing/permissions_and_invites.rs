@@ -72,6 +72,52 @@ const OLD_SM_OWNER_TEAM: &str = "CreateScheduledMaintenanceOwnerTeam";
 const NEW_SM_TEMPLATE_OWNER_USER: &str = "CreateScheduledMaintenanceTemplateOwnerUser";
 const NEW_SM_TEMPLATE_OWNER_TEAM: &str = "CreateScheduledMaintenanceTemplateOwnerTeam";
 
+pub(super) async fn team_permission_exists(
+    pool: &PgPool,
+    team_id: Uuid,
+    permission: &str,
+    is_block: bool,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "TeamPermission"
+               WHERE "teamId" = $1
+                 AND "permission" = $2
+                 AND COALESCE("isBlockPermission", false) = $3
+                 AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(team_id)
+    .bind(permission)
+    .bind(is_block)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())
+}
+
+pub(super) async fn api_key_permission_exists(
+    pool: &PgPool,
+    api_key_id: Uuid,
+    permission: &str,
+    is_block: bool,
+) -> Result<bool, String> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ApiKeyPermission"
+               WHERE "apiKeyId" = $1
+                 AND "permission" = $2
+                 AND COALESCE("isBlockPermission", false) = $3
+                 AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(api_key_id)
+    .bind(permission)
+    .bind(is_block)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())
+}
+
 pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
     deps: &ExecutorDeps,
 ) -> Result<(), String> {
@@ -157,22 +203,7 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
             continue;
         }
 
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "TeamPermission"
-                   WHERE "teamId" = $1
-                     AND "permission" = $2
-                     AND COALESCE("isBlockPermission", false) = $3
-                     AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(team_id)
-        .bind(new_perm)
-        .bind(is_block)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(true);
-        if exists {
+        if team_permission_exists(&deps.pool, team_id, new_perm, is_block).await? {
             continue;
         }
 
@@ -262,22 +293,7 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
         {
             continue;
         }
-        let exists: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "ApiKeyPermission"
-                   WHERE "apiKeyId" = $1
-                     AND "permission" = $2
-                     AND COALESCE("isBlockPermission", false) = $3
-                     AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(key_id)
-        .bind(new_perm)
-        .bind(is_block)
-        .fetch_one(&deps.pool)
-        .await
-        .unwrap_or(true);
-        if exists {
+        if api_key_permission_exists(&deps.pool, key_id, new_perm, is_block).await? {
             continue;
         }
 

@@ -1068,6 +1068,16 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// (`WorkspaceSecurityPlaybookApprovalMessages.postToChannels`): how many were kept.
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize;
 
+    /// Like [`Self::post_playbook_approval`], but distinguishes a failed database read or post
+    /// (`Err`) from an approval that was read cleanly with zero matching channels (`Ok(0)`), so
+    /// callers only mark the step as posted in channels once the read succeeded (`#21808`).
+    async fn try_post_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Result<usize, String> {
+        Ok(self.post_playbook_approval(approval).await)
+    }
+
     /// Renders a playbook step's approval evidence (for email) and interactive Slack/Teams DM
     /// cards (with signed Approve / Approve Some… / Reject buttons) so person notifications carry
     /// the same evidence and interactive buttons as channel posts: the email in English, and a
@@ -1360,6 +1370,13 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
         self.target().post_playbook_approval(approval).await
+    }
+
+    async fn try_post_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Result<usize, String> {
+        self.target().try_post_playbook_approval(approval).await
     }
 
     async fn render_playbook_approval(

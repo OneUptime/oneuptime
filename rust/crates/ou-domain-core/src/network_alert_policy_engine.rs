@@ -1039,14 +1039,22 @@ impl<'a> PolicyEngine<'a> {
     /// made, or changed what a policy covers them by (`reconcileDevices`).
     pub async fn sync_devices(&self, project_id: Uuid, device_ids: &[Uuid]) -> PolicyRunContext {
         let mut ctx = PolicyRunContext::new(project_id);
-        let ids: Vec<Uuid> = sqlx::query_scalar(
+        let ids: Vec<Uuid> = match sqlx::query_scalar(
             r#"SELECT "_id" FROM "NetworkAlertPolicy"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" ASC"#,
         )
         .bind(project_id)
         .fetch_all(self.pool)
         .await
-        .unwrap_or_default();
+        {
+            Ok(ids) => ids,
+            Err(err) => {
+                ctx.record_failure(format!(
+                    "Could not read network alert policies for project {project_id}: {err}"
+                ));
+                return ctx;
+            }
+        };
         for id in ids {
             if ctx.is_stopped || ctx.is_truncated {
                 break;
@@ -1536,6 +1544,28 @@ mod coverage_push_tests {
             .await?;
         assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
 
+        Ok(())
+    }
+
+    /// Regression for #21808 (Site 1): when reading alert policies fails in `sync_devices`,
+    /// the error is recorded via `record_failure` instead of silently looking like 0 policies.
+    #[tokio::test]
+    async fn sync_devices_records_failure_when_policy_read_fails(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(dead_pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let plans = MonitorPlanCheck::off();
+        let engine = PolicyEngine::new(&service, &dead_pool, &plans);
+        let ctx = engine.sync_devices(Uuid::new_v4(), &[Uuid::new_v4()]).await;
+        assert!(
+            !ctx.failures.is_empty(),
+            "failed policy read must be recorded as a failure on PolicyRunContext"
+        );
         Ok(())
     }
 }

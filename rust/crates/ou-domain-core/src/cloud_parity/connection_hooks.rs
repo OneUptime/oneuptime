@@ -200,7 +200,7 @@ async fn pick_cloud_telemetry_service_name(
     pool: Option<&PgPool>,
     project_id: Uuid,
     base_name: &str,
-) -> String {
+) -> Result<String, DbError> {
     let trimmed: String = base_name.trim().chars().take(90).collect();
     let base = if trimmed.is_empty() {
         "Cloud".to_string()
@@ -208,7 +208,7 @@ async fn pick_cloud_telemetry_service_name(
         trimmed
     };
     let Some(pool) = pool else {
-        return base;
+        return Ok(base);
     };
     for index in 1..=25u32 {
         let candidate = if index == 1 {
@@ -228,13 +228,13 @@ async fn pick_cloud_telemetry_service_name(
         .bind(&candidate)
         .fetch_one(pool)
         .await
-        .unwrap_or(false);
+        .map_err(|err| DbError::Database(err.to_string()))?;
         if !taken {
-            return candidate;
+            return Ok(candidate);
         }
     }
     let suffix = &Uuid::new_v4().to_string()[..8];
-    format!("{base} {suffix}")
+    Ok(format!("{base} {suffix}"))
 }
 
 /// Creates a cloud connection's companion telemetry `Service` once the connection exists
@@ -263,7 +263,7 @@ async fn ensure_cloud_connection_telemetry_service(
         .bind(existing_service_id)
         .fetch_one(pool)
         .await
-        .unwrap_or(false);
+        .map_err(|err| DbError::Database(err.to_string()))?;
         if exists {
             return Ok(());
         }
@@ -283,7 +283,7 @@ async fn ensure_cloud_connection_telemetry_service(
     } else {
         conn_name.as_str()
     };
-    let service_name = pick_cloud_telemetry_service_name(pool, project_id, base_name).await;
+    let service_name = pick_cloud_telemetry_service_name(pool, project_id, base_name).await?;
     let display_name = if conn_name.is_empty() {
         service_name.as_str()
     } else {
@@ -1365,6 +1365,19 @@ mod tests {
             .ok_or("expected new serviceId")?;
         assert_ne!(new_svc, deleted_svc_id.to_string());
         assert_ne!(new_svc, live_svc_id.to_string());
+        Ok(())
+    }
+
+    /// Regression for #21808 (Site 1): `pick_cloud_telemetry_service_name` returns `Err` when the
+    /// database read fails instead of assuming the name is unused.
+    #[tokio::test]
+    async fn pick_cloud_telemetry_service_name_returns_err_on_db_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let res = pick_cloud_telemetry_service_name(Some(&dead_pool), Uuid::new_v4(), "Prod").await;
+        assert!(matches!(res, Err(DbError::Database(_))), "{res:?}");
         Ok(())
     }
 }

@@ -696,7 +696,7 @@ async fn load_resolved_and_unresolved_state_ids(
     pool: &PgPool,
     state_table: &str,
     project_id: Uuid,
-) -> Option<(Uuid, Vec<Uuid>)> {
+) -> Result<Option<(Uuid, Vec<Uuid>)>, String> {
     let sql = format!(
         r#"SELECT "_id", "order", COALESCE("isResolvedState", false) AS "isResolvedState"
            FROM "{state_table}"
@@ -707,7 +707,7 @@ async fn load_resolved_and_unresolved_state_ids(
         .bind(project_id)
         .fetch_all(pool)
         .await
-        .ok()?;
+        .map_err(|err| err.to_string())?;
     let mut resolved_id: Option<Uuid> = None;
     let mut resolved_order: Option<i16> = None;
     let mut parsed: Vec<(Uuid, Option<i16>, bool)> = Vec::with_capacity(rows.len());
@@ -723,7 +723,9 @@ async fn load_resolved_and_unresolved_state_ids(
         }
         parsed.push((id, order, is_res));
     }
-    let resolved_id = resolved_id?;
+    let Some(resolved_id) = resolved_id else {
+        return Ok(None);
+    };
     let unresolved: Vec<Uuid> = parsed
         .into_iter()
         .filter(|&(id, order, is_res)| {
@@ -738,9 +740,9 @@ async fn load_resolved_and_unresolved_state_ids(
         .map(|(id, _, _)| id)
         .collect();
     if unresolved.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some((resolved_id, unresolved))
+    Ok(Some((resolved_id, unresolved)))
 }
 
 /// Fail-safe check: returns `true` on any DB error so an incident a human may
@@ -947,7 +949,7 @@ async fn resolve_what_monitors_turned_off_would_have_resolved_with_page_size(
             if !templates.incidents.is_empty() {
                 if let Some((resolved_state_id, unresolved_ids)) =
                     load_resolved_and_unresolved_state_ids(&deps.pool, "IncidentState", project_id)
-                        .await
+                        .await?
                 {
                     let inc_rows = match sqlx::query(
                         r#"SELECT i."_id", i."createdCriteriaId", i."createdIncidentTemplateId"
@@ -1028,7 +1030,7 @@ async fn resolve_what_monitors_turned_off_would_have_resolved_with_page_size(
             if !templates.alerts.is_empty() {
                 if let Some((resolved_state_id, unresolved_ids)) =
                     load_resolved_and_unresolved_state_ids(&deps.pool, "AlertState", project_id)
-                        .await
+                        .await?
                 {
                     let alert_rows = match sqlx::query(
                         r#"SELECT "_id", "createdCriteriaId"

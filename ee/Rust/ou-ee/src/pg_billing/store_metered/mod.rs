@@ -311,6 +311,7 @@ impl PgBillingStore {
         provider: Option<&dyn BillingProvider>,
         plans: &SubscriptionPlans,
         semaphore: &Semaphore,
+        deadline: &JobDeadline,
     ) -> Result<u64, String> {
         let plan_ids: Vec<String> = plans
             .plans()
@@ -336,7 +337,7 @@ impl PgBillingStore {
 
         let mut after = Uuid::nil();
         let mut synced = 0u64;
-        loop {
+        'pages: loop {
             let drifted: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT p._id
                    FROM "Project" p
@@ -364,6 +365,9 @@ impl PgBillingStore {
                 break;
             }
             for pid in &drifted {
+                if deadline.has_passed() {
+                    break 'pages;
+                }
                 after = *pid;
                 match self
                     .sync_project_seats_locked(*pid, provider, semaphore)
@@ -374,6 +378,7 @@ impl PgBillingStore {
                         log_billing_error(&format!(
                             "UpdateTeamMembersIfNull project={pid}: seat sync failed ({err}); continuing"
                         ));
+                        one_failed("projects whose seats had drifted", &err);
                     }
                 }
             }
