@@ -94,7 +94,7 @@ async fn read_sms_status(
         .bind(id)
         .fetch_one(pool)
         .await?;
-    Ok(row.get::<String, _>("status"))
+    Ok(row.try_get::<String, _>("status")?)
 }
 
 async fn read_call_status(
@@ -106,7 +106,7 @@ async fn read_call_status(
         .bind(id)
         .fetch_one(pool)
         .await?;
-    Ok(row.get::<String, _>("status"))
+    Ok(row.try_get::<String, _>("status")?)
 }
 
 /// A Sinch voice callback `body`, signed by the application `(key, secret)` at `at`.

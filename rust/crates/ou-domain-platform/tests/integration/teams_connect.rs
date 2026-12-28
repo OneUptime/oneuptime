@@ -505,14 +505,14 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
     .bind(project)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(row.get::<String, _>("workspaceProjectId"), TENANT);
+    assert_eq!(row.try_get::<String, _>("workspaceProjectId")?, TENANT);
     // The app token is kept encrypted, never in the misc data every Viewer reads.
-    let kept_token: String = row.get("authToken");
+    let kept_token: String = row.try_get("authToken")?;
     assert!(!kept_token.is_empty() && !kept_token.contains("app-token"));
     assert!(row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("authTokenExpiresAt")
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("authTokenExpiresAt")?
         .is_some());
-    let misc: Value = row.get("miscData");
+    let misc: Value = row.try_get("miscData")?;
     assert_eq!(misc["tenantId"], TENANT);
     assert_eq!(misc["adminConsentGranted"], true);
     assert_eq!(misc["adminConsentGrantedBy"], admin_id);
@@ -600,10 +600,10 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        account.get::<String, _>("workspaceUserId"),
+        account.try_get::<String, _>("workspaceUserId")?,
         "teams-user-ana"
     );
-    let account_misc: Value = account.get("miscData");
+    let account_misc: Value = account.try_get("miscData")?;
     assert_eq!(account_misc["email"], "ana@contoso.com");
     assert_eq!(account_misc["displayName"], "Ana");
 

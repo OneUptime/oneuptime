@@ -439,12 +439,15 @@ async fn incoming_call_voice_and_dial_status_escalation_repeat_and_answer_in_liv
     .bind(call_log_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(log_after_1.get::<String, _>("status"), "Escalated");
+    assert_eq!(log_after_1.try_get::<String, _>("status")?, "Escalated");
     assert_eq!(
-        log_after_1.get::<Option<i32>, _>("currentEscalationRuleOrder"),
+        log_after_1.try_get::<Option<i32>, _>("currentEscalationRuleOrder")?,
         Some(2)
     );
-    assert_eq!(log_after_1.get::<Option<i32>, _>("repeatCount"), Some(0));
+    assert_eq!(
+        log_after_1.try_get::<Option<i32>, _>("repeatCount")?,
+        Some(0)
+    );
 
     // 4. Dial status #2: Responder 2 busy -> policy repeats from Rule 1 (repeatCount = 1)!
     let action2 = xml2
@@ -504,13 +507,13 @@ async fn incoming_call_voice_and_dial_status_escalation_repeat_and_answer_in_liv
     .bind(call_log_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(final_log.get::<String, _>("status"), "Completed");
+    assert_eq!(final_log.try_get::<String, _>("status")?, "Completed");
     assert_eq!(
-        final_log.get::<Option<Uuid>, _>("answeredByUserId"),
+        final_log.try_get::<Option<Uuid>, _>("answeredByUserId")?,
         Some(user1_id)
     );
     assert!(final_log
-        .get::<Option<chrono::DateTime<Utc>>, _>("endedAt")
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("endedAt")?
         .is_some());
 
     // 6. Disabled policy -> logs `Failed` and hangs up with disabled message

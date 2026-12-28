@@ -691,8 +691,8 @@ async fn twilio_status_callbacks_return_500_when_primary_db_write_fails() -> Tes
         .bind(call_log_id)
         .fetch_one(&pool)
         .await?;
-    assert_eq!(row.get::<String, _>("status"), "Calling");
-    assert_eq!(row.get::<i32, _>("version"), 1);
+    assert_eq!(row.try_get::<String, _>("status")?, "Calling");
+    assert_eq!(row.try_get::<i32, _>("version")?, 1);
     Ok(())
 }
 

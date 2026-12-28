@@ -718,9 +718,9 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_once_a_day() -> TestResu
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
-    assert!(!reset_row.get::<bool, _>("lowAiBalanceNotificationSentToOwners"));
-    assert!(!reset_row.get::<bool, _>("failedAiBalanceChargeNotificationSentToOwners"));
-    assert!(!reset_row.get::<bool, _>("notEnabledAiNotificationSentToOwners"));
+    assert!(!reset_row.try_get::<bool, _>("lowAiBalanceNotificationSentToOwners")?);
+    assert!(!reset_row.try_get::<bool, _>("failedAiBalanceChargeNotificationSentToOwners")?);
+    assert!(!reset_row.try_get::<bool, _>("notEnabledAiNotificationSentToOwners")?);
 
     // 6. The next day there is no payment method: the owners hear of that.
     let told_that_day = billing_failure_notice_throttle_key(project_id);

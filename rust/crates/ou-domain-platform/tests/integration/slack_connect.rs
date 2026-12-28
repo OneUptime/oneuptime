@@ -567,12 +567,13 @@ async fn connection(pool: &PgPool, project: Uuid) -> TestResult<Option<(String, 
     .fetch_optional(pool)
     .await?
     .map(|row| {
-        (
-            row.get("workspaceProjectId"),
-            row.get("authToken"),
-            row.get("miscData"),
-        )
-    }))
+        Ok::<_, sqlx::Error>((
+            row.try_get("workspaceProjectId")?,
+            row.try_get("authToken")?,
+            row.try_get("miscData")?,
+        ))
+    })
+    .transpose()?)
 }
 
 async fn account(pool: &PgPool, project: Uuid, user: Uuid) -> TestResult<Option<(String, String)>> {
@@ -585,7 +586,8 @@ async fn account(pool: &PgPool, project: Uuid, user: Uuid) -> TestResult<Option<
     .bind(user)
     .fetch_optional(pool)
     .await?
-    .map(|row| (row.get("workspaceUserId"), row.get("authToken"))))
+    .map(|row| Ok::<_, sqlx::Error>((row.try_get("workspaceUserId")?, row.try_get("authToken")?)))
+    .transpose()?)
 }
 
 fn decrypted(token: &str) -> TestResult<String> {
