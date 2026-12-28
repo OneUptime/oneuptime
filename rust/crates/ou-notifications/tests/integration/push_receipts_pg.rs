@@ -13,7 +13,12 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, CacheError, CacheScript, LocalCacheBackend, ScriptAnswer,
+    ValkeyCacheBackend,
+};
+use ou_db_pg::copied_values::{PgCopiedValues, COPIED_FROM_KEY};
+use ou_db_pg::seal::Seal;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::another_try::AnotherTry;
 use ou_notifications::push_receipts::{
@@ -204,6 +209,19 @@ impl CacheBackend for OwnCache {
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         self.cache.delete(key).await
+    }
+
+    async fn run_script(
+        &self,
+        script: &CacheScript,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<ScriptAnswer, CacheError> {
+        tokio::time::sleep(StdDuration::from_millis(2)).await;
+        if self.cannot_be_read.load(Ordering::Relaxed) {
+            return Err(CacheError::Backend("it does not answer".to_owned()));
+        }
+        self.cache.run_script(script, keys, args).await
     }
 }
 
@@ -799,5 +817,75 @@ async fn a_push_that_went_out_before_the_update_is_asked_about() -> TestResult {
     assert_eq!((read.errors, read.again), (1, 0));
     let page = page_status(&server.pool, phone.page).await?;
     assert_eq!(page.as_deref(), Some("Error"));
+    Ok(())
+}
+
+/// Switching between no-Valkey (`LocalCacheBackend`) and Valkey (`ValkeyCacheBackend`) through
+/// PostgreSQL's `PgCopiedValues` keeps pending Expo push receipts in sorted-set form without
+/// `WRONGTYPE`, and an idle sweep without Valkey writes no empty key (#21369).
+#[tokio::test]
+async fn switching_between_no_valkey_and_valkey_keeps_pending_receipts_without_wrongtype(
+) -> TestResult {
+    let (Some((_database, server)), Some(kept)) = (Server::new().await?, in_valkey().await?) else {
+        return Ok(());
+    };
+    let valkey = kept.cache.as_valkey().ok_or("no Valkey")?;
+    let relay = Relay::start().await?;
+    let copies = PgCopiedValues::new(server.pool.clone());
+    let seal = Seal::new("push-receipts-handoff", None);
+    let key = kept.key.clone();
+    let hour = StdDuration::from_secs(3600);
+    valkey
+        .set_if_absent(COPIED_FROM_KEY, Uuid::new_v4().to_string(), hour)
+        .await?;
+
+    // 1. Idle sweep without Valkey leaves no key in the local cache or PostgreSQL copy, so
+    //    handing over to Valkey and running CheckExpoPushReceipts produces no WRONGTYPE.
+    let local = Arc::new(LocalCacheBackend::new(100).with_a_copy_of(["expo-push-receipts-test:"]));
+    let local_queue =
+        ExpoPushReceiptQueue::new(Arc::clone(&local) as Arc<dyn CacheBackend>).with_key(&key);
+    let idle = server.reads(&local_queue, Utc::now()).await?;
+    assert_eq!(idle, ExpoReceiptSweepSummary::default());
+    let changed = local.changed();
+    assert!(changed.is_empty(), "idle sweep must not create a key");
+    copies.write(&changed).await?;
+    let (_, handed_over) = copies.go_on_in(valkey, &seal).await?;
+    assert_eq!(handed_over, 0);
+    let valkey_queue = kept.queue();
+    assert_eq!(
+        server.reads(&valkey_queue, Utc::now()).await?,
+        ExpoReceiptSweepSummary::default()
+    );
+
+    // 2. Non-empty pending receipt on local cache -> PostgreSQL copy -> Valkey -> sweep succeeds.
+    let sent_at = Utc::now() - Duration::minutes(20);
+    let first = paged(&server, &relay, "local-to-valkey", sent_at).await?;
+    local_queue.add(&[first.receipt]).await;
+    let changed = local.changed();
+    assert_eq!(changed.len(), 1);
+    copies.write(&changed).await?;
+    copies.is_of_no_valkey().await?;
+    let (_, handed_over) = copies.go_on_in(valkey, &seal).await?;
+    assert_eq!(handed_over, 1);
+    let read = server.reads(&valkey_queue, Utc::now()).await?;
+    assert_eq!((read.checked, read.delivered, read.errors), (1, 1, 0));
+    assert_eq!(relay.asked(), ["local-to-valkey"]);
+
+    // 3. Reverse direction: Valkey -> PostgreSQL copy -> local cache -> sweep succeeds.
+    let second = paged(&server, &relay, "valkey-to-local", sent_at).await?;
+    valkey_queue.add(&[second.receipt]).await;
+    let from_valkey = valkey.copied(vec![key.clone()]).await?;
+    assert_eq!(from_valkey.len(), 1);
+    copies.write(&from_valkey).await?;
+    let next_local =
+        Arc::new(LocalCacheBackend::new(100).with_a_copy_of(["expo-push-receipts-test:"]));
+    assert!(next_local.take_back(copies.read().await?) >= 1);
+    let next_local_queue =
+        ExpoPushReceiptQueue::new(Arc::clone(&next_local) as Arc<dyn CacheBackend>).with_key(&key);
+    let read = server.reads(&next_local_queue, Utc::now()).await?;
+    assert_eq!((read.checked, read.delivered, read.errors), (1, 1, 0));
+    assert_eq!(relay.asked(), ["local-to-valkey", "valkey-to-local"]);
+
+    valkey.delete(&key).await?;
     Ok(())
 }

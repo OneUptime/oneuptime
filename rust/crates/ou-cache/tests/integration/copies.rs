@@ -319,3 +319,49 @@ async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
     }
     Ok(())
 }
+
+/// Sorted sets written through `CacheStructures` round-trip in both directions between
+/// `LocalCacheBackend` and `ValkeyCacheBackend`, and an idle `sorted_take` creates no copy
+/// (#21369).
+#[tokio::test]
+async fn sorted_sets_hand_over_both_ways_between_local_and_valkey() -> TestResult {
+    let cache = each_server_cache().await?.pop().ok_or("no cache")?;
+    let Some(valkey) = cache.as_valkey() else {
+        return Ok(());
+    };
+    let key = format!("counts:sorted-handoff:{}", Uuid::new_v4());
+
+    // Idle sorted_take on an empty local cache produces no change to copy.
+    let local = server();
+    assert!(local.sorted_take(&key, 1_000, 10).await?.is_empty());
+    assert!(local.changed().is_empty());
+
+    // Local -> Valkey handoff keeps members and scores intact as a sorted set.
+    local
+        .sorted_add_kept(
+            &key,
+            &[(100, "first".to_string()), (200, "second".to_string())],
+            0,
+            10,
+            HOUR,
+        )
+        .await?;
+    assert_eq!(valkey.take_over(local.changed()).await?, 1);
+    assert_eq!(valkey.sorted_take(&key, 150, 10).await?, ["first"]);
+
+    // Valkey -> Local handoff keeps the remaining sorted-set member readable.
+    valkey
+        .sorted_add_kept(&key, &[(300, "third".to_string())], 0, 10, HOUR)
+        .await?;
+    let from_valkey = valkey.copied(vec![key.clone()]).await?;
+    let next_local = server();
+    assert_eq!(next_local.take_back(from_valkey), 1);
+    assert_eq!(
+        next_local.sorted_take(&key, 500, 10).await?,
+        ["second", "third"]
+    );
+    assert!(next_local.sorted_take(&key, 500, 10).await?.is_empty());
+
+    valkey.delete(&key).await?;
+    Ok(())
+}

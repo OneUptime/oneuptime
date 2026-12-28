@@ -318,3 +318,62 @@ async fn a_script_is_one_step() -> TestResult {
     }
     Ok(())
 }
+
+/// Sorted sets add scored members, trim old and excess ones, and hand out due members in order on
+/// both local and Valkey caches (#21369).
+#[tokio::test]
+async fn a_sorted_set_keeps_the_newest_and_hands_out_what_is_due() -> TestResult {
+    for cache in each_server_cache().await? {
+        let key = a_key();
+        // Reading or adding nothing to a missing key creates nothing.
+        assert!(cache.sorted_take(&key, 100, 10).await?.is_empty());
+        cache.sorted_add_kept(&key, &[], 0, 10, MINUTE).await?;
+        assert_eq!(cache.get(&key).await?, None);
+
+        // Trim scores strictly below `from` and keep the `keep` highest (ties by member order).
+        let members = vec![
+            (5, "too-old".to_string()),
+            (10, "at-from".to_string()),
+            (20, "b-tie".to_string()),
+            (20, "a-tie".to_string()),
+            (30, "newest".to_string()),
+        ];
+        cache.sorted_add_kept(&key, &members, 10, 3, MINUTE).await?;
+        // `too-old` (<10) dropped; of the 4 remaining, lowest (`at-from`) dropped to keep 3.
+        assert!(cache.sorted_take(&key, 19, 10).await?.is_empty());
+        assert!(cache.sorted_take(&key, 100, 0).await?.is_empty());
+        assert_eq!(cache.sorted_take(&key, 20, 1).await?, ["a-tie"]);
+        assert_eq!(cache.sorted_take(&key, 30, 10).await?, ["b-tie", "newest"]);
+        // Taking the last member deletes the key so another type can live there.
+        assert_eq!(cache.get(&key).await?, None);
+
+        // All entries trimmed away (below `from` or `keep == 0`) leaves no key behind.
+        cache
+            .sorted_add_kept(&key, &[(5, "old".to_string())], 10, 5, MINUTE)
+            .await?;
+        assert_eq!(cache.get(&key).await?, None);
+        cache
+            .sorted_add_kept(&key, &[(15, "dropped".to_string())], 10, 0, MINUTE)
+            .await?;
+        assert_eq!(cache.get(&key).await?, None);
+
+        // Wrong type is refused even with empty members or `most == 0`, without altering the key.
+        cache.set(&key, "a text".to_string(), MINUTE).await?;
+        assert!(cache.sorted_take(&key, 100, 0).await.is_err());
+        assert!(cache
+            .sorted_add_kept(&key, &[], 0, 10, MINUTE)
+            .await
+            .is_err());
+        assert_eq!(cache.get(&key).await?.as_deref(), Some("a text"));
+
+        // Expires when nobody adds to it any more.
+        let second = Duration::from_secs(1);
+        cache.delete(&key).await?;
+        cache
+            .sorted_add_kept(&key, &[(10, "ephemeral".to_string())], 0, 10, second)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(cache.sorted_take(&key, 100, 10).await?.is_empty());
+    }
+    Ok(())
+}

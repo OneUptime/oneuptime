@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, CacheError};
+use ou_cache::{CacheBackend, CacheError, CacheStructures};
 use ou_db_pg::PgService;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::delivery_reports::count_push_receipt;
@@ -53,9 +52,6 @@ const LONGEST_RUN: Duration = Duration::from_secs(3 * 60);
 
 /// What is said of a push whose phone was gone then and is back.
 const REGISTERED_AGAIN: &str = "Expo said this device was not registered for push notifications when it was sent (DeviceNotRegistered). The mobile app has registered the device again since then, so it still receives notifications.";
-
-/// Without Valkey there is this process alone, which changes its list one change at a time.
-static ONE_CHANGE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
 /// Where a push went out, and where its receipt is then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,24 +197,22 @@ impl ExpoPushReceiptQueue {
         receipts: Vec<(i64, PendingExpoPushReceipt)>,
         now: DateTime<Utc>,
     ) -> Result<(), CacheError> {
+        if receipts.is_empty() {
+            return Ok(());
+        }
         let oldest = now.timestamp_millis() - EXPO_KEEPS_MS;
-        let Some(valkey) = self.cache.as_valkey() else {
-            return self
-                .change(|open| {
-                    open.extend(receipts);
-                    open.retain(|(due, _)| *due >= oldest);
-                    open.sort_by_key(|(due, _)| *due);
-                    open.drain(..open.len().saturating_sub(MOST_OPEN_HERE));
-                })
-                .await;
+        let most_open = if self.cache.as_valkey().is_some() {
+            MOST_OPEN
+        } else {
+            MOST_OPEN_HERE
         };
         let members = receipts
             .iter()
             .map(|(due, receipt)| Ok((*due, serde_json::to_string(receipt)?)))
             .collect::<Result<Vec<_>, serde_json::Error>>()
             .map_err(|error| CacheError::Backend(error.to_string()))?;
-        valkey
-            .sorted_add_kept(&self.key, &members, oldest, MOST_OPEN, KEPT_FOR)
+        self.cache
+            .sorted_add_kept(&self.key, &members, oldest, most_open, KEPT_FOR)
             .await
     }
 
@@ -229,18 +223,10 @@ impl ExpoPushReceiptQueue {
         now: DateTime<Utc>,
     ) -> Result<Option<Vec<PendingExpoPushReceipt>>, CacheError> {
         let now = now.timestamp_millis();
-        let Some(valkey) = self.cache.as_valkey() else {
-            let due = self
-                .change(|open| {
-                    let due = open.iter().take(ASKED_AT_ONCE);
-                    let due = due.take_while(|(due, _)| *due <= now).count();
-                    let due = open.drain(..due).map(|(_, receipt)| receipt);
-                    due.collect::<Vec<_>>()
-                })
-                .await?;
-            return Ok((!due.is_empty()).then_some(due));
-        };
-        let taken = valkey.sorted_take(&self.key, now, ASKED_AT_ONCE).await?;
+        let taken = self
+            .cache
+            .sorted_take(&self.key, now, ASKED_AT_ONCE)
+            .await?;
         let read = taken.iter().filter_map(|receipt| {
             serde_json::from_str(receipt)
                 .inspect_err(|error| tracing::warn!(%error, "A receipt that was noted for a push to a phone cannot be read."))
@@ -267,24 +253,6 @@ impl ExpoPushReceiptQueue {
             }
         }
         count
-    }
-
-    /// Changes the list of a server without Valkey. A list that cannot be read is not written
-    /// again: it would be lost with all that is in it.
-    async fn change<T>(
-        &self,
-        change: impl FnOnce(&mut Vec<(i64, PendingExpoPushReceipt)>) -> T,
-    ) -> Result<T, CacheError> {
-        let _alone = ONE_CHANGE_AT_A_TIME.lock().await;
-        let written = self.cache.get(&self.key).await?;
-        let mut open = written
-            .and_then(|open| serde_json::from_str(&open).ok())
-            .unwrap_or_default();
-        let answer = change(&mut open);
-        let open =
-            serde_json::to_string(&open).map_err(|error| CacheError::Backend(error.to_string()))?;
-        self.cache.set(&self.key, open, KEPT_FOR).await?;
-        Ok(answer)
     }
 }
 
@@ -551,13 +519,29 @@ mod tests {
     #[tokio::test]
     async fn a_server_without_valkey_notes_the_last_ten_thousand_pushes() -> Result<(), CacheError>
     {
-        let queue = ExpoPushReceiptQueue::new(Arc::new(LocalCacheBackend::new(4)));
+        let cache = Arc::new(LocalCacheBackend::new(4));
+        let queue = ExpoPushReceiptQueue::new(Arc::clone(&cache) as Arc<dyn CacheBackend>);
         let now = Utc::now().timestamp_millis();
         let pushes = (0..10_005).map(|push| taken(push.to_string(), now + push));
         queue.add(&pushes.collect::<Vec<_>>()).await;
-        let open = queue.change(std::mem::take).await?;
-        assert_eq!(open.len(), 10_000);
-        assert_eq!(open[0].1.receipt_id, "5");
+        let all = cache
+            .sorted_take(&queue.key, i64::MAX, 20_000)
+            .await?
+            .into_iter()
+            .filter_map(|raw| serde_json::from_str::<PendingExpoPushReceipt>(&raw).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(all.len(), 10_000);
+        assert_eq!(all[0].receipt_id, "5");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_idle_sweep_without_valkey_leaves_no_key_in_the_cache() -> Result<(), CacheError> {
+        let cache = Arc::new(LocalCacheBackend::new(4).with_a_copy_of([EXPO_PUSH_PENDING_KEY]));
+        let queue = ExpoPushReceiptQueue::new(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+        assert_eq!(queue.take_due(Utc::now()).await?, None);
+        assert!(cache.changed().is_empty());
+        assert_eq!(cache.get(EXPO_PUSH_PENDING_KEY).await?, None);
         Ok(())
     }
 

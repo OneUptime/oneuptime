@@ -326,9 +326,71 @@ impl<'a> OwnKeys<'a> {
 
     /// `ZREMRANGEBYSCORE` of the members with less than `below`.
     pub fn zrem_below(&mut self, key: &str, below: f64) -> Result<(), CacheError> {
+        if self.entry(key).is_none() {
+            return Ok(());
+        }
         self.change(key, |set: &mut SortedSet| {
             set.retain(|_, score| *score >= below);
         })
+    }
+
+    /// `ZREMRANGEBYRANK` removing the lowest-scoring members past the `keep` highest (ties broken
+    /// lexicographically by member, as Valkey orders a sorted set).
+    pub fn zrem_rank_keep_highest(&mut self, key: &str, keep: usize) -> Result<(), CacheError> {
+        if self.entry(key).is_none() {
+            return Ok(());
+        }
+        self.change(key, |set: &mut SortedSet| {
+            if keep == 0 {
+                set.clear();
+                return;
+            }
+            if set.len() <= keep {
+                return;
+            }
+            let drop_count = set.len() - keep;
+            let mut ordered: Vec<(f64, String)> = set
+                .iter()
+                .map(|(member, score)| (*score, member.clone()))
+                .collect();
+            ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, member) in ordered.into_iter().take(drop_count) {
+                set.remove(&member);
+            }
+        })
+    }
+
+    /// `ZRANGEBYSCORE key -inf up_to LIMIT 0 most`, then `ZREM` of every taken member. Does not
+    /// create or mark `key` changed when nothing is taken.
+    pub fn ztake_up_to(
+        &mut self,
+        key: &str,
+        up_to: f64,
+        most: usize,
+    ) -> Result<Vec<String>, CacheError> {
+        let taken = self.read(key, |set: &SortedSet| {
+            if most == 0 {
+                return Vec::new();
+            }
+            let mut due: Vec<(f64, String)> = set
+                .iter()
+                .filter(|(_, score)| **score <= up_to)
+                .map(|(member, score)| (*score, member.clone()))
+                .collect();
+            due.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            due.into_iter()
+                .take(most)
+                .map(|(_, member)| member)
+                .collect()
+        })?;
+        if !taken.is_empty() {
+            self.change(key, |set: &mut SortedSet| {
+                for member in &taken {
+                    set.remove(member);
+                }
+            })?;
+        }
+        Ok(taken)
     }
 
     /// `LPUSH`, then `LTRIM` to the first `keep`.
