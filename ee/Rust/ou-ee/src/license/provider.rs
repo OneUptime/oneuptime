@@ -26,6 +26,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tokio::sync::watch;
 
 // ============================================================================
 // Cached LicenseProvider with Monotonic Sequence & Last-Good Fallback
@@ -74,7 +75,12 @@ impl LicenseInputsLoader for InMemoryLicenseInputsLoader {
     }
 }
 
-#[derive(Debug, Default)]
+struct InFlightLoad {
+    seq: u64,
+    done: watch::Receiver<bool>,
+}
+
+#[derive(Default)]
 struct LicenseProviderCache {
     inputs: Option<LicenseInputs>,
     inputs_loaded_at_ms: i64,
@@ -82,18 +88,20 @@ struct LicenseProviderCache {
     snapshot: Option<LicenseSnapshot>,
     load_sequence: u64,
     invalidated_through_sequence: u64,
+    in_flight: Option<InFlightLoad>,
 }
 
 /// Thread-safe cached Enterprise license provider implementing:
 /// - `60s` input caching (`5s` retry on DB error, retaining last good inputs),
 /// - `1s` boundary-capped snapshot reuse (millisecond-exact expiry/grace transitions),
+/// - In-flight read coalescing so concurrent callers share one `load_inputs` call,
 /// - Monotonic sequence invalidation so stale overlapping reads never overwrite newer writes.
 pub struct LicenseProvider {
     loader: Arc<dyn LicenseInputsLoader>,
     key_ring: TrustedLicenseKeyRing,
     is_billing_enabled: AtomicBool,
     marketplace_override: RwLock<Option<LicenseSnapshot>>,
-    cache: RwLock<LicenseProviderCache>,
+    cache: Arc<RwLock<LicenseProviderCache>>,
     background_read: BackgroundRead,
 }
 
@@ -117,7 +125,7 @@ impl LicenseProvider {
             key_ring,
             is_billing_enabled: AtomicBool::new(false),
             marketplace_override: RwLock::new(None),
-            cache: RwLock::new(LicenseProviderCache::default()),
+            cache: Arc::new(RwLock::new(LicenseProviderCache::default())),
             background_read: BackgroundRead::default(),
         }
     }
@@ -184,31 +192,56 @@ impl LicenseProvider {
             }
         }
 
-        let (need_refresh, seq) = {
+        let (wait_for, seq) = {
             let mut guard = self.cache.write();
-            let expired_inputs = guard.inputs.is_none()
-                || (now_ms - guard.inputs_loaded_at_ms >= LICENSE_INPUTS_CACHE_TTL_MS
-                    && now_ms >= guard.next_retry_at_ms);
-            guard.load_sequence = guard.load_sequence.saturating_add(1);
-            (expired_inputs, guard.load_sequence)
+            let inputs_stale = guard.inputs.is_none()
+                || now_ms - guard.inputs_loaded_at_ms >= LICENSE_INPUTS_CACHE_TTL_MS;
+            if !inputs_stale || now_ms < guard.next_retry_at_ms {
+                (None, guard.load_sequence)
+            } else if let Some(in_flight) = guard.in_flight.as_ref().filter(|load| {
+                load.seq > guard.invalidated_through_sequence && load.done.has_changed().is_ok()
+            }) {
+                (Some(in_flight.done.clone()), in_flight.seq)
+            } else {
+                guard.load_sequence = guard.load_sequence.saturating_add(1);
+                let seq = guard.load_sequence;
+                let (tx, rx) = watch::channel(false);
+                guard.in_flight = Some(InFlightLoad {
+                    seq,
+                    done: rx.clone(),
+                });
+                let loader = Arc::clone(&self.loader);
+                let cache = Arc::clone(&self.cache);
+                ou_runtime::requests::spawn(async move {
+                    let result = loader.load_inputs().await;
+                    let mut guard = cache.write();
+                    match result {
+                        Ok(fresh) => {
+                            if seq > guard.invalidated_through_sequence {
+                                guard.inputs = Some(fresh);
+                                guard.inputs_loaded_at_ms = now_ms;
+                                guard.next_retry_at_ms = 0;
+                            }
+                        }
+                        Err(_) => {
+                            // Retain last good inputs; back off 5s before retrying.
+                            if seq > guard.invalidated_through_sequence {
+                                guard.next_retry_at_ms =
+                                    now_ms + LICENSE_INPUTS_RETRY_AFTER_FAILURE_MS;
+                            }
+                        }
+                    }
+                    if guard.in_flight.as_ref().is_some_and(|load| load.seq == seq) {
+                        guard.in_flight = None;
+                    }
+                    tx.send_replace(true);
+                });
+                (Some(rx), seq)
+            }
         };
 
-        if need_refresh {
-            match self.loader.load_inputs().await {
-                Ok(fresh) => {
-                    let mut guard = self.cache.write();
-                    if seq > guard.invalidated_through_sequence {
-                        guard.inputs = Some(fresh);
-                        guard.inputs_loaded_at_ms = now_ms;
-                        guard.next_retry_at_ms = 0;
-                    }
-                }
-                Err(_) => {
-                    // Retain last good inputs; back off 5s before retrying.
-                    let mut guard = self.cache.write();
-                    guard.next_retry_at_ms = now_ms + LICENSE_INPUTS_RETRY_AFTER_FAILURE_MS;
-                }
-            }
+        if let Some(mut done) = wait_for {
+            let _ = done.wait_for(|finished| *finished).await;
         }
 
         let inputs = self.cache.read().inputs.clone();
