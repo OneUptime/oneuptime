@@ -993,13 +993,8 @@ mod tests {
         ));
 
         // SelfHostedMarketplaceConfig::from_env across None / AWS / Azure / GCP / errors + Debug.
-        assert_eq!(
-            SelfHostedMarketplaceConfig::from_env(&EnvSource::from_pairs(std::iter::empty::<(
-                &str,
-                &str
-            )>()))?,
-            None
-        );
+        let empty_env = EnvSource::from_pairs(std::iter::empty::<(&str, &str)>());
+        assert_eq!(SelfHostedMarketplaceConfig::from_env(&empty_env)?, None);
 
         // Unknown marketplace name is refused as Incomplete with marketplace = None.
         let unknown_mp = EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "vercel")]);
@@ -1080,6 +1075,9 @@ mod tests {
         ]);
         let gcp_cfg =
             SelfHostedMarketplaceConfig::from_env(&gcp_ok)?.ok_or("expected gcp config")?;
+        assert_eq!(aws_cfg.marketplace(), CloudMarketplaceKind::Aws);
+        assert_eq!(azure_cfg.marketplace(), CloudMarketplaceKind::Azure);
+        assert_eq!(gcp_cfg.marketplace(), CloudMarketplaceKind::GoogleCloud);
         let gcp_debug = format!("{gcp_cfg:?}");
         assert!(gcp_debug.contains("ent-1"));
         assert!(!gcp_debug.contains("PRIVATE KEY"));

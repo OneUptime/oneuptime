@@ -235,6 +235,33 @@ async fn stripe_is_to_tell_of_an_invoice_again_that_could_not_be_queued() -> Tes
         assert!(cloud.queued().await?.is_empty(), "{begins}");
         sqlx::query(ends).execute(&cloud.pool).await?;
     }
+    // A transaction commit failure also tells Stripe to retry and leaves nothing queued.
+    sqlx::query(
+        r#"CREATE FUNCTION "fail_invoice_email_commit"() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'commit refused';
+           END;
+           $$"#,
+    )
+    .execute(&cloud.pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE CONSTRAINT TRIGGER "refuse_invoice_email_commit"
+           AFTER INSERT ON "ou_jobs"
+           DEFERRABLE INITIALLY DEFERRED
+           FOR EACH ROW EXECUTE FUNCTION "fail_invoice_email_commit"()"#,
+    )
+    .execute(&cloud.pool)
+    .await?;
+    let answered = cloud.is_told("invoice.finalized", &invoice).await?;
+    assert_eq!(answered, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(cloud.queued().await?.is_empty());
+    sqlx::query(r#"DROP TRIGGER "refuse_invoice_email_commit" ON "ou_jobs""#)
+        .execute(&cloud.pool)
+        .await?;
+    sqlx::query(r#"DROP FUNCTION "fail_invoice_email_commit"()"#)
+        .execute(&cloud.pool)
+        .await?;
     let answered = cloud.is_told("invoice.finalized", &invoice).await?;
     assert_eq!(answered, StatusCode::OK);
     assert_eq!(cloud.queued().await?.len(), 2);

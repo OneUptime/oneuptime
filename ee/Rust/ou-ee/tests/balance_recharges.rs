@@ -1090,3 +1090,40 @@ async fn a_payment_for_a_soft_deleted_project_is_not_credited_or_emailed() -> Te
     }
     Ok(())
 }
+
+/// When no invoice mailer is wired, recharging a balance still credits the project cleanly.
+#[tokio::test]
+async fn balance_recharge_without_invoice_mailer_still_credits_balance() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderCustomerId",
+               "aiCurrentBalanceInUSDCents", "smsOrCallCurrentBalanceInUSDCents",
+               "sendInvoicesByEmail", "financeAccountingEmail")
+           VALUES ($1, 1, 'NoMailer', 'nomailer', 'cus_nomailer', $2, $2, true, 'books@acme.test')"#,
+    )
+    .bind(project)
+    .bind(AT_THE_START)
+    .execute(&pool)
+    .await?;
+    let stripe = StripeInvoices::default();
+    let calls = StripeBillingProvider::new("sk_test_nomailer", Some(stripe.serve().await?))?
+        .with_retry_scale_ms(1);
+    let provider =
+        EnterpriseBillingProvider::new(Arc::new(calls), pool.clone(), None, "https://cloud.test");
+    let pid = project.to_string();
+    let answer = provider
+        .recharge_balance(BalanceRecharge {
+            project_id: &pid,
+            balance: MarketplaceBalanceType::Ai,
+            charge: InvoiceCharge {
+                customer_id: "cus_nomailer",
+                item_text: "Balance Recharge",
+                amount_in_usd: 15.0,
+            },
+            fills_low_balance: false,
+        })
+        .await;
+    assert_eq!(answer, credited(15, 1500));
+    Ok(())
+}

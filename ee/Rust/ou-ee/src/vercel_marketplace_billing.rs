@@ -1955,8 +1955,13 @@ mod tests {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
         });
 
         let inst_id = "icfg_month_edge";
@@ -2132,6 +2137,8 @@ mod tests {
             .ok_or("installation")?;
         assert_eq!(done.status, INSTALLATION_DELETED);
         assert_eq!(done.invoiced_until, Some(retry_at));
+        let _ = shutdown_tx.send(());
+        let _ = server.await;
         Ok(())
     }
 }
