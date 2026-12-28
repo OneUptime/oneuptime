@@ -382,6 +382,75 @@ pub(super) async fn find_enforcements_for_reconcile(
     Ok(found)
 }
 
+/// Loads every live enforcement row for one `destination_key` (unsettled rows plus removed rows
+/// for active blocks), called right after acquiring the destination's lock so concurrent passes
+/// always see rows written by the pass that just released the lock.
+pub(super) async fn find_enforcements_for_destination(
+    pool: &PgPool,
+    project_id: Uuid,
+    destination_key: &str,
+    active_block_ids: &[Uuid],
+    rows_per_page: usize,
+) -> Result<Vec<EnforcementRow>, String> {
+    let failed = |error: sqlx::Error| {
+        format!("Failed to load SecurityBlockEnforcement rows for {destination_key}: {error}")
+    };
+    let mut found: Vec<EnforcementRow> = Vec::new();
+    let mut after: Option<Uuid> = None;
+    loop {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
+                      "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
+                      "providerRef", "error", "errorReason", "failedAttempts", "retryAt"
+               FROM "SecurityBlockEnforcement"
+               WHERE "projectId" = $1
+                 AND "destinationKey" = $2
+                 AND "state" <> 'Removed'
+                 AND "deletedAt" IS NULL
+                 AND ($3::uuid IS NULL OR "_id" > $3)
+               ORDER BY "_id" ASC
+               LIMIT $4"#,
+        )
+        .bind(project_id)
+        .bind(destination_key)
+        .bind(after)
+        .bind(rows_per_page as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        found.extend(rows.iter().filter_map(parse_enforcement_row));
+        match rows.last() {
+            Some(last) if rows.len() >= rows_per_page => {
+                after = Some(last.try_get("_id").map_err(failed)?);
+            }
+            _ => break,
+        }
+    }
+
+    for blocks in active_block_ids.chunks(rows_per_page) {
+        let of_active = sqlx::query(
+            r#"SELECT "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
+                      "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
+                      "providerRef", "error", "errorReason", "failedAttempts", "retryAt"
+               FROM "SecurityBlockEnforcement"
+               WHERE "projectId" = $1
+                 AND "destinationKey" = $2
+                 AND "securityBlockId" = ANY($3::uuid[])
+                 AND "state" = 'Removed'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(destination_key)
+        .bind(blocks)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        found.extend(of_active.iter().filter_map(parse_enforcement_row));
+    }
+
+    Ok(found)
+}
+
 pub(super) async fn find_destination_confirmations(
     pool: &PgPool,
     project_id: Uuid,

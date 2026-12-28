@@ -256,3 +256,54 @@ async fn a_project_s_playbooks_are_all_looked_at_when_a_detection_is_added() -> 
     assert_eq!(started_playbooks(&pool, project).await?, ["Sign them out"]);
     Ok(())
 }
+
+/// When an older case was reopened alongside a newer open case sharing the same grouping key, a
+/// new detection must join the newest open case even when the older case has a smaller UUID (#21797).
+#[tokio::test]
+async fn new_detection_joins_newest_open_case_not_older_reopened_with_smaller_uuid() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = worker(&pool).await?;
+
+    let older_small_id = Uuid::from_u128(1);
+    let newer_large_id = Uuid::from_u128(u128::MAX - 1);
+    let sig = signal(project, "Rule 3", 0);
+    let grouping_key = security_case_grouping_key(sig.group_value.as_deref(), &sig.fingerprint);
+    let now = Utc::now();
+
+    for (case_id, created_at, title) in [
+        (older_small_id, now - Duration::hours(2), "Reopened older"),
+        (newer_large_id, now - Duration::hours(1), "Newer open"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "title", "source",
+                   "groupingKey", "securityCaseStatusId", "securityCasePriorityId",
+                   "detectionCount", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, 'Detection Rule', $4,
+                   (SELECT "_id" FROM "SecurityCaseStatus" WHERE "projectId" = $2 AND "isClosedStatus" = false LIMIT 1),
+                   (SELECT "_id" FROM "SecurityCasePriority" WHERE "projectId" = $2 AND "isHighPriority" LIMIT 1),
+                   1, $5, $5)"#,
+        )
+        .bind(case_id)
+        .bind(project)
+        .bind(title)
+        .bind(&grouping_key)
+        .bind(created_at)
+        .execute(&pool)
+        .await?;
+    }
+
+    let result = record_detections(&deps, vec![sig]).await;
+    assert_eq!((result.detections_added, result.cases_opened), (1, 0));
+
+    let joined_case_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "securityCaseId" FROM "SecurityDetection"
+           WHERE "projectId" = $1 AND "title" LIKE '%Rule 3%'
+           LIMIT 1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(joined_case_id, newer_large_id);
+    Ok(())
+}

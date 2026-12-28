@@ -614,3 +614,83 @@ async fn a_first_evaluation_adds_to_every_store_and_opens_one_risk_case_a_store(
     );
     Ok(())
 }
+
+/// A risk case for a Data Store names the store cleanly and links to it, while keeping the
+/// internal `data-store:<key>` entity value and fingerprint for grouping (#21798).
+#[tokio::test]
+async fn data_store_risk_case_uses_store_name_and_link_in_title_and_body() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps(&pool)?;
+    let project = seed_project(&pool, true, 100).await?;
+    let store_id = Uuid::new_v4();
+    let store_key = "cloud:aws:AWS S3 Bucket:arn:aws:s3:::s3-site";
+    let entity_value = format!("data-store:{store_key}");
+
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+               "_id", "version", "projectId", "name", "kind", "storeKey",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 's3-site', 'AWS S3 Bucket', $3, NOW(), NOW())"#,
+    )
+    .bind(store_id)
+    .bind(project)
+    .bind(store_key)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let risk = EntityRisk::new(deps);
+    let finding = RiskFinding {
+        project_id: project,
+        entities: vec![("Data Store".to_string(), entity_value.clone())],
+        observation: Observation {
+            source_key: "data-security:public-read".to_string(),
+            source: "Data Security".to_string(),
+            source_name: "Public S3 bucket".to_string(),
+            severity: "Critical".to_string(),
+            points: 200,
+            seen_at: now - Duration::minutes(1),
+            firing_key: Some("ds-1".to_string()),
+            ..Observation::default()
+        },
+    };
+    risk.record(vec![finding]).await;
+
+    let (det_title, det_desc, det_fp, case_title): (String, String, String, String) =
+        sqlx::query_as(
+            r#"SELECT d."title", COALESCE(d."description", ''), d."fingerprint", c."title"
+               FROM "SecurityDetection" AS d
+               JOIN "SecurityCase" AS c ON c."_id" = d."securityCaseId"
+               WHERE d."projectId" = $1 AND d."source" = 'Entity Risk'
+               LIMIT 1"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+
+    assert_eq!(det_title, "High risk — S3 bucket s3-site");
+    assert_eq!(case_title, "High risk — S3 bucket s3-site");
+    assert_eq!(
+        det_fp,
+        format!("entity-risk:{}", entity_value.to_lowercase())
+    );
+    assert!(
+        det_desc.contains(&format!(
+            "[S3 bucket s3-site](http://localhost/dashboard/{project}/data-security/stores/{store_id})"
+        )),
+        "expected store link in risk case markdown, got: {det_desc}"
+    );
+    assert!(
+        !det_desc.contains(&entity_value),
+        "risk case markdown should not expose internal data-store key: {det_desc}"
+    );
+
+    let stored_entity_value: String = sqlx::query_scalar(
+        r#"SELECT "entityValue" FROM "SecurityEntityRisk" WHERE "projectId" = $1 LIMIT 1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_entity_value, entity_value);
+    Ok(())
+}

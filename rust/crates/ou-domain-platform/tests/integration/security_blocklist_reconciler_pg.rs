@@ -2849,3 +2849,208 @@ async fn held_back_protection_retry_backoff_lock_contention_and_queue_due_projec
     );
     Ok(())
 }
+
+/// Concurrent reconciliation passes never fail with a duplicate-key error when another pass
+/// inserts the same `(securityBlockId, destinationKey)` enforcement row mid-pass, and a write
+/// failure on one destination never aborts the remaining destinations in the project (#21800).
+#[tokio::test]
+async fn reconcile_upserts_competing_enforcement_rows_and_isolates_destination_errors() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_exec_deps, rec_deps, _cache) = build_deps(&pool).await?;
+    let project_id = seed_project(&pool, "Upsert & Isolation").await?;
+    let now = Utc::now();
+
+    let block_id = seed_block(
+        &pool,
+        project_id,
+        None,
+        "IpAddress",
+        "198.51.100.88",
+        "Block",
+        "Edge",
+        Some(now + Duration::hours(24)),
+        false,
+        now - Duration::minutes(1),
+    )
+    .await?;
+
+    // Part A: Mock CrowdSec LAPI injects a competing SecurityBlockEnforcement row during
+    // read_back (after the reconciler loaded empty rows, before write_row runs).
+    let csec_conn_id = Uuid::new_v4();
+    let dest_key = format!("CrowdSec:{csec_conn_id}");
+    let competing_row_id = Uuid::new_v4();
+    let injected = Arc::new(AtomicBool::new(false));
+    let alerts: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let inject_pool = pool.clone();
+    let inject_flag = Arc::clone(&injected);
+    let inject_dest_key = dest_key.clone();
+    let alerts_get = Arc::clone(&alerts);
+    let alerts_post = Arc::clone(&alerts);
+
+    let router = Router::new()
+        .route(
+            "/v1/watchers/login",
+            post(|| async {
+                Json(
+                    json!({ "code": 200, "token": "jwt-upsert", "expire": "2099-01-01T00:00:00Z" }),
+                )
+            }),
+        )
+        .route("/v1/allowlists", get(|| async { Json(json!([])) }))
+        .route(
+            "/v1/alerts",
+            get(move || {
+                let pool = inject_pool.clone();
+                let flag = Arc::clone(&inject_flag);
+                let dk = inject_dest_key.clone();
+                let store = Arc::clone(&alerts_get);
+                async move {
+                    if !flag.swap(true, Ordering::SeqCst) {
+                        let _ = sqlx::query(
+                            r#"INSERT INTO "SecurityBlockEnforcement" (
+                                   "_id", "version", "projectId", "securityBlockId",
+                                   "destinationKey", "destinationName", "provider", "connectionId",
+                                   "state", "createdByActorType", "createdAt", "updatedAt"
+                               ) VALUES (
+                                   $1, 1, $2, $3, $4, 'Race LAPI', 'CrowdSec', $5,
+                                   'Pending', 'System', NOW(), NOW()
+                               )"#,
+                        )
+                        .bind(competing_row_id)
+                        .bind(project_id)
+                        .bind(block_id)
+                        .bind(&dk)
+                        .bind(csec_conn_id)
+                        .execute(&pool)
+                        .await;
+                    }
+                    Json(Value::Array(store.lock().clone()))
+                }
+            })
+            .post(move |Json(body): Json<Value>| {
+                let store = Arc::clone(&alerts_post);
+                async move {
+                    let mut guard = store.lock();
+                    if let Some(arr) = body.as_array() {
+                        for alert in arr {
+                            let mut saved = alert.clone();
+                            if let Some(ds) =
+                                saved.get_mut("decisions").and_then(Value::as_array_mut)
+                            {
+                                for (idx, d) in ds.iter_mut().enumerate() {
+                                    if let Some(m) = d.as_object_mut() {
+                                        m.insert("id".to_string(), json!(100 + idx));
+                                    }
+                                }
+                            }
+                            guard.push(saved);
+                        }
+                    }
+                    Json(json!(["1"]))
+                }
+            }),
+        );
+    let mock = spawn_router(router).await?;
+
+    let csec_secrets = encrypt(&json!({ "password": "lapi-pass" }).to_string(), TEST_SECRET);
+    sqlx::query(
+        r#"INSERT INTO "SecurityEventConnection" (
+               "_id", "version", "projectId", "name", "provider", "isEnabled",
+               "config", "secrets", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Race LAPI', 'crowdsec', TRUE, $3, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(csec_conn_id)
+    .bind(project_id)
+    .bind(json!({
+        "blockIndicators": true,
+        "lapiUrl": mock.base_url,
+        "machineId": "oneuptime-race"
+    }))
+    .bind(&csec_secrets)
+    .execute(&pool)
+    .await?;
+
+    let race_pass = reconcile_project(&rec_deps, project_id, now, false).await?;
+    assert!(injected.load(Ordering::SeqCst));
+    assert_eq!(race_pass.failed_destinations, 0, "race_pass={race_pass:?}");
+
+    let rows: Vec<(Uuid, String, i32)> = sqlx::query_as(
+        r#"SELECT "_id", "state", "version"
+           FROM "SecurityBlockEnforcement"
+           WHERE "securityBlockId" = $1 AND "destinationKey" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(block_id)
+    .bind(&dest_key)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, competing_row_id);
+    assert_eq!(rows[0].1, "Applied");
+    assert_eq!(rows[0].2, 2);
+
+    // Part B: Two firewall feeds where writing enforcement rows for the first raises a DB error.
+    // The reconciler must count that destination as failed and still reconcile the second feed.
+    let bad_feed_id = Uuid::new_v4();
+    let good_feed_id = Uuid::new_v4();
+    for (fid, name, created) in [
+        (bad_feed_id, "Failing Feed", now - Duration::minutes(2)),
+        (good_feed_id, "Healthy Feed", now - Duration::minutes(1)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlocklistFeed" (
+                   "_id", "version", "projectId", "name", "firewall", "family",
+                   "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, 'Other', 'Both', $4, $4)"#,
+        )
+        .bind(fid)
+        .bind(project_id)
+        .bind(name)
+        .bind(created)
+        .execute(&pool)
+        .await?;
+    }
+
+    let bad_dest_key = format!("Feed:{bad_feed_id}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"CREATE OR REPLACE FUNCTION fail_bad_feed_enforcement() RETURNS trigger AS $$
+           BEGIN
+               IF NEW."destinationKey" = '{bad_dest_key}' THEN
+                   RAISE EXCEPTION 'simulated enforcement write failure for %', NEW."destinationKey";
+               END IF;
+               RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql"#
+    )))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER trg_fail_bad_feed_enforcement
+           BEFORE INSERT OR UPDATE ON "SecurityBlockEnforcement"
+           FOR EACH ROW EXECUTE FUNCTION fail_bad_feed_enforcement()"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let iso_pass =
+        reconcile_project(&rec_deps, project_id, now + Duration::seconds(5), false).await?;
+    assert_eq!(iso_pass.failed_destinations, 1, "iso_pass={iso_pass:?}");
+
+    let good_state: Option<String> = sqlx::query_scalar(
+        r#"SELECT "state" FROM "SecurityBlockEnforcement"
+           WHERE "securityBlockId" = $1 AND "destinationKey" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(block_id)
+    .bind(format!("Feed:{good_feed_id}"))
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(good_state.as_deref(), Some("Pending"));
+
+    sqlx::query(
+        r#"DROP TRIGGER IF EXISTS trg_fail_bad_feed_enforcement ON "SecurityBlockEnforcement""#,
+    )
+    .execute(&pool)
+    .await?;
+    Ok(())
+}

@@ -109,7 +109,7 @@ pub async fn reconcile_project(
             .collect();
         let dest_confirmed_at = dest_confirmations.get(destination.key()).copied();
 
-        let outcome = reconcile_destination(
+        let outcome = match reconcile_destination(
             &DestinationReconcileInput {
                 deps,
                 project_id,
@@ -124,7 +124,19 @@ pub async fn reconcile_project(
             },
             &mut result,
         )
-        .await?;
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(
+                    %project_id,
+                    destination = destination.key(),
+                    %error,
+                    "SecurityBlocklistReconciler: destination reconcile failed; continuing with remaining destinations"
+                );
+                DestinationOutcome::Failed
+            }
+        };
 
         match outcome {
             DestinationOutcome::Done => {}
@@ -296,7 +308,46 @@ pub(super) async fn reconcile_destination(
         }
     }
 
-    let outcome = reconcile_locked(&ctx, pass_result).await;
+    // Refresh this destination's enforcement rows once its lock is held so concurrent passes
+    // never try to re-insert rows written by a pass that just ran ahead of this one.
+    let active_ids: Vec<Uuid> = blocks.iter().map(|b| b.id).collect();
+    let fresh_rows = find_enforcements_for_destination(
+        &deps.pool,
+        project_id,
+        destination.key(),
+        &active_ids,
+        deps.rows_per_page,
+    )
+    .await;
+    let outcome = match fresh_rows {
+        Ok(fresh_rows) => {
+            let mut locked_rows_by_block: HashMap<Uuid, EnforcementRow> = HashMap::new();
+            for row in fresh_rows {
+                locked_rows_by_block.insert(row.security_block_id, row);
+            }
+            let locked_ended_with_rows: Vec<BlockRecord> = ended
+                .iter()
+                .filter(|b| {
+                    locked_rows_by_block
+                        .get(&b.id)
+                        .is_some_and(|r| r.state != enforcement_state::REMOVED)
+                })
+                .cloned()
+                .collect();
+            let locked_ctx = DestinationContext {
+                deps,
+                project_id,
+                destination,
+                blocks,
+                ended: &locked_ended_with_rows,
+                rows_by_block: &locked_rows_by_block,
+                now,
+                held_back,
+            };
+            reconcile_locked(&locked_ctx, pass_result).await
+        }
+        Err(err) => Err(err),
+    };
 
     if let Some(cache) = deps.lock_cache.as_deref() {
         if let Err(err) = cache.delete_if_value(&lock_full_key, &lock_token).await {
@@ -1126,7 +1177,7 @@ pub(super) async fn write_row(
             .and_then(|opt| opt.as_deref())
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(100).collect());
-        sqlx::query(
+        let written_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "SecurityBlockEnforcement" (
                    "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
                    "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
@@ -1135,7 +1186,21 @@ pub(super) async fn write_row(
                ) VALUES (
                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
                    1, 'System', NOW(), NOW()
-               )"#,
+               )
+               ON CONFLICT ("securityBlockId", "destinationKey") WHERE "deletedAt" IS NULL
+               DO UPDATE SET
+                   "destinationName" = EXCLUDED."destinationName",
+                   "state" = EXCLUDED."state",
+                   "appliedAt" = COALESCE(EXCLUDED."appliedAt", "SecurityBlockEnforcement"."appliedAt"),
+                   "lastConfirmedAt" = COALESCE(EXCLUDED."lastConfirmedAt", "SecurityBlockEnforcement"."lastConfirmedAt"),
+                   "providerRef" = COALESCE(EXCLUDED."providerRef", "SecurityBlockEnforcement"."providerRef"),
+                   "error" = EXCLUDED."error",
+                   "errorReason" = EXCLUDED."errorReason",
+                   "failedAttempts" = EXCLUDED."failedAttempts",
+                   "retryAt" = EXCLUDED."retryAt",
+                   "version" = "SecurityBlockEnforcement"."version" + 1,
+                   "updatedAt" = NOW()
+               RETURNING "_id""#,
         )
         .bind(new_id)
         .bind(project_id)
@@ -1152,10 +1217,10 @@ pub(super) async fn write_row(
         .bind(&reason_json)
         .bind(target.failed_attempts)
         .bind(target.retry_at)
-        .execute(&deps.pool)
+        .fetch_one(&deps.pool)
         .await
-        .map_err(|e| format!("Failed to insert SecurityBlockEnforcement: {e}"))?;
-        Some(new_id)
+        .map_err(|e| format!("Failed to upsert SecurityBlockEnforcement: {e}"))?;
+        Some(written_id)
     };
 
     // Write once to the case timeline when a destination first holds or first fails a block.

@@ -21,6 +21,9 @@ use super::score::{
     should_raise_risk_case, update_history, Contribution, CriticalityRule, Observation, Summary,
     ENTITY_RISK_HISTORY_IN_DAYS, ENTITY_RISK_WINDOW_IN_DAYS,
 };
+use crate::data_security::feed::store_link;
+use crate::data_security::integrations::dashboard_of;
+use crate::data_security::kinds::data_store_key_of_entity;
 use crate::security_case_ingest::{
     record_detections_of_run, SecurityDetectionSignal, LONGEST_WAIT_FOR_CASES,
 };
@@ -28,7 +31,7 @@ use crate::security_kept_matches::{Failure, Unwritten, Written};
 use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
-use ou_markdown::FeedMarkdown;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_runtime::job_failures::one_failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -234,19 +237,125 @@ impl std::fmt::Debug for EntityRisk {
     }
 }
 
+/// Human-readable display label and optional dashboard link for a data store entity so risk
+/// cases name the store ("S3 bucket s3-site") instead of its internal key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DataStoreDisplay {
+    label: String,
+    link: String,
+}
+
+fn short_data_store_kind(kind: &str) -> &str {
+    match kind.trim() {
+        "AWS S3 Bucket" => "S3 bucket",
+        "AWS RDS Instance" => "RDS instance",
+        "AWS Aurora Cluster" => "Aurora cluster",
+        "AWS RDS Snapshot" => "RDS snapshot",
+        "AWS DynamoDB Table" => "DynamoDB table",
+        "AWS Redshift Cluster" => "Redshift cluster",
+        "AWS DocumentDB Cluster" => "DocumentDB cluster",
+        "AWS OpenSearch Domain" => "OpenSearch domain",
+        "AWS ElastiCache Cluster" => "ElastiCache cluster",
+        "AWS EFS File System" => "EFS file system",
+        "Azure Storage Account" => "Azure storage account",
+        "Azure SQL Database" => "Azure SQL database",
+        "Azure Cosmos DB Account" => "Azure Cosmos DB account",
+        "Azure PostgreSQL Server" => "Azure PostgreSQL server",
+        "Azure MySQL Server" => "Azure MySQL server",
+        "Google Cloud Storage Bucket" => "Cloud Storage bucket",
+        "Google Cloud SQL Instance" => "Cloud SQL instance",
+        "Google BigQuery Dataset" => "BigQuery dataset",
+        "Google Firestore Database" => "Firestore database",
+        "Google Spanner Instance" => "Spanner instance",
+        "Google Bigtable Instance" => "Bigtable instance",
+        other => other,
+    }
+}
+
+fn format_data_store_display_label(kind: &str, name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let kind_label = short_data_store_kind(kind);
+    if kind_label.is_empty() {
+        Some(name.to_string())
+    } else {
+        Some(format!("{kind_label} {name}"))
+    }
+}
+
+async fn resolve_data_store_display(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    entity_value: &str,
+) -> Option<DataStoreDisplay> {
+    let store_key = data_store_key_of_entity(entity_value)?;
+    let row = match sqlx::query(
+        r#"SELECT "_id", "name", "kind"
+           FROM "DataStore"
+           WHERE "projectId" = $1 AND "storeKey" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(store_key)
+    .fetch_optional(&deps.pool)
+    .await
+    {
+        Ok(Some(row)) => Some(row),
+        Ok(None) => match Uuid::parse_str(store_key) {
+            Ok(id) => sqlx::query(
+                r#"SELECT "_id", "name", "kind"
+                   FROM "DataStore"
+                   WHERE "projectId" = $1 AND "_id" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(project_id)
+            .bind(id)
+            .fetch_optional(&deps.pool)
+            .await
+            .ok()
+            .flatten(),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    }?;
+    let id: Uuid = row.try_get("_id").ok()?;
+    let name: String = row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let kind: String = row
+        .try_get::<Option<String>, _>("kind")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let label = format_data_store_display_label(&kind, &name)?;
+    let link = store_link(&dashboard_of(deps), project_id, id);
+    Some(DataStoreDisplay { label, link })
+}
+
 /// `entityRiskMarkdown`: what a risk case says. The entity's value and the sources' names come
 /// from events and people, so each is code or escaped text.
 fn risk_markdown(
     (entity_type, entity_value): (&str, &str),
+    store_display: Option<&DataStoreDisplay>,
     summary: &Summary,
     level: &str,
     threshold: i64,
     criticality: Option<&str>,
 ) -> String {
     let count = summary.contributors.len();
+    let entity_ref = match store_display {
+        Some(display) => {
+            FeedMarkdown::link(MarkdownArg::Text(&display.label), &display.link).into_string()
+        }
+        None => FeedMarkdown::code(entity_value).into_string(),
+    };
     let mut parts = vec![FeedMarkdown::builder()
         .lit("The risk of ")
-        .lit(&FeedMarkdown::code(entity_value).into_string())
+        .lit(&entity_ref)
         .lit(" (")
         .text(entity_type)
         .lit(&format!(
@@ -324,19 +433,22 @@ fn risk_markdown(
 fn risk_signal(
     project_id: Uuid,
     (entity_type, entity_value): (&str, &str),
+    store_display: Option<&DataStoreDisplay>,
     summary: &Summary,
     criticality: Option<&str>,
     threshold: i64,
     (last_case_at, now): (Option<DateTime<Utc>>, DateTime<Utc>),
 ) -> SecurityDetectionSignal {
     let level = risk_level(summary.score, threshold);
+    let title_subject = store_display.map_or(entity_value, |display| display.label.as_str());
     SecurityDetectionSignal {
         project_id,
         source: "Entity Risk".to_string(),
         fingerprint: format!("entity-risk:{}", entity_risk_key(entity_value)),
-        title: format!("{level} risk — {entity_value}"),
+        title: format!("{level} risk — {title_subject}"),
         description: Some(risk_markdown(
             (entity_type, entity_value),
+            store_display,
             summary,
             level,
             threshold,
@@ -793,20 +905,28 @@ impl EntityRisk {
                     })?;
             }
         }
-        Ok(raises_case.then(|| RaisedCase {
-            signal: risk_signal(
-                project_id,
-                (entity_type, entity_value),
-                &summary,
-                criticality.as_deref(),
-                settings.threshold,
-                (last_case_at, now),
-            ),
-            entity_key: entity_key.to_string(),
-            last_case_at,
-            raised_at: now,
-            expires_at: summary.expires_at,
-        }))
+        let raised = if raises_case {
+            let store_display =
+                resolve_data_store_display(&self.deps, project_id, entity_value).await;
+            Some(RaisedCase {
+                signal: risk_signal(
+                    project_id,
+                    (entity_type, entity_value),
+                    store_display.as_ref(),
+                    &summary,
+                    criticality.as_deref(),
+                    settings.threshold,
+                    (last_case_at, now),
+                ),
+                entity_key: entity_key.to_string(),
+                last_case_at,
+                raised_at: now,
+                expires_at: summary.expires_at,
+            })
+        } else {
+            None
+        };
+        Ok(raised)
     }
 }
 
@@ -962,5 +1082,82 @@ impl EntityRisk {
                 0
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security_entity_risk::score::{compute, Observation};
+
+    #[test]
+    fn data_store_risk_signal_uses_store_name_and_link_while_keeping_store_key() {
+        let project_id = Uuid::new_v4();
+        let store_id = Uuid::new_v4();
+        let now = Utc::now();
+        let obs = Observation {
+            source_key: "data-security:public-read".to_string(),
+            source: "Data Security".to_string(),
+            source_name: "Public bucket".to_string(),
+            severity: "Critical".to_string(),
+            points: 200,
+            seen_at: now,
+            ..Observation::default()
+        };
+        let contribs = add_observation(&[], &obs, now).unwrap_or_default();
+        let summary = compute(&contribs, None, now);
+        let entity_value = "data-store:cloud:aws:AWS S3 Bucket:arn:aws:s3:::s3-site";
+        let expected_path =
+            format!("http://localhost/dashboard/{project_id}/data-security/stores/{store_id}");
+        let label = format_data_store_display_label("AWS S3 Bucket", "s3-site")
+            .unwrap_or_else(|| "s3-site".to_string());
+        let display = DataStoreDisplay {
+            label,
+            link: expected_path.clone(),
+        };
+
+        let signal = risk_signal(
+            project_id,
+            ("Data Store", entity_value),
+            Some(&display),
+            &summary,
+            None,
+            100,
+            (None, now),
+        );
+        assert_eq!(signal.title, "High risk — S3 bucket s3-site");
+        assert_eq!(
+            signal.fingerprint,
+            format!("entity-risk:{}", entity_risk_key(entity_value))
+        );
+        assert_eq!(signal.group_value.as_deref(), Some(entity_value));
+        assert_eq!(
+            signal.entities,
+            vec![SecurityEntity {
+                entity_type: "Data Store".to_string(),
+                value: entity_value.to_string(),
+            }]
+        );
+        let desc = signal.description.as_deref().unwrap_or_default();
+        assert!(
+            desc.contains(&format!("[S3 bucket s3-site]({expected_path})")),
+            "description did not link store: {desc}",
+        );
+        assert!(
+            !desc.contains(entity_value),
+            "description exposed internal key: {desc}",
+        );
+
+        // When no DataStore row can be resolved, fall back to the entity value cleanly.
+        let fallback = risk_signal(
+            project_id,
+            ("Data Store", entity_value),
+            None,
+            &summary,
+            None,
+            100,
+            (None, now),
+        );
+        assert_eq!(fallback.title, format!("High risk — {entity_value}"));
     }
 }

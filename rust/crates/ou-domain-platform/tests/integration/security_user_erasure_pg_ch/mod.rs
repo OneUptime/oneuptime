@@ -456,6 +456,40 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     .execute(&pool)
     .await?;
 
+    let victim_step_check_id = Uuid::new_v4();
+    let other_step_check_id = Uuid::new_v4();
+    for (sc_id, step_key, sentence) in [
+        (
+            victim_step_check_id,
+            format!("contain:user:{victim}"),
+            format!("Okta has no account {victim}"),
+        ),
+        (
+            other_step_check_id,
+            "contain:user:bob@stay.example".to_string(),
+            "Okta suspended bob@stay.example".to_string(),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityCaseStepCheck" (
+                   "_id", "version", "projectId", "securityCaseId", "stepKey",
+                   "state", "evidence", "checkedAt", "stateSince",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4,
+                   'CannotTell', $5, NOW(), NOW(),
+                   'System', NOW(), NOW()
+               )"#,
+        )
+        .bind(sc_id)
+        .bind(project_id)
+        .bind(case_id)
+        .bind(step_key)
+        .bind(json!({ "sentence": sentence, "facts": [sentence] }))
+        .execute(&pool)
+        .await?;
+    }
+
     let alert_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Alert" (
@@ -707,6 +741,25 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     assert!(
         risk_row.is_none(),
         "Erased user's SecurityEntityRisk row must be deleted"
+    );
+
+    let victim_step_check =
+        sqlx::query(r#"SELECT "stepKey" FROM "SecurityCaseStepCheck" WHERE "_id" = $1"#)
+            .bind(victim_step_check_id)
+            .fetch_optional(&pool)
+            .await?;
+    assert!(
+        victim_step_check.is_none(),
+        "Erased user's SecurityCaseStepCheck row must be deleted"
+    );
+    let other_step_check =
+        sqlx::query(r#"SELECT "stepKey" FROM "SecurityCaseStepCheck" WHERE "_id" = $1"#)
+            .bind(other_step_check_id)
+            .fetch_optional(&pool)
+            .await?;
+    assert!(
+        other_step_check.is_some(),
+        "Unrelated user's SecurityCaseStepCheck row must remain intact"
     );
 
     // 12. Verify Postgres Alert & Incident: STIX neutralized, confidence removed,
