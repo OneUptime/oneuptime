@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// Subscription item descriptor (the parts of Stripe's `SubscriptionItem`
 /// Node's callers read: its id, its price's id and its quantity).
@@ -109,7 +110,7 @@ pub struct MarketplaceBalanceRecharge<'a> {
 
 /// State of a Stripe `PaymentIntent` returned by `get_payment_intent`
 /// (Node's `PaymentIntentState`, used by `POST /api/billing-invoices/pay`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentIntentState {
     /// PaymentIntent ID (`pi_...`).
@@ -122,6 +123,24 @@ pub struct PaymentIntentState {
     pub payment_method_id: Option<String>,
     /// Last payment error message reported by Stripe, if any.
     pub last_payment_error_message: Option<String>,
+}
+
+impl fmt::Debug for PaymentIntentState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentIntentState")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("payment_method_id", &self.payment_method_id)
+            .field(
+                "last_payment_error_message",
+                &self.last_payment_error_message,
+            )
+            .finish()
+    }
 }
 
 /// A payment method a customer holds (Node's `PaymentMethod`).
@@ -422,5 +441,11 @@ mod tests {
         let pi_json = serde_json::to_value(&pi).unwrap_or_default();
         assert_eq!(pi_json["clientSecret"], "pi_1_secret_x");
         assert_eq!(pi_json["paymentMethodId"], "pm_1");
+        let pi_debug = format!("{pi:?}");
+        assert!(pi_debug.contains("[REDACTED]"), "{pi_debug}");
+        assert!(
+            !pi_debug.contains("pi_1_secret_x"),
+            "Debug must redact PaymentIntentState.client_secret: {pi_debug}"
+        );
     }
 }

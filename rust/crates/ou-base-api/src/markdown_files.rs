@@ -18,6 +18,7 @@
 //! The rest of what the Markdown shows is listed as left out, with the reason.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -131,7 +132,7 @@ pub struct MarkdownFiles {
 }
 
 /// A file a record's Markdown shows, before it is looked up (`MarkdownFileReference`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MarkdownFileReference {
     /// The token that addresses the file.
     pub token: String,
@@ -139,6 +140,16 @@ pub struct MarkdownFileReference {
     pub urls: Vec<String>,
     /// The fields that show it.
     pub fields: Vec<String>,
+}
+
+impl fmt::Debug for MarkdownFileReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MarkdownFileReference")
+            .field("token", &"[REDACTED]")
+            .field("url_count", &self.urls.len())
+            .field("fields", &self.fields)
+            .finish()
+    }
 }
 
 impl MarkdownFileReference {
@@ -824,6 +835,22 @@ mod tests {
         assert_eq!(
             canonical_raster_image_mime("image/heic"),
             Some("image/heic")
+        );
+    }
+
+    #[test]
+    fn markdown_file_reference_debug_redacts_token() {
+        let reference = MarkdownFileReference {
+            token: "secret-image-access-token".to_string(),
+            urls: vec!["/file/image/secret-image-access-token".to_string()],
+            fields: vec!["description".to_string()],
+        };
+        let debug = format!("{reference:?}");
+        assert!(debug.contains("token: \"[REDACTED]\""), "{debug}");
+        assert!(debug.contains("url_count: 1"), "{debug}");
+        assert!(
+            !debug.contains("secret-image-access-token"),
+            "Debug must redact MarkdownFileReference token and token-bearing urls: {debug}"
         );
     }
 }

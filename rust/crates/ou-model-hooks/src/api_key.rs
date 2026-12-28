@@ -19,6 +19,7 @@ use ou_db_pg::{
     OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
+use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -87,11 +88,24 @@ impl ApiKeyHooks {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ApiKeyCreateCarry {
     digest: String,
     hint: String,
     raw_key_for_response: Option<String>,
+}
+
+impl fmt::Debug for ApiKeyCreateCarry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKeyCreateCarry")
+            .field("digest", &self.digest)
+            .field("hint", &self.hint)
+            .field(
+                "raw_key_for_response",
+                &self.raw_key_for_response.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -476,6 +490,21 @@ mod tests {
         assert_eq!(
             collect_row_ids_and_hashes(&[row]),
             vec![(id.to_string(), Some("hash-1".to_string()))]
+        );
+    }
+
+    #[test]
+    fn api_key_create_carry_debug_redacts_raw_key() {
+        let carry = ApiKeyCreateCarry {
+            digest: "digest-hex".to_string(),
+            hint: "abcd".to_string(),
+            raw_key_for_response: Some("raw-secret-api-key-value".to_string()),
+        };
+        let debug = format!("{carry:?}");
+        assert!(debug.contains("[REDACTED]"), "{debug}");
+        assert!(
+            !debug.contains("raw-secret-api-key-value"),
+            "Debug must redact ApiKeyCreateCarry.raw_key_for_response: {debug}"
         );
     }
 }

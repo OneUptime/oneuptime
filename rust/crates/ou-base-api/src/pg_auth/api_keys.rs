@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::generations::changes_here;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, PlanType, UserPermission, UserTenantAccessPermission};
+use std::fmt;
 use uuid::Uuid;
 
 /// `POSITIVE_TTL_MS`: how long a key found is kept.
@@ -58,10 +59,19 @@ pub(crate) struct FoundApiKey {
 }
 
 /// `CachedMasterApiKeyConfig`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct MasterKeyConfig {
     is_enabled: bool,
     master_api_key: String,
+}
+
+impl fmt::Debug for MasterKeyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MasterKeyConfig")
+            .field("is_enabled", &self.is_enabled)
+            .field("master_api_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// A plan `SUBSCRIPTION_PLAN_*` defines (`SubscriptionPlan`), as far as a project's plan is
@@ -777,5 +787,19 @@ mod tests {
         valkey.fails_reads.store(true, Ordering::SeqCst);
         assert_eq!(resolver.api_key_generation().await, "unreachable:gen-2");
         Ok(())
+    }
+
+    #[test]
+    fn master_key_config_debug_redacts_master_api_key() {
+        let config = MasterKeyConfig {
+            is_enabled: true,
+            master_api_key: "super-secret-master-key-value".to_string(),
+        };
+        let debug = format!("{config:?}");
+        assert!(debug.contains("[REDACTED]"), "{debug}");
+        assert!(
+            !debug.contains("super-secret-master-key-value"),
+            "Debug must redact MasterKeyConfig.master_api_key: {debug}"
+        );
     }
 }
