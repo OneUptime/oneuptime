@@ -314,7 +314,7 @@ fn bind_value(
             Ok(binder.push(SqlParam::Bool(b)))
         }
         "integer" | "int4" | "smallint" | "bigint" => {
-            Ok(binder.push(SqlParam::I64(whole_number_of(col.name, &val)?)))
+            Ok(binder.push(SqlParam::I64(whole_number_of(col, &val, allow_json_text)?)))
         }
         "decimal" | "numeric" => {
             let n = match &val {
@@ -378,22 +378,68 @@ pub(super) fn bind_compared_value(
     bind_value(col, raw, binder, false)
 }
 
-/// The whole number a value sent for `column` is.
-fn whole_number_of(column: &str, value: &Value) -> Result<i64, DbError> {
+/// Formats a signed integer with thousands separators (e.g. `2,147,483,647`).
+fn format_int_with_commas(value: i64) -> String {
+    let neg = value < 0;
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The whole number a value sent for `col` is; when `enforce_sql_int_range` is set (writes),
+/// refuses values outside the column's SQL integer type (`smallint`, `integer`/`int4`, `bigint`).
+fn whole_number_of(
+    col: &PgColumnDescriptor,
+    value: &Value,
+    enforce_sql_int_range: bool,
+) -> Result<i64, DbError> {
     let number = match value {
         Value::Number(number) => whole_number(number),
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     };
-    number.ok_or_else(|| {
+    let n = number.ok_or_else(|| {
         let has_no_fraction = value.as_f64().is_some_and(|number| number.fract() == 0.0);
         let refusal = if has_no_fraction {
             "is too large a number"
         } else {
             "must be a whole number"
         };
-        DbError::BadData(format!("{column} {refusal}."))
-    })
+        DbError::BadData(format!("{} {refusal}.", col.name))
+    })?;
+    if enforce_sql_int_range {
+        let bounds = match col.sql_type {
+            "smallint" => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
+            "integer" | "int4" => Some((i64::from(i32::MIN), i64::from(i32::MAX))),
+            _ => None,
+        };
+        if let Some((min, max)) = bounds {
+            if n > max {
+                return Err(DbError::BadData(format!(
+                    "{} is too large a number, at most {}.",
+                    col.name,
+                    format_int_with_commas(max)
+                )));
+            }
+            if n < min {
+                return Err(DbError::BadData(format!(
+                    "{} is too small a number, at least {}.",
+                    col.name,
+                    format_int_with_commas(min)
+                )));
+            }
+        }
+    }
+    Ok(n)
 }
 
 fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {

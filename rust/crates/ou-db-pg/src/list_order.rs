@@ -228,8 +228,14 @@ pub fn list_order_changes(
     changes
 }
 
+/// Largest and smallest whole numbers stored in 32-bit PostgreSQL list-order columns (`int4`).
+pub const MAX_LIST_ORDER_VALUE: f64 = i32::MAX as f64;
+pub const MIN_LIST_ORDER_VALUE: f64 = i32::MIN as f64;
+
 /// Node's `getListOrderAppendValue`: the number that puts a new row last - one past the last
-/// row's whole number, or 1 in a list with no numbered row.
+/// row's whole number, or 1 in a list with no numbered row. Clamped to 32-bit `integer` bounds so
+/// a list whose last entry already holds `2,147,483,647` still accepts new entries (tie-broken by
+/// `createdAt`, `_id`) instead of overflowing PostgreSQL `int4`.
 pub fn append_value(siblings: &[ListOrderItem], sort_order: SortOrder) -> f64 {
     let last = siblings
         .iter()
@@ -240,7 +246,8 @@ pub fn append_value(siblings: &[ListOrderItem], sort_order: SortOrder) -> f64 {
         });
     match last {
         None => 1.0,
-        Some(rank) => from_rank(rank.floor() + 1.0, sort_order),
+        Some(rank) => from_rank(rank.floor() + 1.0, sort_order)
+            .clamp(MIN_LIST_ORDER_VALUE, MAX_LIST_ORDER_VALUE),
     }
 }
 
@@ -279,9 +286,13 @@ pub fn collision_changes(
     let mut rank = requested_rank;
     while let Some(moving) = rows_by_rank.get(&rank_key(rank)) {
         let next_rank = rank + step;
+        let next_value = from_rank(next_rank, sort_order);
+        if !(MIN_LIST_ORDER_VALUE..=MAX_LIST_ORDER_VALUE).contains(&next_value) {
+            break;
+        }
         changes.extend(moving.iter().map(|row| ListOrderChange {
             id: row.id.clone(),
-            value: from_rank(next_rank, sort_order),
+            value: next_value,
         }));
         rank = next_rank;
     }
@@ -484,6 +495,33 @@ mod tests {
             collision_changes(&shared, "new", None, Some(0.0), SortOrder::Ascending),
             [change("a", 1.0), change("b", 1.0), change("c", 2.0)]
         );
+        // Appending or colliding at 32-bit integer limits never overflows past i32::MAX / i32::MIN.
+        let at_max = [item("last", Some(MAX_LIST_ORDER_VALUE), None)];
+        assert_eq!(
+            append_value(&at_max, SortOrder::Ascending),
+            MAX_LIST_ORDER_VALUE
+        );
+        assert!(collision_changes(
+            &at_max,
+            "new",
+            None,
+            Some(MAX_LIST_ORDER_VALUE),
+            SortOrder::Ascending
+        )
+        .is_empty());
+        let at_min = [item("last", Some(MIN_LIST_ORDER_VALUE), None)];
+        assert_eq!(
+            append_value(&at_min, SortOrder::Descending),
+            MIN_LIST_ORDER_VALUE
+        );
+        assert!(collision_changes(
+            &at_min,
+            "new",
+            None,
+            Some(MIN_LIST_ORDER_VALUE),
+            SortOrder::Descending
+        )
+        .is_empty());
         Ok(())
     }
 }

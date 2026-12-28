@@ -274,3 +274,129 @@ async fn a_search_finds_a_number_and_a_text_that_was_pasted() -> TestResult {
     assert_eq!(database.found("Incident", &anywhere).await?, [SECOND]);
     Ok(())
 }
+
+/// Regression test for `#21700`:
+/// 1) Writing a whole number outside a 32-bit integer column's range returns `DbError::BadData`
+///    naming the field instead of PostgreSQL 500 `integer out of range`, while filtering by that
+///    number still returns 200 with no rows.
+/// 2) A self-numbering list whose last entry already holds `i32::MAX` (`2,147,483,647`) still
+///    accepts new entries without an explicit order value.
+#[tokio::test]
+async fn integer_range_writes_name_the_field_and_max_list_order_appends_cleanly() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let database = Database::over(pool);
+    database
+        .store(
+            "Project",
+            PROJECT,
+            json!({ "name": "Bounds", "slug": "bounds" }),
+        )
+        .await?;
+
+    let severity = find_pg_table("IncidentSeverity").ok_or("IncidentSeverity")?;
+    let root = InteractionProps::root();
+
+    // Writing 3,000,000,000 (or -3,000,000,000) to 16-bit `smallint` `order` returns 400 naming `order`.
+    let mut too_big = any_record(severity, FIRST, PROJECT, |c| !c.nullable);
+    too_big.insert("name".to_string(), json!("Huge"));
+    too_big.insert("order".to_string(), json!(3_000_000_000_i64));
+    let err = database
+        .service
+        .create_with(severity, ou_db_pg::CreateBy::new(too_big, root.clone()))
+        .await
+        .err()
+        .ok_or("expected BadData for order > i16::MAX")?;
+    assert_eq!(
+        err,
+        ou_db_pg::DbError::BadData("order is too large a number, at most 32,767.".to_string())
+    );
+
+    let mut too_small = any_record(severity, FIRST, PROJECT, |c| !c.nullable);
+    too_small.insert("name".to_string(), json!("Tiny"));
+    too_small.insert("order".to_string(), json!(-3_000_000_000_i64));
+    let err = database
+        .service
+        .create_with(severity, ou_db_pg::CreateBy::new(too_small, root.clone()))
+        .await
+        .err()
+        .ok_or("expected BadData for order < i16::MIN")?;
+    assert_eq!(
+        err,
+        ou_db_pg::DbError::BadData("order is too small a number, at least -32,768.".to_string())
+    );
+
+    // Reading (filtering) with 3,000,000,000 still succeeds with 0 rows.
+    assert!(database
+        .found("IncidentSeverity", &json!({ "order": 3_000_000_000_i64 }))
+        .await?
+        .is_empty());
+
+    // Writing 3,000,000,000 (or -3,000,000,000) to 32-bit `integer` `sortOrder` returns 400
+    // naming `sortOrder`, and a self-numbering list whose last entry already holds i32::MAX still
+    // accepts a new entry without sortOrder cleanly instead of overflowing to 500.
+    let drop_filter = find_pg_table("LogDropFilter").ok_or("LogDropFilter")?;
+    let mut sort_too_big = any_record(drop_filter, FIRST, PROJECT, |c| !c.nullable);
+    sort_too_big.insert("name".to_string(), json!("Huge sort"));
+    sort_too_big.insert("sortOrder".to_string(), json!(3_000_000_000_i64));
+    let err = database
+        .service
+        .create_with(
+            drop_filter,
+            ou_db_pg::CreateBy::new(sort_too_big, root.clone()),
+        )
+        .await
+        .err()
+        .ok_or("expected BadData for sortOrder > i32::MAX")?;
+    assert_eq!(
+        err,
+        ou_db_pg::DbError::BadData(
+            "sortOrder is too large a number, at most 2,147,483,647.".to_string()
+        )
+    );
+
+    let mut sort_too_small = any_record(drop_filter, FIRST, PROJECT, |c| !c.nullable);
+    sort_too_small.insert("name".to_string(), json!("Tiny sort"));
+    sort_too_small.insert("sortOrder".to_string(), json!(-3_000_000_000_i64));
+    let err = database
+        .service
+        .create_with(
+            drop_filter,
+            ou_db_pg::CreateBy::new(sort_too_small, root.clone()),
+        )
+        .await
+        .err()
+        .ok_or("expected BadData for sortOrder < i32::MIN")?;
+    assert_eq!(
+        err,
+        ou_db_pg::DbError::BadData(
+            "sortOrder is too small a number, at least -2,147,483,648.".to_string()
+        )
+    );
+    let mut first_rule = any_record(drop_filter, FIRST, PROJECT, |c| !c.nullable);
+    first_rule.insert("name".to_string(), json!("Always last"));
+    first_rule.insert("sortOrder".to_string(), json!(i32::MAX));
+    let created_first = database
+        .service
+        .create_with(
+            drop_filter,
+            ou_db_pg::CreateBy::new(first_rule, root.clone()),
+        )
+        .await?;
+    assert_eq!(
+        created_first.record.get("sortOrder"),
+        Some(&json!(i32::MAX))
+    );
+
+    let mut second_rule = any_record(drop_filter, SECOND, PROJECT, |c| !c.nullable);
+    second_rule.insert("name".to_string(), json!("Added after max"));
+    second_rule.remove("sortOrder");
+    let created_second = database
+        .service
+        .create_with(drop_filter, ou_db_pg::CreateBy::new(second_rule, root))
+        .await?;
+    assert_eq!(
+        created_second.record.get("sortOrder"),
+        Some(&json!(i32::MAX))
+    );
+    Ok(())
+}
