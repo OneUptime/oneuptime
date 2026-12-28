@@ -6,6 +6,7 @@
 
 pub mod archivable_usage;
 pub mod auth;
+pub mod file_response;
 mod js;
 pub mod markdown_files;
 pub mod method_adds;

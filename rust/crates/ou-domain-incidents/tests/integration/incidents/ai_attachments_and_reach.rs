@@ -257,8 +257,21 @@ async fn attachments_are_read_with_the_callers_permissions() -> TestResult {
     assert_eq!(headers["content-type"], "application/pdf");
     assert_eq!(
         headers["cache-control"],
-        "no-store, no-cache, must-revalidate, private"
+        "no-store, no-cache, must-revalidate"
     );
+    assert_eq!(headers["pragma"], "no-cache");
+    assert_eq!(headers["expires"], "0");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(
+        headers["content-security-policy"],
+        "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'"
+    );
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(
+        headers["content-disposition"],
+        "attachment; filename=\"timeline.pdf\"; filename*=UTF-8''timeline.pdf"
+    );
+    assert_eq!(headers["accept-ranges"], "bytes");
 
     let routes = [
         (
@@ -408,6 +421,237 @@ async fn attachments_mask_everything_missing_as_not_found() -> TestResult {
         let (status, _, bytes) = w.send(Method::GET, &uri, &owner, None).await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(bytes, b"%PDF-1.7 timeline");
+    }
+    Ok(())
+}
+
+/// Every incident, alert, episode note and postmortem attachment route sends Node's sandbox
+/// policy, `X-Frame-Options: DENY`, `nosniff`, safe MIME type, RFC 6266 `Content-Disposition`
+/// carrying the file name (inline only for raster images and playable videos, attachment for
+/// SVG/HTML/documents), and HTTP `Range` support (`206` / `416`).
+async fn attachments_send_sandbox_headers_file_names_and_byte_ranges() -> TestResult {
+    const EXPECTED_CSP: &str =
+        "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
+    const SVG_ID: &str = "a3111111-1111-4111-8111-111111111111";
+    const HTML_ID: &str = "a3222222-2222-4222-8222-222222222222";
+    const TXT_ID: &str = "a3333333-3333-4333-8333-333333333333";
+    const PNG_ID: &str = "a3444444-4444-4444-8444-444444444444";
+    const MP4_ID: &str = "a3555555-5555-4555-8555-555555555555";
+
+    let w = World::new().await?;
+    let all_file_ids = vec![
+        SVG_ID.to_string(),
+        HTML_ID.to_string(),
+        TXT_ID.to_string(),
+        PNG_ID.to_string(),
+        MP4_ID.to_string(),
+    ];
+    for record in [
+        FileRecord {
+            id: SVG_ID.to_string(),
+            project_id: PROJ.to_string(),
+            name: "diagram 1 \u{fc}.svg".to_string(),
+            file_type: "image/svg+xml".to_string(),
+            bytes: b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+        },
+        FileRecord {
+            id: HTML_ID.to_string(),
+            project_id: PROJ.to_string(),
+            name: "summary 1 \u{fc}.html".to_string(),
+            file_type: "text/html".to_string(),
+            bytes: b"<html><body>summary</body></html>".to_vec(),
+        },
+        FileRecord {
+            id: TXT_ID.to_string(),
+            project_id: PROJ.to_string(),
+            name: "report 1 \u{fc}.txt".to_string(),
+            file_type: "text/plain".to_string(),
+            bytes: b"postmortem notes".to_vec(),
+        },
+        FileRecord {
+            id: PNG_ID.to_string(),
+            project_id: PROJ.to_string(),
+            name: "shot 1 \u{fc}.png".to_string(),
+            file_type: "image/png".to_string(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        },
+        FileRecord {
+            id: MP4_ID.to_string(),
+            project_id: PROJ.to_string(),
+            name: "screen 1 \u{fc}.mp4".to_string(),
+            file_type: "video/mp4".to_string(),
+            bytes: b"0123456789".to_vec(),
+        },
+    ] {
+        w.store.upsert_file(record).await?;
+    }
+
+    let mut inc = incident(INC_1);
+    inc.postmortem_attachment_ids = all_file_ids.clone();
+    w.store.upsert_incident(inc).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
+
+    let mut route_prefixes = vec![format!("/incident/postmortem/attachment/{PROJ}/{INC_1}")];
+    for (base, kind, parent, note_id) in [
+        (
+            "incident-public-note",
+            NoteKind::IncidentPublicNote,
+            INC_1,
+            NOTE_1,
+        ),
+        (
+            "incident-internal-note",
+            NoteKind::IncidentInternalNote,
+            INC_1,
+            NOTE_2,
+        ),
+        (
+            "incident-episode-public-note",
+            NoteKind::IncidentEpisodePublicNote,
+            EP_1,
+            NOTE_3,
+        ),
+        (
+            "alert-internal-note",
+            NoteKind::AlertInternalNote,
+            ALERT_1,
+            NOTE_4,
+        ),
+    ] {
+        let mut attached = note(note_id, kind, parent);
+        attached.attachment_ids = all_file_ids.clone();
+        w.store.upsert_note(attached).await?;
+        route_prefixes.push(format!("/{base}/attachment/{PROJ}/{note_id}"));
+    }
+
+    let reader = w.sign_in(MEMBER, &["IncidentViewer", "AlertViewer"])?;
+    let assert_security_headers = |headers: &HeaderMap, ctx: &str| {
+        assert_eq!(
+            headers
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(EXPECTED_CSP),
+            "{ctx}: CSP"
+        );
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{ctx}: nosniff"
+        );
+        assert_eq!(
+            headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "{ctx}: X-Frame-Options"
+        );
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store, no-cache, must-revalidate"),
+            "{ctx}: Cache-Control"
+        );
+        assert_eq!(
+            headers.get("pragma").and_then(|v| v.to_str().ok()),
+            Some("no-cache"),
+            "{ctx}: Pragma"
+        );
+        assert_eq!(
+            headers.get("expires").and_then(|v| v.to_str().ok()),
+            Some("0"),
+            "{ctx}: Expires"
+        );
+        assert_eq!(
+            headers.get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes"),
+            "{ctx}: Accept-Ranges"
+        );
+    };
+
+    for prefix in &route_prefixes {
+        // SVG must be sandboxed and forced to download as attachment with its filename.
+        let svg_uri = format!("{prefix}/{SVG_ID}");
+        let (status, headers, bytes) = w.send(Method::GET, &svg_uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{svg_uri}");
+        assert_security_headers(&headers, &svg_uri);
+        assert_eq!(headers["content-type"], "image/svg+xml", "{svg_uri}");
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename=\"diagram_1__.svg\"; filename*=UTF-8''diagram%201%20%C3%BC.svg",
+            "{svg_uri}"
+        );
+        assert_eq!(bytes, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+
+        // Unknown/active document type is downgraded to application/octet-stream + attachment.
+        let html_uri = format!("{prefix}/{HTML_ID}");
+        let (status, headers, _) = w.send(Method::GET, &html_uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{html_uri}");
+        assert_security_headers(&headers, &html_uri);
+        assert_eq!(
+            headers["content-type"], "application/octet-stream",
+            "{html_uri}"
+        );
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename=\"summary_1__.html\"; filename*=UTF-8''summary%201%20%C3%BC.html",
+            "{html_uri}"
+        );
+
+        // Plain text with spaces and umlaut downloads with its filename.
+        let txt_uri = format!("{prefix}/{TXT_ID}");
+        let (status, headers, bytes) = w.send(Method::GET, &txt_uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{txt_uri}");
+        assert_security_headers(&headers, &txt_uri);
+        assert_eq!(headers["content-type"], "text/plain", "{txt_uri}");
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename=\"report_1__.txt\"; filename*=UTF-8''report%201%20%C3%BC.txt",
+            "{txt_uri}"
+        );
+        assert_eq!(bytes, b"postmortem notes");
+
+        // Raster image serves inline with sandbox headers and filename.
+        let png_uri = format!("{prefix}/{PNG_ID}");
+        let (status, headers, _) = w.send(Method::GET, &png_uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{png_uri}");
+        assert_security_headers(&headers, &png_uri);
+        assert_eq!(headers["content-type"], "image/png", "{png_uri}");
+        assert_eq!(
+            headers["content-disposition"],
+            "inline; filename=\"shot_1__.png\"; filename*=UTF-8''shot%201%20%C3%BC.png",
+            "{png_uri}"
+        );
+
+        // Video serves inline and honors valid (206) and out-of-bounds (416) byte ranges.
+        let mp4_uri = format!("{prefix}/{MP4_ID}");
+        let (status, headers, bytes) = w.send(Method::GET, &mp4_uri, &reader, None).await?;
+        assert_eq!(status, StatusCode::OK, "{mp4_uri}");
+        assert_security_headers(&headers, &mp4_uri);
+        assert_eq!(headers["content-type"], "video/mp4", "{mp4_uri}");
+        assert_eq!(
+            headers["content-disposition"],
+            "inline; filename=\"screen_1__.mp4\"; filename*=UTF-8''screen%201%20%C3%BC.mp4",
+            "{mp4_uri}"
+        );
+        assert_eq!(headers["content-length"], "10", "{mp4_uri}");
+        assert_eq!(bytes, b"0123456789");
+
+        let ranged_reader = reader.clone().with("range", "bytes=2-5");
+        let (status, headers, bytes) = w.send(Method::GET, &mp4_uri, &ranged_reader, None).await?;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{mp4_uri} 206");
+        assert_security_headers(&headers, &format!("{mp4_uri} 206"));
+        assert_eq!(headers["content-range"], "bytes 2-5/10", "{mp4_uri} 206");
+        assert_eq!(headers["content-length"], "4", "{mp4_uri} 206");
+        assert_eq!(bytes, b"2345");
+
+        let oob_reader = reader.clone().with("range", "bytes=20-30");
+        let (status, headers, bytes) = w.send(Method::GET, &mp4_uri, &oob_reader, None).await?;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE, "{mp4_uri} 416");
+        assert_security_headers(&headers, &format!("{mp4_uri} 416"));
+        assert_eq!(headers["content-range"], "bytes */10", "{mp4_uri} 416");
+        assert!(bytes.is_empty(), "{mp4_uri} 416 body");
     }
     Ok(())
 }
@@ -947,6 +1191,7 @@ ou_domain_incidents::twin_tests!(
     generated_incident_notes_read_the_note_type_as_javascript_does,
     attachments_are_read_with_the_callers_permissions,
     attachments_mask_everything_missing_as_not_found,
+    attachments_send_sandbox_headers_file_names_and_byte_ranges,
     subscriber_audience_is_for_callers_who_may_post_about_the_incident,
     public_note_reach_names_the_event_as_event_id_for_note_writers,
     a_private_episode_is_there_only_for_those_it_is_private_to,
