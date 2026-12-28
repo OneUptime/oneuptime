@@ -84,6 +84,7 @@ pub struct UnixHttpResponse {
 pub struct UnixSocketHttpClient {
     socket_path: PathBuf,
     api_version: Option<String>,
+    #[cfg(unix)]
     timeout: Duration,
 }
 
@@ -96,12 +97,13 @@ impl UnixSocketHttpClient {
         Self {
             socket_path: socket_path.into(),
             api_version: cleaned,
+            #[cfg(unix)]
             timeout: Duration::from_secs(15),
         }
     }
 
     /// Overrides the per-request timeout (default 15 seconds).
-    #[cfg(any(test, feature = "testkit"))]
+    #[cfg(all(unix, any(test, feature = "testkit")))]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self

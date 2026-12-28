@@ -39,6 +39,7 @@ const CAPTURE: &str = "9c000000-0000-4000-8000-0000000000a1";
 const EVENT: &str = "e0000000-0000-4000-8000-0000000000a1";
 const NEXT_EVENT: &str = "e0000000-0000-4000-8000-0000000000a2";
 const NODES_EVENT: &str = "e0000000-0000-4000-8000-0000000000a3";
+const UNSAVED_EVENT: &str = "e0000000-0000-4000-8000-0000000000a4";
 const MISSING: &str = "99999999-9999-4999-8999-999999999999";
 /// 2026-01-01T00:00:00Z.
 const JANUARY_FIRST_MS: i64 = 1_767_225_600_000;
@@ -719,7 +720,7 @@ async fn status_events_are_nodes_timeline_rows(pool: &PgPool) -> TestResult {
             .append_monitor_timeline_row(
                 None,
                 MonitorStatusTimelineRow {
-                    id: NODES_EVENT.to_string(),
+                    id: UNSAVED_EVENT.to_string(),
                     monitor_id: MISSING.to_string(),
                     ..first.clone()
                 },

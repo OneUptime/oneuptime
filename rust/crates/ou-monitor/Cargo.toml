@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # What tests alone use: other crates' tests, and the test programs of this one, turn it on.
-testkit = []
+testkit = ["ou-monitor-text/testkit"]
 
 [dependencies]
 async-trait.workspace = true
