@@ -43,26 +43,15 @@ rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
 rust/crates/ou-domain-incidents/src/postmortem.rs
   create_state_change_feed_items - leftover
 
+rust/crates/ou-domain-incidents/src/readiness/removal.rs
+  DomainPagingMethods::new - leftover
+
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
 
 rust/crates/ou-domain-incidents/src/state_timeline.rs
   AllocatedNumber - leftover
   StateTimelineEngine::take_next_number - leftover
-
-rust/crates/ou-domain-incidents/src/twilio.rs
-  InMemoryTwilioAccounts::add_project_account - leftover
-  InMemoryTwilioAccounts::set_server_account - leftover
-  TwilioCallbackRefusalLog::unlogged_count - leftover
-  TwilioStatusCallbackSignatures::unlogged_refusals - leftover
-
-rust/crates/ou-notifications/src/router/call_keypad.rs
-  CacheKeypadReplayGuard::with_atomic - leftover
-  KEYPAD_TOKEN_EXPIRES_IN_SECONDS - leftover
-  sign_on_call_keypad_token - leftover
-
-rust/crates/ou-notifications/src/router/mod.rs
-  server_notification_router - leftover
 
 rust/crates/ou-notifications/src/rules/mod.rs
   OnCallRuleClaimStore::claim_keys - leftover
@@ -78,9 +67,3 @@ rust/crates/ou-notifications/src/rules/mod.rs
   take_over_merged_page - leftover
   validate_membership_and_method_owner - leftover
   validate_repeat_for_channel - leftover
-
-rust/crates/ou-notifications/src/whatsapp_store.rs
-  WhatsAppSentRecord::minimal - leftover
-
-rust/crates/ou-notifications/src/whatsapp_templates.rs
-  find_whatsapp_template_by_name - leftover
