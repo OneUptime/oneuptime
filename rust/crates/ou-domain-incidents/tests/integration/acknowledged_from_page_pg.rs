@@ -232,6 +232,7 @@ async fn press_in_slack(w: &OnCallWorld, person: Uuid, action: &str, record: Uui
         .oneshot(request)
         .await?;
     assert_eq!(answered.status(), StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
     Ok(())
 }
 

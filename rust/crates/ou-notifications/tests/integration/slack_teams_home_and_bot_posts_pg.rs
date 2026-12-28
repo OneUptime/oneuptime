@@ -1121,6 +1121,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     .await?;
     // A press that worked is not answered: the card and the record's channel show it.
     assert_eq!(r.json()?, json!({ "ok": true }));
+    ou_notifications::router::finish_slack_background_actions().await;
 
     for (aid, val) in [
         ("ResolveAlert", alert_id),
@@ -1135,6 +1136,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         }))
         .await?;
         assert_eq!(r.json()?, json!({ "ok": true }), "{aid}");
+        ou_notifications::router::finish_slack_background_actions().await;
     }
     for (record, column, id, moved) in [
         ("Alert", "alert", alert_id, ["Acknowledged", "Resolved"]),
@@ -1204,6 +1206,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     }))
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
 
     for aid in [APPROVE, REJECT] {
         let r = post_action(json!({
@@ -1214,6 +1217,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         }))
         .await?;
         assert_eq!(r.status, StatusCode::OK);
+        ou_notifications::router::finish_slack_background_actions().await;
     }
 
     // SubmitApproveSome with zero boxes ticked -> returns Slack modal errors payload
@@ -1281,19 +1285,20 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     }))
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
 
     let r = post_action(json!({
         "type": "block_actions",
         "team": { "id": SLACK_TEAM },
         "user": { "id": SLACK_RESPONDER },
         "channel": { "id": "C0INCIDENT" },
+        "response_url": format!("{slack_url}/response-hook-dismiss"),
         "actions": [{ "action_id": DISMISS_REMEDIATION, "value": rem_val }]
     }))
     .await?;
-    assert!(r.json()?["message"]
-        .as_str()
-        .unwrap_or("")
-        .contains("Dismissed"));
+    assert_eq!(r.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
+    answered(&slack_calls, "/response-hook-dismiss", "Dismissed").await;
 
     let r = post_action(json!({
         "type": "view_submission",
@@ -1307,6 +1312,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     }))
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
     // Every press that did something is in Notification Logs, and none that was refused (#17478).
     let pressed: Vec<String> = sqlx::query_scalar(
         r#"SELECT "message" FROM "WorkspaceNotificationLog"

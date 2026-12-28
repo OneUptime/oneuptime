@@ -308,6 +308,20 @@ impl RecordChannels {
         })
     }
 
+    /// Queues a message to be posted behind the saving request in strict per-record order
+    /// (#21679). If the record still has a pending Created card or owed line, joins that DB job
+    /// immediately; otherwise delivers on the per-record background queue.
+    pub(crate) async fn post_message_soon(&self, message: &WorkspaceMessage) {
+        let owed = Owed::Message(Box::new(message.clone()));
+        if !message.announces_record && self.waits_in_line(&owed).await {
+            return;
+        }
+        self.enqueue_record_task(
+            &message.record,
+            super::RecordTask::Post(Box::new(message.clone())),
+        );
+    }
+
     /// Does what waits in a job, in its order: for a new record, from then on every message about
     /// it is posted at once.
     pub(crate) async fn post_waiting(
@@ -867,11 +881,20 @@ impl RecordChannels {
     /// archives them: after what still waits to be posted there, and by a job when it cannot be
     /// done yet.
     pub(crate) async fn archive(&self, record: &WorkspaceRecord, markdown: &str) {
-        self.do_or_owe(Owed::Archive {
+        let owed = Owed::Archive {
             record: record.clone(),
             markdown: markdown.to_string(),
-        })
-        .await;
+        };
+        if self.waits_in_line(&owed).await {
+            return;
+        }
+        self.enqueue_record_task(
+            record,
+            super::RecordTask::Archive {
+                record: record.clone(),
+                markdown: markdown.to_string(),
+            },
+        );
     }
 
     pub(super) async fn archive_now(

@@ -1,7 +1,8 @@
 //! Inbound Slack Events API, interactive actions/modals, slash commands, options-load, and Slack AI answers.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -12,7 +13,41 @@ use ou_db_pg::PgService;
 use ou_markdown::FeedMarkdown;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use uuid::Uuid;
+
+static SLACK_ACTIONS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static SLACK_ACTIONS_DONE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+/// Tracks one background Slack interaction task spawned after answering HTTP 200 (#21679).
+pub(super) struct BackgroundActionGuard;
+
+impl BackgroundActionGuard {
+    pub(super) fn enter() -> Self {
+        SLACK_ACTIONS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for BackgroundActionGuard {
+    fn drop(&mut self) {
+        if SLACK_ACTIONS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst) == 1 {
+            SLACK_ACTIONS_DONE.notify_waiters();
+        }
+    }
+}
+
+/// Waits until every background Slack action/modal task spawned by `/api/slack/actions` or
+/// `/api/slack/interactive` has finished.
+pub async fn finish_slack_background_actions() {
+    loop {
+        let notified = SLACK_ACTIONS_DONE.notified();
+        if SLACK_ACTIONS_IN_FLIGHT.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        notified.await;
+    }
+}
 
 use crate::chat_answers::{pressed_button, ChatAnswer};
 use crate::chat_members::{ChatRefusal, ChatWorkspace};
@@ -124,10 +159,9 @@ pub(crate) async fn handle_slack_events(
 }
 
 /// The reason a public note is rejected for, sent: the form stays open while the reason is not
-/// one to send; else what came of it is answered where Reject was pressed.
-async fn submit_reject_public_note_modal(
-    state: &NotificationRouterState,
-    pool: &PgPool,
+/// one to send; else closes immediately and answers where Reject was pressed (#21679).
+fn submit_reject_public_note_modal(
+    state: &Arc<NotificationRouterState>,
     workspace: &SlackRequestWorkspace,
     slack_user_id: &str,
     payload: &Value,
@@ -140,8 +174,9 @@ async fn submit_reject_public_note_modal(
     );
     let reason = payload
         .pointer("/view/state/values/reason/reason/value")
-        .and_then(Value::as_str);
-    if let Err(reason_err) = validate_reject_reason(reason) {
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Err(reason_err) = validate_reject_reason(reason.as_deref()) {
         return (
             StatusCode::OK,
             Json(json!({
@@ -151,45 +186,55 @@ async fn submit_reject_public_note_modal(
         )
             .into_response();
     }
-    let pressed = press_public_note_approval(
-        state,
-        pool,
-        PublicNoteApprovalPress {
-            workspace: ChatWorkspace::SlackRequest(workspace),
-            chat_user_id: slack_user_id,
-            channel_id: opened.channel_id.as_deref(),
-            action_id: SUBMIT_REJECT_PUBLIC_NOTE,
-            signed_value: &opened.action_value,
-            reject_reason: reason,
-        },
-    )
-    .await;
-    let sender = SlackSender {
-        workspace: workspace.clone(),
-        slack_user_id: slack_user_id.to_owned(),
-        channel_id: opened.channel_id,
-        thread_ts: opened.thread_ts,
-        ..SlackSender::default()
-    };
-    match pressed {
-        Ok(PublicNoteApprovalPressed::Answer(answer)) => {
-            let place = SlackPlace::of(state, sender, None).await;
-            place.answer(&ChatAnswer::of(answer)).await;
+    let state = Arc::clone(state);
+    let workspace = workspace.clone();
+    let slack_user_id = slack_user_id.to_owned();
+    let guard = BackgroundActionGuard::enter();
+    ou_runtime::requests::spawn(async move {
+        let _guard = guard;
+        let Some((pool, _)) = database_of(&state) else {
+            return;
+        };
+        let pressed = press_public_note_approval(
+            &state,
+            pool,
+            PublicNoteApprovalPress {
+                workspace: ChatWorkspace::SlackRequest(&workspace),
+                chat_user_id: &slack_user_id,
+                channel_id: opened.channel_id.as_deref(),
+                action_id: SUBMIT_REJECT_PUBLIC_NOTE,
+                signed_value: &opened.action_value,
+                reject_reason: reason.as_deref(),
+            },
+        )
+        .await;
+        let sender = SlackSender {
+            workspace: workspace.clone(),
+            slack_user_id,
+            channel_id: opened.channel_id,
+            thread_ts: opened.thread_ts,
+            ..SlackSender::default()
+        };
+        match pressed {
+            Ok(PublicNoteApprovalPressed::Answer(answer)) => {
+                let place = SlackPlace::of(&state, sender, None).await;
+                place.answer(&ChatAnswer::of(answer)).await;
+            }
+            // A reason that was sent opens no form.
+            Ok(PublicNoteApprovalPressed::OpenRejectForm { .. }) => {}
+            Err(not_connected) => {
+                let value = &opened.action_value;
+                ask_to_connect(
+                    &state,
+                    sender,
+                    SUBMIT_REJECT_PUBLIC_NOTE,
+                    value,
+                    not_connected,
+                )
+                .await;
+            }
         }
-        // A reason that was sent opens no form.
-        Ok(PublicNoteApprovalPressed::OpenRejectForm { .. }) => {}
-        Err(not_connected) => {
-            let value = &opened.action_value;
-            ask_to_connect(
-                state,
-                sender,
-                SUBMIT_REJECT_PUBLIC_NOTE,
-                value,
-                not_connected,
-            )
-            .await;
-        }
-    }
+    });
     closes()
 }
 
@@ -384,7 +429,7 @@ pub(crate) async fn handle_slack_actions(
     let Some(payload) = payload_of(&form, &body) else {
         return taken();
     };
-    let Some((pool, service)) = database_of(&state) else {
+    let Some((pool, _service)) = database_of(&state) else {
         return taken();
     };
     let req_workspace = payload
@@ -405,19 +450,7 @@ pub(crate) async fn handle_slack_actions(
     }
 
     let sender = SlackSender::of_press(&req_workspace, &payload);
-    let slack = slack_client_for_state(&state);
-    let ctx = SlackActionContext {
-        state: &state,
-        pool,
-        service,
-        workspace: ChatWorkspace::SlackRequest(&req_workspace),
-        slack_user_id: &sender.slack_user_id,
-        trigger_id: sender.trigger_id.as_deref(),
-        is_private: sender.is_private,
-        payload: &payload,
-        slack: &slack,
-    };
-    let mut told: Option<String> = None;
+    let mut pending: Vec<(String, String)> = Vec::new();
     let pressed = payload.get("actions").and_then(Value::as_array);
     let pressed = pressed.into_iter().flatten();
     for press in pressed.filter(|press| !opens_a_page(press)) {
@@ -434,28 +467,51 @@ pub(crate) async fn handle_slack_actions(
             }
             continue;
         }
-        match handle_single_slack_action(&ctx, action_id, value).await {
-            Ok(None) => {}
-            Ok(Some(answer)) => {
-                if let Some(url) = &sender.response_url {
-                    let _ = slack
-                        .post_response_url(url, &answer::to_the_presser(&answer))
-                        .await;
+        pending.push((action_id.to_owned(), value.to_owned()));
+    }
+    // Slack gives an app three seconds to answer a button press (#21679): answer 200 immediately
+    // and run the actions and response_url / ephemeral follow-ups behind the request.
+    if !pending.is_empty() {
+        let slack = slack_client_for_state(&state);
+        let guard = BackgroundActionGuard::enter();
+        ou_runtime::requests::spawn(async move {
+            let _guard = guard;
+            let Some((pool, service)) = database_of(&state) else {
+                return;
+            };
+            let ctx = SlackActionContext {
+                state: &state,
+                pool,
+                service,
+                workspace: ChatWorkspace::SlackRequest(&req_workspace),
+                slack_user_id: &sender.slack_user_id,
+                trigger_id: sender.trigger_id.as_deref(),
+                is_private: sender.is_private,
+                payload: &payload,
+                slack: &slack,
+            };
+            for (action_id, value) in pending {
+                match handle_single_slack_action(&ctx, &action_id, &value).await {
+                    Ok(None) => {}
+                    Ok(Some(answer)) => {
+                        if let Some(url) = &sender.response_url {
+                            let _ = slack
+                                .post_response_url(url, &answer::to_the_presser(&answer))
+                                .await;
+                        } else if sender.channel_id.is_some() {
+                            let place = SlackPlace::of(&state, sender.clone(), None).await;
+                            place.answer(&answer).await;
+                        }
+                    }
+                    Err(refused) => {
+                        let sender = sender.clone();
+                        let _ = ask_to_connect(&state, sender, &action_id, &value, refused).await;
+                    }
                 }
-                told = Some(answer.text);
             }
-            Err(refused) => {
-                let sender = sender.clone();
-                told = Some(ask_to_connect(&state, sender, action_id, value, refused).await);
-            }
-        }
+        });
     }
-    match told {
-        Some(told) => {
-            (StatusCode::OK, Json(json!({ "ok": true, "message": told }))).into_response()
-        }
-        None => taken(),
-    }
+    taken()
 }
 
 /// What Slack tells of a press, a sent form or a search in one.
@@ -489,12 +545,10 @@ async fn form_submitted(
         }
         Some(SUBMIT_APPROVE_REMEDIATION) => {
             let slack = slack_client_for_state(state);
-            remediation_approval_submitted(state, pool, workspace, slack_user_id, payload, &slack)
-                .await
+            remediation_approval_submitted(state, req_workspace, slack_user_id, payload, slack)
         }
         Some(SUBMIT_REJECT_PUBLIC_NOTE) => {
-            submit_reject_public_note_modal(state, pool, req_workspace, slack_user_id, payload)
-                .await
+            submit_reject_public_note_modal(state, req_workspace, slack_user_id, payload)
         }
         _ => closes(),
     }

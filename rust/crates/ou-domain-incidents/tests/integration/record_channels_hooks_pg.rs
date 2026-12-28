@@ -241,6 +241,10 @@ impl WorkspaceMessaging for InviteTrackingRelay {
         self.inner.post_message(message).await
     }
 
+    async fn post_message_soon(&self, message: &WorkspaceMessage) {
+        self.inner.post_message_soon(message).await;
+    }
+
     async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
         self.inner.post_held_messages(record).await
     }
@@ -363,14 +367,43 @@ impl World {
     }
 
     async fn build(monitor_status_hooks: bool) -> TestResult<Option<Self>> {
+        Self::build_with_gate(monitor_status_hooks, None).await
+    }
+
+    async fn build_with_gate(
+        monitor_status_hooks: bool,
+        pause_posts: Option<Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>>>,
+    ) -> TestResult<Option<Self>> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         PgQueueBackend::new(pool.clone()).ensure_schema().await?;
         let workspaces = Shared::default();
-        let app = Router::new()
-            .fallback(answer)
-            .with_state(Arc::clone(&workspaces));
+        let app = if let Some(pause_slot) = pause_posts {
+            let shared = Arc::clone(&workspaces);
+            Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+                let shared = Arc::clone(&shared);
+                let pause_slot = Arc::clone(&pause_slot);
+                async move {
+                    if method == Method::POST && uri.path() == "/api/chat.postMessage" {
+                        let gate = pause_slot.lock().clone();
+                        if let Some(mut rx) = gate {
+                            loop {
+                                let released = *rx.borrow_and_update();
+                                if released || rx.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    answer(State(shared), method, uri, body).await
+                }
+            })
+        } else {
+            Router::new()
+                .fallback(answer)
+                .with_state(Arc::clone(&workspaces))
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move {
@@ -1389,6 +1422,147 @@ async fn edits_of_each_kind_whose_lines_fail_at_first() -> TestResult {
         let lines = world.lines_saying(feed, &id, "Renamed").await?;
         assert_eq!(lines.len(), 1, "{table}: {lines:?}");
     }
+    Ok(())
+}
+
+/// Issue #21679: saving a note, title, owner, severity, or state of an incident answers as soon
+/// as the change is stored in PostgreSQL without waiting on a hanging Slack server, and the chat
+/// posts are delivered once Slack responds.
+#[tokio::test]
+async fn saving_note_title_owner_severity_and_state_does_not_wait_on_hanging_slack() -> TestResult {
+    let pause_slot: Arc<Mutex<Option<tokio::sync::watch::Receiver<bool>>>> =
+        Arc::new(Mutex::new(None));
+    let Some(world) = World::build_with_gate(false, Some(Arc::clone(&pause_slot))).await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let high_severity = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order")
+               VALUES ('{high_severity}', 1, '{}', 'Major', 'major', '#f97316', 2)"#,
+            world.project
+        ))
+        .await?;
+
+    let incident = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "API latency spike",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    world.run_follow_up(&incident).await?;
+    let before = world.sent_soon("chat.postMessage", 1).await.len();
+
+    // Hang Slack's chat.postMessage behind a gate so any synchronous post would block forever.
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    *pause_slot.lock() = Some(release_rx);
+
+    let save_deadline = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+
+    // 1. Private note
+    tokio::time::timeout(
+        save_deadline,
+        world.create_as(
+            "IncidentInternalNote",
+            json!({
+                "projectId": world.project,
+                "incidentId": incident,
+                "note": "Investigating upstream timeout",
+            }),
+            bob,
+        ),
+    )
+    .await
+    .map_err(|_| "saving private note waited on hanging Slack")??;
+
+    // 2. Title update
+    tokio::time::timeout(
+        save_deadline,
+        world.update_as(
+            "Incident",
+            &incident,
+            json!({ "title": "API latency spike in us-east" }),
+            bob,
+        ),
+    )
+    .await
+    .map_err(|_| "updating title waited on hanging Slack")??;
+
+    // 3. Owner added
+    tokio::time::timeout(
+        save_deadline,
+        world.create_as(
+            "IncidentOwnerUser",
+            json!({
+                "projectId": world.project,
+                "incidentId": incident,
+                "userId": bob,
+            }),
+            bob,
+        ),
+    )
+    .await
+    .map_err(|_| "adding owner waited on hanging Slack")??;
+
+    // 4. Severity update
+    tokio::time::timeout(
+        save_deadline,
+        world.update_as(
+            "Incident",
+            &incident,
+            json!({ "incidentSeverityId": high_severity }),
+            bob,
+        ),
+    )
+    .await
+    .map_err(|_| "updating severity waited on hanging Slack")??;
+
+    // 5. State change (Acknowledged)
+    tokio::time::timeout(save_deadline, world.move_to(&incident, "Acknowledged"))
+        .await
+        .map_err(|_| "changing state waited on hanging Slack")??;
+
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "all 5 saves should complete promptly without waiting on Slack, took {:?}",
+        started.elapsed()
+    );
+    // Nothing was posted to Slack yet while chat.postMessage is paused.
+    assert_eq!(world.sent("chat.postMessage").len(), before);
+
+    // Release Slack and verify the queued posts all land in the channel.
+    *pause_slot.lock() = None;
+    let _ = release_tx.send(true);
+    let posts = world.sent_soon("chat.postMessage", before + 5).await;
+    let combined: String = posts[before..]
+        .iter()
+        .map(words)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("Investigating upstream timeout"),
+        "expected note post in Slack, got: {combined}"
+    );
+    assert!(
+        combined.contains("API latency spike in us-east"),
+        "expected title update post in Slack, got: {combined}"
+    );
+    assert!(
+        combined.contains("Acknowledged"),
+        "expected state change post in Slack, got: {combined}"
+    );
     Ok(())
 }
 

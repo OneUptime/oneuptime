@@ -451,7 +451,8 @@ impl RecordFeeds {
         .await
     }
 
-    /// Writes `entry` in a record's feed and tells the record's channels: whether it was written.
+    /// Writes `entry` in a record's feed and queues workspace delivery behind the write without
+    /// waiting on slow or hanging chat servers (#21679): whether the feed row was written.
     /// One that could not be is logged, and posted nowhere.
     pub async fn write(
         &self,
@@ -459,31 +460,42 @@ impl RecordFeeds {
         record: &WorkspaceRecord,
         entry: RecordEntry,
     ) -> bool {
-        self.write_and_post_entry(service, record, entry)
+        self.write_inner(service, record, entry, false)
             .await
-            .is_some()
+            .is_ok()
     }
 
     /// [`Self::write`]: the feed row id and messages posted, none when the entry could not be
-    /// written (Node's `IncidentFeedService.postIncidentFeedItem`).
+    /// written (Node's `IncidentFeedService.postIncidentFeedItem`). Waits for workspace posts so
+    /// background callers that store posted message IDs receive them.
     pub async fn write_and_post_entry(
         &self,
         service: &PgService,
         record: &WorkspaceRecord,
         entry: RecordEntry,
     ) -> Option<PostedRecordEntry> {
-        self.write_checked(service, record, entry).await.ok()
+        self.write_inner(service, record, entry, true).await.ok()
     }
 
     /// [`Self::write`] for a caller that retries when the row could not be written (Node's
     /// `throwIfNotWritten`): logs and returns the write error when the feed row fails; once the
-    /// row is written, posts to the record's channels (when requested) and redraws its Created card
-    /// where applicable, returning the feed row id and posted messages.
+    /// row is written, queues workspace delivery without waiting on slow or hanging chat servers
+    /// (#21679) and redraws its Created card where applicable.
     pub async fn write_checked(
         &self,
         service: &PgService,
         record: &WorkspaceRecord,
         entry: RecordEntry,
+    ) -> Result<PostedRecordEntry, DbError> {
+        self.write_inner(service, record, entry, false).await
+    }
+
+    async fn write_inner(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        entry: RecordEntry,
+        wait_for_post: bool,
     ) -> Result<PostedRecordEntry, DbError> {
         let Some(kind) = kind_of(record.event_type) else {
             return Err(DbError::BadData(format!(
@@ -579,7 +591,11 @@ impl RecordFeeds {
             message.except_channel = post.except_channel;
             message.blocks = post.blocks;
             message.notification_text = post.notification_text;
-            posted = self.workspace_messaging.post_message(&message).await;
+            if wait_for_post {
+                posted = self.workspace_messaging.post_message(&message).await;
+            } else {
+                self.workspace_messaging.post_message_soon(&message).await;
+            }
         }
         if is_shown_on_card(record.event_type, event_type) {
             self.workspace_messaging

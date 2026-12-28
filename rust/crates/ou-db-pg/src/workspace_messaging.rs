@@ -973,6 +973,13 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// name (`sendWorkspaceMarkdownNotification`), and says where it went.
     async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage>;
 
+    /// Like [`Self::post_message`], without keeping the caller waiting on workspace HTTP calls:
+    /// records any pending follow-up ordering synchronously, then delivers in the background
+    /// (falling back to `WorkspacePostsOwed` on transient failure, #21679).
+    async fn post_message_soon(&self, message: &WorkspaceMessage) {
+        let _ = self.post_message(message).await;
+    }
+
     /// Posts the messages that waited for a new record's Created message, in the order they were
     /// made (`WorkspaceCreatedMessageFirst`): a message about a record whose follow-up job
     /// ([`record_created_follow_up_key`]) is not done waits in that job. Once nothing waits, every
@@ -1293,6 +1300,10 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
         self.target().post_message(message).await
+    }
+
+    async fn post_message_soon(&self, message: &WorkspaceMessage) {
+        self.target().post_message_soon(message).await;
     }
 
     async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {

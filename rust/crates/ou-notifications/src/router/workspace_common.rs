@@ -24,6 +24,7 @@ use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::chat_answers::ChatAnswer;
@@ -594,58 +595,71 @@ pub(super) async fn press_remediation_approval(
 }
 
 /// Handles a submitted Slack remediation approval modal (`SubmitApproveRemediation`).
-pub(super) async fn remediation_approval_submitted(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    workspace: ChatWorkspace<'_>,
+/// Closes the modal immediately and runs the approval and ephemeral reply behind the request
+/// so Slack never hits its three-second timeout (#21679).
+pub(super) fn remediation_approval_submitted(
+    state: &Arc<NotificationRouterState>,
+    req_workspace: &crate::workspace_app_outcomes::SlackRequestWorkspace,
     slack_user_id: &str,
     payload: &Value,
-    slack: &SlackClient,
+    slack: SlackClient,
 ) -> Response {
     let raw_metadata = payload
         .pointer("/view/private_metadata")
         .and_then(Value::as_str)
-        .unwrap_or("");
-    let meta = decode_slack_modal_metadata(raw_metadata);
-    let pressed = press_remediation_approval(
-        state,
-        pool,
-        workspace,
-        slack_user_id,
-        meta.channel_id.as_deref(),
-        SUBMIT_APPROVE_REMEDIATION,
-        &meta.action_value,
-    )
-    .await;
+        .unwrap_or("")
+        .to_owned();
+    let state = Arc::clone(state);
+    let req_workspace = req_workspace.clone();
+    let slack_user_id = slack_user_id.to_owned();
+    let guard = super::slack_handlers::BackgroundActionGuard::enter();
+    ou_runtime::requests::spawn(async move {
+        let _guard = guard;
+        let Some((pool, _)) = database_of(&state) else {
+            return;
+        };
+        let workspace = ChatWorkspace::SlackRequest(&req_workspace);
+        let meta = decode_slack_modal_metadata(&raw_metadata);
+        let pressed = press_remediation_approval(
+            &state,
+            pool,
+            workspace,
+            &slack_user_id,
+            meta.channel_id.as_deref(),
+            SUBMIT_APPROVE_REMEDIATION,
+            &meta.action_value,
+        )
+        .await;
 
-    let not_connected = |refused: NotConnected| RemediationPressed::Answer {
-        markdown: ChatRefusal::NotConnected.text(workspace),
-        project_id: refused.project_id,
-    };
-    if let RemediationPressed::Answer {
-        markdown,
-        project_id,
-    } = pressed.unwrap_or_else(not_connected)
-    {
-        if let Some(channel_id) = meta.channel_id.as_deref() {
-            let bot_token = match project_id {
-                Some(pid) => slack_bot_token_of(state, pid).await,
-                None => slack_bot_token_for_workspace(pool, state, workspace).await,
-            };
-            if let Some(token) = bot_token {
-                let _ = slack
-                    .chat_post_ephemeral(
-                        &token,
-                        channel_id,
-                        slack_user_id,
-                        &markdown,
-                        None,
-                        meta.thread_ts.as_deref(),
-                    )
-                    .await;
+        let not_connected = |refused: NotConnected| RemediationPressed::Answer {
+            markdown: ChatRefusal::NotConnected.text(workspace),
+            project_id: refused.project_id,
+        };
+        if let RemediationPressed::Answer {
+            markdown,
+            project_id,
+        } = pressed.unwrap_or_else(not_connected)
+        {
+            if let Some(channel_id) = meta.channel_id.as_deref() {
+                let bot_token = match project_id {
+                    Some(pid) => slack_bot_token_of(&state, pid).await,
+                    None => slack_bot_token_for_workspace(pool, &state, workspace).await,
+                };
+                if let Some(token) = bot_token {
+                    let _ = slack
+                        .chat_post_ephemeral(
+                            &token,
+                            channel_id,
+                            &slack_user_id,
+                            &markdown,
+                            None,
+                            meta.thread_ts.as_deref(),
+                        )
+                        .await;
+                }
             }
         }
-    }
+    });
 
     (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }

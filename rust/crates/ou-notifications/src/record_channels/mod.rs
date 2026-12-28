@@ -43,12 +43,12 @@ pub(crate) mod topic;
 pub(crate) mod topic_text;
 pub(crate) mod video_calls;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_db_pg::workspace_messaging::{WorkspaceRecord, WorkspaceRecordChannel};
+use ou_db_pg::workspace_messaging::{WorkspaceMessage, WorkspaceRecord, WorkspaceRecordChannel};
 use ou_db_pg::PgService;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_places::WaitsOutside;
@@ -72,6 +72,15 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// start at once when much goes wrong at once, and each has its turn.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(300);
 
+/// A per-record chat action queued to run behind the saving request in strict FIFO order (#21679).
+pub(super) enum RecordTask {
+    Post(Box<WorkspaceMessage>),
+    Archive {
+        record: WorkspaceRecord,
+        markdown: String,
+    },
+}
+
 /// What opens, posts in and archives records' channels.
 #[derive(Clone)]
 pub(crate) struct RecordChannels {
@@ -86,6 +95,8 @@ pub(crate) struct RecordChannels {
     topics: topic::Waiting,
     /// The records whose Created card waits to be drawn again on this server.
     cards: Arc<Mutex<HashSet<String>>>,
+    /// Per-record FIFO queues for async chat posts and channel archives (#21679).
+    record_tasks: Arc<Mutex<HashMap<String, VecDeque<RecordTask>>>>,
     /// What waits on this server for the job queue to take it.
     owed: owed::WaitingHere,
 }
@@ -127,7 +138,56 @@ impl RecordChannels {
             run_locks: Arc::new(Semaphore::new(LOCKS_AT_ONCE)),
             topics: topic::Waiting::default(),
             cards: Arc::default(),
+            record_tasks: Arc::default(),
             owed: owed::WaitingHere::default(),
+        }
+    }
+
+    /// Enqueues `task` onto `record`'s per-record FIFO queue and spawns a background
+    /// drainer if none is running for that record (#21679).
+    pub(super) fn enqueue_record_task(&self, record: &WorkspaceRecord, task: RecordTask) {
+        let key = format!(
+            "{}:{}:{}",
+            record.project_id,
+            record.event_type.as_str(),
+            record.id
+        );
+        let start = {
+            let mut map = self.record_tasks.lock();
+            let is_new = !map.contains_key(&key);
+            map.entry(key.clone()).or_default().push_back(task);
+            is_new
+        };
+        if start {
+            let this = self.clone();
+            ou_runtime::requests::spawn(async move {
+                this.drain_record_tasks(key).await;
+            });
+        }
+    }
+
+    async fn drain_record_tasks(&self, key: String) {
+        loop {
+            let next = {
+                let mut map = self.record_tasks.lock();
+                let front = map.get_mut(&key).and_then(VecDeque::pop_front);
+                if front.is_none() {
+                    map.remove(&key);
+                }
+                front
+            };
+            let Some(task) = next else {
+                return;
+            };
+            match task {
+                RecordTask::Post(message) => {
+                    let _ = self.post_message(&message).await;
+                }
+                RecordTask::Archive { record, markdown } => {
+                    self.do_or_owe(owed::Owed::Archive { record, markdown })
+                        .await;
+                }
+            }
         }
     }
 

@@ -14,9 +14,9 @@ use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
-use axum::Router;
+use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -31,6 +31,7 @@ use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use sqlx::PgPool;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const SLACK_SECRET: &str = "chat-actions-signing-secret";
@@ -423,8 +424,54 @@ async fn slack_post(
     send(app, request).await
 }
 
-/// A press of a button in the incident's channel, by the Slack account `person`.
+/// A press of a button in the incident's channel, by the Slack account `person`, returning
+/// the HTTP 200 acknowledgement augmented with the asynchronous `response_url` reply (if any)
+/// once the background action completes (#21679).
 pub(crate) async fn press(
+    app: &Router,
+    slack: &FakeProvider,
+    person: &str,
+    action_id: &str,
+    value: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let before = slack.requests().len();
+    let payload = json!({
+        "type": "block_actions",
+        "team": { "id": SLACK_TEAM },
+        "user": { "id": person },
+        "channel": { "id": CHANNEL },
+        "response_url": format!("{}/answers", slack.base_url),
+        "trigger_id": format!("trigger-{}", Uuid::new_v4().simple()),
+        "actions": [{ "action_id": action_id, "value": value }]
+    });
+    let body = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(payload.to_string().as_bytes()).collect::<String>()
+    );
+    let reply = slack_post(
+        app,
+        "/api/slack/actions",
+        &body,
+        "application/x-www-form-urlencoded",
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
+    let requests = slack.requests();
+    if let Some(answered) = requests[before..]
+        .iter()
+        .find(|request| request.path == "/answers")
+    {
+        let posted: Value = serde_json::from_slice(&answered.body)?;
+        let text = posted["text"].as_str().unwrap_or_default();
+        return Ok(json!({ "ok": true, "message": text }));
+    }
+    Ok(reply.json()?)
+}
+
+/// A press without `response_url` (used for modal-opening buttons that answer via
+/// `chat.postEphemeral` / `views.open`).
+async fn press_without_response_url(
     app: &Router,
     person: &str,
     action_id: &str,
@@ -564,6 +611,7 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
 
     let answer = press(
         &app,
+        &slack,
         RESPONDER,
         "AcknowledgeIncident",
         &world.incident.to_string(),
@@ -659,7 +707,7 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
             &[s(world.incident), json!(state)],
         )
         .await?;
-        let answer = press(&app, RESPONDER, action, &incident).await?;
+        let answer = press(&app, &slack, RESPONDER, action, &incident).await?;
         assert_eq!(message(&answer), said, "{action} in {state}");
         assert_eq!(
             timeline(&world.pool, world.incident).await?.len(),
@@ -682,26 +730,27 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
     let incident = world.incident.to_string();
 
     // An account that is not connected to anybody in OneUptime.
-    let answer = press(&app, STRANGER, "AcknowledgeIncident", &incident).await?;
+    let answer = press(&app, &slack, STRANGER, "AcknowledgeIncident", &incident).await?;
     assert_eq!(
         message(&answer),
         "Connect your Slack account to acknowledge this incident"
     );
 
     // A member whose role only reads.
-    let answer = press(&app, VIEWER, "ResolveIncident", &incident).await?;
+    let answer = press(&app, &slack, VIEWER, "ResolveIncident", &incident).await?;
     assert!(
         message(&answer).starts_with("You do not have permission to resolve this incident."),
         "{answer}"
     );
 
     // Somebody who left the project, their Slack account still connected.
-    let answer = press(&app, LEFT, "AcknowledgeIncident", &incident).await?;
+    let answer = press(&app, &slack, LEFT, "AcknowledgeIncident", &incident).await?;
     assert_eq!(message(&answer), NOT_A_MEMBER);
 
     // A private incident the member does not own.
     let answer = press(
         &app,
+        &slack,
         RESPONDER,
         "AcknowledgeIncident",
         &world.private_incident.to_string(),
@@ -716,6 +765,7 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
     // in that project too: answered as not found, and left alone.
     let answer = press(
         &app,
+        &slack,
         RESPONDER,
         "AcknowledgeIncident",
         &world.elsewhere_incident.to_string(),
@@ -794,7 +844,7 @@ async fn notification_logs_name_who_moved_a_record_with_a_button() -> TestResult
         ),
     ] {
         for (action, button) in moves {
-            press(&app, RESPONDER, action, &record.to_string()).await?;
+            press(&app, &slack, RESPONDER, action, &record.to_string()).await?;
             expected.push((
                 format!("User pressed button: {button}"),
                 "Slack".to_owned(),
@@ -842,6 +892,7 @@ async fn told_in_slack(
     let before = slack.requests().len();
     let reply = slack_post(app, "/api/slack/actions", &body, form).await?;
     assert_eq!(reply.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
     let requests = slack.requests();
     let Some(answered) = requests.get(before) else {
         return Ok(String::new());
@@ -980,7 +1031,7 @@ async fn a_button_works_while_notification_logs_cannot_be_written() -> TestResul
     exec(&world.pool, no_log, &[]).await?;
 
     let incident = world.incident.to_string();
-    let answer = press(&app, RESPONDER, "AcknowledgeIncident", &incident).await?;
+    let answer = press(&app, &slack, RESPONDER, "AcknowledgeIncident", &incident).await?;
 
     // The card and the channel show it: nobody is told it again.
     assert_eq!(message(&answer), "");
@@ -1011,7 +1062,7 @@ async fn a_playbook_button_this_installation_did_not_sign_decides_nothing() -> T
             "ViewApproveSomeSecurityPlaybookStep",
             "RejectSecurityPlaybookStep",
         ] {
-            let answer = press(&app, person, action, &value).await?;
+            let answer = press(&app, &slack, person, action, &value).await?;
             assert_eq!(
                 message(&answer),
                 "This button does not name an approval OneUptime can check, so nothing was done. Open the case in OneUptime to decide there."
@@ -1129,7 +1180,8 @@ async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResu
     .into_iter()
     .enumerate()
     {
-        let answer = press(&app, person, "ViewAddIncidentNote", &incident).await?;
+        let answer =
+            press_without_response_url(&app, person, "ViewAddIncidentNote", &incident).await?;
         assert_eq!(message(&answer), "");
         until(|| sent(&slack, "/chat.postEphemeral").len() > told).await;
         let answers = sent(&slack, "/chat.postEphemeral");
@@ -1145,7 +1197,7 @@ async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResu
         .into_iter()
         .enumerate()
     {
-        press(&app, RESPONDER, action_id, &incident).await?;
+        press_without_response_url(&app, RESPONDER, action_id, &incident).await?;
         until(|| sent(&slack, "/views.open").len() > opened).await;
         let forms = sent(&slack, "/views.open");
         assert_eq!(forms.len(), opened + 1, "{action_id}: {forms:?}");
@@ -1911,5 +1963,116 @@ async fn a_teams_form_delivered_twice_saves_one_note() -> TestResult {
         assert_eq!(notes(&world.pool, world.incident).await?.len(), expected);
         assert_eq!(teams_replies(&connector)?.len(), expected);
     }
+    Ok(())
+}
+
+/// Issue #21679: Slack button presses (`POST /api/slack/interactive`) answer HTTP 200
+/// immediately without waiting for slow or hanging Slack `response_url` / Web API calls,
+/// and deliver the follow-up once Slack responds.
+#[tokio::test]
+async fn slack_button_press_answers_200_immediately_even_when_slack_hangs() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    // Move the incident to Acknowledged so pressing AcknowledgeIncident posts a response_url reply.
+    exec(
+        &world.pool,
+        r#"UPDATE "Incident" SET "currentIncidentStateId" = $2 WHERE "_id" = $1"#,
+        &[s(world.incident), s(world.acknowledged)],
+    )
+    .await?;
+
+    let (arrived_tx, mut arrived_rx) = tokio::sync::watch::channel(false);
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::<(String, Value)>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let mock = Router::new().fallback(move |uri: axum::http::Uri, body: Bytes| {
+        let arrived_tx = arrived_tx.clone();
+        let mut release_rx = release_rx.clone();
+        let seen = Arc::clone(&seen_srv);
+        async move {
+            let _ = arrived_tx.send(true);
+            loop {
+                let released = *release_rx.borrow_and_update();
+                if released || release_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            seen.lock().push((uri.path().to_owned(), parsed));
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let dummy_slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = router(NotificationRouterState {
+        slack_client: Some(Arc::new(SlackClient::new(base_url.clone(), false))),
+        ..state(&world, &dummy_slack, None)
+    });
+
+    let payload = json!({
+        "type": "block_actions",
+        "team": { "id": SLACK_TEAM },
+        "user": { "id": RESPONDER },
+        "channel": { "id": CHANNEL },
+        "response_url": format!("{base_url}/answers"),
+        "trigger_id": "trig-slow-21679",
+        "actions": [{ "action_id": "AcknowledgeIncident", "value": world.incident.to_string() }]
+    });
+    let body = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(payload.to_string().as_bytes()).collect::<String>()
+    );
+    let started = std::time::Instant::now();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        slack_post(
+            &app,
+            "/api/slack/interactive",
+            &body,
+            "application/x-www-form-urlencoded",
+        ),
+    )
+    .await
+    .map_err(|_| "POST /api/slack/interactive timed out waiting on hanging Slack")??;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "Slack interactive HTTP 200 must return immediately, took {:?}",
+        started.elapsed()
+    );
+    // Wait until the background task actually hits the hanging Slack server, then confirm it has
+    // not completed while the gate is still held.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let arrived = *arrived_rx.borrow_and_update();
+            if arrived {
+                return Ok::<(), &'static str>(());
+            }
+            if arrived_rx.changed().await.is_err() {
+                return Err("mock server dropped before receiving response_url");
+            }
+        }
+    })
+    .await
+    .map_err(|_| "background Slack action never called response_url")??;
+    assert!(seen.lock().is_empty());
+
+    // Release the gate and confirm the background reply arrives at response_url.
+    let _ = release_tx.send(true);
+    ou_notifications::router::finish_slack_background_actions().await;
+    let recorded = seen.lock();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].0, "/answers");
+    assert_eq!(
+        recorded[0].1["text"],
+        json!("Incident is already acknowledged")
+    );
     Ok(())
 }

@@ -90,6 +90,7 @@ pub use push_relay::{
     MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST, PUSH_RELAY_NOT_SERVED_MESSAGE,
     RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
 };
+pub use slack_handlers::finish_slack_background_actions;
 pub use stores::{
     CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, EmailEventSecrets,
     GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NotificationDataStore,

@@ -378,25 +378,38 @@ async fn slack(app: &Router, payload: &Value) -> Result<Value, BoxError> {
     Ok(answer)
 }
 
-/// A press of a button of the step's message, by the Slack account `person`: what they are told.
+/// A press of a button of the step's message, by the Slack account `person`: what they are told
+/// via `response_url` once the background action completes (#21679).
 async fn press(
     app: &Router,
+    slack_url: &str,
+    asked: &Asked,
     person: &str,
     action_id: &str,
     value: &str,
 ) -> Result<String, BoxError> {
-    let answer = slack(
+    let before = asked.lock().len();
+    let _ = slack(
         app,
         &json!({
             "type": "block_actions",
             "team": { "id": SLACK_TEAM },
             "user": { "id": person },
+            "response_url": format!("{slack_url}/response-url"),
             "trigger_id": format!("trigger-{}", Uuid::new_v4().simple()),
             "actions": [{ "action_id": action_id, "value": value }]
         }),
     )
     .await?;
-    Ok(answer["message"].as_str().unwrap_or_default().to_owned())
+    ou_notifications::router::finish_slack_background_actions().await;
+    let calls = asked.lock();
+    let reply = calls[before..]
+        .iter()
+        .find(|(path, _)| path == "/response-url")
+        .and_then(|(_, body)| body["text"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok(reply)
 }
 
 /// Approve Some's form, submitted by `person` with the boxes of `ticked` ticked.
@@ -445,10 +458,13 @@ async fn a_member_approves_from_slack_and_a_late_press_is_told_who_did() -> Test
         return Ok(());
     };
     let world = world(pool).await?;
-    let (slack_url, _asked) = fake_slack().await?;
+    let (slack_url, asked) = fake_slack().await?;
     let app = app(&world, &slack_url, None);
 
-    assert_eq!(press(&app, ADA, APPROVE, &world.value()).await?, APPROVED);
+    assert_eq!(
+        press(&app, &slack_url, &asked, ADA, APPROVE, &world.value()).await?,
+        APPROVED
+    );
 
     let (status, step) = world.run().await?;
     assert_eq!(status, "Queued");
@@ -472,7 +488,7 @@ async fn a_member_approves_from_slack_and_a_late_press_is_told_who_did() -> Test
     assert_eq!(world.queued_runs().await?, 1);
 
     // Somebody else presses the same message a moment later: told who decided, nothing more.
-    let late = press(&app, BEN, APPROVE, &world.value()).await?;
+    let late = press(&app, &slack_url, &asked, BEN, APPROVE, &world.value()).await?;
     assert!(
         late.starts_with("Already approved by Ada Approver at "),
         "{late}"
@@ -489,39 +505,48 @@ async fn nobody_else_decides_from_slack() -> TestResult {
         return Ok(());
     };
     let world = world(pool).await?;
-    let (slack_url, _asked) = fake_slack().await?;
+    let (slack_url, asked) = fake_slack().await?;
     let app = app(&world, &slack_url, None);
     let value = world.value();
 
     // A member whose role only reads.
-    assert_eq!(press(&app, VIC, APPROVE, &value).await?, MAY_NOT);
     assert_eq!(
-        press(&app, VIC, REJECT, &value).await?,
+        press(&app, &slack_url, &asked, VIC, APPROVE, &value).await?,
+        MAY_NOT
+    );
+    assert_eq!(
+        press(&app, &slack_url, &asked, VIC, REJECT, &value).await?,
         MAY_NOT.replace("approve this", "reject this")
     );
     // The run's own starter may not approve it.
     assert_eq!(
-        press(&app, SAM, APPROVE, &value).await?,
+        press(&app, &slack_url, &asked, SAM, APPROVE, &value).await?,
         "You started this run, so someone else must approve its steps."
     );
     // An account connected to nobody in OneUptime.
     assert_eq!(
-        press(&app, STRANGER, APPROVE, &value).await?,
+        press(&app, &slack_url, &asked, STRANGER, APPROVE, &value).await?,
         "Connect your Slack account to approve this playbook step"
     );
     // A value signed with another key, or changed by a character.
     let forged = encode_value(&world.round(), "another-installation");
     let not_readable = "This button does not name an approval OneUptime can check, so nothing was done. Open the case in OneUptime to decide there.";
-    assert_eq!(press(&app, ADA, APPROVE, &forged).await?, not_readable);
+    assert_eq!(
+        press(&app, &slack_url, &asked, ADA, APPROVE, &forged).await?,
+        not_readable
+    );
     let mut round = world.round();
     round.targets_digest = "abcdefghijklmnopqrstuv".to_owned();
     let tampered = encode_value(&round, TOKEN_SIGNING_KEY).replacen("spa1.", "spa1.e", 1);
-    assert_eq!(press(&app, ADA, APPROVE, &tampered).await?, not_readable);
+    assert_eq!(
+        press(&app, &slack_url, &asked, ADA, APPROVE, &tampered).await?,
+        not_readable
+    );
 
     // A message drawn before the step changed: nothing is decided from it.
     let changed = encode_value(&round, TOKEN_SIGNING_KEY);
     assert_eq!(
-        press(&app, ADA, APPROVE, &changed).await?,
+        press(&app, &slack_url, &asked, ADA, APPROVE, &changed).await?,
         "This approval changed after the message was sent, so nothing was done. Open the case in OneUptime to decide there."
     );
 
@@ -533,7 +558,7 @@ async fn nobody_else_decides_from_slack() -> TestResult {
 
     // The starter may reject it: the run ends.
     assert_eq!(
-        press(&app, SAM, REJECT, &value).await?,
+        press(&app, &slack_url, &asked, SAM, REJECT, &value).await?,
         "You rejected it. The run has ended, and nothing was done."
     );
     let (status, step) = world.run().await?;
@@ -668,7 +693,10 @@ async fn approve_some_in_slack_leaves_out_the_targets_left_unticked() -> TestRes
     let value = world.value();
 
     // Approve Some… opens the form of the proposed targets, every one ticked.
-    assert_eq!(press(&app, ADA, VIEW_APPROVE_SOME, &value).await?, "");
+    assert_eq!(
+        press(&app, &slack_url, &asked, ADA, VIEW_APPROVE_SOME, &value).await?,
+        ""
+    );
     let opened: Vec<Value> = asked
         .lock()
         .iter()
@@ -895,16 +923,16 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
 async fn no_step_is_decided_while_security_events_is_switched_off() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = world(pool).await?;
-    let (slack_url, _asked) = fake_slack().await?;
+    let (slack_url, asked) = fake_slack().await?;
     let (key_pair, openid) = bot_keys().await?;
     let verifier =
         BotFrameworkTokenVerifier::new(MicrosoftTeamsCloud::Commercial, BOT_APP_ID, Some(openid));
     let app = app_with("monitors", &world, &slack_url, Some(verifier));
     let value = world.value();
-    let off = "Security Events is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+    let off = "Security Events is switched off on this server. A server admin can switch it on in Admin Dashboard &gt; Settings &gt; Products. Nothing was deleted.";
     for person in [ADA, STRANGER] {
         for action in [APPROVE, VIEW_APPROVE_SOME, REJECT] {
-            let told = press(&app, person, action, &value).await?;
+            let told = press(&app, &slack_url, &asked, person, action, &value).await?;
             assert_eq!(told, off, "{action} by {person}");
         }
     }
@@ -948,7 +976,10 @@ async fn the_form_and_the_answer_are_in_the_language_of_whoever_pressed() -> Tes
     let value = world.value();
 
     // The form in Slack, and why it stays open with nothing ticked.
-    assert_eq!(press(&app, ADA, VIEW_APPROVE_SOME, &value).await?, "");
+    assert_eq!(
+        press(&app, &slack_url, &asked, ADA, VIEW_APPROVE_SOME, &value).await?,
+        ""
+    );
     let view = asked
         .lock()
         .iter()
@@ -994,14 +1025,14 @@ async fn the_form_and_the_answer_are_in_the_language_of_whoever_pressed() -> Tes
 
     // Refused, approved and too late: each in their own language.
     assert_eq!(
-        press(&app, SAM, APPROVE, &value).await?,
+        press(&app, &slack_url, &asked, SAM, APPROVE, &value).await?,
         "Sie haben diese Ausführung gestartet, daher muss jemand anderes ihre Schritte genehmigen."
     );
     assert_eq!(
-        press(&app, ADA, APPROVE, &value).await?,
+        press(&app, &slack_url, &asked, ADA, APPROVE, &value).await?,
         "Sie haben genehmigt. Der Schritt läuft jetzt, und diese Nachricht zeigt, wie er verläuft."
     );
-    let late = press(&app, BEN, APPROVE, &value).await?;
+    let late = press(&app, &slack_url, &asked, BEN, APPROVE, &value).await?;
     assert!(late.starts_with("Ada Approver が "), "{late}");
     assert!(
         late.ends_with(" にすでに承認したため、これ以上は何も行われませんでした。"),
