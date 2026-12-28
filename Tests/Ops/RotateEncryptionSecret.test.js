@@ -415,6 +415,19 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
       "config.env holds ENCRYPTION_SECRET_PREVIOUS, and ENCRYPTION_SECRET is read from /run/secrets/encryption_secret: carrying on with the rotation they began.",
     );
   });
+  test("preserves quoted ENCRYPTION_SECRET with $ and # verbatim in ENCRYPTION_SECRET_PREVIOUS", async () => {
+    const quotedConfig = [
+      "HOST=oneuptime.example.com",
+      "ENCRYPTION_SECRET='my$secret #1'",
+      "",
+    ].join("\n");
+    const fake = fakeEffects({ files: { "config.env": quotedConfig } });
+
+    await expect(run(["--apply", "--yes"], fake.effects)).resolves.toBe(0);
+    expect(fake.files.get("config.env")).toContain(
+      "ENCRYPTION_SECRET_PREVIOUS='my$secret #1'\n",
+    );
+  });
 });
 
 describe("its parts", () => {

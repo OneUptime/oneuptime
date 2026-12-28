@@ -6,7 +6,7 @@
 //! `--with-clickhouse`, the dump is restore-checked with `--verify` (or
 //! weekly), and OneUptime is told how it went.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,6 +22,7 @@ use crate::dumps::{
     clickhouse_folder, day_of_month, dump_name, have_room, newest_first, prune, reserve_bytes,
     stamp_of,
 };
+use crate::files::{create_private_dir_all, open_private_append, set_private_file_mode};
 use crate::install::{Context, Install};
 use crate::offsite;
 use crate::postgres::{PgTarget, PgTools};
@@ -91,11 +92,11 @@ pub async fn run(args: &BackupArgs, context: &Context<'_>, console: &mut Console
         return backup(args, context, &install, &folder, console).await;
     }
     let log = folder.join("backup.log");
-    let _ = fs::create_dir_all(&folder);
+    let _ = create_private_dir_all(&folder);
     if fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
         let _ = fs::rename(&log, folder.join("backup.log.1"));
     }
-    let opened = OpenOptions::new().create(true).append(true).open(&log);
+    let opened = open_private_append(&log);
     let (mut out, mut err) = match opened.and_then(|file| Ok((file.try_clone()?, file))) {
         Ok(files) => files,
         Err(_) => return backup(args, context, &install, &folder, console).await,
@@ -139,7 +140,7 @@ async fn backup(
         "db",
     );
     let partial = format!("{name}.partial");
-    if let Err(error) = fs::create_dir_all(folder) {
+    if let Err(error) = create_private_dir_all(folder) {
         console.warn(&format!(
             "Backup failed: {} could not be made ({error}).",
             folder.display()
@@ -199,6 +200,7 @@ async fn backup(
     } else if fs::rename(&partial_path, folder.join(&name)).is_err() {
         console.say(&format!("Backup failed: pg_dump finished, but {partial} could not be renamed to {name}. Check that you may write to {}.", folder.display()));
     } else {
+        let _ = set_private_file_mode(&folder.join(&name));
         (exit, dumped) = (0, true);
         console.say(&format!(
             "Backup completed successfully: {}",

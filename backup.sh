@@ -161,10 +161,20 @@ BACKUP_FOLDER="$(resolve_backup_directory "${DATABASE_BACKUP_DIRECTORY:-./Backup
 # stops the run before it has told OneUptime.
 if [ "$SCHEDULED" = "true" ] && [ "${ONEUPTIME_BACKUP_LOGGED:-}" != "1" ]; then
     BACKUP_LOG="$BACKUP_FOLDER/backup.log"
-    mkdir -p "$BACKUP_FOLDER" 2>/dev/null || true
+    mkdir -p -m 700 "$BACKUP_FOLDER" 2>/dev/null || true
+    chmod 700 "$BACKUP_FOLDER" 2>/dev/null || true
 
     if [ -f "$BACKUP_LOG" ] && [ "$(backup_dump_size "$BACKUP_LOG")" -gt 1048576 ]; then
         mv -f "$BACKUP_LOG" "$BACKUP_LOG.1" 2>/dev/null || true
+    fi
+
+    if [ -f "$BACKUP_LOG" ]; then
+        chmod 600 "$BACKUP_LOG" 2>/dev/null || true
+    elif [ ! -e "$BACKUP_LOG" ]; then
+        ( umask 077 && : >>"$BACKUP_LOG" ) 2>/dev/null || true
+        if [ -f "$BACKUP_LOG" ]; then
+            chmod 600 "$BACKUP_LOG" 2>/dev/null || true
+        fi
     fi
 
     set +e
@@ -188,7 +198,8 @@ BACKUP_FILE_NAME="$(backup_dump_name "$(backup_dump_now)" "$(backup_dumps_instal
 # fails or is stopped half way leaves no file a restore would take for a dump.
 BACKUP_PARTIAL_NAME="$BACKUP_FILE_NAME.partial"
 
-mkdir -p "$BACKUP_FOLDER"
+mkdir -p -m 700 "$BACKUP_FOLDER"
+chmod 700 "$BACKUP_FOLDER" 2>/dev/null || true
 
 # One backup at a time (#12897): the nightly one and one run by hand in the
 # same minute would write the same dump. Where the server has flock
@@ -315,6 +326,7 @@ elif ! mv -f "$BACKUP_FOLDER/$BACKUP_PARTIAL_NAME" "$BACKUP_FOLDER/$BACKUP_FILE_
     BACKUP_EXIT=1
     echo "Backup failed: pg_dump finished, but $BACKUP_PARTIAL_NAME could not be renamed to $BACKUP_FILE_NAME. Check that you may write to $BACKUP_FOLDER."
 else
+    chmod 600 "$BACKUP_FOLDER/$BACKUP_FILE_NAME" 2>/dev/null || true
     BACKUP_EXIT=0
     BACKUP_DUMPED="true"
     echo "Backup completed successfully: $BACKUP_FOLDER/$BACKUP_FILE_NAME"

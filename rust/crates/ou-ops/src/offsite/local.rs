@@ -38,8 +38,9 @@ pub(super) fn copy_to_local(
     };
     let tmp_dump = dest_dir.join(format!("{dump_name}.partial"));
     let final_dump = dest_dir.join(dump_name);
-    if let Err(error) =
-        fs::copy(&src_dump, &tmp_dump).and_then(|_| fs::rename(&tmp_dump, &final_dump))
+    if let Err(error) = fs::copy(&src_dump, &tmp_dump)
+        .and_then(|_| crate::files::set_private_file_mode(&tmp_dump))
+        .and_then(|()| fs::rename(&tmp_dump, &final_dump))
     {
         let _ = fs::remove_file(&tmp_dump);
         console.say(&format!(
@@ -79,7 +80,7 @@ pub(super) fn copy_to_local(
         {
             let tmp_cfg = dest_dir.join(format!("{enc_name}.partial"));
             let final_cfg = dest_dir.join(&enc_name);
-            if fs::write(&tmp_cfg, &ciphertext)
+            if crate::files::write_bytes_atomically_private(&tmp_cfg, &ciphertext)
                 .and_then(|()| fs::rename(&tmp_cfg, &final_cfg))
                 .is_ok()
             {
@@ -142,12 +143,14 @@ fn copy_clickhouse_local(
     for (rel, src_file, expected_size) in &files {
         let dst_file = dst_ch.join(rel);
         if let Some(parent) = dst_file.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
+            if let Err(err) = crate::files::create_private_dir_all(parent) {
                 failed_reason = Some(err.to_string());
                 break;
             }
         }
-        if let Err(err) = fs::copy(src_file, &dst_file) {
+        if let Err(err) = fs::copy(src_file, &dst_file)
+            .and_then(|_| crate::files::set_private_file_mode(&dst_file))
+        {
             failed_reason = Some(err.to_string());
             break;
         }

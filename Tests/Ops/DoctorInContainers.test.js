@@ -1137,9 +1137,9 @@ describe("the disk each datastore's volume is on", () => {
     );
 
     expect(calls).toEqual([
-      "docker compose exec -T postgres df -Pk /var/lib/postgresql/data",
-      "docker compose exec -T clickhouse df -Pk /var/lib/clickhouse",
-      "docker compose exec -T valkey df -Pk /data",
+      "docker compose exec -T postgres df -Pk -- /var/lib/postgresql/data",
+      "docker compose exec -T clickhouse df -Pk -- /var/lib/clickhouse",
+      "docker compose exec -T valkey df -Pk -- /data",
     ]);
     expect(disks).toEqual([
       { service: "postgres", disk: disk("/dev/sda1", 102400, 40960) },

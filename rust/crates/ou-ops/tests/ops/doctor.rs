@@ -213,7 +213,7 @@ fn docker_up(df: &str) -> FakeRunner {
             Finished::exited(0, "27.3.1|8000000000|/var/lib/docker|server|[]\n"),
         ),
         ("docker compose version", Finished::exited(0, "v2.29.7\n")),
-        ("df -Pk /var/lib/docker", Finished::exited(0, df)),
+        ("df -Pk -- /var/lib/docker", Finished::exited(0, df)),
     ])
 }
 
@@ -627,7 +627,7 @@ fn docker_with_services(
             Finished::exited(0, "27.3.1|8000000000|/var/lib/docker|server|[]\n"),
         ),
         ("docker compose version", Finished::exited(0, "v2.29.7\n")),
-        ("df -Pk /var/lib/docker", Finished::exited(0, ROOMY)),
+        ("df -Pk -- /var/lib/docker", Finished::exited(0, ROOMY)),
         (
             "docker compose config --services",
             Finished::exited(0, services),
@@ -952,7 +952,7 @@ async fn it_says_every_service_runs_when_each_does() -> TestResult {
             Finished::exited(0, "27.3.1|8000000000|/var/lib/docker|server|[]\n"),
         ),
         ("docker compose version", Finished::exited(0, "v2.20.0\n")),
-        ("df -Pk /var/lib/docker", Finished::exited(0, ROOMY)),
+        ("df -Pk -- /var/lib/docker", Finished::exited(0, ROOMY)),
         (
             "docker compose config --services",
             Finished::exited(0, "app\ningress\n"),

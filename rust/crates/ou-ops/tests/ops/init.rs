@@ -1416,7 +1416,7 @@ fn preflight_checks_boot_disk_proxy_overlays_ports_tiers_tls_settings_and_dns() 
             ok("ActiveState=active\nUnitFileState=disabled\n"),
         ),
         (
-            "df -Pk /var/lib/docker",
+            "df -Pk -- /var/lib/docker",
             ok("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 50000000 20000000 30000000 40% /\n"),
         ),
         (

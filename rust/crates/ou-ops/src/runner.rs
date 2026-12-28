@@ -233,7 +233,7 @@ fn run_on_this_server(command: &Command) -> Finished {
         Output::Capture => {
             process.stdout(Stdio::piped()).stderr(Stdio::piped());
         }
-        Output::File(path) => match File::create(path) {
+        Output::File(path) => match crate::files::create_private_file(path) {
             Ok(file) => {
                 process.stdout(file).stderr(Stdio::inherit());
             }

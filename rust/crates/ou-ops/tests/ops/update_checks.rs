@@ -110,7 +110,7 @@ fn with_images(answers: &[(&str, Finished)]) -> World {
 #[tokio::test]
 async fn an_update_without_room_for_the_release_changes_nothing() -> TestResult {
     let world =
-        |free_kib: u64| with_images(&[("df -Pk /var/lib/docker", disk("/dev/sda1", free_kib))]);
+        |free_kib: u64| with_images(&[("df -Pk -- /var/lib/docker", disk("/dev/sda1", free_kib))]);
     let folder = install(&format!(
         "ONEUPTIME_RUN_BACKUP=true\n{}",
         answering().await?
@@ -152,10 +152,10 @@ async fn an_update_looks_at_the_checkouts_disk_and_at_dockers_again_before_it_pu
 {
     let folder = install(&answering().await?)?;
     let here = folder.path().display().to_string();
-    let of_the_checkout = format!("df -Pk {here}");
+    let of_the_checkout = format!("df -Pk -- {here}");
     let full = with_images(&[
         (of_the_checkout.as_str(), disk("/dev/sdb1", 300_000)),
-        ("df -Pk /var/lib/docker", disk("/dev/sda1", 5_500_000)),
+        ("df -Pk -- /var/lib/docker", disk("/dev/sda1", 5_500_000)),
     ]);
     let (code, said) = update(&full, folder.path(), "").await;
     assert_eq!(code, 1, "{said}");
@@ -168,8 +168,8 @@ async fn an_update_looks_at_the_checkouts_disk_and_at_dockers_again_before_it_pu
     // 5.6 GB are enough for the images and the databases, on a disk without the files, and 5.1 GB are not.
     let filled = with_images(&[
         (of_the_checkout.as_str(), disk("/dev/sdb1", 600_000)),
-        ("#2 df -Pk /var/lib/docker", disk("/dev/sda1", 5_000_000)),
-        ("df -Pk /var/lib/docker", disk("/dev/sda1", 5_500_000)),
+        ("#2 df -Pk -- /var/lib/docker", disk("/dev/sda1", 5_000_000)),
+        ("df -Pk -- /var/lib/docker", disk("/dev/sda1", 5_500_000)),
     ]);
     let (code, said) = update(&filled, folder.path(), "").await;
     assert_eq!(code, 1, "{said}");

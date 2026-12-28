@@ -117,7 +117,7 @@ pub fn disk_at(runner: &dyn Runner, directory: &str) -> Option<DiskInfo> {
     if directory.trim().is_empty() {
         return None;
     }
-    let result = runner.run(&Command::new("df", ["-Pk", directory]));
+    let result = runner.run(&Command::new("df", ["-Pk", "--", directory]));
     if !result.succeeded() {
         return None;
     }

@@ -653,6 +653,7 @@ const volumeDisksOf = (runCommand, runningServices) => {
         service,
         "df",
         "-Pk",
+        "--",
         DATA_DIRECTORIES[service],
       ]);
 

@@ -7,11 +7,14 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use rand::RngCore;
 
 use crate::CONFIG_FILE;
 
 /// Read and write for its owner, nothing for anyone else.
 pub const PRIVATE_MODE: u32 = 0o600;
+/// Read, write, and traverse for its owner, nothing for anyone else.
+pub const PRIVATE_DIR_MODE: u32 = 0o700;
 /// Read or write for its group or everybody else.
 const SHARED_BITS: u32 = 0o066;
 const SHARED_READ_BITS: u32 = 0o044;
@@ -231,9 +234,44 @@ pub fn back_up_config(path: &Path, now: DateTime<Utc>) -> std::io::Result<PathBu
     )))
 }
 
+/// Creates `path` (and missing parent directories) and sets `path` to owner-only mode `0o700`.
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    fs::set_permissions(path, Permissions::from_mode(PRIVATE_DIR_MODE))
+}
+
+/// Sets `path` to owner-only mode `0o600`.
+pub fn set_private_file_mode(path: &Path) -> std::io::Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(PRIVATE_MODE))
+}
+
+/// Creates or truncates `path` with owner-only mode `0o600` (enforced via `fchmod`).
+pub fn create_private_file(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(PRIVATE_MODE)
+        .open(path)?;
+    file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
+    Ok(file)
+}
+
+/// Opens `path` for appending (creating it if absent) with owner-only mode `0o600`.
+pub fn open_private_append(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(PRIVATE_MODE)
+        .open(path)?;
+    file.set_permissions(Permissions::from_mode(PRIVATE_MODE))?;
+    Ok(file)
+}
+
 /// WriteConfig.js's `writeFileAtomically`: `contents` written beside the
-/// file, then renamed over it, so a reader sees the old file or the new one
-/// whole. An existing file keeps its mode and owner; a new one gets `mode`.
+/// file using an exclusive random temporary file (`O_CREAT | O_EXCL`), then
+/// renamed over it, so a reader sees the old file or the new one whole. An
+/// existing file keeps its mode and owner; a new one gets `mode` unconditionally.
 pub fn write_file_atomically(path: &Path, contents: &str, mode: u32) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let existing = fs::metadata(&target).ok();
@@ -246,17 +284,47 @@ pub fn write_file_atomically(path: &Path, contents: &str, mode: u32) -> std::io:
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temporary = folder.join(format!("{name}.tmp-{}", std::process::id()));
-    let mode = existing.as_ref().map_or(mode, |meta| meta.mode() & 0o7777);
-    let written = write_temporary(&temporary, contents, mode, existing.as_ref())
-        .and_then(|()| fs::rename(&temporary, &target));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
+    let pid = std::process::id();
+    let final_mode = existing.as_ref().map_or(mode, |meta| meta.mode() & 0o7777);
+    let mut nonce = [0u8; 6];
+    for _ in 0u32..100 {
+        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        let temporary = folder.join(format!("{name}.tmp-{pid}-{}", hex::encode(nonce)));
+        let opened = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(final_mode)
+            .open(&temporary);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.set_permissions(Permissions::from_mode(final_mode))?;
+            if let Some(meta) = existing.as_ref() {
+                let _ = std::os::unix::fs::fchown(&file, Some(meta.uid()), Some(meta.gid()));
+            }
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, &target)
+        })();
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        // A folder that cannot be synced leaves the rename to the file system.
+        let _ = File::open(&folder).and_then(|folder| folder.sync_all());
+        return Ok(());
     }
-    // A folder that cannot be synced leaves the rename to the file system.
-    let _ = File::open(&folder).and_then(|folder| folder.sync_all());
-    Ok(())
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        format!(
+            "Could not create a temporary file beside {} after 100 attempts.",
+            target.display()
+        ),
+    ))
 }
 
 /// Writes `bytes` to a fresh `0o600` sibling temporary file (refusing to follow a
@@ -306,31 +374,11 @@ pub fn write_bytes_atomically_private(path: &Path, bytes: &[u8]) -> std::io::Res
     ))
 }
 
-fn write_temporary(
-    temporary: &Path,
-    contents: &str,
-    mode: u32,
-    existing: Option<&fs::Metadata>,
-) -> std::io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(temporary)?;
-    if let Some(meta) = existing {
-        file.set_permissions(Permissions::from_mode(mode))?;
-        let _ = std::os::unix::fs::fchown(&file, Some(meta.uid()), Some(meta.gid()));
-    }
-    file.write_all(contents.as_bytes())?;
-    file.sync_all()
-}
-
 /// WriteConfig.js's `rewriteConfig`: a copy kept, then the file written
 /// whole; the copy removed again when the write fails.
 pub fn rewrite_config(path: &Path, contents: &str, now: DateTime<Utc>) -> std::io::Result<PathBuf> {
     let backup = back_up_config(path, now)?;
-    if let Err(error) = write_file_atomically(path, contents, 0o666) {
+    if let Err(error) = write_file_atomically(path, contents, PRIVATE_MODE) {
         let _ = fs::remove_file(&backup);
         return Err(error);
     }

@@ -223,6 +223,28 @@ const parseArgs = (args) => {
   };
 };
 
+/*
+ * Pure: the raw right-hand side of the last assignment to `name` in `contents`
+ * verbatim (preserving quotes, $, ` #`, and edge spaces) so copying the old
+ * secret to ENCRYPTION_SECRET_PREVIOUS never alters how Compose reads it.
+ */
+const rawSettingValue = (contents, name) => {
+  const lines = String(contents).split("\n");
+  let found = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\r$/, "");
+    if (assignedKeyOf(line) === name) {
+      const eq = line.indexOf("=");
+      if (eq !== -1) {
+        found = line.slice(eq + 1);
+      }
+    }
+  }
+
+  return found;
+};
+
 const backupPathOf = (configPath, now) => {
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
   return `${configPath}.before-encryption-secret-rotation-${stamp}`;
@@ -332,10 +354,15 @@ const run = async (args, effects) => {
     const contents = effects.readFile(configPath);
     const backupPath = backupPathOf(configPath, effects.now());
     const newSecret = effects.newSecret();
+    const rawCurrent = rawSettingValue(contents, SETTING);
+    const previousValue =
+      rawCurrent !== null && rawCurrent.trim() !== ""
+        ? rawCurrent
+        : where.current;
     const rotated = withSetting(
       withSetting(contents, SETTING, newSecret),
       PREVIOUS_SETTING,
-      where.current,
+      previousValue,
       SETTING,
     );
 

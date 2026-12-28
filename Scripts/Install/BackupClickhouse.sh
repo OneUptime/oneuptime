@@ -136,18 +136,34 @@ backup_clickhouse_is_name() {
     [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
 }
 
+# Whether <name> is a ClickHouse internal .inner* backing table with only safe
+# characters and no "..".
+backup_clickhouse_is_internal_name() {
+    [[ "$1" == .inner* ]] && [[ "$1" != *".."* ]] && [[ "$1" =~ ^\.inner[A-Za-z0-9._-]*$ ]]
+}
+
+# Whether <name> may be interpolated into DROP TABLE during post-restore
+# cleanup: a normal identifier or a ClickHouse internal .inner* backing table.
+backup_clickhouse_is_droppable_name() {
+    backup_clickhouse_is_name "$1" || backup_clickhouse_is_internal_name "$1"
+}
+
 # The tables of CLICKHOUSE_DB that hold rows, a name a line - MergeTree
 # tables of every kind - but those a backup leaves out: not the Distributed
 # tables over them, the views, or the inner tables of views without TO.
 backup_clickhouse_storage_tables() {
     local listing name engine
 
+    if ! backup_clickhouse_is_name "$CLICKHOUSE_DB"; then
+        return 1
+    fi
+
     listing="$(backup_clickhouse_client --query="SELECT name, engine FROM system.tables WHERE database = '$CLICKHOUSE_DB' AND NOT is_temporary ORDER BY name FORMAT TSV")" || return 1
 
     while IFS=$'\t' read -r name engine; do
-        case "$name" in
-            "" | .*) continue ;;
-        esac
+        if [ -z "$name" ] || backup_clickhouse_is_internal_name "$name"; then
+            continue
+        fi
 
         case "$engine" in
             *MergeTree) ;;
@@ -156,6 +172,10 @@ backup_clickhouse_storage_tables() {
 
         if backup_clickhouse_is_excluded "$name"; then
             continue
+        fi
+
+        if ! backup_clickhouse_is_name "$name"; then
+            return 1
         fi
 
         printf '%s\n' "$name"
@@ -222,19 +242,26 @@ backup_clickhouse_export() {
 
     rm -rf -- "$partial"
 
-    if ! mkdir -p "$partial"; then
+    if ! mkdir -p -m 700 "$partial" || ! chmod 700 "$partial" 2>/dev/null; then
         echo "ClickHouse backup failed: could not create $partial. Check that you may write to $folder."
         return 1
     fi
 
     for table in $tables; do
-        if ! backup_clickhouse_client --query="SHOW CREATE TABLE \`$CLICKHOUSE_DB\`.\`$table\` FORMAT TabSeparatedRaw" > "$partial/$table.ddl" ||
-            ! backup_clickhouse_client --query="SELECT * FROM \`$CLICKHOUSE_DB\`.\`$table\` FORMAT Native" > "$partial/$table.native"; then
+        if ! backup_clickhouse_is_name "$table"; then
+            rm -rf -- "$partial"
+            echo "ClickHouse backup failed: refusing unsafe table name $table."
+            return 1
+        fi
+
+        if ! ( umask 077 && backup_clickhouse_client --query="SHOW CREATE TABLE \`$CLICKHOUSE_DB\`.\`$table\` FORMAT TabSeparatedRaw" > "$partial/$table.ddl" ) ||
+            ! ( umask 077 && backup_clickhouse_client --query="SELECT * FROM \`$CLICKHOUSE_DB\`.\`$table\` FORMAT Native" > "$partial/$table.native" ); then
             rm -rf -- "$partial"
             echo "ClickHouse backup failed: ClickHouse did not export $table, and the export was deleted. Its error is above."
             return 1
         fi
 
+        chmod 600 "$partial/$table.ddl" "$partial/$table.native" 2>/dev/null || true
         count=$((count + 1))
     done
 
@@ -344,15 +371,28 @@ backup_clickhouse_views_of() {
 backup_clickhouse_drop_views() {
     local database="$1" file="${2:-}" views view
 
+    if ! backup_clickhouse_is_name "$database"; then
+        return 1
+    fi
+
     views="$(backup_clickhouse_views_of "$database")" || return 1
 
     if [ -n "$file" ]; then
-        backup_clickhouse_client --query="SELECT create_table_query || ';' FROM system.tables WHERE database = '$database' AND engine = 'MaterializedView' ORDER BY name FORMAT TSVRaw" > "$file" || return 1
+        ( umask 077 && backup_clickhouse_client --query="SELECT create_table_query || ';' FROM system.tables WHERE database = '$database' AND engine = 'MaterializedView' ORDER BY name FORMAT TSVRaw" > "$file" ) || return 1
+        chmod 600 "$file" 2>/dev/null || true
     fi
 
-    for view in $views; do
-        backup_clickhouse_client --query="DROP TABLE IF EXISTS \`$database\`.\`$view\` SYNC" || return 1
-    done
+    while IFS= read -r view; do
+        if [ -z "$view" ]; then
+            continue
+        fi
+
+        if ! backup_clickhouse_is_name "$view"; then
+            return 1
+        fi
+
+        backup_clickhouse_client --query="DROP TABLE IF EXISTS \`$database\`.\`$view\` SYNC" < /dev/null || return 1
+    done <<< "$views"
 }
 
 # Makes again the views whose statements <file> holds, but those there.
@@ -440,9 +480,86 @@ backup_clickhouse_drop_database() {
 }
 
 # Whether <destination> is one BACKUP DATABASE takes: S3, Disk, File or
-# AzureBlobStorage and its arguments, or Null, and no second statement.
+# AzureBlobStorage and its arguments parsed as a single balanced function call
+# with ClickHouse string literals, or Null, with no trailing clauses or
+# statement separators.
 backup_clickhouse_is_destination() {
-    [[ "$1" != *";"* ]] && [[ "$1" != *$'\n'* ]] && [[ "$1" =~ ^(S3|Disk|File|AzureBlobStorage)\(.*\)$|^Null$ ]]
+    local trimmed="$1" body len i=0 depth=1 in_quote=0 ch next_ch
+
+    # Trim leading/trailing ASCII whitespace (not newlines, which are rejected below).
+    while [[ "$trimmed" == [[:blank:]]* ]]; do trimmed="${trimmed#?}"; done
+    while [[ "$trimmed" == *[[:blank:]] ]]; do trimmed="${trimmed%?}"; done
+
+    if [ -z "$trimmed" ]; then
+        return 1
+    fi
+
+    if [ "$trimmed" = "Null" ]; then
+        return 0
+    fi
+
+    case "$trimmed" in
+        S3\(*) body="${trimmed#S3(}" ;;
+        Disk\(*) body="${trimmed#Disk(}" ;;
+        File\(*) body="${trimmed#File(}" ;;
+        AzureBlobStorage\(*) body="${trimmed#AzureBlobStorage(}" ;;
+        *) return 1 ;;
+    esac
+
+    len=${#body}
+    while [ "$i" -lt "$len" ]; do
+        ch="${body:i:1}"
+        if [ "$in_quote" -eq 1 ]; then
+            if [ "$ch" = '\' ]; then
+                if [ $((i + 1)) -ge "$len" ]; then
+                    return 1
+                fi
+                i=$((i + 2))
+                continue
+            fi
+            if [ "$ch" = "'" ]; then
+                if [ $((i + 1)) -lt "$len" ] && [ "${body:i+1:1}" = "'" ]; then
+                    i=$((i + 2))
+                    continue
+                fi
+                in_quote=0
+            fi
+            i=$((i + 1))
+            continue
+        fi
+
+        case "$ch" in
+            ';' | $'\n' | $'\r' | '`')
+                return 1
+                ;;
+            '-')
+                if [ $((i + 1)) -lt "$len" ] && [ "${body:i+1:1}" = '-' ]; then
+                    return 1
+                fi
+                ;;
+            '/')
+                if [ $((i + 1)) -lt "$len" ] && [ "${body:i+1:1}" = '*' ]; then
+                    return 1
+                fi
+                ;;
+            "'")
+                in_quote=1
+                ;;
+            '(')
+                depth=$((depth + 1))
+                ;;
+            ')')
+                depth=$((depth - 1))
+                if [ "$depth" -eq 0 ]; then
+                    [ $((i + 1)) -eq "$len" ]
+                    return $?
+                fi
+                ;;
+        esac
+        i=$((i + 1))
+    done
+
+    return 1
 }
 
 # <destination> with its placeholders filled in: {BACKUP} with <backup>, the
@@ -468,24 +585,75 @@ backup_clickhouse_shown() {
 
 # The arguments of <destination> that may be secret, a line each: those of
 # an S3 or AzureBlobStorage one after the first, and the first when it holds
-# a "=": a connection string, or a URL with a token in it, not a plain URL.
+# a "=" or URL basic-auth credentials, handling ClickHouse \' and '' escapes.
 backup_clickhouse_secrets_of() {
-    local rest quoted count=0 pattern="'([^']*)'"
+    local body len i=0 count=0 start raw unescaped ch next_ch authority userinfo pass
 
     case "$1" in
         S3\(* | AzureBlobStorage\(*) ;;
         *) return 0 ;;
     esac
 
-    rest="${1#*(}"
-    while [[ "$rest" =~ $pattern ]]; do
-        quoted="${BASH_REMATCH[1]}"
-        rest="${rest#*"'$quoted'"}"
-        count=$((count + 1))
-
-        if [ -n "$quoted" ] && { [ "$count" -gt 1 ] || [[ "$quoted" == *=* ]]; }; then
-            printf '%s\n' "$quoted"
+    body="${1#*(}"
+    len=${#body}
+    while [ "$i" -lt "$len" ]; do
+        if [ "${body:i:1}" != "'" ]; then
+            i=$((i + 1))
+            continue
         fi
+        i=$((i + 1))
+        start=$i
+        unescaped=""
+        while [ "$i" -lt "$len" ]; do
+            ch="${body:i:1}"
+            if [ "$ch" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
+                next_ch="${body:i+1:1}"
+                unescaped="${unescaped}${next_ch}"
+                i=$((i + 2))
+                continue
+            fi
+            if [ "$ch" = "'" ]; then
+                if [ $((i + 1)) -lt "$len" ] && [ "${body:i+1:1}" = "'" ]; then
+                    unescaped="${unescaped}'"
+                    i=$((i + 2))
+                    continue
+                fi
+                raw="${body:start:i-start}"
+                count=$((count + 1))
+                if [ "$count" -eq 1 ]; then
+                    if [ -n "$raw" ] && { [[ "$raw" == *=* ]] || [[ "$unescaped" == *=* ]]; }; then
+                        printf '%s\n' "$raw"
+                        if [ "$unescaped" != "$raw" ] && [ -n "$unescaped" ]; then
+                            printf '%s\n' "$unescaped"
+                        fi
+                    fi
+                    if [[ "$unescaped" == *"://"*"@"* ]]; then
+                        authority="${unescaped#*://}"
+                        authority="${authority%%/*}"
+                        if [[ "$authority" == *"@"* ]]; then
+                            userinfo="${authority%@*}"
+                            if [[ "$userinfo" == *":"* ]]; then
+                                pass="${userinfo#*:}"
+                                if [ -n "$pass" ]; then
+                                    printf '%s\n' "$pass"
+                                fi
+                            fi
+                        fi
+                    fi
+                else
+                    if [ -n "$raw" ]; then
+                        printf '%s\n' "$raw"
+                    fi
+                    if [ -n "$unescaped" ] && [ "$unescaped" != "$raw" ]; then
+                        printf '%s\n' "$unescaped"
+                    fi
+                fi
+                i=$((i + 1))
+                break
+            fi
+            unescaped="${unescaped}${ch}"
+            i=$((i + 1))
+        done
     done
 }
 
@@ -690,7 +858,7 @@ backup_clickhouse_native_backup() {
     fi
 
     # What the restore needs to find it again, without keys.
-    if ! mkdir -p "$folder" || ! {
+    if ! mkdir -p -m 700 "$folder" || ! chmod 700 "$folder" 2>/dev/null || ! ( umask 077 && {
         echo "# The native ClickHouse backup made with this dump (#12902), without its keys."
         echo "# npm run restore -- --clickhouse-native-restore restores it: from the"
         echo "# destination below, else from CLICKHOUSE_BACKUP_DESTINATION with its"
@@ -703,8 +871,10 @@ backup_clickhouse_native_backup() {
         case "$engine" in
             File | Disk) echo "destination=$destination" ;;
         esac
-    } > "$folder/native-backup.txt"; then
+    } > "$folder/native-backup.txt" ); then
         echo "The native backup was made, but $folder/native-backup.txt, which says where, could not be written: restore it with npm run restore -- --clickhouse-native-restore=\"<CLICKHOUSE_BACKUP_DESTINATION, as it was made>\"." >&2
+    else
+        chmod 600 "$folder/native-backup.txt" 2>/dev/null || true
     fi
 
     echo "ClickHouse native backup completed successfully ($engine)."
@@ -756,6 +926,10 @@ backup_clickhouse_restore_destination() {
 backup_clickhouse_keep_storage_only() {
     local database="$1" listing name engine
 
+    if ! backup_clickhouse_is_name "$database"; then
+        return 1
+    fi
+
     backup_clickhouse_drop_views "$database" || return 1
     listing="$(backup_clickhouse_client --query="SELECT name, engine FROM system.tables WHERE database = '$database' AND NOT is_temporary ORDER BY name FORMAT TSV")" || return 1
 
@@ -771,6 +945,10 @@ backup_clickhouse_keep_storage_only() {
                 fi
                 ;;
         esac
+
+        if ! backup_clickhouse_is_droppable_name "$name"; then
+            return 1
+        fi
 
         backup_clickhouse_client --query="DROP TABLE IF EXISTS \`$database\`.\`$name\` SYNC" < /dev/null || return 1
     done <<< "$listing"

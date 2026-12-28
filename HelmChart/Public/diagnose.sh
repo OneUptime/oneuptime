@@ -6724,9 +6724,30 @@ scrub_text() {
       }
       return out text
     }
+    # Normalizes ClickHouse backslash escapes (backslash-backslash and backslash-quote) in the
+    # lowercased matching copy to equal-length placeholders so POSIX ERE rules stay aligned.
+    function mask_sql_escapes(text,   out, i, n, c, next_c) {
+      out = ""
+      n = length(text)
+      i = 1
+      while (i <= n) {
+        c = substr(text, i, 1)
+        if (c == "\\" && i < n) {
+          next_c = substr(text, i + 1, 1)
+          if (next_c == "\\" || next_c == "\047") {
+            out = out "~~"
+            i += 2
+            continue
+          }
+        }
+        out = out c
+        i++
+      }
+      return out
+    }
     function mask(text, re, keep, separator, with,   lower, out, start, len, kept, between, at, quote, k) {
       out = ""
-      lower = tolower(plain(text))
+      lower = mask_sql_escapes(tolower(plain(text)))
       while (lower != "" && match(lower, re)) {
         start = RSTART
         len = RLENGTH

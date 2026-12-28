@@ -16,6 +16,9 @@ use reqwest::redirect::Policy;
 use crate::compose::{compose, words};
 use crate::console::Console;
 use crate::dumps::{day_of_month, disk_space, human_size};
+use crate::files::{
+    create_private_dir_all, create_private_file, write_file_atomically, PRIVATE_MODE,
+};
 use crate::install::Install;
 use crate::runner::{Command, Finished, Input, Output, Runner};
 use crate::settings::Environment;
@@ -101,6 +104,23 @@ pub fn is_name(name: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `name` is a ClickHouse internal materialized-view backing table (`.inner...` with
+/// only safe ASCII chars and no `..`).
+fn is_internal_table_name(name: &str) -> bool {
+    name.starts_with(".inner")
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Whether `name` may be safely interpolated into a backtick-quoted `DROP TABLE` statement
+/// during post-restore cleanup: either a regular identifier (`is_name`) or a ClickHouse internal
+/// materialized-view backing table.
+fn is_droppable_table_name(name: &str) -> bool {
+    is_name(name) || is_internal_table_name(name)
 }
 
 /// The user, password and address in `url` (`http://user:password@host:8123`).
@@ -239,7 +259,7 @@ async fn http(
     let mut response = request.body(body).send().await.map_err(said_http)?;
     let status = response.status();
     let mut file = match into.filter(|_| status.is_success()) {
-        Some(path) => Some(fs::File::create(path).map_err(said_io)?),
+        Some(path) => Some(create_private_file(path).map_err(said_io)?),
         None => None,
     };
     let mut text = Vec::new();
@@ -410,20 +430,32 @@ pub async fn storage_tables(
     runner: &dyn Runner,
     database: &str,
 ) -> Result<Vec<String>, String> {
+    if !is_name(database) {
+        return Err(format!(
+            "Refusing unsafe ClickHouse database name: {database:?}"
+        ));
+    }
     let listing = ch
         .query(runner, &format!("SELECT name, engine FROM system.tables WHERE database = '{database}' AND NOT is_temporary ORDER BY name FORMAT TSV"))
         .await?;
-    Ok(listing
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(name, engine)| {
-            !name.is_empty()
-                && !name.starts_with('.')
-                && engine.ends_with("MergeTree")
-                && !EXCLUDED_TABLES.contains(name)
-        })
-        .map(|(name, _)| name.to_string())
-        .collect())
+    let mut tables = Vec::new();
+    for line in listing.lines() {
+        let Some((name, engine)) = line.split_once('\t') else {
+            continue;
+        };
+        if name.is_empty()
+            || is_internal_table_name(name)
+            || !engine.ends_with("MergeTree")
+            || EXCLUDED_TABLES.contains(&name)
+        {
+            continue;
+        }
+        if !is_name(name) {
+            return Err(format!("Refusing unsafe ClickHouse table name: {name:?}"));
+        }
+        tables.push(name.to_string());
+    }
+    Ok(tables)
 }
 
 /// `backup_clickhouse_export`: `database`'s tables into `folder/name`.
@@ -436,6 +468,12 @@ pub async fn export(
     reserve: u64,
     console: &mut Console<'_>,
 ) -> bool {
+    if !is_name(database) {
+        console.say(&format!(
+            "ClickHouse backup failed: refusing unsafe database name {database:?}."
+        ));
+        return false;
+    }
     let partial = folder.join(format!("{name}.partial"));
     let finished = folder.join(name);
     console.say(&format!(
@@ -452,6 +490,12 @@ pub async fn export(
     };
     if tables.is_empty() {
         console.say(&format!("ClickHouse backup failed: database {database} has no table that holds rows. Check CLICKHOUSE_DATABASE in config.env."));
+        return false;
+    }
+    if let Some(bad) = tables.iter().find(|table| !is_name(table)) {
+        console.say(&format!(
+            "ClickHouse backup failed: refusing unsafe table name {bad:?}."
+        ));
         return false;
     }
     let list = tables
@@ -480,7 +524,7 @@ pub async fn export(
         }
     }
     let _ = fs::remove_dir_all(&partial);
-    if fs::create_dir_all(&partial).is_err() {
+    if create_private_dir_all(&partial).is_err() {
         console.say(&format!(
             "ClickHouse backup failed: could not create {}. Check that you may write to {}.",
             partial.display(),
@@ -652,11 +696,19 @@ pub async fn drop_views(
     database: &str,
     file: Option<&Path>,
 ) -> Result<(), String> {
+    if !is_name(database) {
+        return Err(format!(
+            "Refusing unsafe ClickHouse database name: {database:?}"
+        ));
+    }
     let views = ch.query(runner, &format!("SELECT name FROM system.tables WHERE database = '{database}' AND engine = 'MaterializedView' ORDER BY name FORMAT TSV")).await?;
     if let Some(file) = file {
         ch.query_into(runner, &format!("SELECT create_table_query || ';' FROM system.tables WHERE database = '{database}' AND engine = 'MaterializedView' ORDER BY name FORMAT TSVRaw"), file).await?;
     }
-    for view in views.split_whitespace() {
+    for view in views.lines().map(str::trim).filter(|name| !name.is_empty()) {
+        if !is_name(view) {
+            return Err(format!("Refusing unsafe ClickHouse view name: {view:?}"));
+        }
         ch.query(
             runner,
             &format!("DROP TABLE IF EXISTS `{database}`.`{view}` SYNC"),
@@ -821,23 +873,62 @@ pub fn except_clause() -> String {
 
 /// `backup_clickhouse_is_destination`: whether `destination` is a single
 /// `BACKUP DATABASE` / `RESTORE DATABASE` destination (`S3(...)`, `Disk(...)`,
-/// `File(...)`, `AzureBlobStorage(...)`, or `Null`) with no `;` or newline.
+/// `File(...)`, `AzureBlobStorage(...)`, or `Null`) parsed as a single balanced
+/// function call with properly tokenized ClickHouse string literals and no
+/// trailing tokens, SQL comments, or statement separators.
 pub fn is_native_destination(destination: &str) -> bool {
     let trimmed = destination.trim();
-    if trimmed.is_empty()
-        || trimmed.contains(';')
-        || trimmed.contains('\n')
-        || trimmed.contains('\r')
-    {
+    if trimmed.is_empty() {
         return false;
     }
     if trimmed == "Null" {
         return true;
     }
-    for prefix in ["S3(", "Disk(", "File(", "AzureBlobStorage("] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest.ends_with(')');
+    let Some(body) = ["S3(", "Disk(", "File(", "AzureBlobStorage("]
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    let bytes = body.as_bytes();
+    let mut depth: usize = 1;
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' {
+                if i + 1 >= bytes.len() {
+                    return false;
+                }
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_quote = false;
+            }
+            i += 1;
+            continue;
         }
+        match b {
+            b';' | b'\n' | b'\r' | b'`' => return false,
+            b'-' if bytes.get(i + 1) == Some(&b'-') => return false,
+            b'/' if bytes.get(i + 1) == Some(&b'*') => return false,
+            b'\'' => in_quote = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1 == bytes.len();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
     }
     false
 }
@@ -871,28 +962,89 @@ pub fn shown_native_destination(destination: &str) -> String {
     }
 }
 
+fn push_unique_secret(secrets: &mut Vec<String>, candidate: String) {
+    if !candidate.is_empty() && !secrets.contains(&candidate) {
+        secrets.push(candidate);
+    }
+}
+
+/// Extracts single-quoted ClickHouse string literals (handling `\'`, `\\`, and `''` escapes)
+/// as `(raw_inside_quotes, unescaped)` pairs.
+fn parse_clickhouse_quoted_args(body: &str) -> Vec<(String, String)> {
+    let bytes = body.as_bytes();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\'' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        i += 1;
+        let mut unescaped = String::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\\' && i + 1 < bytes.len() {
+                if let Some(ch) = body[i + 1..].chars().next() {
+                    unescaped.push(ch);
+                    i += 1 + ch.len_utf8();
+                    continue;
+                }
+            }
+            if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    unescaped.push('\'');
+                    i += 2;
+                    continue;
+                }
+                let raw = body[start..i].to_string();
+                args.push((raw, unescaped));
+                i += 1;
+                break;
+            }
+            if let Some(ch) = body[i..].chars().next() {
+                unescaped.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    args
+}
+
 /// `backup_clickhouse_secrets_of`: single-quoted arguments of `S3(...)` or
-/// `AzureBlobStorage(...)` after the first, plus the first when it holds `=`.
+/// `AzureBlobStorage(...)` after the first, plus the first when it holds `=`
+/// or URL userinfo credentials (`scheme://user:pass@host`), handling ClickHouse
+/// `\'` and `''` string escapes.
 pub fn secrets_of_destination(destination: &str) -> Vec<String> {
     if !destination.starts_with("S3(") && !destination.starts_with("AzureBlobStorage(") {
         return Vec::new();
     }
-    let Some((_, mut rest)) = destination.split_once('(') else {
+    let Some((_, body)) = destination.split_once('(') else {
         return Vec::new();
     };
     let mut secrets = Vec::new();
-    let mut count = 0usize;
-    while let Some(open) = rest.find('\'') {
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('\'') else {
-            break;
-        };
-        let quoted = &after_open[..close];
-        count += 1;
-        if !quoted.is_empty() && (count > 1 || quoted.contains('=')) {
-            secrets.push(quoted.to_string());
+    for (idx, (raw, unescaped)) in parse_clickhouse_quoted_args(body).into_iter().enumerate() {
+        if idx == 0 {
+            if raw.contains('=') || unescaped.contains('=') {
+                push_unique_secret(&mut secrets, raw.clone());
+                push_unique_secret(&mut secrets, unescaped.clone());
+            }
+            for candidate in [&raw, &unescaped] {
+                if let Ok(parsed) = reqwest::Url::parse(candidate) {
+                    if let Some(password) = parsed.password() {
+                        push_unique_secret(&mut secrets, password.to_string());
+                        if let Some((_, _, Some(decoded))) = parts_of(candidate) {
+                            push_unique_secret(&mut secrets, decoded);
+                        }
+                    }
+                }
+            }
+        } else {
+            push_unique_secret(&mut secrets, raw);
+            push_unique_secret(&mut secrets, unescaped);
         }
-        rest = &after_open[close + 1..];
     }
     secrets
 }
@@ -1271,8 +1423,9 @@ pub async fn native_backup(
     if matches!(engine, "File" | "Disk") {
         record.push_str(&format!("destination={destination}\n"));
     }
-    if fs::create_dir_all(ch_folder).is_err()
-        || fs::write(ch_folder.join("native-backup.txt"), record).is_err()
+    if create_private_dir_all(ch_folder).is_err()
+        || write_file_atomically(&ch_folder.join("native-backup.txt"), &record, PRIVATE_MODE)
+            .is_err()
     {
         console.warn(&format!(
             "The native backup was made, but {}/native-backup.txt, which says where, could not be written: restore it with npm run restore -- --clickhouse-native-restore=\"<CLICKHOUSE_BACKUP_DESTINATION, as it was made>\".",
@@ -1343,6 +1496,11 @@ pub async fn keep_storage_only(
     runner: &dyn Runner,
     database: &str,
 ) -> Result<(), String> {
+    if !is_name(database) {
+        return Err(format!(
+            "Refusing unsafe ClickHouse database name: {database:?}"
+        ));
+    }
     drop_views(ch, runner, database, None).await?;
     let listing = ch
         .query(
@@ -1364,6 +1522,9 @@ pub async fn keep_storage_only(
             && !EXCLUDED_TABLES.contains(&name);
         if keep {
             continue;
+        }
+        if !is_droppable_table_name(name) {
+            return Err(format!("Refusing unsafe ClickHouse table name: {name:?}"));
         }
         ch.query(
             runner,

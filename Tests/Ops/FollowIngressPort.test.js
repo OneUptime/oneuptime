@@ -122,6 +122,10 @@ describe("where the ingress is", () => {
     ["eighty", null],
     ["10.0.0.5", null],
     ["10.0.0.5:", null],
+    ["evil.example.com:80", null],
+    ["[evil.example.com]:8080", null],
+    ["127.0.0.1:0", null],
+    ["127.0.0.1:70000", null],
   ])("ONEUPTIME_HTTP_PORT=%p is published at %p", (value, expected) => {
     expect(publishedIngressOf(value)).toEqual(expected);
   });

@@ -650,6 +650,30 @@ config_env_with_literal() {
     fi
 }
 
+# Encodes a value so WithConfig.sh and Docker Compose read it identically
+# (mirroring ou-ops `written_alike`), refusing newlines, carriage returns,
+# edge whitespace, or values needing quotes that contain `'` or end with `\`.
+config_env_written_alike() {
+    local value="$1"
+
+    case "$value" in
+        *$'\n'* | *$'\r'*) return 1 ;;
+        [[:space:]]* | *[[:space:]]) return 1 ;;
+    esac
+
+    case "$value" in
+        *'$'* | *' #'* | \'* | \"*)
+            case "$value" in
+                *\'* | *'\') return 1 ;;
+            esac
+            printf "'%s'" "$value"
+            return 0
+            ;;
+    esac
+
+    printf '%s' "$value"
+}
+
 # Sets KEY ($1) to VALUE ($2) in config.env exactly as given.
 set_config_literal() {
     local draft
@@ -732,8 +756,18 @@ configure_first_admin() {
             ;;
     esac
 
-    set_config_literal "ONEUPTIME_FIRST_ADMIN_EMAIL" "$email"
-    set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$password"
+    local safe_email safe_password
+    if ! safe_email=$(config_env_written_alike "$email"); then
+        warn "\"$email\" cannot be kept in config.env safely, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+    if ! safe_password=$(config_env_written_alike "$password"); then
+        warn "The admin's password cannot be kept in config.env as typed, so the admin account was not set up. Create it with the sign-up link npm start prints."
+        return 0
+    fi
+
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_EMAIL" "$safe_email"
+    set_config_literal "ONEUPTIME_FIRST_ADMIN_PASSWORD" "$safe_password"
     done_line "OneUptime creates the admin account $email as it starts, unless it already has an account. You can then delete ONEUPTIME_FIRST_ADMIN_PASSWORD from config.env."
 }
 
@@ -824,13 +858,31 @@ configure_email() {
             ;;
     esac
 
+    local safe_username safe_password safe_from_email safe_from_name
+    if ! safe_username=$(config_env_written_alike "$smtp_username"); then
+        warn "The mail server's username cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_password=$(config_env_written_alike "$smtp_password"); then
+        warn "The mail server's password cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_from_email=$(config_env_written_alike "$from_email"); then
+        warn "The sender email address cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+    if ! safe_from_name=$(config_env_written_alike "$from_name"); then
+        warn "The sender name cannot be kept in config.env as typed, so email was not set up. $later"
+        return 0
+    fi
+
     set_config_value "GLOBAL_EMAIL_SERVER_TYPE" "custom-smtp"
     set_config_value "GLOBAL_EMAIL_SMTP_HOST" "$smtp_host"
     set_config_value "GLOBAL_EMAIL_SMTP_PORT" "$smtp_port"
-    set_config_literal "GLOBAL_EMAIL_SMTP_USERNAME" "$smtp_username"
-    set_config_literal "GLOBAL_EMAIL_SMTP_PASSWORD" "$smtp_password"
-    set_config_literal "GLOBAL_EMAIL_FROM_EMAIL" "$from_email"
-    set_config_literal "GLOBAL_EMAIL_FROM_NAME" "$from_name"
+    set_config_literal "GLOBAL_EMAIL_SMTP_USERNAME" "$safe_username"
+    set_config_literal "GLOBAL_EMAIL_SMTP_PASSWORD" "$safe_password"
+    set_config_literal "GLOBAL_EMAIL_FROM_EMAIL" "$safe_from_email"
+    set_config_literal "GLOBAL_EMAIL_FROM_NAME" "$safe_from_name"
     done_line "OneUptime emails through $smtp_host:$smtp_port, from $from_email (the GLOBAL_EMAIL_ settings in config.env). Once it is up, it sends the admin a test email."
 }
 

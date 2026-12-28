@@ -192,7 +192,11 @@ function fakeDocker(given) {
     calls.push(line);
     options[line] = extra;
 
-    if (command === "df" && world.freeHere && args[1] !== world.root) {
+    if (
+      command === "df" &&
+      world.freeHere &&
+      args[args.length - 1] !== world.root
+    ) {
       return answer(
         `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/home 101000000 60000000 ${Math.floor(world.freeHere / 1024)} 60% /home\n`,
       );
@@ -526,7 +530,7 @@ describe("npm run update's check before it fetches the release (#12845, #20761)"
         "  ✗ Only 4 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 2.5 GB, as the ones that run now do, its files 0.5 GB, and the databases need 2 GB besides while they download: free up 1 GB, then run npm run update again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.",
         "    To update anyway: ONEUPTIME_SKIP_DISK_CHECK=true npm run update",
       ]);
-      expect(docker.calls).toContain("df -Pk /var/lib/docker");
+      expect(docker.calls).toContain("df -Pk -- /var/lib/docker");
       expect(recordedIn(directory)).toBeNull();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -611,7 +615,7 @@ describe("npm run update's check before it fetches the release (#12845, #20761)"
 
         expect(result.goesOn).toBe(true);
         expect(result.lines).toEqual([]);
-        expect(docker.calls).not.toContain("df -Pk /var/lib/docker");
+        expect(docker.calls).not.toContain("df -Pk -- /var/lib/docker");
         expect(recordedIn(directory)).toEqual([OLD_APP, NGINX, POSTGRES]);
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
@@ -666,7 +670,7 @@ describe("npm run update's check before it fetches the release (#12845, #20761)"
       expect(result.lines).toEqual([]);
       expect(docker.calls).toEqual([
         "docker compose ps --all --quiet",
-        `df -Pk ${directory}`,
+        `df -Pk -- ${directory}`,
       ]);
       expect(recordedIn(directory)).toBeNull();
     } finally {

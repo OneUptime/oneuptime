@@ -1738,7 +1738,7 @@ describe("the low-RAM profile (#12848)", () => {
  * the sign-up link that creates it.
  */
 describe("the admin account (#12837)", () => {
-  const PASSWORD = "violet river lantern $&#\\ 'quoted' word";
+  const PASSWORD = "violet river lantern &#\\ 'quoted' word";
 
   function settingOf(config, key) {
     return config
@@ -1778,6 +1778,51 @@ describe("the admin account (#12837)", () => {
       "npm start",
       "npm run finish-setup",
     ]);
+  });
+
+  test("passwords with $ or ' #' are single-quoted and newlines or unrepresentable quotes are refused", () => {
+    const quoted = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "Strong$Pass #12345",
+      },
+    );
+
+    expect(quoted.status).toBe(0);
+    expect(settingOf(quoted.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD='Strong$Pass #12345'",
+    );
+
+    const injected = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "ValidPassword123\nINJECTED_KEY=evil",
+      },
+    );
+
+    expect(injected.status).toBe(0);
+    expect(injected.config).not.toContain("INJECTED_KEY=evil");
+    expect(settingOf(injected.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD")).toBe(
+      "ONEUPTIME_FIRST_ADMIN_PASSWORD=",
+    );
+
+    const unrepresentable = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_FIRST_ADMIN_EMAIL: "admin@example.com",
+        ONEUPTIME_FIRST_ADMIN_PASSWORD: "it's$1234567890123",
+      },
+    );
+
+    expect(unrepresentable.status).toBe(0);
+    expect(
+      settingOf(unrepresentable.config, "ONEUPTIME_FIRST_ADMIN_PASSWORD"),
+    ).toBe("ONEUPTIME_FIRST_ADMIN_PASSWORD=");
   });
 
   test("pressing Enter leaves it to the sign-up link npm start prints", () => {
@@ -1955,7 +2000,7 @@ describe("the summary the install ends with (#12847)", () => {
  * the admin a test email through it.
  */
 describe("the server's email (#12847)", () => {
-  const SMTP_PASSWORD = "mail $&#\\ 'quoted' word";
+  const SMTP_PASSWORD = "mail &#\\ 'quoted' word";
 
   // The GLOBAL_EMAIL_ settings with a value, in config.env's order.
   function emailSettingsOf(config) {
@@ -2091,6 +2136,48 @@ describe("the server's email (#12847)", () => {
       `GLOBAL_EMAIL_SMTP_PASSWORD=${SMTP_PASSWORD}`,
     ]);
     expect(result.output).not.toContain(SMTP_PASSWORD);
+  });
+
+  test("SMTP values with $ or ' #' are single-quoted and newlines are refused", () => {
+    const quoted = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_SMTP_HOST: "smtp.example.com",
+        ONEUPTIME_SMTP_PORT: "587",
+        ONEUPTIME_SMTP_USERNAME: "smtp$user",
+        ONEUPTIME_SMTP_PASSWORD: "smtp$pass #99",
+        ONEUPTIME_SMTP_FROM: "alerts@example.com",
+        ONEUPTIME_SMTP_FROM_NAME: "Alerts #1 $Ops",
+      },
+    );
+
+    expect(quoted.status).toBe(0);
+    expect(emailSettingsOf(quoted.config)).toEqual([
+      "GLOBAL_EMAIL_SERVER_TYPE=custom-smtp",
+      "GLOBAL_EMAIL_FROM_EMAIL=alerts@example.com",
+      "GLOBAL_EMAIL_FROM_NAME='Alerts #1 $Ops'",
+      "GLOBAL_EMAIL_SMTP_HOST=smtp.example.com",
+      "GLOBAL_EMAIL_SMTP_PORT=587",
+      "GLOBAL_EMAIL_SMTP_USERNAME='smtp$user'",
+      "GLOBAL_EMAIL_SMTP_PASSWORD='smtp$pass #99'",
+    ]);
+
+    const injected = run(
+      { answers: null },
+      {
+        ONEUPTIME_HOST: "oneuptime.example.com",
+        ONEUPTIME_SMTP_HOST: "smtp.example.com",
+        ONEUPTIME_SMTP_PORT: "587",
+        ONEUPTIME_SMTP_USERNAME: "user\nEVIL=1",
+        ONEUPTIME_SMTP_PASSWORD: "smtp-password",
+        ONEUPTIME_SMTP_FROM: "alerts@example.com",
+      },
+    );
+
+    expect(injected.status).toBe(0);
+    expect(injected.config).not.toContain("EVIL=1");
+    expect(emailSettingsOf(injected.config)).toEqual([]);
   });
 
   test.each([

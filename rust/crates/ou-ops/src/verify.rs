@@ -177,7 +177,7 @@ fn check_in(
     let df = context.runner.run(&PgTools::in_container(
         name,
         "df",
-        &["-Pk", "/var/lib/postgresql/data"],
+        &["-Pk", "--", "/var/lib/postgresql/data"],
     ));
     let Some((total, free)) = space_of(&df.stdout) else {
         console.say("Restore check not run: the free disk space of the scratch PostgreSQL could not be read. The backup is kept.");

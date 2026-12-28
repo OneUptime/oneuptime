@@ -121,20 +121,18 @@ struct Places {
 }
 
 static PLACES: LazyLock<Places> = LazyLock::new(|| {
-    const ARGUMENT: &str = r"(?:'(?:[^']|'')*'|`[^`]*`|[^\s,()'`]+)";
+    const ARGUMENT: &str = r"(?:'(?:[^'\\]|\\.|'')*'|`[^`]*`|[^\s,()'`]+)";
     // The second form is what a text that was cut off has left of one.
-    const QUOTED: &str = r"(?:'(?:[^']|'')*'|'[^\s,)]*)";
+    const QUOTED: &str = r"(?:'(?:[^'\\]|\\.|'')*'|'[^\s,)]*)";
     // A key or a session token. The name of a format ('CSV') is letters and digits alone.
-    const QUOTED_KEY: &str =
-        r"(?:'[A-Za-z0-9]*(?:[^A-Za-z0-9']|'')(?:[^']|'')*'|'(?:[^'\n]|'')*(?m:$))";
-    const VALUE: &str = r#"(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)"#;
+    const QUOTED_KEY: &str = r"(?:'[A-Za-z0-9]*(?:[^A-Za-z0-9'\\]|\\.|'')(?:[^'\\]|\\.|'')*'|'(?:[^'\\\n]|\\.|'')*(?m:$))";
+    const VALUE: &str = r#"(?:'(?:[^'\\]|\\.|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)"#;
     // The value of a keyword that ends a longer word: "sha256_password BY 'x'" has none.
-    const VALUE_BUT_BY: &str =
-        r#"(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^b=\s,)][^\s,)]*|b[^y\s,)][^\s,)]*|by[^\s,)]+)"#;
+    const VALUE_BUT_BY: &str = r#"(?:'(?:[^'\\]|\\.|'')*'|"[^"]*"|`[^`]*`|[^b=\s,)][^\s,)]*|b[^y\s,)][^\s,)]*|by[^\s,)]+)"#;
     const S3: &str = "s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi";
     const S3_CLUSTER: &str = "s3cluster|icebergs3cluster|deltalakecluster|hudicluster";
-    const STRING: &str = r"'(?:[^']|'')*'\s*";
-    const CLUSTER: &str = r"(?:'(?:[^']|'')*'|[^\s,()']+)\s*";
+    const STRING: &str = r"'(?:[^'\\]|\\.|'')*'\s*";
+    const CLUSTER: &str = r"(?:'(?:[^'\\]|\\.|'')*'|[^\s,()']+)\s*";
     let arguments = |count: usize| format!(r"(?:{ARGUMENT}\s*,\s*){{{count}}}{ARGUMENT}\s*,");
     let more = format!(r"(?:(?:{KEYWORDS})(?:\s*=\s*|\s+))*");
     Places {
@@ -169,12 +167,12 @@ static PLACES: LazyLock<Places> = LazyLock::new(|| {
             )),
             // databaseEnginePassword
             Place::of_value(&format!(
-                r"(?i)((?-u:\b)(?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*{})(\s*)'(?:[^']|'')*'(\s*\))",
+                r"(?i)((?-u:\b)(?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*{})(\s*)'(?:[^'\\]|\\.|'')*'(\s*\))",
                 arguments(2),
             )),
             // remotePassword
             Place::of_value(&format!(
-                r"(?i)((?-u:\b)remote(?:secure)?\s*\(\s*{ARGUMENT}\s*,\s*(?:'(?:[^'.]|'')*\.(?:[^']|'')*'|[^\s,()'.]*\.[^\s,()']*|[^\s,()']+\s*\([^()]*\)|(?:'(?:[^'.]|'')*'|`[^`.]*`|[^\s,()'`.]+)\s*,\s*{ARGUMENT})\s*,\s*{ARGUMENT}\s*,)(\s*){QUOTED}"
+                r"(?i)((?-u:\b)remote(?:secure)?\s*\(\s*{ARGUMENT}\s*,\s*(?:'(?:[^'.\\]|\\.|'')*\.(?:[^'\\]|\\.|'')*'|[^\s,()'.]*\.[^\s,()']*|[^\s,()']+\s*\([^()]*\)|(?:'(?:[^'.\\]|\\.|'')*'|`[^`.]*`|[^\s,()'`.]+)\s*,\s*{ARGUMENT})\s*,\s*{ARGUMENT}\s*,)(\s*){QUOTED}"
             )),
         ],
         credentials: vec![
@@ -222,7 +220,7 @@ static PLACES: LazyLock<Places> = LazyLock::new(|| {
             NAMES_OF_NO_SECRET.join("|")
         )),
         literal: Place {
-            pattern: Pattern::new(r"'(?:[^']|'')*'"),
+            pattern: Pattern::new(r"'(?:[^'\\]|\\.|'')*'"),
             mask: "'***'",
         },
     }

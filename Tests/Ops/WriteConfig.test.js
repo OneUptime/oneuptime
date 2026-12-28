@@ -243,6 +243,27 @@ describe("writing config.env whole or not at all", () => {
 
     expect(modeOf(file)).toBe(0o640);
   });
+
+  test("a new file is created privately with mode 0600 even under a permissive umask and ignores pre-existing predictable temp symlinks", () => {
+    const file = path.join(folder, "config.env");
+    const decoy = path.join(folder, "decoy.txt");
+    const predictableTmp = path.join(folder, `config.env.tmp-${process.pid}`);
+
+    fs.writeFileSync(decoy, "untouched");
+    fs.symlinkSync(decoy, predictableTmp);
+
+    const umask = process.umask(0o000);
+
+    try {
+      writeFileAtomically(file, NEW);
+    } finally {
+      process.umask(umask);
+    }
+
+    expect(fs.readFileSync(file, "utf8")).toBe(NEW);
+    expect(modeOf(file)).toBe(0o600);
+    expect(fs.readFileSync(decoy, "utf8")).toBe("untouched");
+  });
 });
 
 describe("configWriter: one command's writes, with one copy (#13029)", () => {
