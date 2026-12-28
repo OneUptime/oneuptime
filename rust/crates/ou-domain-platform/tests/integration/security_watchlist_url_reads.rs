@@ -842,3 +842,129 @@ async fn the_readers_of_each_list_are_those_the_member_may_read() -> TestResult 
     assert!(answer.json()?["error"].is_string());
     Ok(())
 }
+
+/// While one project's watchlist URL download is slow, another project whose list falls due
+/// mid-run is discovered and read without waiting for the slow project (#21801).
+#[tokio::test]
+async fn slow_project_watchlist_read_does_not_block_newly_due_project() -> TestResult {
+    use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, TransportError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    #[derive(Debug)]
+    struct SlowWatchlistTransport {
+        pool: PgPool,
+        fast_list_id: Uuid,
+        fast_ran_while_slow_in_flight: Arc<AtomicBool>,
+        fast_done: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl ConnectorTransport for SlowWatchlistTransport {
+        async fn send(&self, request: HttpRequest) -> Result<Answer, TransportError> {
+            if request.url.contains("/slow.csv") {
+                let _ = sqlx::query(
+                    r#"UPDATE "SecurityWatchlist" SET "nextImportAt" = NOW() - INTERVAL '1 minute' WHERE "_id" = $1"#,
+                )
+                .bind(self.fast_list_id)
+                .execute(&self.pool)
+                .await;
+                let woke =
+                    tokio::time::timeout(StdDuration::from_secs(3), self.fast_done.notified())
+                        .await
+                        .is_ok();
+                if woke {
+                    self.fast_ran_while_slow_in_flight
+                        .store(true, Ordering::SeqCst);
+                }
+                return Ok(Answer::new(200, "value\n203.0.113.1\n", BTreeMap::new()));
+            }
+            if request.url.contains("/fast.csv") {
+                self.fast_done.notify_one();
+                return Ok(Answer::new(200, "value\n198.51.100.2\n", BTreeMap::new()));
+            }
+            Ok(Answer::new(404, "not found", BTreeMap::new()))
+        }
+    }
+
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = hooked_service(&pool)?;
+    let seed_proj = |name: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 1, 'System', NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(name)
+            .bind(format!("wl-turns-{}", id.simple()))
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+    let project_slow = seed_proj("Slow WL").await?;
+    let project_fast = seed_proj("Fast WL").await?;
+    let slow_list_id = Uuid::new_v4();
+    let fast_list_id = Uuid::new_v4();
+
+    for (id, pid, name, url, due_offset) in [
+        (
+            slow_list_id,
+            project_slow,
+            "slow_list",
+            "https://lists.example.com/slow.csv",
+            "-1 minute",
+        ),
+        (
+            fast_list_id,
+            project_fast,
+            "fast_list",
+            "https://lists.example.com/fast.csv",
+            "+1 hour",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityWatchlist" (
+                   "_id", "version", "projectId", "name", "entityType", "source",
+                   "importUrl", "importSchedule", "nextImportAt",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, 'IP Address', 'URL', $4, 'Hourly',
+                   NOW() + $5::interval, 'System', NOW(), NOW()
+               )"#,
+        )
+        .bind(id)
+        .bind(pid)
+        .bind(name)
+        .bind(url)
+        .bind(due_offset)
+        .execute(&pool)
+        .await?;
+    }
+
+    let fast_ran = Arc::new(AtomicBool::new(false));
+    let transport = Arc::new(SlowWatchlistTransport {
+        pool: pool.clone(),
+        fast_list_id,
+        fast_ran_while_slow_in_flight: Arc::clone(&fast_ran),
+        fast_done: Arc::new(Notify::new()),
+    });
+    let pass = WatchlistUrlReads::new(deps(&pool, &service))
+        .with_transport(transport)
+        .read_due_lists_with_look_interval(
+            Utc::now(),
+            StdDuration::from_secs(30),
+            StdDuration::from_millis(50),
+        )
+        .await?;
+    assert!(
+        fast_ran.load(Ordering::SeqCst),
+        "newly due project's watchlist must be read while the slow project is still downloading"
+    );
+    assert_eq!(pass.projects, 2);
+    assert_eq!((pass.read, pass.failed), (2, 0));
+    Ok(())
+}

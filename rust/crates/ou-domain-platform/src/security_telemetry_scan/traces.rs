@@ -85,6 +85,7 @@ pub async fn read_window(
         } else {
             None
         },
+        ..WindowRead::default()
     })
 }
 

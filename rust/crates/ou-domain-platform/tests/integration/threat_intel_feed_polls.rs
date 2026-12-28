@@ -1003,3 +1003,118 @@ async fn a_crowdsec_feed_reads_decisions_revokes_ended_and_clears_cursor_on_erro
     assert_eq!(failed_row.try_get::<Option<String>, _>("cursor")?, None);
     Ok(())
 }
+
+/// While one project's feed poll is slow, another project whose feed becomes due mid-run is
+/// discovered and polled without waiting for the slow project to finish (#21801).
+#[tokio::test]
+async fn slow_project_feed_does_not_block_newly_due_project_and_oldest_overdue_runs_first(
+) -> TestResult {
+    use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, TransportError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    #[derive(Debug)]
+    struct SlowThenWakeTransport {
+        pool: PgPool,
+        fast_feed_id: Uuid,
+        fast_ran_while_slow_in_flight: Arc<AtomicBool>,
+        fast_done: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for SlowThenWakeTransport {
+        async fn send(&self, request: HttpRequest) -> Result<Answer, TransportError> {
+            if request.url.contains("/slow.txt") {
+                // Make Project B's feed due AFTER Project A's poll has already started.
+                let _ = sqlx::query(
+                    r#"UPDATE "ThreatIntelFeed" SET "lastPolledAt" = NULL WHERE "_id" = $1"#,
+                )
+                .bind(self.fast_feed_id)
+                .execute(&self.pool)
+                .await;
+                // Wait up to 3s for Project B to be discovered and polled while we are still busy.
+                let woke =
+                    tokio::time::timeout(StdDuration::from_secs(3), self.fast_done.notified())
+                        .await
+                        .is_ok();
+                if woke {
+                    self.fast_ran_while_slow_in_flight
+                        .store(true, Ordering::SeqCst);
+                }
+                return Ok(Answer::new(200, "203.0.113.10\n", BTreeMap::new()));
+            }
+            if request.url.contains("/fast.txt") {
+                self.fast_done.notify_one();
+                return Ok(Answer::new(200, "198.51.100.20\n", BTreeMap::new()));
+            }
+            Ok(Answer::new(404, "not found", BTreeMap::new()))
+        }
+    }
+
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ThreatIntelIndicatorItemV1"]).await?);
+    let service = service(&pool)?;
+    let project_slow = seed_project(&pool).await?;
+    let project_fast = seed_project(&pool).await?;
+
+    let _slow_feed = create_feed(
+        &service,
+        project_slow,
+        json!({
+            "name": "Slow Feed",
+            "feedType": "list",
+            "listUrl": "https://feeds.example.com/slow.txt",
+            "indicatorConfidence": 80,
+            "pollIntervalInMinutes": 60,
+        }),
+    )
+    .await?;
+    let fast_feed = create_feed(
+        &service,
+        project_fast,
+        json!({
+            "name": "Fast Feed",
+            "feedType": "list",
+            "listUrl": "https://feeds.example.com/fast.txt",
+            "indicatorConfidence": 80,
+            "pollIntervalInMinutes": 60,
+        }),
+    )
+    .await?;
+    // Mark fast_feed as polled right now so it is NOT due when the run starts.
+    sqlx::query(r#"UPDATE "ThreatIntelFeed" SET "lastPolledAt" = NOW() WHERE "_id" = $1"#)
+        .bind(fast_feed)
+        .execute(&pool)
+        .await?;
+
+    let fast_ran = Arc::new(AtomicBool::new(false));
+    let transport = Arc::new(SlowThenWakeTransport {
+        pool: pool.clone(),
+        fast_feed_id: fast_feed,
+        fast_ran_while_slow_in_flight: Arc::clone(&fast_ran),
+        fast_done: Arc::new(Notify::new()),
+    });
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    let pass = ThreatIntelPolls::new(deps)
+        .with_transport(transport)
+        .poll_due_feeds_with_look_interval(
+            Utc::now(),
+            StdDuration::from_secs(30),
+            StdDuration::from_millis(50),
+        )
+        .await?;
+    assert!(
+        fast_ran.load(Ordering::SeqCst),
+        "newly due project's feed must be polled while the slow project is still running"
+    );
+    assert_eq!(pass.projects, 2);
+    assert_eq!((pass.polled, pass.failed), (2, 0));
+    Ok(())
+}

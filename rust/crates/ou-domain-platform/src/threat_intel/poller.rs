@@ -36,8 +36,8 @@ use super::stix_pattern::parse_stix_pattern;
 use super::taxii::TaxiiClient;
 use crate::security_data_hooks::common::{date_text, id_of, now as js_now, select, table, text_of};
 use crate::security_event_rows::time_ordered_id;
+use crate::security_project_turns::{give_turns_every, Turn};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use futures::stream::{self, StreamExt};
 use ou_config::should_block_private_addresses;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::{InteractionProps, PgRow};
@@ -51,7 +51,8 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration as StdDuration, Instant};
+use std::time::Duration as StdDuration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// How many projects' feeds are polled at once (`maxConcurrentProjects`).
@@ -739,9 +740,34 @@ impl ThreatIntelPolls {
         })
     }
 
+    /// Projects with at least one enabled threat intel feed due by `now`, the longest overdue
+    /// first (never-polled feeds first, then earliest due time).
+    async fn projects_with_due_feeds(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, String> {
+        sqlx::query_scalar(
+            r#"SELECT "projectId" FROM "ThreatIntelFeed"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                 AND ("lastPolledAt" IS NULL
+                   OR "lastPolledAt" + GREATEST(1, COALESCE(NULLIF("pollIntervalInMinutes", 0), $2::integer)) * interval '1 minute' <= $1::timestamptz)
+               GROUP BY "projectId"
+               ORDER BY MIN(
+                 CASE
+                   WHEN "lastPolledAt" IS NULL THEN '-infinity'::timestamptz
+                   ELSE "lastPolledAt" + GREATEST(1, COALESCE(NULLIF("pollIntervalInMinutes", 0), $2::integer)) * interval '1 minute'
+                 END
+               ) ASC, "projectId" ASC"#,
+        )
+        .bind(now)
+        .bind(i32::try_from(DEFAULT_POLL_INTERVAL_IN_MINUTES).unwrap_or(60))
+        .fetch_all(&self.deps.pool)
+        .await
+        .map_err(|error| format!("The threat intel feeds due a poll could not be read: {error}"))
+    }
+
     /// `enqueueProjectsWithDueFeeds` and `pollDueFeedsForProject`: the due feeds of every project,
-    /// [`MAX_CONCURRENT_PROJECTS`] projects at a time, while `budget` lasts. First what no feed
-    /// keeps any more is let go, such as the indicators of a deleted one.
+    /// [`MAX_CONCURRENT_PROJECTS`] projects at a time, the longest overdue first, while `budget`
+    /// lasts. Shares turns across projects via [`give_turns_every`], looking for newly due
+    /// projects every minute so one slow TAXII/list server never blocks other projects. First
+    /// what no feed keeps any more is let go, such as the indicators of a deleted one.
     ///
     /// # Errors
     ///
@@ -751,53 +777,76 @@ impl ThreatIntelPolls {
         now: DateTime<Utc>,
         budget: StdDuration,
     ) -> Result<PollsPass, String> {
+        self.poll_due_feeds_with_look_interval(now, budget, StdDuration::from_secs(60))
+            .await
+    }
+
+    /// Same as [`Self::poll_due_feeds`] with an explicit look interval for newly due projects.
+    ///
+    /// # Errors
+    ///
+    /// When the due feeds cannot be read, or the indicators have nowhere to go.
+    pub async fn poll_due_feeds_with_look_interval(
+        &self,
+        now: DateTime<Utc>,
+        budget: StdDuration,
+        look_every: StdDuration,
+    ) -> Result<PollsPass, String> {
         let ch = self.clickhouse()?;
         let started = Instant::now();
+        let deadline = started + budget;
+        let time = || now + Duration::from_std(started.elapsed()).unwrap_or_default();
         if let Err(error) = let_go_of_what_no_feed_keeps(&self.deps, ch, now).await {
             tracing::error!(
                 "ThreatIntelFeedPoller: what no feed keeps could not be let go: {error}"
             );
         }
-        let projects: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "projectId" FROM "ThreatIntelFeed"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
-                 AND ("lastPolledAt" IS NULL
-                   OR "lastPolledAt" + GREATEST(1, COALESCE(NULLIF("pollIntervalInMinutes", 0), $2::integer)) * interval '1 minute' <= $1::timestamptz)"#,
-        )
-        .bind(now)
-        .bind(i32::try_from(DEFAULT_POLL_INTERVAL_IN_MINUTES).unwrap_or(60))
-        .fetch_all(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The threat intel feeds due a poll could not be read: {error}"))?;
-        let mut pass = PollsPass {
-            projects: projects.len() as u64,
-            ..PollsPass::default()
-        };
-        let turns: Vec<Result<PollsPass, String>> = stream::iter(projects)
-            .map(|project_id| self.poll_project(project_id, started, budget))
-            .buffer_unordered(MAX_CONCURRENT_PROJECTS)
-            .collect()
-            .await;
-        for turn in turns {
-            match turn {
-                Ok(turn) => pass.add(turn),
-                Err(error) => {
-                    tracing::error!("ThreatIntelFeedPoller: {error}");
-                    one_failed("projects", &error);
+        let turns = give_turns_every(
+            "ThreatIntelFeedPoller",
+            MAX_CONCURRENT_PROJECTS,
+            deadline,
+            look_every,
+            || self.projects_with_due_feeds(time()),
+            |project_id, turn_until| async move {
+                match self
+                    .poll_project(project_id, time(), turn_until, deadline)
+                    .await
+                {
+                    Ok((pass, has_more)) => Turn {
+                        done: (project_id, pass),
+                        has_more,
+                    },
+                    Err(error) => {
+                        tracing::error!("ThreatIntelFeedPoller: {error}");
+                        one_failed("projects", &error);
+                        Turn {
+                            done: (project_id, PollsPass::default()),
+                            has_more: false,
+                        }
+                    }
                 }
-            }
+            },
+        )
+        .await?;
+        let mut seen_projects = HashSet::new();
+        let mut pass = PollsPass::default();
+        for (project_id, turn) in turns {
+            seen_projects.insert(project_id);
+            pass.add(turn);
         }
+        pass.projects = seen_projects.len() as u64;
         Ok(pass)
     }
 
-    /// One project's turn: its due feeds, the longest overdue first, while the job has time
-    /// (`pollDueFeedsForProject`).
+    /// One project's turn: its due feeds, the longest overdue first, while the turn and job have
+    /// time (`pollDueFeedsForProject`).
     async fn poll_project(
         &self,
         project_id: Uuid,
-        started: Instant,
-        budget: StdDuration,
-    ) -> Result<PollsPass, String> {
+        now: DateTime<Utc>,
+        turn_until: Instant,
+        deadline: Instant,
+    ) -> Result<(PollsPass, bool), String> {
         let by_id = Map::from_iter([("_id".to_string(), json!("ASC"))]);
         let rows = self
             .deps
@@ -820,7 +869,6 @@ impl ThreatIntelPolls {
                 format!("The feeds of project {project_id} could not be read: {error}")
             })?
             .rows;
-        let now = js_now();
         let mut due: Vec<Feed> = rows
             .into_iter()
             .filter_map(Feed::of)
@@ -829,9 +877,15 @@ impl ThreatIntelPolls {
         due.sort_by_key(Feed::due_at);
         let mut pass = PollsPass::default();
         let count = due.len() as u64;
+        let mut has_more = false;
         for (index, feed) in due.iter().enumerate() {
-            if started.elapsed() >= budget {
+            let current = Instant::now();
+            if current >= deadline {
                 pass.left = count - index as u64;
+                break;
+            }
+            if index > 0 && current >= turn_until {
+                has_more = true;
                 break;
             }
             pass.polled += 1;
@@ -839,7 +893,7 @@ impl ThreatIntelPolls {
                 pass.failed += 1;
             }
         }
-        Ok(pass)
+        Ok((pass, has_more))
     }
 
     /// `pollFeedRecordingFailure`: a poll, a failure recorded on the feed rather than thrown.

@@ -37,8 +37,8 @@ use super::notifications::HuntFound;
 use super::search::{build_security_hunt_query, HuntRead};
 use crate::security_arrivals::{iso, read_storing};
 use crate::security_data_hooks::common::{date_text, holds_any_of, table};
+use crate::security_project_turns::{give_turns_every, Turn};
 use chrono::{DateTime, TimeDelta, Utc};
-use futures::stream::{self, StreamExt};
 use ou_analytics_api::reads::{count_rows_as, CountAsError};
 use ou_analytics_api::AnalyticsApiError;
 use ou_base_api::pg_auth::props_of_person_in_project;
@@ -51,8 +51,10 @@ use ou_schema_ir::find_ch_table;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use std::num::NonZeroU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The job.
@@ -178,12 +180,38 @@ impl RunFailure {
     }
 }
 
+/// Projects with at least one due scheduled hunt by `now`, the longest overdue first.
+async fn projects_with_due_hunts(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<Uuid>, String> {
+    sqlx::query_scalar(
+        r#"SELECT "projectId" FROM "SecurityHunt"
+           WHERE "deletedAt" IS NULL AND "nextRunAt" <= $1
+           GROUP BY "projectId"
+           ORDER BY MIN("nextRunAt") ASC, "projectId" ASC"#,
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("The hunts due could not be read: {error}"))
+}
+
 /// The due hunts of every project, `MAX_CONCURRENT_PROJECTS` projects at a time, the longest
 /// overdue first, while `budget` lasts (`enqueueProjectsWithDueHunts`, `runDueHuntsForProject`).
+/// Projects share turns via [`give_turns_every`], looking for newly due projects every minute so
+/// a slow project never stalls others.
 pub async fn run_due_hunts(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
     budget: Duration,
+) -> Result<HuntsPass, String> {
+    run_due_hunts_with_look_interval(deps, now, budget, Duration::from_secs(60)).await
+}
+
+/// Same as [`run_due_hunts`] with an explicit look interval for newly due projects.
+pub async fn run_due_hunts_with_look_interval(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+    budget: Duration,
+    look_every: Duration,
 ) -> Result<HuntsPass, String> {
     let Some(clickhouse) = deps.clickhouse.as_ref() else {
         return Err(
@@ -192,53 +220,82 @@ pub async fn run_due_hunts(
         );
     };
     let started = Instant::now();
-    let projects: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "projectId" FROM "SecurityHunt"
-           WHERE "deletedAt" IS NULL AND "nextRunAt" <= $1
-           GROUP BY "projectId"
-           ORDER BY MIN("nextRunAt") ASC, "projectId" ASC"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|error| format!("The hunts due could not be read: {error}"))?;
-    let mut pass = HuntsPass {
-        projects: projects.len() as u64,
-        ..HuntsPass::default()
-    };
-    let turns: Vec<Result<HuntsPass, String>> = stream::iter(projects)
-        .map(|project_id| run_project(deps, clickhouse, project_id, now, started, budget))
-        .buffer_unordered(MAX_CONCURRENT_PROJECTS)
-        .collect()
-        .await;
-    for turn in turns {
-        match turn {
-            Ok(turn) => pass.add(turn),
-            Err(error) => {
-                tracing::error!("SecurityHuntScheduler: {error}");
-                one_failed("projects", &error);
-            }
+    let deadline = started + budget;
+    let time = || now + TimeDelta::from_std(started.elapsed()).unwrap_or_default();
+    let run_time = || {
+        let elapsed = started.elapsed();
+        if elapsed < look_every {
+            now
+        } else {
+            now + TimeDelta::from_std(elapsed).unwrap_or_default()
         }
+    };
+    let turns = give_turns_every(
+        "SecurityHuntScheduler",
+        MAX_CONCURRENT_PROJECTS,
+        deadline,
+        look_every,
+        || projects_with_due_hunts(&deps.pool, time()),
+        |project_id, turn_until| async move {
+            match run_project(
+                deps,
+                clickhouse,
+                project_id,
+                run_time(),
+                turn_until,
+                deadline,
+            )
+            .await
+            {
+                Ok((pass, has_more)) => Turn {
+                    done: (project_id, pass),
+                    has_more,
+                },
+                Err(error) => {
+                    tracing::error!("SecurityHuntScheduler: {error}");
+                    one_failed("projects", &error);
+                    Turn {
+                        done: (project_id, HuntsPass::default()),
+                        has_more: false,
+                    }
+                }
+            }
+        },
+    )
+    .await?;
+    let mut seen_projects = HashSet::new();
+    let mut pass = HuntsPass::default();
+    for (project_id, turn) in turns {
+        seen_projects.insert(project_id);
+        pass.add(turn);
     }
+    pass.projects = seen_projects.len() as u64;
     Ok(pass)
 }
 
-/// One project's turn: its due hunts, the longest overdue first, while the job has time
-/// (`runDueHuntsForProject`).
+/// One project's turn: its due hunts, the longest overdue first, while the turn and job have time
+/// (`runDueHuntsForProject`). Returns `(pass, has_more)` so a project with more due hunts after
+/// its turn yields to waiting projects and rejoins the queue.
 async fn run_project(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     now: DateTime<Utc>,
-    started: Instant,
-    budget: Duration,
-) -> Result<HuntsPass, String> {
+    turn_until: Instant,
+    deadline: Instant,
+) -> Result<(HuntsPass, bool), String> {
     let hunts = due_hunts(&deps.pool, project_id, now).await?;
     let mut pass = HuntsPass::default();
     let count = hunts.len() as u64;
+    let mut has_more = false;
     for (index, hunt) in hunts.iter().enumerate() {
-        if started.elapsed() >= budget {
+        let current = Instant::now();
+        if current >= deadline {
             pass.left = count - index as u64;
+            break;
+        }
+        if index > 0 && current >= turn_until {
+            has_more = true;
             break;
         }
         let outcome = run_hunt(deps, clickhouse, hunt, now).await;
@@ -252,7 +309,7 @@ async fn run_project(
             pass.found += 1;
         }
     }
-    Ok(pass)
+    Ok((pass, has_more))
 }
 
 /// A project's hunts due by `now`, the longest overdue first.

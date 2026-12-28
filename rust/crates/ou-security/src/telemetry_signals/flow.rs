@@ -54,6 +54,10 @@ pub mod flow_attributes {
     pub const WINDOW_END: &str = "oneuptime.window.end";
     /// The address a feed knows.
     pub const INDICATOR: &str = "oneuptime.threat_intel.address";
+    /// How many additional matches were above the per-window signal limit.
+    pub const OMITTED_COUNT: &str = "oneuptime.window.omitted_count";
+    /// Sample of additional known-bad addresses omitted past the per-window limit.
+    pub const OMITTED_ADDRESSES: &str = "oneuptime.threat_intel.omitted_addresses";
 }
 
 /// What every row of flows counts (`FlowRowBase`).
@@ -486,6 +490,83 @@ pub fn build_threat_intel_traffic_event(
     ))
 }
 
+/// One summary event per window when traffic with known-bad addresses exceeded
+/// [`MAX_FLOW_ROWS_PER_SIGNAL`], naming how many additional addresses or flow rows were left out
+/// and carrying a sample of those addresses in attributes and observables so rules and analysts
+/// still see them (#21792).
+pub fn build_threat_intel_overflow_event(
+    window: &FlowWindow,
+    omitted_addresses: &[String],
+    omitted_rows: u64,
+) -> Option<NormalizedEvent> {
+    if omitted_addresses.is_empty() && omitted_rows == 0 {
+        return None;
+    }
+
+    let signal = SecurityTelemetrySignal::ThreatIntelTraffic;
+    let omitted_count = (omitted_addresses.len() as u64).max(omitted_rows);
+    let sample: Vec<String> = omitted_addresses.iter().take(20).cloned().collect();
+    let mut attributes = Map::new();
+    attributes.insert(
+        flow_attributes::WINDOW_START.to_owned(),
+        Value::String(iso(window.from)),
+    );
+    attributes.insert(
+        flow_attributes::WINDOW_END.to_owned(),
+        Value::String(iso(window.to)),
+    );
+    attributes.insert(
+        flow_attributes::OMITTED_COUNT.to_owned(),
+        Value::String(omitted_count.to_string()),
+    );
+    if !sample.is_empty() {
+        attributes.insert(
+            flow_attributes::OMITTED_ADDRESSES.to_owned(),
+            Value::String(sample.join(",")),
+        );
+    }
+
+    let message = if !omitted_addresses.is_empty() {
+        let more = omitted_addresses.len().saturating_sub(sample.len());
+        let tail = if more > 0 {
+            format!(" (and {more} more)")
+        } else {
+            String::new()
+        };
+        let noun = if omitted_addresses.len() == 1 {
+            "address"
+        } else {
+            "addresses"
+        };
+        format!(
+            "Traffic with {} more known-bad {noun} (over the {MAX_FLOW_ROWS_PER_SIGNAL}-row window limit): {}{tail}",
+            omitted_addresses.len(),
+            sample.join(", ")
+        )
+    } else {
+        format!(
+            "Traffic with known-bad addresses exceeded the {MAX_FLOW_ROWS_PER_SIGNAL}-row window limit ({omitted_rows} more flow rows were left out)"
+        )
+    };
+
+    Some(build_telemetry_security_event(
+        TelemetrySecurityEventInput {
+            activity_name: "Traffic".to_owned(),
+            attributes,
+            extra_observables: sample,
+            ..TelemetrySecurityEventInput::new(
+                SecurityTelemetrySourceKind::NetworkFlows,
+                signal,
+                window.from,
+                format!("flow:{}:overflow:{}", signal.as_str(), window.key()),
+                NETWORK_ACTIVITY_CLASS_UID,
+                OcsfSeverity::High,
+                message,
+            )
+        },
+    ))
+}
+
 /// `selectThreatIntelCandidates`: the public addresses worth asking a feed about, each once, at
 /// most `limit`.
 pub fn select_threat_intel_candidates(addresses: &[String], limit: usize) -> Vec<String> {
@@ -727,5 +808,41 @@ mod tests {
             [6, 17, 1, 47, 0].map(protocol_name),
             ["tcp", "udp", "icmp", "47", ""]
         );
+    }
+
+    #[test]
+    fn threat_intel_overflow_event_reports_omitted_addresses_and_rows() {
+        assert!(build_threat_intel_overflow_event(&window(), &[], 0).is_none());
+
+        let omitted: Vec<String> = (1..=40).map(|i| format!("198.51.100.{i}")).collect();
+        let event = build_threat_intel_overflow_event(&window(), &omitted, 0);
+        assert!(event.is_some());
+        if let Some(event) = event {
+            assert!(
+                event.message.contains("40 more known-bad addresses"),
+                "{}",
+                event.message
+            );
+            assert!(event.message.contains("(and 20 more)"), "{}", event.message);
+            assert_eq!(
+                event
+                    .attributes
+                    .get(flow_attributes::OMITTED_COUNT)
+                    .and_then(Value::as_str),
+                Some("40")
+            );
+            assert_eq!(event.observables.len(), 20);
+            assert!(event.observables.contains(&"198.51.100.1".to_string()));
+        }
+
+        let rows_only = build_threat_intel_overflow_event(&window(), &[], 12);
+        assert!(rows_only.is_some_and(|event| {
+            event.message.contains("12 more flow rows")
+                && event
+                    .attributes
+                    .get(flow_attributes::OMITTED_COUNT)
+                    .and_then(Value::as_str)
+                    == Some("12")
+        }));
     }
 }
