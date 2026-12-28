@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-realtime` (#15509).
 
 mod awareness_ownership;
+mod cluster_delivery;
 mod collaborative_document;
 mod connection_counts;
 mod dashboard_client;

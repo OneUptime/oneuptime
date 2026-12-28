@@ -439,6 +439,16 @@ impl ActiveRoomRegistry {
     pub fn active_room_count(&self) -> usize {
         self.maps.lock().room_to_sockets.len()
     }
+
+    /// Snapshot of every active room and its currently subscribed socket IDs.
+    pub fn active_rooms_snapshot(&self) -> Vec<(String, Vec<String>)> {
+        self.maps
+            .lock()
+            .room_to_sockets
+            .iter()
+            .map(|(room, sockets)| (room.clone(), sockets.iter().cloned().collect()))
+            .collect()
+    }
 }
 
 /// Takes `member` out of `key`'s set, and the set out of `map` once it is empty.
@@ -612,6 +622,16 @@ impl std::fmt::Debug for RealtimeBus {
     }
 }
 
+/// An item delivered on the cluster channel: either a remote replica's [`ClusterMessage`] or
+/// a [`ResyncRequired`](Self::ResyncRequired) signal when pub/sub dropped messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClusterFeedItem {
+    /// A decoded message published by another replica.
+    Message(ClusterMessage),
+    /// The pub/sub subscription lagged or reconnected and may have dropped messages.
+    ResyncRequired,
+}
+
 impl RealtimeBus {
     /// A bus over channels of its own.
     #[cfg(any(test, feature = "testkit"))]
@@ -700,8 +720,11 @@ impl RealtimeBus {
         Ok(rx)
     }
 
-    /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas.
-    pub async fn subscribe_cluster(&self) -> Result<mpsc::Receiver<ClusterMessage>, CacheError> {
+    /// Subscribes to `oneuptime:realtime:cluster` events from other replicas, surfacing
+    /// [`ClusterFeedItem::ResyncRequired`] when pub/sub drops messages or reconnects.
+    pub async fn subscribe_cluster_events(
+        &self,
+    ) -> Result<mpsc::Receiver<ClusterFeedItem>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
         let mut feed = self
@@ -712,10 +735,33 @@ impl RealtimeBus {
             "The realtime messages of other servers",
             async move {
                 while let Some(event) = feed.recv().await {
-                    let PubSubEvent::Message(raw) = event else {
-                        continue;
+                    let item = match event {
+                        PubSubEvent::Message(raw) => {
+                            let Some(msg) = decode_remote_cluster(&raw, &own_node) else {
+                                continue;
+                            };
+                            ClusterFeedItem::Message(msg)
+                        }
+                        PubSubEvent::ResyncRequired => ClusterFeedItem::ResyncRequired,
                     };
-                    if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
+                    if tx.send(item).await.is_err() {
+                        break;
+                    }
+                }
+            },
+        ));
+        Ok(rx)
+    }
+
+    /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas.
+    pub async fn subscribe_cluster(&self) -> Result<mpsc::Receiver<ClusterMessage>, CacheError> {
+        let (tx, rx) = mpsc::channel(512);
+        let mut events = self.subscribe_cluster_events().await?;
+        tokio::spawn(essential(
+            "The realtime messages of other servers (decoded)",
+            async move {
+                while let Some(item) = events.recv().await {
+                    if let ClusterFeedItem::Message(msg) = item {
                         if tx.send(msg).await.is_err() {
                             break;
                         }

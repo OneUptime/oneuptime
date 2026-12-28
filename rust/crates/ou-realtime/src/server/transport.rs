@@ -426,13 +426,14 @@ impl RealtimeServer {
                 readers_before,
                 ..
             } => {
-                self.deliver_model_events_locally(
-                    &tenant_id,
-                    &model_name,
+                self.enqueue_remote_model_events(
+                    tenant_id,
+                    model_name,
                     event_type,
-                    (&model_ids, &owner_ids, readers_before.as_deref()),
-                )
-                .await;
+                    model_ids,
+                    owner_ids,
+                    readers_before,
+                );
             }
             ClusterMessage::ReadersBefore {
                 origin,
@@ -463,13 +464,12 @@ impl RealtimeServer {
                 exclude_socket_id,
                 ..
             } => {
-                self.deliver_postmortem_event_locally(
-                    &tenant_id,
-                    &incident_id,
-                    &event,
-                    exclude_socket_id.as_deref(),
-                )
-                .await;
+                self.enqueue_remote_postmortem_event(
+                    tenant_id,
+                    incident_id,
+                    event,
+                    exclude_socket_id,
+                );
             }
             ClusterMessage::PeerHello { node_tag, .. } => {
                 self.record_known_peer(&node_tag);
@@ -479,7 +479,10 @@ impl RealtimeServer {
                     node_tag: self.bus.node_tag(),
                     polling_sids: self.local_polling_session_ids(),
                 };
-                let _ = self.bus.publish_cluster(&welcome).await;
+                let bus = self.bus.clone();
+                tokio::spawn(async move {
+                    let _ = bus.publish_cluster(&welcome).await;
+                });
             }
             ClusterMessage::PeerWelcome {
                 to,
