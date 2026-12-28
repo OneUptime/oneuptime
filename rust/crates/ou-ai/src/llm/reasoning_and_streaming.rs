@@ -49,6 +49,7 @@ pub(super) struct StreamedToolCall {
 #[derive(Debug, Default)]
 pub(super) struct StreamedMessage {
     pub(super) content: Vec<String>,
+    pub(super) refusal: Vec<String>,
     pub(super) reasoning: Vec<String>,
     pub(super) tool_calls: Vec<Option<StreamedToolCall>>,
     pub(super) has_content: bool,
@@ -91,6 +92,9 @@ impl LLMStreamedAnswer {
                 Value::Null
             },
         );
+        if !msg.refusal.is_empty() {
+            assembled.insert("refusal".to_string(), Value::String(msg.refusal.concat()));
+        }
         if !msg.reasoning.is_empty() {
             assembled.insert(
                 "reasoning_content".to_string(),
@@ -245,6 +249,15 @@ impl LLMStreamedAnswer {
                         let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
                         if ty == "thinking" || ty == "reasoning" {
                             msg.reasoning.push(read_part_text(obj));
+                        } else if ty == "refusal" {
+                            if let Some(refusal) = obj
+                                .get("refusal")
+                                .or_else(|| obj.get("text"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                msg.refusal.push(refusal.to_string());
+                            }
                         } else if let Some(text) = obj.get("text").and_then(Value::as_str) {
                             msg.has_content = true;
                             msg.content.push(text.to_string());
@@ -253,6 +266,14 @@ impl LLMStreamedAnswer {
                 }
                 _ => {}
             }
+        }
+
+        if let Some(refusal) = delta
+            .get("refusal")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            msg.refusal.push(refusal.to_string());
         }
 
         for key in ["reasoning_content", "reasoning"] {

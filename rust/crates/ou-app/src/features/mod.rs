@@ -1091,6 +1091,23 @@ async fn drain_handles(
         );
     }
 
+    // In-flight Ask AI and investigation-thread turns: wait within the remaining grace period,
+    // then interrupt and mark any still-running turns as Stale/Error so conversations unlock
+    // immediately instead of spinning for 12 minutes until the stale-run sweeper notices.
+    let turns = ou_ai::ask_ai::drain_active_turns(shutdown_budget.tier_budget(reserve, None)).await;
+    if turns.interrupted > 0 {
+        tracing::warn!(
+            finished = turns.finished,
+            interrupted = turns.interrupted,
+            "graceful shutdown: interrupted in-flight Ask AI turns that exceeded drain budget"
+        );
+    } else if turns.awaited > 0 {
+        tracing::info!(
+            finished = turns.finished,
+            "graceful shutdown: in-flight Ask AI turns drained"
+        );
+    }
+
     if has_otlp {
         report.otlp_awaited = true;
         if let Some(tx) = otlp_shutdown {

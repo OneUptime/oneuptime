@@ -715,6 +715,7 @@ impl LlmCallTelemetry {
             Some(StopReason::Stop) => Some("stop"),
             Some(StopReason::ToolUse) => Some("tool_call"),
             Some(StopReason::Length) => Some("length"),
+            Some(StopReason::ContentFilter) => Some("content_filter"),
             None => None,
         }
     }

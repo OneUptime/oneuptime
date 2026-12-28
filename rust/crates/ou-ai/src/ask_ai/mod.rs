@@ -36,6 +36,7 @@ mod test_page_notes;
 mod tool_choice;
 pub mod tools;
 pub mod turn;
+pub(crate) mod turn_tracker;
 
 pub use actions::PermissionMode;
 pub use routes::{
@@ -43,3 +44,4 @@ pub use routes::{
     STOPPED_BY_USER_TEXT,
 };
 pub use turn::{CHAT_TITLE_FEATURE, INVESTIGATION_THREAD_FEATURE, OBSERVABILITY_CHAT_FEATURE};
+pub use turn_tracker::{drain_active_turns, TurnDrainReport};

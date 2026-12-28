@@ -508,3 +508,77 @@ fn parts_and_blocks_with_nothing_to_read_are_passed_over() -> TestResult {
     assert_eq!(answer.reasoning.map(|r| r.text), Some(String::new()));
     Ok(())
 }
+
+#[test]
+fn openai_refusal_and_content_filter_are_surfaced_instead_of_blank_answers() -> TestResult {
+    // 1. message.refusal with content: null -> LlmError::Unanswered naming the refusal.
+    let refusal_body = serde_json::to_vec(&json!({
+        "choices": [{
+            "message": {"content": null, "refusal": "I cannot help with that request."},
+            "finish_reason": "stop"
+        }]
+    }))?;
+    let err = parse_provider_response(LlmType::OpenAI, "gpt-4o", &refusal_body, true)
+        .err()
+        .ok_or("expected refusal error")?;
+    assert_eq!(
+        err.to_string(),
+        "OpenAI declined this request: I cannot help with that request."
+    );
+    // With provider details withheld, still refuses without quoting provider words.
+    let hidden = parse_provider_response(LlmType::AzureOpenAI, "gpt-4o", &refusal_body, false)
+        .err()
+        .ok_or("expected refusal error when details hidden")?;
+    assert_eq!(hidden.to_string(), "Azure OpenAI declined this request.");
+
+    // 2. Refusal delivered in content array or SSE delta.refusal.
+    let array_refusal = serde_json::to_vec(&json!({
+        "choices": [{
+            "message": {"content": [{"type": "refusal", "refusal": "Policy declined."}]},
+            "finish_reason": "stop"
+        }]
+    }))?;
+    let array_err = parse_provider_response(LlmType::OpenAI, "gpt-4o", &array_refusal, true)
+        .err()
+        .ok_or("expected array refusal error")?;
+    assert!(array_err.to_string().contains("Policy declined."));
+
+    let sse_refusal = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices": [{"index": 0, "delta": {"refusal": "Cannot "}}]}),
+        json!({"choices": [{"index": 0, "delta": {"refusal": "comply."}, "finish_reason": "stop"}]})
+    );
+    let sse_err = parse_provider_response(LlmType::OpenAI, "gpt-4o", sse_refusal.as_bytes(), true)
+        .err()
+        .ok_or("expected streamed refusal error")?;
+    assert_eq!(
+        sse_err.to_string(),
+        "OpenAI declined this request: Cannot comply."
+    );
+
+    // 3. finish_reason == "content_filter" with no text -> LlmError::Unanswered.
+    let empty_filtered = serde_json::to_vec(&json!({
+        "choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]
+    }))?;
+    let filter_err = parse_provider_response(LlmType::AzureOpenAI, "gpt-4o", &empty_filtered, true)
+        .err()
+        .ok_or("expected content filter error")?;
+    assert_eq!(
+        filter_err.to_string(),
+        "Azure OpenAI's content filter stopped this response."
+    );
+
+    // 4. finish_reason == "content_filter" with partial text -> StopReason::ContentFilter.
+    let partial = read(
+        LlmType::AzureOpenAI,
+        &json!({
+            "choices": [{
+                "message": {"content": "To stop the attack, first"},
+                "finish_reason": "content_filter"
+            }]
+        }),
+    )?;
+    assert_eq!(partial.content, "To stop the attack, first");
+    assert_eq!(partial.stop_reason, Some(StopReason::ContentFilter));
+    Ok(())
+}

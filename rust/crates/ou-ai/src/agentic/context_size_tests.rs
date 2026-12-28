@@ -443,3 +443,37 @@ fn a_result_left_out_may_be_read_again_without_being_taken_for_a_circle() {
         assert_eq!(told, [Continue, Continue, Continue, Nudge, Continue, Stop]);
     }
 }
+
+#[test]
+fn cut_after_overflow_shrinks_conversation_and_falls_back_to_eliding_newest_results() {
+    let mut messages = pages(6, 10_000);
+    let sent = conversation_chars(&messages);
+    let shrunk = cut_after_overflow(&mut messages, ContextSize::default());
+    assert!(
+        shrunk.is_some(),
+        "expected overflow compaction to elide older tool results"
+    );
+    if let Some((smaller, cut)) = shrunk {
+        assert!(cut.results > 0, "{cut:?}");
+        assert!(smaller.max < sent);
+        assert!(smaller.max <= sent * 3 / 4);
+        assert!(cut.chars_after < cut.chars_before);
+        assert_eq!(cut.chars_after, conversation_chars(&messages));
+    }
+
+    // When only two large tool results exist, stepping kept_results below 2 still elides them.
+    let mut two_large = pages(2, 20_000);
+    let shrunk_two = cut_after_overflow(&mut two_large, ContextSize::default());
+    assert!(
+        shrunk_two.is_some(),
+        "expected overflow compaction to step kept_results down from 2"
+    );
+    if let Some((_, cut_two)) = shrunk_two {
+        assert!(cut_two.results >= 1, "{cut_two:?}");
+        assert!(cut_two.chars_after < cut_two.chars_before);
+    }
+
+    // Once every tool result is already elided, overflow compaction reports None.
+    let mut only_prompt = question();
+    assert!(cut_after_overflow(&mut only_prompt, ContextSize::default()).is_none());
+}

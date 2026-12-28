@@ -1,6 +1,6 @@
 //! Agentic step runner, tool execution traits, and pause/resume loop.
 
-use super::context_size::{cut_to_size, loop_call, ContextSize};
+use super::context_size::{cut_after_overflow, cut_to_size, loop_call, ContextSize};
 use super::run_end::{NextCall, RunBounds, RunEnd};
 use super::schema::*;
 use super::*;
@@ -14,6 +14,7 @@ use crate::llm::{
 };
 use crate::read_widgets::{ReadLabel, ReadWidget};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::run_attempts::{classify_failure, FailureKind};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_shared::RunShared;
 use crate::tool_answers::redact_tool_answer;
@@ -410,6 +411,8 @@ pub const CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME: &str = "call_mcp_tool_with_appr
 pub const CONTINUE_ANSWER_INSTRUCTION: &str = "Your previous message was cut off by the output length limit. Continue it from EXACTLY where it stopped — do not repeat anything already written, do not add a preamble, and do not request tools.";
 /// How many times an answer cut off at the output length limit is continued.
 pub const MAX_ANSWER_CONTINUATIONS: u32 = 4;
+/// Most consecutive context-window shrink-and-retry attempts for one model call.
+const MAX_CONTEXT_OVERFLOW_RETRIES: usize = 8;
 pub(super) const DEFAULT_CANCELLED_MESSAGE: &str = "Execution was cancelled.";
 pub(super) const DEFAULT_EXTRA_TOOL_SOURCE_LABEL: &str = "mcp_tool_result";
 
@@ -1151,6 +1154,44 @@ impl StepRun<'_> {
         Ok(response)
     }
 
+    /// Calls the model, shrinking `context_size` and eliding older tool results if the provider
+    /// rejects the prompt for exceeding its context window. The lowered `context_size` sticks for
+    /// the rest of the run so subsequent turns compact proactively before overflowing again.
+    async fn call_model_fitting_context(
+        &mut self,
+        offered: Option<Vec<LLMToolDefinition>>,
+        deadline_at_ms: Option<i64>,
+        context_size: &mut ContextSize,
+        loop_detector: &mut AgentLoopDetector,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        for attempt in 0..=MAX_CONTEXT_OVERFLOW_RETRIES {
+            match self.call_model(offered.clone(), deadline_at_ms).await {
+                Ok(response) => return Ok(response),
+                Err(error) => {
+                    if attempt == MAX_CONTEXT_OVERFLOW_RETRIES
+                        || classify_failure(&error.to_string()) != FailureKind::ContextWindow
+                        || self.is_cancelled().await
+                        || deadline_at_ms.is_some_and(|deadline| {
+                            deadline.saturating_sub(now_ms()) < MIN_REMAINING_MS_FOR_LLM_CALL
+                        })
+                    {
+                        return Err(error);
+                    }
+                    let Some((smaller, cut)) =
+                        cut_after_overflow(&mut self.messages, *context_size)
+                    else {
+                        return Err(error);
+                    };
+                    *context_size = smaller;
+                    loop_detector.forget_results(cut.forgotten_results.iter().map(String::as_str));
+                }
+            }
+        }
+        Err(LlmError::Unanswered(
+            "Model context window retries exhausted.".to_string(),
+        ))
+    }
+
     /// The single model call of a step that offers no tool.
     pub(super) async fn single_turn(mut self) -> Result<AgenticStepRunResult, LlmError> {
         if self.is_cancelled().await {
@@ -1182,6 +1223,7 @@ impl StepRun<'_> {
         let limits = &bounds.limits;
         let definitions = tools.definitions();
         let mut loop_detector = AgentLoopDetector::new();
+        let mut context_size = ContextSize::default();
         let mut answer_parts: Vec<AnswerPart> = Vec::new();
         let mut stop_reason: Option<AIRunStopReason> = None;
         let mut continuations = 0u32;
@@ -1212,7 +1254,7 @@ impl StepRun<'_> {
             }
 
             // The model may read again what is left out here without being taken for a circle.
-            let cut = cut_to_size(&mut self.messages, ContextSize::default());
+            let cut = cut_to_size(&mut self.messages, context_size);
             loop_detector.forget_results(cut.forgotten_results.iter().map(String::as_str));
 
             let offered = (!must_answer).then(|| match &request.tool_chooser {
@@ -1220,11 +1262,21 @@ impl StepRun<'_> {
                 None => definitions.clone(),
             });
             let response = self
-                .call_model(offered, bounds.call_deadline_at_ms())
+                .call_model_fitting_context(
+                    offered,
+                    bounds.call_deadline_at_ms(),
+                    &mut context_size,
+                    &mut loop_detector,
+                )
                 .await?;
             let calls = response.tool_calls.clone().unwrap_or_default();
 
-            if !must_answer && !calls.is_empty() && response.stop_reason != Some(StopReason::Length)
+            if !must_answer
+                && !calls.is_empty()
+                && !matches!(
+                    response.stop_reason,
+                    Some(StopReason::Length | StopReason::ContentFilter)
+                )
             {
                 let answer_at = self.messages.len();
                 self.messages.push(LLMMessage::assistant(

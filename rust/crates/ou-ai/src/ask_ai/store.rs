@@ -831,6 +831,51 @@ impl AskAiStore {
         Ok(done.rows_affected())
     }
 
+    /// Marks an in-flight Ask AI run `Stale` and its in-progress assistant message `Error` when
+    /// the server handling it stops before the turn completes, matching the stale-run sweeper so
+    /// the conversation unlocks immediately instead of waiting 12 minutes.
+    pub(crate) async fn interrupt_for_restart(
+        &self,
+        run_id: Uuid,
+        assistant_message_id: Uuid,
+        run_error: &str,
+        message_error: &str,
+    ) -> Result<bool, DbError> {
+        let run_sql = format!(
+            r#"UPDATE "AIRun"
+               SET "status" = 'Stale', "completedAt" = now(), "errorMessage" = $2,
+                   "pausedState" = NULL, {}
+               WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let message_sql = format!(
+            r#"UPDATE "AIConversationMessage"
+               SET "status" = 'Error', "errorMessage" = $2, {}
+               WHERE ("_id" = $1 OR "aiRunId" = $3) AND "status" = 'InProgress'
+                 AND "deletedAt" IS NULL"#,
+            touched()
+        );
+        let mut transaction = self.pool.begin().await.map_err(failed("AIRun"))?;
+        let marked = sqlx::query(sqlx::AssertSqlSafe(run_sql))
+            .bind(run_id)
+            .bind(run_error)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed("AIRun"))?;
+        if marked.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(sqlx::AssertSqlSafe(message_sql))
+            .bind(assistant_message_id)
+            .bind(message_error)
+            .bind(run_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+        transaction.commit().await.map_err(failed("AIRun"))?;
+        Ok(true)
+    }
+
     /// One activity row of a run, at `sequence`.
     pub async fn append_event(
         &self,

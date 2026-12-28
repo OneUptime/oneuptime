@@ -11,6 +11,10 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::super::turn_tracker::{
+    ActiveTurnTracker, TrackedTurnMeta, TurnDrainReport, INTERRUPTED_FOR_RESTART_MESSAGE,
+    STALE_RUN_MESSAGE,
+};
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use crate::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason};
@@ -719,5 +723,267 @@ async fn unserved_action_is_refused_through_not_served_and_records_activity() ->
         ))
     );
     assert_eq!(failed[0].1["isAction"], json!(true));
+    Ok(())
+}
+
+/// Fake provider that rejects prompts larger than `max_chars` with a small-model context-window
+/// error, calls `query_incidents` for `tool_rounds` rounds, and then writes a final answer.
+#[derive(Debug)]
+struct SmallWindowLlm {
+    max_chars: usize,
+    tool_rounds: usize,
+    state: Mutex<(usize, usize)>,
+}
+
+#[async_trait]
+impl ProjectLlm for SmallWindowLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let total_chars: usize = request
+            .messages
+            .iter()
+            .map(|m| m.content.encode_utf16().count())
+            .sum();
+        let mut guard = self.state.lock();
+        if total_chars > self.max_chars {
+            guard.1 += 1;
+            return Err(DbError::BadData(
+                "This model's maximum context length is 65536 tokens. However, your messages resulted in 70000 tokens."
+                    .to_string(),
+            ));
+        }
+        let step = guard.0;
+        guard.0 += 1;
+        drop(guard);
+        if step < self.tool_rounds {
+            Ok(AiLogResponse {
+                content: String::new(),
+                tool_calls: Some(vec![LLMToolCall {
+                    id: format!("call-inc-{step}"),
+                    name: "query_incidents".to_string(),
+                    arguments: map_of(json!({ "limit": step + 1 })),
+                    arguments_parse_error: None,
+                }]),
+                stop_reason: Some(StopReason::ToolUse),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+            })
+        } else {
+            Ok(AiLogResponse {
+                content: format!("Done after {} incidents", self.tool_rounds),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
+            })
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LargeToolResultObsTools {
+    payload_chars: usize,
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for LargeToolResultObsTools {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let line = "incident detail row for checkout service. ";
+        let repeats = (self.payload_chars / line.len()).max(1);
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: format!("{tool_name}({arguments:?}): {}", line.repeat(repeats)),
+            row_count: Some(1),
+            error_message: None,
+            details: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn ask_ai_shrinks_conversation_on_context_window_error_and_surfaces_filter_and_empty_answers_pg(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+
+    // 1. Small context window overflow -> loop compacts older tool results and finishes.
+    let ids = chat.answer_to_write().await?;
+    let small_llm = Arc::new(SmallWindowLlm {
+        max_chars: 30_000,
+        tool_rounds: 6,
+        state: Mutex::new((0, 0)),
+    });
+    let deps = chat.deps(
+        Arc::clone(&small_llm) as Arc<dyn ProjectLlm>,
+        Arc::new(LargeToolResultObsTools {
+            payload_chars: 8_000,
+        }),
+    );
+    let turn = make_turn(deps, ids, PermissionMode::ReadOnly, None);
+    let end = answer(&turn).await.map_err(|e| e.to_string())?;
+    assert_eq!(end, TurnEnd::Answered);
+    assert!(
+        small_llm.state.lock().1 >= 1,
+        "expected at least one context-window refusal to trigger compaction recovery"
+    );
+    let (status, content): (String, String) = sqlx::query_as(
+        r#"SELECT "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(ids.assistant_message_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Completed");
+    assert_eq!(content, "Done after 6 incidents");
+
+    // 2. Partial answer stopped by content_filter appends CONTENT_FILTER_ANSWER_NOTE.
+    let ids_filtered = chat.answer_to_write().await?;
+    let llm_filtered = Arc::new(ScriptedLlm::new(vec![Ok(text_llm_response(
+        "To stop the attack, first",
+        StopReason::ContentFilter,
+    ))]));
+    let turn_filtered = make_turn(
+        chat.deps(llm_filtered, Arc::new(StubObsTools)),
+        ids_filtered,
+        PermissionMode::ReadOnly,
+        None,
+    );
+    assert_eq!(
+        answer(&turn_filtered).await.map_err(|e| e.to_string())?,
+        TurnEnd::Answered
+    );
+    let (status_filtered, content_filtered): (String, String) = sqlx::query_as(
+        r#"SELECT "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(ids_filtered.assistant_message_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status_filtered, "Completed");
+    assert!(
+        content_filtered.starts_with("To stop the attack, first")
+            && content_filtered.contains("content filter"),
+        "expected content filter note in {content_filtered:?}"
+    );
+
+    // 3. Empty answer with no actions or widgets fails instead of saving a blank Completed reply.
+    let ids_empty = chat.answer_to_write().await?;
+    let llm_empty = Arc::new(ScriptedLlm::new(vec![Ok(text_llm_response(
+        "   ",
+        StopReason::Stop,
+    ))]));
+    let turn_empty = make_turn(
+        chat.deps(llm_empty, Arc::new(StubObsTools)),
+        ids_empty,
+        PermissionMode::ReadOnly,
+        None,
+    );
+    let err = answer(&turn_empty)
+        .await
+        .err()
+        .ok_or("expected empty answer to fail")?;
+    assert_eq!(err, EMPTY_ANSWER_ERROR);
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_turn_tracker_drains_finishing_turns_and_interrupts_slow_turns_on_shutdown_pg(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+    let store = AskAiStore::new(pool.clone());
+
+    // 1. A turn that completes within the drain budget finishes cleanly.
+    let fast_ids = chat.answer_to_write().await?;
+    let tracker = ActiveTurnTracker::new();
+    let fast_deps = chat.deps(
+        Arc::new(ScriptedLlm::new(vec![
+            Ok(text_llm_response("Finished before exit.", StopReason::Stop)),
+            Ok(text_llm_response("Quick title", StopReason::Stop)),
+        ])),
+        Arc::new(StubObsTools),
+    );
+    let fast_request = make_turn(fast_deps.clone(), fast_ids, PermissionMode::ReadOnly, None)
+        .request
+        .clone();
+    tracker.spawn(
+        TrackedTurnMeta {
+            store: store.clone(),
+            ai_run_id: fast_ids.ai_run_id,
+            assistant_message_id: fast_ids.assistant_message_id,
+        },
+        run_turn(fast_deps, fast_request),
+    );
+    let fast_report = tracker.drain(Duration::from_secs(5)).await;
+    assert_eq!(
+        fast_report,
+        TurnDrainReport {
+            awaited: 1,
+            finished: 1,
+            interrupted: 0,
+        }
+    );
+    let (fast_run_status,): (String,) =
+        sqlx::query_as(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(fast_ids.ai_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(fast_run_status, "Completed");
+
+    // 2. A turn that outlives the drain budget is aborted and settled as Stale / Error immediately
+    //    so the user sees why and can ask again without waiting 12 minutes.
+    let slow_ids = chat.answer_to_write().await?;
+    tracker.spawn(
+        TrackedTurnMeta {
+            store: store.clone(),
+            ai_run_id: slow_ids.ai_run_id,
+            assistant_message_id: slow_ids.assistant_message_id,
+        },
+        async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        },
+    );
+    let slow_report = tracker.drain(Duration::from_millis(120)).await;
+    assert_eq!(
+        slow_report,
+        TurnDrainReport {
+            awaited: 1,
+            finished: 0,
+            interrupted: 1,
+        }
+    );
+    assert_eq!(tracker.active_count(), 0);
+    let (run_status, run_error): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(slow_ids.ai_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(run_status, "Stale");
+    assert_eq!(run_error.as_deref(), Some(STALE_RUN_MESSAGE));
+
+    let (msg_status, msg_error): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "errorMessage" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(slow_ids.assistant_message_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(msg_status, "Error");
+    assert_eq!(msg_error.as_deref(), Some(INTERRUPTED_FOR_RESTART_MESSAGE));
+
+    // Conversation is no longer locked by an active run.
+    assert_eq!(
+        store
+            .active_run(chat.project_id, chat.conversation_id)
+            .await?,
+        None
+    );
     Ok(())
 }

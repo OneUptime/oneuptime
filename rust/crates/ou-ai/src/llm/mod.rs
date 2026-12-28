@@ -247,6 +247,8 @@ pub enum StopReason {
     ToolUse,
     /// Output truncated at token cap (`finish_reason=length`, Anthropic `max_tokens`, Ollama `length`).
     Length,
+    /// Output stopped by the provider's content filter (`finish_reason=content_filter`).
+    ContentFilter,
 }
 
 /// Structured reasoning extracted out of a model's answer.

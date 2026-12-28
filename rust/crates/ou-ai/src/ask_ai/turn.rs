@@ -90,6 +90,7 @@ use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, Run
 use super::test_page_notes::note_test_pages;
 use super::tool_choice::{self, QuestionTools};
 use super::tools::{citation_label, kept_tools};
+use super::turn_tracker::{spawn_tracked_turn, TrackedTurnMeta};
 use action_gate::{is_mcp_change, TurnActionGate};
 
 /// The AI Log's label for a turn's model calls (`OBSERVABILITY_CHAT_FEATURE`).
@@ -118,6 +119,10 @@ const TITLE_MAX_OUTPUT_TOKENS: u32 = 100;
 const MAX_TITLE_SOURCE_CHARS: usize = 500;
 /// The note under an answer the output limit still cut off after its continuations.
 const TRUNCATED_ANSWER_NOTE: &str = "\n\n_[Answer truncated by the output token limit.]_";
+/// The note under a partial answer stopped by the provider's content filter.
+const CONTENT_FILTER_ANSWER_NOTE: &str = "\n\n_[Answer stopped by the provider's content filter.]_";
+/// Error shown when a model completes with no text, actions, or widgets.
+const EMPTY_ANSWER_ERROR: &str = "The model gave no answer.";
 /// What the title model is told.
 const TITLE_SYSTEM_PROMPT: &str = "You title conversations. Reply with ONLY a concise 3-8 word title for the conversation — no quotes, no trailing punctuation, no explanation.";
 /// A failure the server keeps to itself, as the person reads it.
@@ -566,6 +571,7 @@ impl LlmCompletionBackend for TurnLlm {
         };
         {
             let mut tally = turn.tally.lock();
+            tally.failure = None;
             tally.counts.llm_call_count = tally.counts.llm_call_count.saturating_add(1);
             tally.counts.total_tokens =
                 tally.counts.total_tokens.saturating_add(tokens_of(&answer));
@@ -1488,6 +1494,12 @@ async fn run_loop(
     let mut content = strip_fabricated_citation_markers(&result.content, &minted);
     if last_stop_reason == Some(StopReason::Length) {
         content.push_str(TRUNCATED_ANSWER_NOTE);
+    } else if last_stop_reason == Some(StopReason::ContentFilter) {
+        if content.trim_matches(is_js_white_space).is_empty() {
+            content = CONTENT_FILTER_ANSWER_NOTE.trim().to_string();
+        } else {
+            content.push_str(CONTENT_FILTER_ANSWER_NOTE);
+        }
     }
     if result.stop_reason.is_some() {
         let note = result.stop_note.clone().unwrap_or_default();
@@ -1505,6 +1517,13 @@ async fn run_loop(
             ..RunEvent::default()
         })
         .await;
+    }
+    let has_actions = tool_actions
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
+    let has_widgets = widgets.as_array().is_some_and(|items| !items.is_empty());
+    if content.trim_matches(is_js_white_space).is_empty() && !has_actions && !has_widgets {
+        return Err(EMPTY_ANSWER_ERROR.to_string());
     }
     let manifest = manifest.map(|mut manifest| {
         manifest.insert("llmCallCount".to_string(), json!(counts.llm_call_count));
@@ -1852,7 +1871,10 @@ async fn generate_title(turn: &Turn) -> Result<(), DbError> {
             ))
             .await?;
     }
-    if reply.stop_reason == Some(StopReason::Length) {
+    if matches!(
+        reply.stop_reason,
+        Some(StopReason::Length | StopReason::ContentFilter)
+    ) {
         return Ok(());
     }
     let title = sanitize_generated_title(&reply.content);
@@ -1928,9 +1950,14 @@ async fn end_turn(turn: &Turn, outcome: Result<TurnEnd, String>) {
     }
 }
 
-/// Starts a turn in the background; the route answers at once.
+/// Starts a turn in the background; the route answers at once. Tracked for graceful shutdown.
 pub fn spawn_turn(deps: TurnDeps, request: TurnRequest) {
-    ou_runtime::requests::spawn(run_turn(deps, request));
+    let meta = TrackedTurnMeta {
+        store: deps.store.clone(),
+        ai_run_id: request.ai_run_id,
+        assistant_message_id: request.assistant_message_id,
+    };
+    spawn_tracked_turn(meta, run_turn(deps, request));
 }
 
 /// Resumes a turn that paused for approval with the person's `decisions` (Node's
@@ -1949,9 +1976,15 @@ pub async fn resume_turn(deps: TurnDeps, request: TurnRequest, decisions: Vec<Ac
     end_turn(&turn, outcome).await;
 }
 
-/// Resumes a paused turn in the background; the route answers at once.
+/// Resumes a paused turn in the background; the route answers at once. Tracked for graceful
+/// shutdown.
 pub fn spawn_resume(deps: TurnDeps, request: TurnRequest, decisions: Vec<ActionDecision>) {
-    ou_runtime::requests::spawn(resume_turn(deps, request, decisions));
+    let meta = TrackedTurnMeta {
+        store: deps.store.clone(),
+        ai_run_id: request.ai_run_id,
+        assistant_message_id: request.assistant_message_id,
+    };
+    spawn_tracked_turn(meta, resume_turn(deps, request, decisions));
 }
 
 #[cfg(test)]
