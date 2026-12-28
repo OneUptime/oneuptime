@@ -125,9 +125,34 @@ probe that sets none of its own (#12973).
 {{- $runner := default dict $val.browserRunner -}}
 {{- $root := .Root -}}
 {{- $ownSc := $runner.containerSecurityContext -}}
-{{- /* Without a platform.preset, align the sidecar's UID with the Rust probe's 65532:65532 so both read/write the 0600 key file in /run/oneuptime-browser-runner. Under a preset, pod securityContext aligns both containers (or OpenShift SCC assigns one UID to the whole pod). */}}
+{{- /* Without a platform.preset, align the sidecar's UID with the Rust probe so both read/write the 0600 key file in /run/oneuptime-browser-runner. If the probe container sets runAsUser, match it; if podSecurityContext sets runAsUser, leave it unset on the sidecar so both containers inherit the pod's UID; otherwise default to the Rust probe image's 65532:65532. Under a preset, pod securityContext aligns both containers (or OpenShift SCC assigns one UID to the whole pod). */}}
 {{- if and (not (include "oneuptime.platformPreset" $root)) (not $ownSc) (not $root.Values.containerSecurityContext) -}}
-{{- $ownSc = dict "runAsUser" 65532 "runAsGroup" 65532 "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $ownSc = dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $podSc := $val.podSecurityContext -}}
+{{- if not $podSc -}}
+{{- $podSc = $root.Values.podSecurityContext -}}
+{{- end -}}
+{{- $podHasRunAsUser := and (kindIs "map" $podSc) (hasKey $podSc "runAsUser") (not (kindIs "invalid" (get $podSc "runAsUser"))) -}}
+{{- $probeRunAs := dict -}}
+{{- range (list $root.Values.probeContainerSecurityContext $val.containerSecurityContext) -}}
+{{- if kindIs "map" . -}}
+{{- if and (hasKey . "runAsUser") (not (kindIs "invalid" (get . "runAsUser"))) -}}
+{{- $_ := set $probeRunAs "runAsUser" (get . "runAsUser") -}}
+{{- end -}}
+{{- if and (hasKey . "runAsGroup") (not (kindIs "invalid" (get . "runAsGroup"))) -}}
+{{- $_ := set $probeRunAs "runAsGroup" (get . "runAsGroup") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $probeRunAs "runAsUser" -}}
+{{- $_ := set $ownSc "runAsUser" (get $probeRunAs "runAsUser") -}}
+{{- if hasKey $probeRunAs "runAsGroup" -}}
+{{- $_ := set $ownSc "runAsGroup" (get $probeRunAs "runAsGroup") -}}
+{{- end -}}
+{{- else if not $podHasRunAsUser -}}
+{{- $_ := set $ownSc "runAsUser" 65532 -}}
+{{- $_ := set $ownSc "runAsGroup" 65532 -}}
+{{- end -}}
 {{- end -}}
 - name: browser-runner
   image: {{ include "oneuptime.image" (dict "Values" $root.Values "ServiceName" "browser-runner") }}
