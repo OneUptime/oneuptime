@@ -8,8 +8,7 @@
 //! - `PgMcpOAuthStore`: full OAuth 2.1 lifecycle over `"McpOAuthClient"`, `"McpOAuthGrant"`,
 //!   and `"McpOAuthToken"` (DCR, PKCE auth code single-use & replay revocation, refresh token
 //!   rotation + grace period + post-grace replay revocation, revocation endpoint, access token
-//!   verification)
-//! - `PgMcpAuditStore`: audit persistence over `ou_mcp_audit_log` + full HTTP router end-to-end
+//!   verification) + full HTTP router end-to-end without unbounded PostgreSQL audit rows
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -36,14 +35,13 @@ use ou_domain_incidents::hooks::{
 use ou_jobs::PgJobQueue;
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientAuthMethod, ClientMetadata,
-    LiveAccessChecker, McpApiClient, McpApiResponse, McpAuditEntry, McpAuditStore, McpCatalog,
+    LiveAccessChecker, McpApiClient, McpApiResponse, McpAuditEntry, McpCatalog,
     McpOAuthAuthorizationRequest, McpOAuthClientKind, McpOAuthConfig, McpOAuthScope,
     McpOAuthServer, McpOAuthStore, McpOAuthTokenType, McpRateLimiter, McpState, McpToolBackend,
-    OAuthGrantRecord, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
-    PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory,
-    RegisteredOAuthClient, RevocationParams, RouterApiClient, StoredOAuthToken,
-    TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
-    REFRESH_REUSE_GRACE_SECS,
+    OAuthGrantRecord, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpBackend,
+    PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory, RegisteredOAuthClient,
+    RevocationParams, RouterApiClient, StoredOAuthToken, TokenEndpointParams, ToolExecutionContext,
+    WritePolicy, HEADER_X_API_KEY, REFRESH_REUSE_GRACE_SECS,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -486,8 +484,6 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         Arc::clone(&resolver),
     ));
     let oauth_store = Arc::new(PgMcpOAuthStore::new(pool.clone()));
-    let audit_store = Arc::new(PgMcpAuditStore::new(pool.clone()));
-    audit_store.ensure_schema().await?;
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
     let oauth = Arc::new(McpOAuthServer::with_store(
@@ -664,7 +660,7 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .await
         .is_err());
 
-    // 7. End-to-end HTTP POST /mcp with PgMcpBackend + PgApiKeyVerifier + PgMcpAuditStore
+    // 7. End-to-end HTTP POST /mcp with PgMcpBackend + PgApiKeyVerifier (no PG audit rows)
     let api_key_val = Uuid::new_v4();
     let api_key_id = Uuid::new_v4();
     sqlx::query(
@@ -700,10 +696,36 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
             Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
         )
         .with_consent_auth(Arc::clone(&resolver))
-        .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
-        .with_audit_store(Arc::clone(&audit_store) as Arc<dyn McpAuditStore>),
+        .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone()))),
     );
     let app = build_router(Arc::clone(&state));
+
+    // Unauthenticated batch calls to helper tools must not create or write to ou_mcp_audit_log.
+    let unauth_batch = json!([
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "oneuptime_help", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "oneuptime_help", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "oneuptime_help", "arguments": {}}}
+    ]);
+    let unauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(unauth_batch.to_string()))?,
+        )
+        .await?;
+    assert_eq!(unauth_resp.status(), StatusCode::OK);
+    let audit_table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ou_mcp_audit_log') IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        !audit_table_exists,
+        "ou_mcp_audit_log table must not be created or written by MCP calls"
+    );
 
     let rpc = json!({
         "jsonrpc": "2.0",
@@ -727,11 +749,32 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
     let parsed: Value = serde_json::from_slice(&body_bytes)?;
     assert_eq!(parsed["result"]["structuredContent"]["count"], 0);
 
-    // Verify audit entry persisted in PostgreSQL ou_mcp_audit_log!
-    let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
-    assert_eq!(persisted.len(), 1);
-    assert_eq!(persisted[0].tool_name, "count_labels");
-    assert!(persisted[0].success);
+    // Verify bounded in-memory audit log recorded the call and PG has no ou_mcp_audit_log table.
+    let entries: Vec<McpAuditEntry> = state.audit_entries();
+    assert!(
+        entries.iter().any(|e| e.tool_name == "count_labels"
+            && e.project_id.as_deref() == Some(&project_id.to_string())
+            && e.success),
+        "{entries:?}"
+    );
+    let audit_table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ou_mcp_audit_log') IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+    assert!(!audit_table_exists);
+
+    // Upgrading from an earlier build that created ou_mcp_audit_log drops the table idempotently.
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS public."ou_mcp_audit_log" ("_id" UUID PRIMARY KEY)"#)
+        .execute(&pool)
+        .await?;
+    let drop_sql = include_str!("../../../ou-db-pg/migrations/1809358780000-DropMcpAuditLog.sql");
+    sqlx::raw_sql(drop_sql).execute(&pool).await?;
+    sqlx::raw_sql(drop_sql).execute(&pool).await?;
+    let exists_after_drop: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ou_mcp_audit_log') IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+    assert!(!exists_after_drop);
 
     // A tool this server does not offer yet answers an error the agent reads: nothing is
     // written, and nothing is recorded as done (#14465).
@@ -776,9 +819,9 @@ async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> Te
         .fetch_one(&pool)
         .await?;
     assert_eq!(members_before, members_after);
-    let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
+    let entries: Vec<McpAuditEntry> = state.audit_entries();
     assert!(
-        persisted
+        entries
             .iter()
             .all(|e| e.tool_name != "invite_people" || !e.success),
         "a refused call is never recorded as done"

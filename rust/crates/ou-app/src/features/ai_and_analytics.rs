@@ -33,8 +33,8 @@ use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRou
 use ou_domain_platform::data_security::fix_pull_requests::IssuePullRequestNotes;
 use ou_mcp::{
     CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
-    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
-    PgProjectDirectory, PgProjectEventAccessGuard, WritePolicy,
+    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory,
+    PgProjectEventAccessGuard, WritePolicy,
 };
 use ou_runbook::{DefaultWorkerStepExecutor, PgRunbookServerState, ServerSecurityConfig};
 use ou_security::{
@@ -960,7 +960,7 @@ pub(super) fn cloud_tags(
 }
 
 /// The MCP router's name in the report.
-const MCP_ROUTER: &str = "ou_mcp::build_router (/mcp, /mcp/events, /mcp/webhooks, /mcp/tools, /mcp/health and OAuth 2.1 discovery/consent/token routes) on PgMcpBackend, PgApiKeyVerifier, PgLiveAccessChecker, PgProjectDirectory, PgMcpOAuthStore, PgMcpAuditStore and McpRateLimiter";
+const MCP_ROUTER: &str = "ou_mcp::build_router (/mcp, /mcp/events, /mcp/webhooks, /mcp/tools, /mcp/health and OAuth 2.1 discovery/consent/token routes) on PgMcpBackend, PgApiKeyVerifier, PgLiveAccessChecker, PgProjectDirectory, PgMcpOAuthStore and McpRateLimiter";
 
 pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Mcp);
@@ -1064,8 +1064,7 @@ pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
         &resolver,
     ))))
     .with_consent_auth(resolver)
-    .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
-    .with_audit_store(Arc::new(PgMcpAuditStore::new(pool)));
+    .with_project_directory(Arc::new(PgProjectDirectory::new(pool)));
     if let Some(broadcaster) = context.mcp_broadcaster {
         state = state.with_event_broadcaster(Arc::clone(broadcaster));
     }

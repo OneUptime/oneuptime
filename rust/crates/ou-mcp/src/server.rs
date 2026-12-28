@@ -737,60 +737,7 @@ pub trait ProjectEventAccessGuard: Send + Sync + std::fmt::Debug {
     async fn api_key_plan_cutoff_refusal(&self, project_id: &str) -> Option<String>;
 }
 
-/// Pluggable persistence backend for [`McpAuditEntry`] records.
-#[async_trait]
-pub trait McpAuditStore: Send + Sync + std::fmt::Debug {
-    /// Persists a single MCP tool audit entry.
-    async fn record(&self, entry: &McpAuditEntry) -> Result<(), String>;
-
-    /// Lists recent audit entries (optionally filtered by `project_id`), newest first.
-    async fn list(
-        &self,
-        project_id: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<McpAuditEntry>, String>;
-}
-
-/// In-memory [`McpAuditStore`] used by default in tests.
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Debug, Default)]
-pub struct InMemoryMcpAuditStore {
-    entries: RwLock<Vec<McpAuditEntry>>,
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl InMemoryMcpAuditStore {
-    /// Creates an empty in-memory audit store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-#[async_trait]
-impl McpAuditStore for InMemoryMcpAuditStore {
-    async fn record(&self, entry: &McpAuditEntry) -> Result<(), String> {
-        self.entries.write().push(entry.clone());
-        Ok(())
-    }
-
-    async fn list(
-        &self,
-        project_id: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<McpAuditEntry>, String> {
-        let guard = self.entries.read();
-        Ok(guard
-            .iter()
-            .rev()
-            .filter(|e| project_id.is_none_or(|pid| e.project_id.as_deref() == Some(pid)))
-            .take(limit)
-            .cloned()
-            .collect())
-    }
-}
-
-/// How many audit entries a server keeps in memory, beside the store that keeps them all.
+/// How many audit entries a server keeps in memory.
 const AUDIT_LOG_LIMIT: usize = 1_000;
 
 /// Shared application state for the `ou-mcp` Axum server.
@@ -805,8 +752,6 @@ pub struct McpState {
     pub backend: Arc<dyn McpToolBackend>,
     /// Pluggable legacy API key verifier.
     pub api_keys: Arc<dyn ApiKeyVerifier>,
-    /// Optional persistent audit log store (e.g. `PgMcpAuditStore`).
-    pub audit_store: Option<Arc<dyn McpAuditStore>>,
     /// The last [`AUDIT_LOG_LIMIT`] audit entries, newest last.
     audit_log: RwLock<VecDeque<McpAuditEntry>>,
     /// Live closed-loop event broadcaster (Valkey webhook persistence, Pub/Sub fan-out,
@@ -877,7 +822,6 @@ impl McpState {
             write_policy,
             backend,
             api_keys,
-            audit_store: None,
             audit_log: RwLock::new(VecDeque::new()),
             broadcaster: Arc::new(McpEventBroadcaster::new()),
             project_event_guard: None,
@@ -926,12 +870,6 @@ impl McpState {
         self
     }
 
-    /// Attaches a persistent [`McpAuditStore`] (such as `PgMcpAuditStore`) to persist audit records.
-    pub fn with_audit_store(mut self, store: Arc<dyn McpAuditStore>) -> Self {
-        self.audit_store = Some(store);
-        self
-    }
-
     /// Replaces the closed-loop [`McpEventBroadcaster`] (e.g. with Valkey cache + Pub/Sub).
     pub fn with_event_broadcaster(mut self, broadcaster: Arc<McpEventBroadcaster>) -> Self {
         self.broadcaster = broadcaster;
@@ -952,23 +890,13 @@ impl McpState {
         self
     }
 
-    /// Appends an audit entry to the in-memory log, which keeps the last ones.
+    /// Appends an audit entry to the bounded in-memory log, which keeps the last ones.
     pub fn record_audit(&self, entry: McpAuditEntry) {
         let mut log = self.audit_log.write();
         if log.len() >= AUDIT_LOG_LIMIT {
             log.pop_front();
         }
         log.push_back(entry);
-    }
-
-    /// Persists an audit entry to `audit_store` (if configured) and appends it to the in-memory log.
-    pub async fn record_audit_async(&self, entry: McpAuditEntry) {
-        if let Some(store) = &self.audit_store {
-            if let Err(error) = store.record(&entry).await {
-                tracing::warn!(tool = %entry.tool_name, %error, "Failed to persist MCP audit entry");
-            }
-        }
-        self.record_audit(entry);
     }
 
     /// Returns a snapshot of recorded audit entries.

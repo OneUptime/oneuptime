@@ -140,25 +140,24 @@ pub use oauth::{
 #[cfg(any(test, feature = "testkit"))]
 pub use oauth::{InMemoryLiveAccessChecker, InMemoryMcpOAuthStore};
 pub use pg_store::{
-    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
-    PgProjectDirectory, PgProjectEventAccessGuard,
+    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory,
+    PgProjectEventAccessGuard,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use server::InMemoryApiKeyVerifier;
 #[cfg(any(test, feature = "testkit"))]
 pub use server::HEADER_MCP_SESSION_ID;
 pub use server::{
     build_mcp_router, decode_bounded_body, mcp_server_version, negotiate_protocol_version,
     negotiate_response_format, parse_json_body, read_bounded_body, reads_mcp_body_as_json,
     resolve_client_ip, ApiKeyIdentity, ApiKeyVerificationError, ApiKeyVerifier, BodyRefusal,
-    McpAuditEntry, McpAuditStore, McpCredential, McpState, ProjectEventAccessGuard,
-    ProtocolNegotiationOutcome, ResponseFormat, DEFAULT_TRUSTED_PROXY_HOPS,
-    HEADER_MCP_PROTOCOL_VERSION, HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS,
-    JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR,
-    LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE, MCP_EVENTS_HEARTBEAT_SECS,
-    MCP_EVENTS_READ_PERMISSIONS, MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME,
+    McpAuditEntry, McpCredential, McpState, ProjectEventAccessGuard, ProtocolNegotiationOutcome,
+    ResponseFormat, DEFAULT_TRUSTED_PROXY_HOPS, HEADER_MCP_PROTOCOL_VERSION, HEADER_X_API_KEY,
+    JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE,
+    MCP_EVENTS_HEARTBEAT_SECS, MCP_EVENTS_READ_PERMISSIONS, MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME,
     MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT, SUPPORTED_PROTOCOL_VERSIONS,
 };
-#[cfg(any(test, feature = "testkit"))]
-pub use server::{InMemoryApiKeyVerifier, InMemoryMcpAuditStore};
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
 pub use toolbox::{SharedToolReads, StatusPageAddresses};
