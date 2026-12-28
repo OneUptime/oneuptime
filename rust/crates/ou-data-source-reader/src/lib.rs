@@ -4,13 +4,16 @@
 //!
 //! - [`http`]: one request and its answer, asked again where the answer may pass.
 //! - [`secrets`]: what a connection string holds that no message may say.
+//! - [`clickhouse`]: ClickHouse HTTP parameter escaping and lineage query helpers.
 //! - [`dataverse`]: a Microsoft Dataverse environment.
 //! - [`entra`]: the access tokens of Microsoft Entra ID.
 //! - [`search_cluster`]: an Elasticsearch or OpenSearch cluster, read with GET requests alone.
 //! - [`skipped_tables`]: the tables a data source keeps refusing, left alone until their next try.
 //! - [`snowflake`]: the connection to a Snowflake account.
 //! - [`sql_server`]: the connection to a SQL Server, and the rows of what speaks its protocol.
+//! - [`sql_tables`]: dialect-aware SQL table extraction for views and BI queries.
 
+pub mod clickhouse;
 pub mod dataverse;
 pub mod entra;
 pub mod http;
@@ -20,3 +23,4 @@ mod settings;
 pub mod skipped_tables;
 pub mod snowflake;
 pub mod sql_server;
+pub mod sql_tables;

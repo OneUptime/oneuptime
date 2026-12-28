@@ -33,7 +33,7 @@ use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerA
 use mongodb::{Client as MongoClient, Collection, Database};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
-use ou_mongodb_relay::{read_connection_string, MongoRelay};
+use ou_mongodb_relay::{describe_mongo_error, read_connection_string, MongoRelay};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -603,7 +603,7 @@ impl MongoCatalog {
 
         let mut base_options = read_connection_string(connection_string)
             .await
-            .map_err(|e| format_mongo_error(&e.to_string()))?;
+            .map_err(|e| format_mongo_error(&describe_mongo_error(&e)))?;
         base_options.app_name = Some(APPLICATION_NAME.to_string());
         base_options.connect_timeout = Some(CONNECT_TIMEOUT);
         base_options.server_selection_timeout = Some(CONNECT_TIMEOUT);
@@ -628,7 +628,7 @@ impl MongoCatalog {
             let client = match MongoClient::with_options(options) {
                 Ok(c) => c,
                 Err(e) => {
-                    last_error = Some(format_mongo_error(&e.to_string()));
+                    last_error = Some(format_mongo_error(&describe_mongo_error(&e)));
                     continue;
                 }
             };
@@ -678,7 +678,7 @@ impl MongoCatalog {
                 while let Some(spec) = cursor
                     .try_next()
                     .await
-                    .map_err(|e| format_mongo_error(&e.to_string()))?
+                    .map_err(|e| format_mongo_error(&describe_mongo_error(&e)))?
                 {
                     let name = clamp_utf16(&spec.name, MAX_IDENTIFIER_LENGTH).into_owned();
                     if name.is_empty() || name.starts_with("system.") {
@@ -699,7 +699,7 @@ impl MongoCatalog {
                     .list_collection_names()
                     .authorized_collections(true)
                     .await
-                    .map_err(|e| format_mongo_error(&e.to_string()))?;
+                    .map_err(|e| format_mongo_error(&describe_mongo_error(&e)))?;
                 for raw_name in names {
                     let name = clamp_utf16(&raw_name, MAX_IDENTIFIER_LENGTH).into_owned();
                     if name.is_empty() || name.starts_with("system.") {
@@ -1027,13 +1027,13 @@ impl CatalogSession for MongoCatalog {
             .aggregate(pipeline)
             .max_time(STATEMENT_TIMEOUT)
             .await
-            .map_err(|e| format_mongo_error(&e.to_string()))?;
+            .map_err(|e| format_mongo_error(&describe_mongo_error(&e)))?;
 
         let mut docs = Vec::new();
         while let Some(d) = cursor
             .try_next()
             .await
-            .map_err(|e| format_mongo_error(&e.to_string()))?
+            .map_err(|e| format_mongo_error(&describe_mongo_error(&e)))?
         {
             docs.push(d);
         }

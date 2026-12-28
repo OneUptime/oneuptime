@@ -28,25 +28,25 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 /// Most characters of a compliance text field sent to OneUptime AI (`MAX_COMPLIANCE_TEXT_LENGTH`).
-pub const MAX_COMPLIANCE_TEXT_LENGTH: usize = 500;
+pub const MAX_COMPLIANCE_TEXT_LENGTH: usize = 600;
 /// Most services listed in a record dossier (`MAX_RECORD_SERVICES`).
 pub const MAX_RECORD_SERVICES: usize = 10;
 /// Most external hosts listed in a record dossier (`MAX_RECORD_HOSTS`).
-pub const MAX_RECORD_HOSTS: usize = 10;
+pub const MAX_RECORD_HOSTS: usize = 15;
 /// Most AI providers listed in a record dossier (`MAX_RECORD_AI_PROVIDERS`).
 pub const MAX_RECORD_AI_PROVIDERS: usize = 10;
 /// Most copies listed in a record dossier (`MAX_RECORD_COPIES`).
 pub const MAX_RECORD_COPIES: usize = 10;
 /// Most open issues listed in an impact assessment dossier (`MAX_ASSESSMENT_OPEN_ISSUES`).
-pub const MAX_ASSESSMENT_OPEN_ISSUES: usize = 15;
+pub const MAX_ASSESSMENT_OPEN_ISSUES: usize = 20;
 /// Most fixed issues listed in an impact assessment dossier (`MAX_ASSESSMENT_FIXED_ISSUES`).
 pub const MAX_ASSESSMENT_FIXED_ISSUES: usize = 10;
 /// Most store names listed in a requirement's scope fact (`MAX_EVIDENCE_STORE_NAMES`).
-pub const MAX_EVIDENCE_STORE_NAMES: usize = 15;
+pub const MAX_EVIDENCE_STORE_NAMES: usize = 20;
 /// Most accepted risks listed in a requirement's facts (`MAX_EVIDENCE_RISKS`).
 pub const MAX_EVIDENCE_RISKS: usize = 10;
 /// Most turned-off settings listed in a requirement's facts (`MAX_EVIDENCE_TURNED_OFF`).
-pub const MAX_EVIDENCE_TURNED_OFF: usize = 10;
+pub const MAX_EVIDENCE_TURNED_OFF: usize = 5;
 
 /// One service using a store (`AiRecordService`).
 #[derive(Debug, Clone, PartialEq, Eq)]

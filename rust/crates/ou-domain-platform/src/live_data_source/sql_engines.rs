@@ -22,7 +22,7 @@ use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
 use ou_http_kit::{behind_a_port, AnswerSize, CertificateCheck, Hosts, SsrfPolicy, TlsOptions};
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgDatabaseError, PgErrorPosition};
 use sqlx::{Connection as _, Executor as _};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -595,7 +595,7 @@ impl LiveDataSourceExecutor {
             .map_err(|err| {
                 format!(
                     "Could not connect to PostgreSQL data source: {}",
-                    sanitize_sql_error(&err.to_string(), source)
+                    sanitize_sql_error(&format_postgres_error(&err, None), source)
                 )
             })
     }
@@ -609,7 +609,7 @@ impl LiveDataSourceExecutor {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => Err(format!(
                 "PostgreSQL health check failed: {}",
-                sanitize_sql_error(&err.to_string(), source)
+                sanitize_sql_error(&format_postgres_error(&err, None), source)
             )),
             Err(_) => Err("PostgreSQL health check timed out.".to_string()),
         }
@@ -631,10 +631,11 @@ impl LiveDataSourceExecutor {
         let rows = match res {
             Ok(Ok(rows)) => rows,
             Ok(Err(err)) => {
+                let query_ctx = err.user_sql_offset.map(|offset| (sql_clean, offset));
                 return Err(format!(
                     "PostgreSQL query failed: {}",
-                    sanitize_sql_error(&err.to_string(), source)
-                ))
+                    sanitize_sql_error(&format_postgres_error(&err.error, query_ctx), source)
+                ));
             }
             Err(_) => return Err("PostgreSQL query timed out.".to_string()),
         };
@@ -1038,6 +1039,71 @@ fn answer_of_prometheus(
     })
 }
 
+/// Error from [`read_postgres`] paired with the character offset at which the user's SQL starts
+/// inside the statement sent to PostgreSQL, when the error came from that statement.
+struct PgReadError {
+    error: sqlx::Error,
+    user_sql_offset: Option<usize>,
+}
+
+/// Converts a 1-based PostgreSQL `P` (cursor position) index into a 1-based `(line, column)`
+/// inside `sql`, subtracting any wrapper `prefix_chars` (such as `DECLARE ... CURSOR FOR `).
+fn query_line_and_column(
+    sql: &str,
+    pos_1_based: usize,
+    prefix_chars: usize,
+) -> Option<(usize, usize)> {
+    if pos_1_based <= prefix_chars {
+        return None;
+    }
+    let offset = pos_1_based - prefix_chars - 1;
+    let total_chars = sql.chars().count();
+    if offset > total_chars {
+        return None;
+    }
+    let mut line = 1usize;
+    let mut column = 1usize;
+    let mut chars = sql.chars().take(offset).peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\n' {
+            line += 1;
+            column = 1;
+        } else if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                let _ = chars.next();
+            }
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    Some((line, column))
+}
+
+/// Formats a PostgreSQL `sqlx::Error` using PostgreSQL's own message (dropping sqlx's
+/// `"error returned from database: "` prefix and the server's C source-code `L` line number),
+/// appending the query's `(line L, column C)` when PostgreSQL reports a `P` cursor position.
+fn format_postgres_error(err: &sqlx::Error, query: Option<(&str, usize)>) -> String {
+    match err {
+        sqlx::Error::Database(db_err) => {
+            let message = db_err.message();
+            if let Some((sql, prefix_chars)) = query {
+                if let Some(pg_err) = db_err.try_downcast_ref::<PgDatabaseError>() {
+                    if let Some(PgErrorPosition::Original(pos)) = pg_err.position() {
+                        if let Some((line, column)) = query_line_and_column(sql, pos, prefix_chars)
+                        {
+                            return format!("{message} (line {line}, column {column})");
+                        }
+                    }
+                }
+            }
+            message.to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Reads up to `max_rows` rows of a query that begins with `head`. A cursor gives them as text,
 /// what PostgreSQL prints of a value whatever its type is. `SHOW` and `EXPLAIN`, whose cells are
 /// texts, have none.
@@ -1046,23 +1112,37 @@ async fn read_postgres(
     head: &str,
     sql: &str,
     max_rows: usize,
-) -> Result<RowsRead, sqlx::Error> {
+) -> Result<RowsRead, PgReadError> {
     let mut read = if matches!(head, "SELECT" | "WITH") {
         // The login may have a way of its own to write dates; how it reads them stays.
         let start = "START TRANSACTION READ ONLY; SET LOCAL DateStyle TO ISO";
-        conn.execute(sqlx::raw_sql(start)).await?;
+        conn.execute(sqlx::raw_sql(start))
+            .await
+            .map_err(|error| PgReadError {
+                error,
+                user_sql_offset: None,
+            })?;
         // Sent as one statement, so that it can hold no other.
-        let declare = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}");
+        let prefix = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR ");
+        let prefix_chars = prefix.chars().count();
+        let declare = format!("{prefix}{sql}");
         let declare = sqlx::query(sqlx::AssertSqlSafe(declare)).persistent(false);
-        conn.execute(declare).await?;
+        conn.execute(declare).await.map_err(|error| PgReadError {
+            error,
+            user_sql_offset: Some(prefix_chars),
+        })?;
         // One more than are told, to know whether there are.
         let fetch = format!("FETCH FORWARD {} FROM {CURSOR}", max_rows + 1);
         conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(fetch)))
     } else {
         conn.fetch(sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false))
     };
+    let fetch_offset = (!matches!(head, "SELECT" | "WITH")).then_some(0);
     let mut rows = RowsRead::up_to(max_rows);
-    while let Some(row) = read.try_next().await? {
+    while let Some(row) = read.try_next().await.map_err(|error| PgReadError {
+        error,
+        user_sql_offset: fetch_offset,
+    })? {
         if !rows.keep(postgres_row(&row)) {
             break;
         }
@@ -1734,6 +1814,96 @@ mod tests {
         let point = read(moments, "TimeSeries").await?["data"][0].clone();
         assert_eq!(point["timestamp"], expected[0]["time"]);
         assert_eq!(point["attributes"]["paid at"], paid_at);
+        Ok(())
+    }
+
+    #[test]
+    fn query_line_and_column_adjusts_for_cursor_prefix_and_newlines() {
+        let prefix_chars = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR ")
+            .chars()
+            .count();
+        assert_eq!(
+            query_line_and_column("SELECT nope", prefix_chars + 8, prefix_chars),
+            Some((1, 8))
+        );
+        assert_eq!(
+            query_line_and_column("SELECT 1,\n  nope", prefix_chars + 13, prefix_chars),
+            Some((2, 3))
+        );
+        assert_eq!(query_line_and_column("SELECT 1", 1, prefix_chars), None);
+        assert_eq!(
+            query_line_and_column("SELECT 1", prefix_chars + 100, prefix_chars),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn postgresql_errors_report_query_position_without_driver_prefix_or_source_line(
+    ) -> TestResult {
+        let url = or_skip!(service_url(PG_URL_VAR)?);
+        let source = source_at("PostgreSQL", &url::Url::parse(&url)?);
+        let exec = permissive_executor(15_000);
+        let end = Utc::now();
+
+        // Missing column on line 1: PostgreSQL message + (line 1, column 8), no sqlx prefix or PG C line.
+        let missing_col = exec
+            .query_postgres(&source, &query_req("SELECT nope", "Table", end, end))
+            .await
+            .err()
+            .ok_or("expected missing column error")?;
+        assert_eq!(
+            missing_col,
+            "PostgreSQL query failed: column \"nope\" does not exist (line 1, column 8)"
+        );
+
+        // Missing column on line 2: line and column reflect the user query, not the cursor prefix.
+        let multiline = exec
+            .query_postgres(&source, &query_req("SELECT 1,\n  nope", "Table", end, end))
+            .await
+            .err()
+            .ok_or("expected multiline missing column error")?;
+        assert_eq!(
+            multiline,
+            "PostgreSQL query failed: column \"nope\" does not exist (line 2, column 3)"
+        );
+
+        // Syntax error: reports (line 1, column 8) rather than scan.l's C source line.
+        let syntax = exec
+            .query_postgres(&source, &query_req("SELECT {", "Table", end, end))
+            .await
+            .err()
+            .ok_or("expected syntax error")?;
+        assert_eq!(
+            syntax,
+            "PostgreSQL query failed: syntax error at or near \"{\" (line 1, column 8)"
+        );
+
+        // Runtime error (no PG position field): clean message alone.
+        let runtime = exec
+            .query_postgres(&source, &query_req("SELECT 1 / 0", "Table", end, end))
+            .await
+            .err()
+            .ok_or("expected division by zero error")?;
+        assert_eq!(runtime, "PostgreSQL query failed: division by zero");
+
+        // Connect error (non-existent database): clean PostgreSQL message, no sqlx prefix or source line.
+        let mut bad_db = source.clone();
+        bad_db.database_name = Some(unique_name("ou_missing_db"));
+        let connect_err = exec
+            .connect_postgres(&bad_db)
+            .await
+            .err()
+            .ok_or("expected bad database error")?;
+        assert!(
+            connect_err.starts_with("Could not connect to PostgreSQL data source: database \""),
+            "unexpected connect error: {connect_err}"
+        );
+        assert!(
+            !connect_err.contains("error returned from database:")
+                && !connect_err.contains("at line "),
+            "connect error leaked driver prefix or C source line: {connect_err}"
+        );
+
         Ok(())
     }
 

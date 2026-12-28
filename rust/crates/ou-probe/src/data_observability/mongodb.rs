@@ -13,7 +13,7 @@ use ou_data_source_reader::http::EngineError;
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
-use ou_mongodb_relay::{read_connection_string, MongoRelay};
+use ou_mongodb_relay::{describe_mongo_error, read_connection_string, MongoRelay};
 use std::collections::BTreeSet;
 
 const DEFAULT_PORT: u16 = 27017;
@@ -376,7 +376,7 @@ async fn pin_mongo_candidates(
 
     let mut base = read_connection_string(connection_string)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| describe_mongo_error(&e))?;
     base.app_name = Some(APPLICATION_NAME.to_string());
     base.connect_timeout = Some(CONNECT_TIMEOUT);
     base.server_selection_timeout = Some(CONNECT_TIMEOUT);
@@ -502,7 +502,7 @@ async fn open_mongo_client(
         let client = match MongoClient::with_options(options) {
             Ok(c) => c,
             Err(e) => {
-                last_error = Some(e.to_string());
+                last_error = Some(describe_mongo_error(&e));
                 continue;
             }
         };
@@ -542,12 +542,16 @@ async fn read_mongo_database(
     let mut cursor = database
         .list_collections()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| describe_mongo_error(&e))?;
     let mut tables = Vec::new();
     let mut columns = Vec::new();
     let mut edges = Vec::new();
 
-    while let Some(spec) = cursor.try_next().await.map_err(|e| e.to_string())? {
+    while let Some(spec) = cursor
+        .try_next()
+        .await
+        .map_err(|e| describe_mongo_error(&e))?
+    {
         if tables.len() >= remaining_tables {
             break;
         }
@@ -655,9 +659,13 @@ async fn run_mongo_check_query(
         .aggregate(pipeline)
         .max_time(STATEMENT_TIMEOUT)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| describe_mongo_error(&e))?;
     let mut docs = Vec::new();
-    while let Some(d) = cursor.try_next().await.map_err(|e| e.to_string())? {
+    while let Some(d) = cursor
+        .try_next()
+        .await
+        .map_err(|e| describe_mongo_error(&e))?
+    {
         docs.push(d);
     }
     if docs.is_empty() {

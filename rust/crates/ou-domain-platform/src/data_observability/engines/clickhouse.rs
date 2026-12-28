@@ -2,6 +2,7 @@
 //! `ClickHouseCatalog` in `TableHealthCollector.ts` at `9d77202ce4e`).
 
 use crate::data_observability::asset_facts::data_table_key;
+use crate::data_observability::bi::tables::SqlTableDialect;
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::engines::http::{
     busy_of_exchange, failed_answer_error, read_error_code, read_request_id_header,
@@ -11,9 +12,9 @@ pub use crate::data_observability::engines::http::{
     classify_clickhouse_answer, read_clickhouse_exception, ClickHouseException,
 };
 use crate::data_observability::engines::{
-    extract_sql_tables, json_map_to_row, read_column_row, read_count_cell, read_lineage_row,
-    read_lookback, read_text_cell, read_view_lineage, CatalogRead, CatalogSession, LineageRead,
-    RawColumn, RawTable, MAX_IDENTIFIER_LENGTH,
+    extract_sql_tables_for_dialect, json_map_to_row, read_column_row, read_count_cell,
+    read_lineage_row, read_lookback, read_text_cell, read_view_lineage, CatalogRead,
+    CatalogSession, LineageRead, RawColumn, RawTable, MAX_IDENTIFIER_LENGTH,
 };
 use crate::data_observability::js::{clamp_utf16, js_trim};
 use crate::data_observability::table_health::{
@@ -24,6 +25,12 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use http::Method;
+use ou_data_source_reader::clickhouse::{
+    clickhouse_insert_lineage_sql, clickhouse_view_definition_sql, clickhouse_view_definitions_sql,
+    escape_clickhouse_param, is_clickhouse_view_definition_truncated,
+    read_clickhouse_insert_target, read_clickhouse_materialized_view_target,
+    read_clickhouse_name as read_ch_name, CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS,
+};
 use ou_database_agent::rows::Row;
 use ou_security_connectors::transport::{ConnectorTransport, HttpBody, HttpRequest};
 use serde_json::{Map, Value};
@@ -397,7 +404,10 @@ impl ClickHouseHttpApi {
             query_pairs.push(("database".to_string(), db.clone()));
         }
         for (idx, value) in params.iter().enumerate() {
-            query_pairs.push((format!("param_p{}", idx + 1), value.clone()));
+            query_pairs.push((
+                format!("param_p{}", idx + 1),
+                escape_clickhouse_param(value),
+            ));
         }
         let query_string: String = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(&query_pairs)
@@ -491,93 +501,14 @@ pub fn read_clickhouse_kind(engine: &str, name: &str) -> Option<&'static str> {
     Some("Table")
 }
 
-fn unquote_clickhouse_name(part: &str) -> String {
-    let trimmed = part.trim();
-    let quoted = ['`', '"']
-        .into_iter()
-        .find_map(|quote| trimmed.strip_prefix(quote)?.strip_suffix(quote));
-    if let Some(inner) = quoted {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(next) = chars.next() {
-                    out.push(next);
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        return out;
-    }
-    trimmed.to_string()
-}
-
-fn split_clickhouse_parts(value: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let chars: Vec<char> = value.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '.') {
-            i += 1;
-        }
-        if i >= chars.len() {
-            break;
-        }
-        if matches!(chars[i], '`' | '"') {
-            let quote = chars[i];
-            let start = i;
-            i += 1;
-            while i < chars.len() {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            parts.push(chars[start..i].iter().collect());
-        } else if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
-            let start = i;
-            while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '$'))
-            {
-                i += 1;
-            }
-            parts.push(chars[start..i].iter().collect());
-        } else {
-            break;
-        }
-    }
-    parts
-}
-
 /// Parses `"db.table"`, ``"`db`.`table`"``, or `"table"` relative to `current_database`.
 pub fn read_clickhouse_name(value: &str, current_database: &str) -> Option<(String, String)> {
-    let parts = split_clickhouse_parts(value);
-    match parts.len() {
-        1 if !current_database.is_empty() => Some((
-            current_database.to_string(),
-            unquote_clickhouse_name(&parts[0]),
-        )),
-        2 => Some((
-            unquote_clickhouse_name(&parts[0]),
-            unquote_clickhouse_name(&parts[1]),
-        )),
-        _ => None,
-    }
+    read_ch_name(value, current_database)
 }
 
 /// Parses `INSERT INTO [TABLE] db.table ...` target (`readInsertTarget`).
 pub fn read_insert_target(query: &str, current_database: &str) -> Option<(String, String)> {
-    let rest = skip_keyword(query.trim_start(), "INSERT")?;
-    let rest = skip_keyword(rest, "INTO")?;
-    let rest = skip_keyword(rest, "TABLE").unwrap_or(rest);
-    let target = take_qualified_name(rest);
-    read_clickhouse_name(target, current_database)
+    read_clickhouse_insert_target(query, current_database)
 }
 
 /// Parses `CREATE MATERIALIZED VIEW db.view [ON CLUSTER ...] TO db.table` target
@@ -586,89 +517,7 @@ pub fn read_materialized_view_target(
     definition: &str,
     view_database: &str,
 ) -> Option<(String, String)> {
-    let rest = skip_keyword(definition.trim_start(), "CREATE")?;
-    let rest = skip_keyword(rest, "MATERIALIZED")?;
-    let rest = skip_keyword(rest, "VIEW")?;
-    let view_name = take_qualified_name(rest);
-    if view_name.is_empty() {
-        return None;
-    }
-    let mut rest = rest[view_name.len()..].trim_start();
-    if let Some(after_on) = skip_keyword(rest, "ON") {
-        if let Some(after_cluster) = skip_keyword(after_on, "CLUSTER") {
-            let cluster_end = after_cluster
-                .find(char::is_whitespace)
-                .unwrap_or(after_cluster.len());
-            rest = after_cluster[cluster_end..].trim_start();
-        }
-    }
-    let after_to = skip_keyword(rest, "TO")?;
-    let target = take_qualified_name(after_to);
-    read_clickhouse_name(target, view_database)
-}
-
-fn skip_keyword<'a>(input: &'a str, keyword: &str) -> Option<&'a str> {
-    let trimmed = input.trim_start();
-    let prefix = trimmed.get(..keyword.len())?;
-    if !prefix.eq_ignore_ascii_case(keyword) {
-        return None;
-    }
-    let after = &trimmed[keyword.len()..];
-    if after.is_empty() || after.starts_with(char::is_whitespace) {
-        Some(after.trim_start())
-    } else {
-        None
-    }
-}
-
-fn take_qualified_name(input: &str) -> &str {
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    let mut count = 0;
-    while i < bytes.len() && count < 2 {
-        let start_i = i;
-        if matches!(bytes[i], b'`' | b'"') {
-            let quote = bytes[i];
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$'))
-            {
-                i += 1;
-            }
-        } else {
-            break;
-        }
-        if i == start_i {
-            break;
-        }
-        count += 1;
-        let saved = i;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'.' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-        } else {
-            i = saved;
-            break;
-        }
-    }
-    &input[..i]
+    read_clickhouse_materialized_view_target(definition, view_database)
 }
 
 /// Extracts `INSERT ... SELECT` lineage from `system.query_log` rows.
@@ -686,28 +535,30 @@ pub fn read_clickhouse_insert_lineage(rows: &[Map<String, Value>]) -> Vec<Collec
         let Some((down_schema, down_table)) = read_insert_target(query_text, current_db) else {
             continue;
         };
-        let Some(tables) = row.get("tables").and_then(Value::as_array) else {
+        let Some(tables) = row
+            .get("query_tables")
+            .or_else(|| row.get("tables"))
+            .and_then(Value::as_array)
+        else {
             continue;
         };
         for name in tables {
             let Some(text) = name.as_str() else {
                 continue;
             };
-            let Some((up_schema, up_table)) = text.split_once('.') else {
+            let Some((up_schema, up_table)) = read_ch_name(text, "").or_else(|| {
+                text.split_once('.')
+                    .filter(|(s, t)| !s.is_empty() && !t.is_empty())
+                    .map(|(s, t)| (s.to_string(), t.to_string()))
+            }) else {
                 continue;
             };
             if up_schema.is_empty() || up_table.is_empty() {
                 continue;
             }
             let mut edge_map = Map::new();
-            edge_map.insert(
-                "upstream_schema".to_string(),
-                Value::String(up_schema.to_string()),
-            );
-            edge_map.insert(
-                "upstream_table".to_string(),
-                Value::String(up_table.to_string()),
-            );
+            edge_map.insert("upstream_schema".to_string(), Value::String(up_schema));
+            edge_map.insert("upstream_table".to_string(), Value::String(up_table));
             edge_map.insert(
                 "downstream_schema".to_string(),
                 Value::String(down_schema.clone()),
@@ -731,7 +582,7 @@ pub fn read_clickhouse_insert_lineage(rows: &[Map<String, Value>]) -> Vec<Collec
     edges
 }
 
-/// Extracts view lineage from regular ClickHouse views (`CREATE VIEW ... AS SELECT ...`).
+/// Extracts view lineage from regular ClickHouse views (`as_select` or legacy `CREATE VIEW ... AS`).
 pub fn read_clickhouse_view_lineage(rows: &[Map<String, Value>]) -> Vec<CollectedLineageEdge> {
     let mut edges = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -753,8 +604,8 @@ pub fn read_clickhouse_view_lineage(rows: &[Map<String, Value>]) -> Vec<Collecte
         if database.is_empty() || view_name.is_empty() || definition.is_empty() {
             continue;
         }
-        let sql = split_after_as(definition).unwrap_or(definition);
-        for table_ref in extract_sql_tables(sql) {
+        let sql = clickhouse_view_definition_sql(definition);
+        for table_ref in extract_sql_tables_for_dialect(sql, SqlTableDialect::ClickHouse) {
             let up_schema = table_ref.schema.unwrap_or_else(|| database.clone());
             let up_table = table_ref.table;
             let same_db = up_schema.eq_ignore_ascii_case(&database);
@@ -789,22 +640,6 @@ pub fn read_clickhouse_view_lineage(rows: &[Map<String, Value>]) -> Vec<Collecte
     }
     edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
     edges
-}
-
-fn split_after_as(definition: &str) -> Option<&str> {
-    let bytes = definition.as_bytes();
-    let mut i = 0;
-    while i + 3 <= bytes.len() {
-        let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
-        if before_ok
-            && bytes[i..i + 2].eq_ignore_ascii_case(b"AS")
-            && bytes[i + 2].is_ascii_whitespace()
-        {
-            return Some(definition[i + 2..].trim_start());
-        }
-        i += 1;
-    }
-    None
 }
 
 /// ClickHouse catalog session (`ClickHouseCatalog`).
@@ -1162,12 +997,8 @@ impl CatalogSession for ClickHouseCatalog {
 
         if self.has_regular_views {
             let (v_filter_sql, v_filter_params) = self.database_filter("database");
-            let v_sql = format!(
-                "SELECT database, name, substring(create_table_query, 1, 4000) AS definition
-                 FROM system.tables
-                 WHERE {v_filter_sql} AND engine = 'View'
-                 LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
-            );
+            let v_sql =
+                clickhouse_view_definitions_sql(&v_filter_sql, MAX_LINEAGE_EDGES_PER_COLLECTION);
             match self
                 .api
                 .query(
@@ -1179,6 +1010,16 @@ impl CatalogSession for ClickHouseCatalog {
             {
                 Ok(regular_rows) => {
                     let count = regular_rows.len();
+                    let truncated_count = regular_rows
+                        .iter()
+                        .filter(|row| is_clickhouse_view_definition_truncated(row))
+                        .count();
+                    if truncated_count > 0 {
+                        views.is_view_lineage_complete = false;
+                        views.warnings.push(format!(
+                            "The lineage of {truncated_count} view(s) may be incomplete because their definition is longer than {CLICKHOUSE_VIEW_DEFINITION_MAX_CHARS} characters."
+                        ));
+                    }
                     views
                         .edges
                         .extend(read_clickhouse_view_lineage(&regular_rows));
@@ -1200,18 +1041,7 @@ impl CatalogSession for ClickHouseCatalog {
         if lookback == 0 {
             return Ok(views);
         }
-        let ins_sql = format!(
-            "SELECT any(substring(query, 1, 2000)) AS query_text, any(tables) AS tables,
-                    any(current_database) AS current_database, argMax(user, event_time) AS seen_by,
-                    dateDiff('second', max(event_time), now()) AS seconds_since_seen
-             FROM system.query_log
-             WHERE event_date >= toDate(now() - INTERVAL {lookback} SECOND)
-               AND event_time > now() - INTERVAL {lookback} SECOND
-               AND type = 'QueryFinish' AND query_kind = 'Insert' AND length(tables) > 1
-             GROUP BY normalized_query_hash
-             ORDER BY seconds_since_seen
-             LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
-        );
+        let ins_sql = clickhouse_insert_lineage_sql(lookback, MAX_LINEAGE_EDGES_PER_COLLECTION);
         match self
             .api
             .query(&ins_sql, &[], "reading insert lineage (system.query_log)")
@@ -1264,8 +1094,10 @@ impl std::fmt::Debug for ClickHouseCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::AllowlistEntry;
     use ou_security_connectors::testing::{answer, timed_out, with_header, FakeApi};
-    use ou_security_connectors::transport::HttpResponse;
+    use ou_security_connectors::transport::{GuardedTransport, HttpResponse};
+    use ou_testkit::{or_skip, run_detached, unique_name, ClickHouseServer};
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -1592,10 +1424,15 @@ mod tests {
                     200,
                     &json!({"data": [{"database": "analytics", "name": "events", "dependencies_database": ["analytics"], "dependencies_table": ["mv_events"]}]}),
                 ))
+            } else if body.contains("as_select") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"database": "analytics", "name": "v_events", "definition": "SELECT * FROM analytics.events", "is_truncated": 0}]}),
+                ))
             } else if body.contains("create_table_query") {
                 Ok(answer(
                     200,
-                    &json!({"data": [{"database": "analytics", "name": "v_events", "engine": "View", "definition": "CREATE VIEW analytics.v_events AS SELECT * FROM analytics.events"}]}),
+                    &json!({"data": [{"database": "analytics", "name": "mv_events", "definition": "CREATE MATERIALIZED VIEW analytics.mv_events TO analytics.rollup AS SELECT * FROM analytics.events"}]}),
                 ))
             } else if body.contains("system.tables") {
                 Ok(answer(
@@ -1623,6 +1460,276 @@ mod tests {
             .await
             .map_err(EngineError::into_message)?;
         assert!(!lin.edges.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clickhouse_truncated_view_definition_warns_and_marks_view_lineage_incomplete(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, _| {
+            let body = match &req.body {
+                Some(HttpBody::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            if body.contains("as_select") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"database": "analytics", "name": "v_huge", "definition": "SELECT 1", "is_truncated": 1}]}),
+                ))
+            } else if body.contains("dependencies_table")
+                || body.contains("create_table_query")
+                || body.contains("system.columns")
+            {
+                Ok(answer(200, &json!({"data": []})))
+            } else if body.contains("system.tables") {
+                Ok(answer(
+                    200,
+                    &json!({"data": [{"table_schema": "analytics", "table_name": "v_huge", "engine": "View", "total_rows": 0, "total_bytes": 0, "parts_table": "", "write_count": 0}]}),
+                ))
+            } else {
+                Ok(answer(200, &json!({"data": [{"ok": 1}]})))
+            }
+        });
+
+        let mut cat = ClickHouseCatalog::open("http://default:@ch.internal:8123/analytics", mock)
+            .await
+            .map_err(EngineError::into_message)?;
+        let opts = TableHealthCollectOptions::new();
+        let _ = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+        assert!(!lin.is_view_lineage_complete);
+        assert!(
+            lin.warnings.iter().any(|w| w.contains("1 view(s)")),
+            "expected truncation warning, got {:?}",
+            lin.warnings
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_clickhouse_collects_query_log_lineage_wide_and_quoted_views_and_backslash_params(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        struct DropDbs {
+            server: ClickHouseServer,
+            dbs: Vec<String>,
+        }
+        impl Drop for DropDbs {
+            fn drop(&mut self) {
+                let server = self.server.clone();
+                let dbs = std::mem::take(&mut self.dbs);
+                run_detached(move || async move {
+                    for db in dbs {
+                        let escaped = db.replace('`', "``");
+                        let _ = server
+                            .execute(&format!("DROP DATABASE IF EXISTS `{escaped}` SYNC"))
+                            .await;
+                    }
+                });
+            }
+        }
+
+        let server = or_skip!(ClickHouseServer::from_env()?);
+        let db = unique_name("ou_ch_lin");
+        let weird_db = format!("we-ird {}", unique_name("db"));
+        let _cleanup = DropDbs {
+            server: server.clone(),
+            dbs: vec![db.clone(), weird_db.clone()],
+        };
+
+        server.execute(&format!("CREATE DATABASE `{db}`")).await?;
+        server
+            .execute(&format!("CREATE DATABASE `{weird_db}`"))
+            .await?;
+
+        // 1. Tables for query_log INSERT ... SELECT lineage and backslash check tests.
+        server
+            .execute(&format!(
+                "CREATE TABLE `{db}`.src (id UInt64, v String) ENGINE = MergeTree ORDER BY id"
+            ))
+            .await?;
+        server
+            .execute(&format!(
+                "CREATE TABLE `{db}`.dst (id UInt64, v String) ENGINE = MergeTree ORDER BY id"
+            ))
+            .await?;
+        server
+            .execute(&format!(
+                "INSERT INTO `{db}`.src VALUES (1, 'foo bar'), (2, 'a foo'), (3, '123'), (4, 'C:\\\\temp'), (5, 'a.b')"
+            ))
+            .await?;
+        server
+            .execute(&format!(
+                "INSERT INTO `{db}`.dst SELECT id, v FROM `{db}`.src"
+            ))
+            .await?;
+        server.execute("SYSTEM FLUSH LOGS").await?;
+
+        // 2. Wide regular view (>4000 chars before FROM in create_table_query, 150 columns).
+        let wide_cols_def: Vec<String> = (1..=150)
+            .map(|i| format!("long_descriptive_column_name_{i:03} UInt64"))
+            .collect();
+        let wide_cols_sel: Vec<String> = (1..=150)
+            .map(|i| format!("id AS long_descriptive_column_name_{i:03}"))
+            .collect();
+        server
+            .execute(&format!(
+                "CREATE TABLE `{db}`.wide_src (id UInt64) ENGINE = MergeTree ORDER BY id"
+            ))
+            .await?;
+        server
+            .execute(&format!(
+                "CREATE VIEW `{db}`.v_wide ({}) AS SELECT {} FROM `{db}`.wide_src",
+                wide_cols_def.join(", "),
+                wide_cols_sel.join(", ")
+            ))
+            .await?;
+
+        // 3. Regular view containing '--' inside a string literal before FROM.
+        server
+            .execute(&format!(
+                "CREATE VIEW `{db}`.v_dash AS SELECT '--' AS sep, id FROM `{db}`.src"
+            ))
+            .await?;
+
+        // 4. Regular view referencing a weirdly named database and table with spaces, hyphens, dots.
+        server
+            .execute(&format!(
+                "CREATE TABLE `{weird_db}`.`t.ab le` (id UInt64) ENGINE = MergeTree ORDER BY id"
+            ))
+            .await?;
+        server
+            .execute(&format!(
+                "CREATE VIEW `{db}`.v_weird AS SELECT id FROM `{weird_db}`.`t.ab le`"
+            ))
+            .await?;
+
+        let conn_str = json!({
+            "host": server.base_url,
+            "user": server.username,
+            "password": server.password,
+            "database": db,
+        })
+        .to_string();
+        let allow_loopback =
+            AllowlistEntry::parse("127.0.0.1/32").ok_or("failed to parse loopback allowlist")?;
+        let transport: Arc<dyn ConnectorTransport> =
+            Arc::new(GuardedTransport::new(false, "oneuptime-test").reaching(vec![allow_loopback]));
+        let mut cat = ClickHouseCatalog::open(&conn_str, transport)
+            .await
+            .map_err(EngineError::into_message)?;
+
+        let mut opts = TableHealthCollectOptions::new();
+        opts.query_history_lookback_in_seconds = 3600;
+        let _ = cat.read(&opts).await.map_err(EngineError::into_message)?;
+        let lin = cat
+            .read_lineage(&opts)
+            .await
+            .map_err(EngineError::into_message)?;
+
+        assert!(
+            !lin.warnings
+                .iter()
+                .any(|w| w.contains("ILLEGAL_AGGREGATION") || w.contains("query history")),
+            "unexpected query_log lineage warning: {:?}",
+            lin.warnings
+        );
+        assert!(
+            lin.edges.iter().any(|e| {
+                e.source == "Query History"
+                    && e.upstream_schema == db
+                    && e.upstream_table == "src"
+                    && e.downstream_schema == db
+                    && e.downstream_table == "dst"
+            }),
+            "missing Query History src -> dst edge in {:?}",
+            lin.edges
+        );
+        assert!(
+            lin.edges.iter().any(|e| {
+                e.source == "View Definition"
+                    && e.upstream_schema == db
+                    && e.upstream_table == "wide_src"
+                    && e.downstream_table == "v_wide"
+            }),
+            "missing wide view edge in {:?}",
+            lin.edges
+        );
+        assert!(
+            lin.edges.iter().any(|e| {
+                e.source == "View Definition"
+                    && e.upstream_schema == db
+                    && e.upstream_table == "src"
+                    && e.downstream_table == "v_dash"
+            }),
+            "missing '--'-string view edge in {:?}",
+            lin.edges
+        );
+        assert!(
+            lin.edges.iter().any(|e| {
+                e.source == "View Definition"
+                    && e.upstream_database.as_deref() == Some(weird_db.as_str())
+                    && e.upstream_schema == weird_db
+                    && e.upstream_table == "t.ab le"
+                    && e.downstream_table == "v_weird"
+            }),
+            "missing quoted weird-name view edge in {:?}",
+            lin.edges
+        );
+
+        // 5. Backslash parameter escaping in ClickHouse checks (#21802).
+        let mismatch_pct = |rows: &[Row]| -> Option<u64> {
+            rows.first().and_then(|r| read_count_cell(r.get("value")))
+        };
+        let r_word = cat
+            .read_aggregate(
+                &format!(
+                    "SELECT countIf(NOT match(v, {{p1:String}})) * 100 / count() AS value FROM `{db}`.src"
+                ),
+                &[r"\bfoo\b".to_string()],
+                None,
+            )
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(mismatch_pct(&r_word), Some(60));
+
+        let r_path_re = cat
+            .read_aggregate(
+                &format!(
+                    "SELECT countIf(NOT match(v, {{p1:String}})) * 100 / count() AS value FROM `{db}`.src"
+                ),
+                &[r"^C:\\temp$".to_string()],
+                None,
+            )
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(mismatch_pct(&r_path_re), Some(80));
+
+        let r_path_val = cat
+            .read_aggregate(
+                &format!(
+                    "SELECT countIf(v != {{p1:String}}) * 100 / count() AS value FROM `{db}`.src"
+                ),
+                &[r"C:\temp".to_string()],
+                None,
+            )
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(mismatch_pct(&r_path_val), Some(80));
+
+        let r_trailing = cat
+            .read_aggregate(
+                &format!("SELECT countIf(v = {{p1:String}}) AS value FROM `{db}`.src"),
+                &[r"a\".to_string()],
+                None,
+            )
+            .await
+            .map_err(EngineError::into_message)?;
+        assert_eq!(mismatch_pct(&r_trailing), Some(0));
+
+        Box::new(cat).close().await;
         Ok(())
     }
 }
