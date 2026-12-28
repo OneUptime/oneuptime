@@ -24,9 +24,8 @@ use crate::router::stores::CallLogCallbackRecord;
 use crate::router::{
     answers, constant_time_str_eq, json_error, parse_form_params, NotificationRouterState,
 };
-use crate::voice_sms::{
-    rewrite_twilio_public_path, AlternativeCallGather, CallScript, TelephonyProviderKind,
-};
+use crate::twilio_requests::public_path;
+use crate::voice_sms::{AlternativeCallGather, CallScript, TelephonyProviderKind};
 
 /// The address a page gives for its keys, up to the notification it is about.
 const PAGE_KEYS: &str = "/user-notification-log-timeline/call/gather-input/";
@@ -200,7 +199,7 @@ fn say(
         }
         answers.append_pair(WRONG_KEYS_PARAM, &again.wrong_keys.to_string());
         let base = state.twilio_public_base_url.trim_end_matches('/');
-        let path = rewrite_twilio_public_path(uri.path());
+        let path = public_path(uri.path());
         AlternativeCallGather {
             action_url: Some(format!("{base}{path}?{}", answers.finish())),
             ..again.question.clone().in_the_name_of(&brand)

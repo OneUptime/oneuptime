@@ -15,10 +15,10 @@ use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::{Json, Router};
 use ou_config::EnvSource;
 use ou_domain_incidents::live_notifications::{older_servers, LiveNotificationDispatcher};
-use ou_domain_incidents::pg::PgTwilioAccounts;
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_http_kit::testing::{https_server, TestCa};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
+use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioCallbackChecks};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -374,7 +374,8 @@ async fn pressed(w: &OnCallWorld, script: &str, key: &str) -> TestResult<Heard> 
     let server = w.state();
     let environment = EnvSource::from_pairs([("ENCRYPTION_SECRET", SECRET)]);
     let accounts = PgTwilioAccounts::new(w.pool.clone(), environment);
-    server.set_twilio_accounts(Arc::new(accounts));
+    let checks = TwilioCallbackChecks::in_process(Arc::new(accounts));
+    server.set_twilio_checks(Arc::new(checks));
     let (_, said) = press(&server, script, key, ("AC1", "token")).await?;
     Heard::from_script(&said)
 }

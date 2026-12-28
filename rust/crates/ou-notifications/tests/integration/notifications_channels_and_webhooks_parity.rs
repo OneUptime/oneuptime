@@ -14,6 +14,7 @@
 //!   with real `EmailLog`/`UserOnCallLogTimeline`/`serverSendingHealth` updates, Sinch `pie` & Azure
 //!   ACS `RecognizeCompleted` DTMF + `CreateCallFailed` SIP subCodes, `/api/slack/{interactive,command,options-load}`,
 //!   and `MailService` recording real `serverSendingHealth` & `ProjectSMTPConfig.sendingHealth`.
+use crate::provider_webhooks::{PostTo as _, Webhook};
 use crate::router_support::{
     get_with_headers, post_json, post_json_with_headers, router, send, FakeProvider,
     RecordedAnswers, RecordingMailTransport, TestAuthFixture, TestResult,
@@ -57,8 +58,8 @@ use ou_notifications::telephony_config::{
     build_telegram_verification_info, is_high_risk_phone_number,
 };
 use ou_notifications::voice_sms::{
-    compute_twilio_signature, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, TelephonyProviderKind,
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
+    TelephonyProviderKind,
 };
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WHATSAPP_TEMPLATES};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -1196,25 +1197,18 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
 
     // 1. Twilio AMD callback verifies GlobalConfig.twilioAuthToken signature, marks Voicemail
     //    & timeline Not Answered (and skips already-acked timeline)
-    let amd_path = format!("/api/notification/call/amd-callback/{amd_call_id}/tok-amd-1");
-    let amd_url = format!(
-        "https://oneuptime.example.com/notification/call/amd-callback/{amd_call_id}/tok-amd-1"
-    );
-    let amd_sig = compute_twilio_signature(
-        twilio_auth_token,
-        &amd_url,
-        &std::collections::BTreeMap::from([
-            ("AnsweredBy".to_owned(), vec!["machine_end_beep".to_owned()]),
-            ("CallSid".to_owned(), vec!["CA123".to_owned()]),
-        ]),
-    );
-    let amd_req = Request::builder()
-        .method("POST")
-        .uri(&amd_path)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("x-twilio-signature", amd_sig)
-        .body(Body::from("AnsweredBy=machine_end_beep&CallSid=CA123"))?;
-    let amd_resp = send(&app, amd_req).await?;
+    let account = ("AccountSid", "ACglobalwave3");
+    let report = |log: Uuid, token: &str, fields: &[(&'static str, &str)]| {
+        let path = format!("/call/amd-callback/{log}/{token}");
+        Webhook::by("Twilio", twilio_auth_token, &path, fields)
+    };
+    let machine = [
+        account,
+        ("AnsweredBy", "machine_end_beep"),
+        ("CallSid", "CA123"),
+    ];
+    let amd_req = report(amd_call_id, "tok-amd-1", &machine)?;
+    let amd_resp = amd_req.post_to(&app).await?;
     assert_eq!(amd_resp.status, StatusCode::OK, "amd: {}", amd_resp.text());
     let amd_call_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "CallLog" WHERE "_id" = $1"#)
@@ -1229,25 +1223,13 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
             .await?;
     assert_eq!(amd_tl_status, "Not Answered");
 
-    let acked_amd_path = format!("/api/notification/call/amd-callback/{acked_call_id}/tok-amd-2");
-    let acked_amd_url = format!(
-        "https://oneuptime.example.com/notification/call/amd-callback/{acked_call_id}/tok-amd-2"
-    );
-    let acked_amd_sig = compute_twilio_signature(
-        twilio_auth_token,
-        &acked_amd_url,
-        &std::collections::BTreeMap::from([
-            ("AnsweredBy".to_owned(), vec!["machine_start".to_owned()]),
-            ("CallSid".to_owned(), vec!["CA124".to_owned()]),
-        ]),
-    );
-    let acked_amd_req = Request::builder()
-        .method("POST")
-        .uri(&acked_amd_path)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("x-twilio-signature", acked_amd_sig)
-        .body(Body::from("AnsweredBy=machine_start&CallSid=CA124"))?;
-    let acked_amd_resp = send(&app, acked_amd_req).await?;
+    let machine = [
+        account,
+        ("AnsweredBy", "machine_start"),
+        ("CallSid", "CA124"),
+    ];
+    let acked_amd_req = report(acked_call_id, "tok-amd-2", &machine)?;
+    let acked_amd_resp = acked_amd_req.post_to(&app).await?;
     assert_eq!(acked_amd_resp.status, StatusCode::OK);
     let acked_tl_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)

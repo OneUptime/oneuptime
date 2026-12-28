@@ -2,15 +2,21 @@
 //! account is checked with (#16834), through the app's routes against a real PostgreSQL: the
 //! secret the settings of that channel give for the provider's webhooks. Not the key or the
 //! password the messages are sent with, which open no webhook of any provider, and not the
-//! secret of the other channel.
+//! secret of the other channel. Twilio alone signs with the token its messages are sent with.
 
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::Router;
+use chrono::Utc;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
+use ou_notifications::provider_webhooks::twilio_callbacks_counted;
 use ou_notifications::router::NotificationRouterState;
+use ou_notifications::saved_telephony::save_server_telephony;
+use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioCallbackChecks};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -36,6 +42,8 @@ struct Installation {
     pool: PgPool,
     app: Router,
     project: Uuid,
+    /// Where OneUptime Health finds how many of Twilio's reports were refused.
+    cache: Arc<LocalCacheBackend>,
 }
 
 impl Installation {
@@ -43,21 +51,17 @@ impl Installation {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
-        let project = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'Reports', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(project)
-        .bind(project.to_string())
-        .execute(&pool)
-        .await?;
+        let project = a_project(&pool).await?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
+        let cache = Arc::new(LocalCacheBackend::new(256));
+        let accounts = Arc::new(PgTwilioAccounts::new(pool.clone(), EnvSource::new()));
+        let checks = TwilioCallbackChecks::new(accounts, cache.clone(), cache.clone());
         let state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_callback_checks: Some(Arc::new(checks)),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool.clone(), service, None);
@@ -67,8 +71,35 @@ impl Installation {
                 app: router(state),
                 pool,
                 project,
+                cache,
             },
         )))
+    }
+
+    /// An account of `project`, whose token is `token`, in the words that settings are stored in:
+    /// its provider, what it is used for, the number it sends from and those it sends SMS from.
+    async fn account_of(
+        &self,
+        project: Uuid,
+        sid: &str,
+        [provider, used_for, number, sms_numbers]: [&str; 4],
+    ) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "projectId", "name", "slug",
+                   "providerType", "usedFor", "twilioAccountSID", "twilioAuthToken",
+                   "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "version")
+               VALUES (gen_random_uuid(), $1, $2, gen_random_uuid()::text, $3, $4, $2, 'token',
+                   $5, $6, 1)"#,
+        )
+        .bind(project)
+        .bind(sid)
+        .bind(provider)
+        .bind(used_for)
+        .bind(number)
+        .bind(sms_numbers)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Has the server send its SMS through `sms` and place its calls through `calls`.
@@ -149,6 +180,19 @@ impl Installation {
     async fn status_answered(&self, report: &Webhook) -> Result<StatusCode, BoxError> {
         Ok(report.post_to(&self.app).await?.status)
     }
+}
+
+async fn a_project(pool: &PgPool) -> Result<Uuid, BoxError> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Reports', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(project)
+    .bind(project.to_string())
+    .execute(pool)
+    .await?;
+    Ok(project)
 }
 
 /// `provider`, whose webhooks are signed with `webhook_secret` and whose messages were sent with
@@ -463,5 +507,149 @@ async fn a_report_waits_for_the_secrets_it_is_checked_with() -> TestResult {
     let answered = installation.status_answered(&signed).await?;
     assert_eq!(answered, StatusCode::OK);
     assert_eq!(installation.status_of_sms(sms).await?, "Delivered");
+    Ok(())
+}
+
+/// Twilio signs a report with the token of the account that the message went out on. That is any
+/// of the project's that has what it needs to send, whatever the project sends through by now, or
+/// the server's.
+#[tokio::test]
+async fn a_report_of_twilio_is_taken_from_each_account_that_can_send() -> TestResult {
+    let Some((_database, installation)) = Installation::new().await? else {
+        return Ok(());
+    };
+    let server = json!({
+        "twilioAccountSID": "AC0", "twilioAuthToken": "token",
+        "twilioPrimaryPhoneNumber": "+15550000000",
+    });
+    save_server_telephony(&installation.pool, &server).await?;
+    let another = a_project(&installation.pool).await?;
+    let everything = ["Twilio", "Calls and SMS", "+15550009999", ""];
+    installation.account_of(another, "AC9", everything).await?;
+    let project = installation.project;
+    for (sid, account, is_taken) in [
+        ("AC1", ["Twilio", "Calls and SMS", "+15550001111", ""], true),
+        ("AC2", ["Twilio", "SMS only", "", "+15550002222"], true),
+        // The API stores the shorter names too.
+        ("AC3", ["Twilio", "SMS", "", "+15550003333"], true),
+        ("AC4", ["Twilio", "Calls", "+15550004444", ""], true),
+        ("AC5", ["Twilio", "SMS only", "", ""], false),
+        ("AC6", ["Twilio", "Calls only", "", "+15550006666"], false),
+        ("", everything, false),
+        (
+            "AC8",
+            ["Telnyx", "Calls and SMS", "+15550008888", ""],
+            false,
+        ),
+    ] {
+        installation.account_of(project, sid, account).await?;
+        assert_eq!(
+            says_it_arrived(&installation, sid).await?,
+            is_taken,
+            "{sid}"
+        );
+    }
+    assert!(says_it_arrived(&installation, "AC0").await?);
+    assert!(!says_it_arrived(&installation, "AC9").await?);
+    Ok(())
+}
+
+/// Whether an SMS of the project is delivered, when the account `sid` says so.
+async fn says_it_arrived(installation: &Installation, sid: &str) -> Result<bool, BoxError> {
+    let sms = installation.sms().await?;
+    let path = format!("/sms/status-callback/{sms}/{TOKEN}");
+    let says = [("AccountSid", sid), ("MessageStatus", "delivered")];
+    let report = Webhook::by("Twilio", "token", &path, &says)?;
+    let answered = installation.status_answered(&report).await?;
+    let (is_taken, status) = match answered {
+        StatusCode::OK => (true, "Delivered"),
+        StatusCode::FORBIDDEN => (false, "Sent"),
+        other => return Err(format!("{sid}: {other}").into()),
+    };
+    assert_eq!(installation.status_of_sms(sms).await?, status, "{sid}");
+    Ok(is_taken)
+}
+
+/// A report that no account signed which sends for the project changes nothing, and OneUptime
+/// Health counts it by its kind. Neither one to an address with the token of no message is counted,
+/// nor one that cannot be checked: that is an error of the server, and Twilio sends it again.
+#[tokio::test]
+async fn a_report_that_twilio_did_not_sign_changes_nothing_and_is_counted() -> TestResult {
+    let Some((_database, installation)) = Installation::new().await? else {
+        return Ok(());
+    };
+    let everything = ["Twilio", "Calls and SMS", "+15550001111", ""];
+    let another = a_project(&installation.pool).await?;
+    for (project, sid) in [(installation.project, "AC1"), (another, "AC2")] {
+        installation.account_of(project, sid, everything).await?;
+    }
+    let sms = [("Sent", "Delivered"), ("MessageStatus", "delivered")];
+    let call = [("Calling", "Success"), ("CallStatus", "completed")];
+    let voicemail = [("Calling", "Voicemail"), ("AnsweredBy", "machine_start")];
+    for (kind, route, [(before, after), says]) in [
+        ("smsStatus", "sms/status-callback", sms),
+        ("callStatus", "call/status-callback", call),
+        ("callAnsweringMachine", "call/amd-callback", voicemail),
+    ] {
+        let is_sms = route.starts_with("sms");
+        let id = if is_sms {
+            installation.sms().await?
+        } else {
+            installation.call().await?
+        };
+        let status = async || {
+            if is_sms {
+                installation.status_of_sms(id).await
+            } else {
+                installation.status_of_call(id).await
+            }
+        };
+        let report = |sid: &str, auth_token: &str, token: &str| {
+            let path = format!("/{route}/{id}/{token}");
+            Webhook::by("Twilio", auth_token, &path, &[("AccountSid", sid), says])
+        };
+        let mut unsigned = report("AC1", "token", TOKEN)?;
+        unsigned.signed.clear();
+        for refused in [
+            unsigned,
+            report("AC1", "another-token", TOKEN)?,
+            report("AC2", "token", TOKEN)?,
+            report("AC1", "token", "another-message")?,
+        ] {
+            let answered = installation.status_answered(&refused).await?;
+            assert_eq!(
+                answered,
+                StatusCode::FORBIDDEN,
+                "{} {}",
+                refused.path,
+                refused.body
+            );
+        }
+        let genuine = report("AC1", "token", TOKEN)?;
+        for (statement, answer) in [
+            (
+                r#"ALTER TABLE "ProjectCallSMSConfig" RENAME TO "Hidden""#,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                r#"ALTER TABLE "Hidden" RENAME TO "ProjectCallSMSConfig""#,
+                StatusCode::OK,
+            ),
+        ] {
+            assert_eq!(status().await?, before, "{kind}");
+            let counted = twilio_callbacks_counted(&*installation.cache, kind, Utc::now()).await?;
+            assert_eq!(
+                (counted.refused, counted.is_one_taken),
+                (3, false),
+                "{kind}"
+            );
+            sqlx::query(statement).execute(&installation.pool).await?;
+            let answered = installation.status_answered(&genuine).await?;
+            assert_eq!(answered, answer, "{kind}");
+        }
+        assert_eq!(status().await?, after, "{kind}");
+        let counted = twilio_callbacks_counted(&*installation.cache, kind, Utc::now()).await?;
+        assert_eq!((counted.refused, counted.is_one_taken), (3, true), "{kind}");
+    }
     Ok(())
 }

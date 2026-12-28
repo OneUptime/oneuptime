@@ -28,6 +28,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::service::AuditEmitter;
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, StepFailure, UserType};
+use ou_notifications::twilio_requests::TwilioCallbackChecks;
 use ou_runtime::requests::{answer_error, answer_unexplained};
 use ou_wire::error::{ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -567,15 +568,10 @@ pub struct IncidentsDomainState {
     /// The key this server signs its own tokens with, as the composing binary passes it
     /// (`set_token_signing_key`).
     token_signing_key: OnceLock<String>,
-    /// The Twilio accounts a key press on a page's call may be signed with: the projects'
-    /// Twilio configs and the server's own account (`set_twilio_accounts`).
-    twilio_accounts: RwLock<Arc<dyn crate::twilio::TwilioAccountSource>>,
+    /// What a key press on a page's call is checked with (`set_twilio_checks`).
+    twilio_checks: RwLock<Option<Arc<TwilioCallbackChecks>>>,
     /// Where this server is reached, `HTTP_PROTOCOL` and `HOST` (`set_public_base_url`).
     public_base_url: RwLock<Option<String>>,
-    /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
-    pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
-    /// Shared Twilio callback health tracker (`TwilioCallbackHealth`, `#13929`).
-    pub twilio_callback_health: crate::twilio::TwilioCallbackHealth,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
@@ -589,8 +585,7 @@ pub struct IncidentsDomainState {
     /// (`set_server_products`).
     server_products: RwLock<Option<ServerProducts>>,
     /// The cache every replica shares ([`IncidentsSharedParts::cache`]), used for the
-    /// on-call calendar feeds' cached bodies, setup-reminder throttling and Twilio
-    /// callback health.
+    /// on-call calendar feeds' cached bodies and setup-reminder throttling.
     cache_backend: RwLock<Option<Arc<dyn CacheBackend>>>,
     /// Atomic cache operations (`SET NX PX`, `delete_if_value`, `INCRBY`).
     atomic_cache_backend: RwLock<Option<Arc<dyn AtomicCacheBackend>>>,
@@ -627,7 +622,7 @@ impl fmt::Debug for IncidentsDomainState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncidentsDomainState")
             .field("clock", &self.clock)
-            .field("twilio_accounts", &self.twilio_accounts.read())
+            .field("twilio_checks", &self.twilio_checks.read())
             .field("public_base_url", &self.public_base_url.read())
             .field("has_audit_emitter", &self.audit_emitter.read().is_some())
             .field(
@@ -645,8 +640,7 @@ impl fmt::Debug for IncidentsDomainState {
 pub struct IncidentsSharedParts {
     /// The cache every replica shares - Valkey, or the process's own in single-node mode
     /// (Node's `GlobalCache`): the on-call calendar feeds' cached bodies, purged when a
-    /// schedule's layers change, the setup reminders' 24-hour claims, the Twilio callbacks'
-    /// health.
+    /// schedule's layers change, the setup reminders' 24-hour claims.
     pub cache: Arc<dyn CacheBackend>,
     /// The same cache's atomic operations (`SET NX PX`, `delete_if_value`).
     pub atomic_cache: Arc<dyn AtomicCacheBackend>,
@@ -726,10 +720,8 @@ impl IncidentsDomainState {
             notification_dispatcher,
             encryption_secret: encryption_secret.into(),
             token_signing_key: OnceLock::new(),
-            twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
+            twilio_checks: RwLock::new(None),
             public_base_url: RwLock::new(None),
-            twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
-            twilio_callback_health: crate::twilio::TwilioCallbackHealth::new(),
             clock,
             timeline_engine,
             escalation_engine,
@@ -930,15 +922,14 @@ impl IncidentsDomainState {
         (!ou_crypto::is_encryption_secret_insecure(Some(key))).then_some(key)
     }
 
-    /// Where the Twilio accounts a request Twilio posted may be signed with are read from:
-    /// the projects' Twilio configs and the server's own account. None until it is set.
-    pub fn set_twilio_accounts(&self, accounts: Arc<dyn crate::twilio::TwilioAccountSource>) {
-        *self.twilio_accounts.write() = accounts;
+    /// Sets what a request that Twilio posted is checked with. Until then none is taken.
+    pub fn set_twilio_checks(&self, checks: Arc<TwilioCallbackChecks>) {
+        *self.twilio_checks.write() = Some(checks);
     }
 
-    /// The Twilio accounts a request Twilio posted may be signed with.
-    pub fn twilio_accounts(&self) -> Arc<dyn crate::twilio::TwilioAccountSource> {
-        Arc::clone(&self.twilio_accounts.read())
+    /// What a request that Twilio posted is checked with.
+    pub fn twilio_checks(&self) -> Option<Arc<TwilioCallbackChecks>> {
+        self.twilio_checks.read().clone()
     }
 
     /// Where this server is reached - `HTTP_PROTOCOL` and `HOST`, `https://oneuptime.example.com`

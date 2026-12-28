@@ -218,14 +218,12 @@ pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
 pub(crate) use providers::CallScript;
 pub use sender::{Sender, TwilioAccount, TwilioSender};
 pub use sent_lines::{delivery_status_line, CallEnd, TakenMessage};
-pub use twilio_client::{
-    compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
-    verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
-    AvailablePhoneNumber, CallWebhooks, OwnedPhoneNumber, PurchasedPhoneNumber, SmsStanding,
-    TwilioClient, TwilioRetryPolicy,
-};
 pub(crate) use twilio_client::{
     node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,
+};
+pub use twilio_client::{
+    with_twilio_callback_retry_fragment, AvailableNumberSearch, AvailablePhoneNumber, CallWebhooks,
+    OwnedPhoneNumber, PurchasedPhoneNumber, SmsStanding, TwilioClient, TwilioRetryPolicy,
 };
 pub use twiml_speech::{
     build_speech_attempts, build_twiml_for_call_with_speech, gather_open, get_call_voice,

@@ -5,9 +5,10 @@
 //!   `POST /smtp-config/test` loading saved `ProjectSMTPConfig` with tenant isolation, what
 //!   Twilio reports of an SMS and a call at the address its log gave out, and
 //!   `POST /subscriber-notification-preview/{preview,send-test}` against live Postgres tables.
+use crate::provider_webhooks::{PostTo as _, Webhook, PUBLIC_BASE};
 use crate::router_support::{
-    assert_unexplained, counted_fields, failed_projects, post_json_with_headers, router, send,
-    OwnLedger, RecordingMailTransport, TestAuthFixture, TestResult,
+    counted_fields, failed_projects, post_json_with_headers, router, send, OwnLedger,
+    RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -26,18 +27,15 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::router::{
-    NotificationRouterState, TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks,
-    TwilioStatusCallbackRequest,
-};
-use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
+use ou_notifications::provider_webhooks::compute_twilio_signature;
+use ou_notifications::router::NotificationRouterState;
+use ou_notifications::saved_telephony::save_server_telephony;
+use ou_notifications::voice_sms::TwilioClient;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use uuid::Uuid;
-
-const PUBLIC_BASE: &str = "https://oneuptime.example.com";
 
 fn pg_service(pool: &PgPool) -> Arc<PgService> {
     Arc::new(PgService::new(
@@ -809,7 +807,13 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     let bad_cb_path = format!("/api/notification/sms/status-callback/{sms_log_id}/wrong-token");
     let bad_cb_pub =
         format!("{PUBLIC_BASE}/notification/sms/status-callback/{sms_log_id}/wrong-token");
-    let deliv = BTreeMap::from([("MessageStatus".to_owned(), vec!["delivered".to_owned()])]);
+    let says = |name: &str, status: &str| {
+        BTreeMap::from(
+            [("AccountSid", "AC3333"), (name, status)]
+                .map(|(name, value)| (name.to_owned(), vec![value.to_owned()])),
+        )
+    };
+    let deliv = says("MessageStatus", "delivered");
     assert_eq!(
         send(
             &app,
@@ -838,7 +842,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     assert_eq!(sms_status_after, "Delivered");
 
     // Stale 'sent' callback after 'Delivered' is ignored!
-    let stale = BTreeMap::from([("MessageStatus".to_owned(), vec!["sent".to_owned()])]);
+    let stale = says("MessageStatus", "sent");
     assert_eq!(
         send(
             &app,
@@ -870,7 +874,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         format!("/api/notification/call/status-callback/{call_log_id}/{call_cb_token}");
     let call_cb_pub =
         format!("{PUBLIC_BASE}/notification/call/status-callback/{call_log_id}/{call_cb_token}");
-    let busy = BTreeMap::from([("CallStatus".to_owned(), vec!["busy".to_owned()])]);
+    let busy = says("CallStatus", "busy");
     assert_eq!(
         send(
             &app,
@@ -970,85 +974,6 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     Ok(())
 }
 
-// ============================================================================
-// #14998 — Twilio's status callbacks checked, and counted, by the server's own checks
-// ============================================================================
-
-/// A callback as the server's checks were handed it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CheckedCallback {
-    callback: TwilioStatusCallback,
-    log_id: String,
-    project_id: Option<String>,
-    original_url: String,
-    params: Vec<(String, String)>,
-    url_secrets: Vec<String>,
-    signature: Option<String>,
-}
-
-/// The server's own checks (`ou_domain_incidents::twilio::TwilioStatusCallbackSignatures`) as
-/// the router sees them: what each callback was, and the answer the test sets.
-#[derive(Debug)]
-struct RecordingChecks {
-    answer: Mutex<Result<bool, String>>,
-    checked: Mutex<Vec<CheckedCallback>>,
-}
-
-impl RecordingChecks {
-    fn answering(&self, answer: Result<bool, String>) -> Result<(), String> {
-        *self.answer.lock().map_err(|err| err.to_string())? = answer;
-        Ok(())
-    }
-
-    fn checked(&self) -> Result<Vec<CheckedCallback>, String> {
-        Ok(self.checked.lock().map_err(|err| err.to_string())?.clone())
-    }
-}
-
-#[async_trait]
-impl TwilioStatusCallbackChecks for RecordingChecks {
-    async fn signed_by(
-        &self,
-        request: TwilioStatusCallbackRequest<'_>,
-    ) -> Result<Option<TwilioSigner>, String> {
-        self.checked
-            .lock()
-            .map_err(|err| err.to_string())?
-            .push(CheckedCallback {
-                callback: request.callback,
-                log_id: request.log_id.to_owned(),
-                project_id: request.project_id.map(str::to_owned),
-                original_url: request.original_url.to_owned(),
-                params: request.params.to_vec(),
-                url_secrets: request
-                    .url_secrets
-                    .iter()
-                    .map(|s| (*s).to_owned())
-                    .collect(),
-                signature: request
-                    .headers
-                    .get("x-twilio-signature")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned),
-            });
-        let is_signed = self.answer.lock().map_err(|err| err.to_string())?.clone()?;
-        Ok(is_signed.then(|| TwilioSigner {
-            account_sid: "AC-signer".to_owned(),
-            auth_token: "token-signer".to_owned(),
-        }))
-    }
-}
-
-/// A callback Twilio posted to `path`, with a signature only the server's checks judge.
-fn twilio_callback(path: &str, form: &str) -> Result<Request<Body>, Box<dyn std::error::Error>> {
-    Ok(Request::builder()
-        .method("POST")
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("x-twilio-signature", "c2lnbmVk")
-        .body(Body::from(form.to_owned()))?)
-}
-
 async fn log_status(pool: &PgPool, table: &str, id: Uuid) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "status" FROM "{table}" WHERE "_id" = $1"#
@@ -1056,127 +981,6 @@ async fn log_status(pool: &PgPool, table: &str, id: Uuid) -> Result<String, sqlx
     .bind(id)
     .fetch_one(pool)
     .await
-}
-
-#[tokio::test]
-async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let project_id = Uuid::new_v4();
-    seed_project(&pool, project_id, "Twilio Callbacks Project").await?;
-    let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-callback-token-0123456789abcdef");
-    sqlx::query(
-        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken")
-           VALUES ($1, 1, $2, '+14155550999', 'Sending', $3)"#,
-    )
-    .bind(sms_log_id)
-    .bind(project_id)
-    .bind(sms_token)
-    .execute(&pool)
-    .await?;
-    let (call_log_id, call_token) = (Uuid::new_v4(), "call-callback-token-0123456789abcdef");
-    sqlx::query(
-        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken")
-           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3)"#,
-    )
-    .bind(call_log_id)
-    .bind(project_id)
-    .bind(call_token)
-    .execute(&pool)
-    .await?;
-
-    let checks = Arc::new(RecordingChecks {
-        answer: Mutex::new(Ok(false)),
-        checked: Mutex::new(Vec::new()),
-    });
-    let app = router(
-        NotificationRouterState {
-            twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_status_callback_checks: Some(Arc::clone(&checks) as _),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(pool.clone(), pg_service(&pool), None),
-    );
-    let sms_path = format!("/api/notification/sms/status-callback/{sms_log_id}/{sms_token}");
-    let delivered = "MessageStatus=delivered&AccountSid=AC0123&MessageStatus=delivered";
-
-    // Refused by the checks: 403, and the SMS left as it was.
-    let refused = send(&app, twilio_callback(&sms_path, delivered)?).await?;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    assert_eq!(log_status(&pool, "SmsLog", sms_log_id).await?, "Sending");
-    // They were handed the callback whole: its kind, its log and project, the URL it was
-    // made at, what it posted as posted, its signature, and the token a reason leaves out.
-    assert_eq!(
-        checks.checked()?,
-        [CheckedCallback {
-            callback: TwilioStatusCallback::SmsStatus,
-            log_id: sms_log_id.to_string(),
-            project_id: Some(project_id.to_string()),
-            original_url: sms_path.clone(),
-            params: vec![
-                ("MessageStatus".to_owned(), "delivered".to_owned()),
-                ("AccountSid".to_owned(), "AC0123".to_owned()),
-                ("MessageStatus".to_owned(), "delivered".to_owned()),
-            ],
-            url_secrets: vec![sms_token.to_owned()],
-            signature: Some("c2lnbmVk".to_owned()),
-        }]
-    );
-
-    // Signed, as the checks say: the status is written.
-    checks.answering(Ok(true))?;
-    let signed = send(&app, twilio_callback(&sms_path, delivered)?).await?;
-    assert_eq!(signed.status, StatusCode::OK);
-    assert_eq!(log_status(&pool, "SmsLog", sms_log_id).await?, "Delivered");
-
-    // A call's status, and voicemail answering it, each on its own kind.
-    let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
-    let busy = send(&app, twilio_callback(&call_path, "CallStatus=busy")?).await?;
-    assert_eq!(busy.status, StatusCode::OK);
-    assert_eq!(log_status(&pool, "CallLog", call_log_id).await?, "Busy");
-    checks.answering(Ok(false))?;
-    let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{call_token}");
-    let machine = send(
-        &app,
-        twilio_callback(&amd_path, "AnsweredBy=machine_start")?,
-    )
-    .await?;
-    assert_eq!(machine.status, StatusCode::FORBIDDEN);
-    let checked = checks.checked()?;
-    assert_eq!(
-        checked
-            .iter()
-            .map(|checked| (checked.callback, checked.original_url.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
-            (TwilioStatusCallback::SmsStatus, sms_path.as_str()),
-            (TwilioStatusCallback::CallStatus, call_path.as_str()),
-            (
-                TwilioStatusCallback::CallAnsweringMachine,
-                amd_path.as_str()
-            ),
-        ]
-    );
-    assert_eq!(checked[3].log_id, call_log_id.to_string());
-    assert_eq!(checked[3].url_secrets, [call_token.to_owned()]);
-
-    // When the accounts cannot be read: Node's 500, which Twilio sends the callback again on,
-    // and the call left as it was.
-    checks.answering(Err("the configs cannot be read".to_owned()))?;
-    let unread = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
-    assert_unexplained(&unread)?;
-    assert_eq!(log_status(&pool, "CallLog", call_log_id).await?, "Busy");
-
-    // A token that is not the log's is refused before any signature is checked: such a
-    // request says nothing of Twilio's callbacks, so it is not counted.
-    checks.answering(Ok(true))?;
-    let wrong_token = format!("/api/notification/sms/status-callback/{sms_log_id}/not-the-token");
-    let forged = send(&app, twilio_callback(&wrong_token, delivered)?).await?;
-    assert_eq!(forged.status, StatusCode::FORBIDDEN);
-    assert_eq!(checks.checked()?.len(), 5);
-    Ok(())
 }
 
 /// What the providers report later is counted for OneUptime Health > Delivery
@@ -1216,24 +1020,30 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     .bind(call_token)
     .execute(&pool)
     .await?;
-    let checks = Arc::new(RecordingChecks {
-        answer: Mutex::new(Ok(true)),
-        checked: Mutex::new(Vec::new()),
+    let (of_the_project, of_the_server) = ("AC1", "AC2");
+    let (config, number) = (Uuid::new_v4(), "+14155550222");
+    seed_call_sms_config(&pool, config, project_id, of_the_project, "token-1", number).await?;
+    let account = json!({
+        "twilioAccountSID": of_the_server, "twilioAuthToken": "token-2",
+        "twilioPrimaryPhoneNumber": "+14155550333",
     });
+    save_server_telephony(&pool, &account).await?;
     let app = router(
         NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_status_callback_checks: Some(Arc::clone(&checks) as _),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool.clone(), pg_service(&pool), None),
     );
-    let sms_path = format!(
-        "/api/notification/sms/status-callback/{sms_log_id}/{sms_token}?providerConfig=project"
-    );
-    let undelivered = "MessageStatus=undelivered&ErrorCode=30003";
+    let sms_path = format!("/sms/status-callback/{sms_log_id}/{sms_token}?providerConfig=project");
+    let undelivered = [
+        ("AccountSid", of_the_project),
+        ("MessageStatus", "undelivered"),
+        ("ErrorCode", "30003"),
+    ];
+    let undelivered = Webhook::by("Twilio", "token-1", &sms_path, &undelivered)?;
     for _ in 0..2 {
-        let answered = send(&app, twilio_callback(&sms_path, undelivered)?).await?;
+        let answered = undelivered.post_to(&app).await?;
         assert_eq!(answered.status, StatusCode::OK);
     }
     assert_eq!(
@@ -1241,12 +1051,13 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
         "Undelivered"
     );
     let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
-    let completed = send(
-        &app,
-        twilio_callback(&call_path, "CallStatus=completed&CallDuration=20")?,
-    )
-    .await?;
-    assert_eq!(completed.status, StatusCode::OK);
+    let completed = [
+        ("AccountSid", of_the_server),
+        ("CallStatus", "completed"),
+        ("CallDuration", "20"),
+    ];
+    let completed = Webhook::by("Twilio", "token-2", &call_path, &completed)?;
+    assert_eq!(completed.post_to(&app).await?.status, StatusCode::OK);
 
     // Counted once, however often Twilio said it.
     let read = ledger.counted(2).await?;

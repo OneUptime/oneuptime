@@ -11,9 +11,9 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
-use ou_domain_incidents::pg::PgTwilioAccounts;
 use ou_domain_incidents::state::IncidentsDomainState;
-use ou_domain_incidents::twilio::{TwilioAccountSource as _, TwilioCallbackKey};
+use ou_notifications::provider_webhooks::twilio_callbacks_counted;
+use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioCallbackChecks};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -28,7 +28,9 @@ fn server_with(w: &mut OnCallWorld, variables: &[(&str, &str)]) -> Arc<Incidents
     w.live = Arc::new(LiveNotificationDispatcher::clone(&w.live).with_env(env.clone()));
     let server = w.state();
     server.set_public_base_url("https://oneuptime.example.com");
-    server.set_twilio_accounts(Arc::new(PgTwilioAccounts::new(w.pool.clone(), env)));
+    let accounts = Arc::new(PgTwilioAccounts::new(w.pool.clone(), env));
+    let checks = TwilioCallbackChecks::new(accounts, w.cache.clone(), w.cache.clone());
+    server.set_twilio_checks(Arc::new(checks));
     server
 }
 
@@ -157,7 +159,7 @@ async fn a_key_that_cannot_be_checked_is_an_error_and_not_refused() -> TestResul
         let away = format!(r#"ALTER TABLE "{table}" RENAME TO "away""#);
         run_sql(&w.pool, away).await?;
         let (status, said) = press(&server, &call.script, "1", SAVED).await?;
-        let is_an_error = status == StatusCode::SERVICE_UNAVAILABLE;
+        let is_an_error = status == StatusCode::INTERNAL_SERVER_ERROR;
         assert!(is_an_error, "{table}: {status} {said}");
         let back = format!(r#"ALTER TABLE "away" RENAME TO "{table}""#);
         run_sql(&w.pool, back).await?;
@@ -167,51 +169,7 @@ async fn a_key_that_cannot_be_checked_is_an_error_and_not_refused() -> TestResul
     let moved = w.moved_by(Kind::Incident, incident, State::Acknowledged);
     assert_eq!(moved.await?, [Some(BOB)]);
 
-    let health = &server.twilio_callback_health;
-    let health = health.snapshot(Utc::now(), Some(w.cache.as_ref())).await;
-    let keys = health.get(&TwilioCallbackKey::Keypad).ok_or("not read")?;
-    assert_eq!(keys.refused_count, 0, "{keys:?}");
-    assert!(keys.last_accepted_at.is_some(), "{keys:?}");
-    Ok(())
-}
-
-/// Twilio's requests are checked with each account of the project that has what it needs to send,
-/// whatever the project sends through now.
-#[tokio::test]
-async fn every_account_that_can_send_is_one_that_can_sign() -> TestResult {
-    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    let mut expected = Vec::new();
-    for (sid, provider, used_for, number, sms_numbers, is_one) in [
-        ("AC1", "Twilio", "Calls and SMS", "+15550001111", "", true),
-        ("AC2", "Twilio", "SMS only", "", "+15550002222", true),
-        // The API stores the shorter names too.
-        ("AC3", "Twilio", "SMS", "", "+15550003333", true),
-        ("AC4", "Twilio", "Calls", "+15550004444", "", true),
-        ("AC5", "Twilio", "SMS only", "", "", false),
-        ("AC6", "Twilio", "Calls only", "", "+15550006666", false),
-        ("", "Twilio", "Calls and SMS", "+15550007777", "", false),
-        ("AC8", "Telnyx", "Calls and SMS", "+15550008888", "", false),
-    ] {
-        let account = json!({
-            "projectId": PROJECT, "name": sid, "slug": sid, "providerType": provider,
-            "usedFor": used_for, "isProjectDefault": false, "isProjectDefaultForSms": false,
-            "isProjectDefaultForCalls": false, "failingNoticeSentToOwners": false,
-            "twilioAccountSID": sid, "twilioAuthToken": "token",
-            "twilioPrimaryPhoneNumber": number, "twilioSmsPhoneNumbers": sms_numbers,
-        });
-        written(&w.pool, "ProjectCallSMSConfig", account).await?;
-        expected.extend(is_one.then_some(sid));
-    }
-    let accounts = PgTwilioAccounts::new(w.pool.clone(), EnvSource::new());
-    let found = accounts.project_accounts(&PROJECT.to_string()).await?;
-    let mut found: Vec<&str> = found.iter().map(|found| &*found.account_sid).collect();
-    found.sort_unstable();
-    assert_eq!(found, expected);
-    for project in [Uuid::new_v4().to_string(), "no-id".to_string()] {
-        let found = accounts.project_accounts(&project).await?;
-        assert!(found.is_empty(), "{project}: {found:?}");
-    }
-    let printed = format!("{accounts:?}");
-    assert_eq!(printed, "PgTwilioAccounts { .. }");
+    let keys = twilio_callbacks_counted(w.cache.as_ref(), "keypad", Utc::now()).await?;
+    assert_eq!((keys.refused, keys.is_one_taken), (0, true), "{keys:?}");
     Ok(())
 }

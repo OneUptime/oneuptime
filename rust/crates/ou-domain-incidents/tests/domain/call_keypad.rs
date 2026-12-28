@@ -4,9 +4,7 @@
 //! `NotificationMiddleware` and `OnCallPageCallAnswers` gave (`fixtures/golden_call_keypad.json`).
 
 use crate::common::{at, AnyError, TestResult};
-use crate::twilio::golden;
-use chrono::{Duration, TimeZone, Utc};
-use ou_cache::LocalCacheBackend;
+use chrono::{TimeZone, Utc};
 use ou_domain_incidents::call_keypad::{
     ask_again_twiml, call_answer_escalated, call_answer_not_acknowledged,
     call_answer_not_escalated, call_answer_wrong_key_sentence, key_answer, keypad_refusal_line,
@@ -18,7 +16,6 @@ use ou_domain_incidents::escalation::{
     PassOnOutcomeKind, PassOnReader, PassOnRefusal, PassOnResult, PassOnRuleInfo,
 };
 use ou_domain_incidents::page_links::{decode_signed_claims, sign_page_link_token};
-use ou_domain_incidents::twilio::{TwilioCallbackHealth, TwilioCallbackKey};
 use ou_i18n::ServerTranslator;
 use ou_notifications::voice_sms::{get_spoken_call_voice, CatalogCallVoice};
 use serde_json::{json, Map, Value};
@@ -35,6 +32,13 @@ fn on_the_phone() -> Result<PassOnReader<'static>, AnyError> {
         clock_format: Some("24-hour"),
         now: at(2026, 6, 1, 5, 0)?,
     })
+}
+
+/// What the Node code gave.
+fn golden() -> Result<Value, AnyError> {
+    Ok(serde_json::from_str(include_str!(
+        "../../fixtures/golden_call_keypad.json"
+    ))?)
 }
 
 fn list<'a>(golden: &'a Value, name: &str) -> Result<&'a Vec<Value>, AnyError> {
@@ -271,58 +275,6 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         call_answer_escalated(&answers_in(None), "incident", &others, on_the_phone()?),
         "You escalated this incident. Bob Smith is still being paged. If nobody acknowledges by 5:28 AM UTC, the policy pages Level 3 of 3 next. Good bye."
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn twilio_callback_health_tracks_refusals_and_acceptances_in_cache() -> TestResult {
-    let health = TwilioCallbackHealth::new();
-    let cache = LocalCacheBackend::new(256);
-    let t0 = Utc
-        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
-        .single()
-        .ok_or("t0")?;
-
-    health
-        .record_refusal(
-            TwilioCallbackKey::Keypad,
-            "No Twilio signature header.",
-            t0,
-            Some(&cache),
-            Some(&cache),
-        )
-        .await;
-    health
-        .record_refusal(
-            TwilioCallbackKey::Keypad,
-            "Signature mismatch.",
-            t0 + Duration::seconds(5),
-            Some(&cache),
-            Some(&cache),
-        )
-        .await;
-    health
-        .record_accepted(
-            TwilioCallbackKey::Keypad,
-            t0 + Duration::seconds(10),
-            Some(&cache),
-        )
-        .await;
-
-    let reader = TwilioCallbackHealth::new();
-    let snap = reader
-        .snapshot(t0 + Duration::seconds(15), Some(&cache))
-        .await;
-    let keypad = snap
-        .get(&TwilioCallbackKey::Keypad)
-        .ok_or("missing keypad reading")?;
-    assert_eq!(keypad.refused_count, 2);
-    assert_eq!(
-        keypad.last_refused_reason.as_deref(),
-        Some("Signature mismatch.")
-    );
-    assert!(keypad.last_refused_at.is_some());
-    assert!(keypad.last_accepted_at.is_some());
     Ok(())
 }
 

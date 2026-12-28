@@ -11,7 +11,7 @@
 use crate::escalation::TestedKind;
 use crate::incidents_api::is_uuid_text;
 use crate::state::{DomainError, MonitorSummary, OnCallRuleRecord};
-use crate::twilio::js_trim;
+use ou_config::js::trim as js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};

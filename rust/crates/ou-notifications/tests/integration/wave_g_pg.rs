@@ -2,7 +2,7 @@
 //! production coverage gaps across `ou-notifications` and consolidating mock-`NotificationDataStore`
 //! tests cleanly inside `tests/integration/`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,6 +57,7 @@ use ou_notifications::messaging_push::{
     send_signed_webhook_checked, send_unified_push, TelegramClient, UnifiedPushSubscription,
     WebhookCertificateCheck, WhatsAppClient, WhatsAppDeliveryStatus,
 };
+use ou_notifications::provider_webhooks::InMemoryTwilioAccounts;
 use ou_notifications::push_support::{
     generate_vapid_key_pair, load_or_create_vapid_keys_via_service, vapid_key_pair_from_b64url,
 };
@@ -87,9 +88,10 @@ use ou_notifications::telegram_updates::{TelegramUpdateContext, TelegramVerifica
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, ServerTelephonyConfig, NOTIFICATION_SMS_TURN_OFF,
 };
+use ou_notifications::twilio_requests::{TwilioCallbackChecks, TwilioSigner};
 use ou_notifications::voice_sms::{
-    compute_twilio_signature, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    TelephonyProviderKind, TwilioClient, TwimlStep,
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind, TwilioClient,
+    TwimlStep,
 };
 use ou_notifications::whatsapp_store::WhatsAppStatusMoved;
 use ou_notifications::workspace_app_health::{
@@ -119,6 +121,7 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::provider_webhooks::{PostTo as _, Webhook, PUBLIC_BASE};
 use crate::router_support::{router, send, TestResult};
 use crate::telephony_support::servers_gateway;
 
@@ -629,9 +632,6 @@ impl NotificationDataStore for MinimalNotificationStore {
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         Ok(None)
     }
-    async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
-        Ok(Vec::new())
-    }
     async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
         Ok("sms-1".to_owned())
     }
@@ -816,9 +816,6 @@ impl NotificationDataStore for FaultyCallbackStore {
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         Ok(None)
     }
-    async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
-        Ok(vec!["proj-tw-tok".to_owned()])
-    }
     async fn list_call_sms_configs_by_provider(
         &self,
         _: Option<&str>,
@@ -943,8 +940,15 @@ impl NotificationDataStore for FaultyCallbackStore {
 #[tokio::test]
 async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> TestResult {
     for (fail_log_writes, fail_aux_writes) in [(true, true), (false, true), (false, false)] {
+        let accounts = InMemoryTwilioAccounts::new();
+        accounts.set_server_account(Some(TwilioSigner {
+            account_sid: "AC1".to_owned(),
+            auth_token: "tw-tok".to_owned(),
+        }));
+        let checks = TwilioCallbackChecks::in_process(Arc::new(accounts));
         let app = router(NotificationRouterState {
-            twilio_public_base_url: "https://oneuptime.test".to_owned(),
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_callback_checks: Some(Arc::new(checks)),
             data_store: Some(Arc::new(FaultyCallbackStore {
                 fail_log_writes,
                 fail_aux_writes,
@@ -958,63 +962,29 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
             StatusCode::OK
         };
 
-        // Signed Twilio SMS callback ("failed")
-        let sms_url = "https://oneuptime.test/sms/status-callback/sms-1/cb-tok-1";
-        let sms_params = BTreeMap::from([
-            ("MessageStatus".to_owned(), vec!["failed".to_owned()]),
-            ("ErrorCode".to_owned(), vec!["30003".to_owned()]),
-            ("ErrorMessage".to_owned(), vec!["Unreachable".to_owned()]),
-        ]);
-        let sms_sig = compute_twilio_signature("proj-tw-tok", sms_url, &sms_params);
-        let r_sms = send(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/sms/status-callback/sms-1/cb-tok-1")
-                .header("content-type", "application/x-www-form-urlencoded")
-                .header("x-twilio-signature", sms_sig)
-                .body(Body::from(
-                    "MessageStatus=failed&ErrorCode=30003&ErrorMessage=Unreachable",
-                ))?,
-        )
-        .await?;
-        assert_eq!(r_sms.status, answer);
-
-        // Signed Twilio Call callback ("failed")
-        let call_url = "https://oneuptime.test/call/status-callback/call-1/cb-tok-1";
-        let call_params = BTreeMap::from([
-            ("CallStatus".to_owned(), vec!["failed".to_owned()]),
-            ("ErrorCode".to_owned(), vec!["31000".to_owned()]),
-        ]);
-        let call_sig = compute_twilio_signature("proj-tw-tok", call_url, &call_params);
-        let r_call = send(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/call/status-callback/call-1/cb-tok-1")
-                .header("content-type", "application/x-www-form-urlencoded")
-                .header("x-twilio-signature", call_sig)
-                .body(Body::from("CallStatus=failed&ErrorCode=31000"))?,
-        )
-        .await?;
-        assert_eq!(r_call.status, answer);
-
-        // Signed Twilio AMD callback ("machine_start")
-        let amd_url = "https://oneuptime.test/call/amd-callback/call-1/cb-tok-1";
-        let amd_params =
-            BTreeMap::from([("AnsweredBy".to_owned(), vec!["machine_start".to_owned()])]);
-        let amd_sig = compute_twilio_signature("proj-tw-tok", amd_url, &amd_params);
-        let r_amd = send(
-            &app,
-            Request::builder()
-                .method("POST")
-                .uri("/call/amd-callback/call-1/cb-tok-1")
-                .header("content-type", "application/x-www-form-urlencoded")
-                .header("x-twilio-signature", amd_sig)
-                .body(Body::from("AnsweredBy=machine_start"))?,
-        )
-        .await?;
-        assert_eq!(r_amd.status, answer);
+        // Twilio's reports that an SMS and a call failed, and that voicemail answered.
+        for (path, says) in [
+            (
+                "/sms/status-callback/sms-1/cb-tok-1",
+                &[
+                    ("MessageStatus", "failed"),
+                    ("ErrorCode", "30003"),
+                    ("ErrorMessage", "Unreachable"),
+                ][..],
+            ),
+            (
+                "/call/status-callback/call-1/cb-tok-1",
+                &[("CallStatus", "failed"), ("ErrorCode", "31000")],
+            ),
+            (
+                "/call/amd-callback/call-1/cb-tok-1",
+                &[("AnsweredBy", "machine_start")],
+            ),
+        ] {
+            let report = Webhook::by("Twilio", "tw-tok", path, says)?;
+            let answered = report.post_to(&app).await?;
+            assert_eq!(answered.status, answer, "{path}");
+        }
 
         // Gateway delivery callbacks for SMS (delivered & failed) and Call (completed & failed)
         for (kind, status_str) in [
@@ -1057,9 +1027,6 @@ impl NotificationDataStore for PollingTestStore {
         _: &str,
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         Ok(None)
-    }
-    async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
-        Ok(Vec::new())
     }
     async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
         Ok("s".to_owned())

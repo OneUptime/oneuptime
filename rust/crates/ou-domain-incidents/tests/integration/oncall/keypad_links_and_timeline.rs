@@ -3,7 +3,7 @@ use super::*;
 /// Regression test for #13929:
 /// - Atomic CAS on `UserOnCallLogTimeline` acknowledge: two concurrent claims win exactly once.
 /// - Press of `1` after escalation (`2`) is refused cleanly (never acknowledges an escalated page).
-/// - `TwilioCallbackHealth` tracks both refused invalid signatures and accepted signed callbacks.
+/// - OneUptime Health is told of refused invalid signatures and accepted signed callbacks.
 async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_health() -> TestResult {
     let w = world().await?;
     let cache = Arc::new(LocalCacheBackend::new(256));
@@ -119,7 +119,7 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
         "Acknowledged"
     );
 
-    // 4. TwilioCallbackHealth tracks accepted callbacks and refused invalid signatures in shared cache.
+    // 4. Accepted callbacks and refused invalid signatures are counted in the shared cache.
     let bad_req = Request::builder()
         .method(Method::POST)
         .uri(format!(
@@ -132,17 +132,10 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
     let bad_resp = w.app.clone().oneshot(bad_req).await?;
     assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
 
-    let snap = w
-        .state
-        .twilio_callback_health
-        .snapshot(w.clock.now(), Some(cache.as_ref()))
-        .await;
-    let reading = snap
-        .get(&TwilioCallbackKey::Keypad)
-        .ok_or("missing keypad health")?;
-    assert!(reading.refused_count >= 1);
-    assert!(reading.last_refused_reason.is_some());
-    assert!(reading.last_accepted_at.is_some());
+    let counted = twilio_callbacks_counted(cache.as_ref(), "keypad", w.clock.now()).await?;
+    assert_eq!(counted.refused, 1);
+    assert!(counted.last_refusal.is_some());
+    assert!(counted.is_one_taken);
     Ok(())
 }
 

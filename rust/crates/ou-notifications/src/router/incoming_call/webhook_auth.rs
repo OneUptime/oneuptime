@@ -12,11 +12,11 @@ use std::fmt;
 use crate::router::alt_callbacks::{
     provider_kind_of, verify_telnyx_webhook_signature, verify_vonage_webhook_jwt, webhook_secret,
 };
-use crate::router::header_str;
 use crate::router::stores::ProjectCallSmsConfigRecord;
+use crate::router::{header_str, posted_pairs};
+use crate::twilio_requests::{is_signed_with_auth_token, twilio_signature};
 use crate::voice_sms::{
-    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, verify_twilio_webhook_signature,
-    TelephonyProviderKind,
+    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, TelephonyProviderKind,
 };
 
 /// A webhook as it came in.
@@ -61,8 +61,8 @@ impl Webhook<'_> {
         let header = |name: &str| header_str(self.headers, name);
         let signed = match provider_kind_of(config) {
             TelephonyProviderKind::Twilio => {
-                let signature = header("x-twilio-signature").unwrap_or_default();
-                verify_twilio_webhook_signature(&secret, signature, self.urls, self.params)
+                let signature = twilio_signature(self.headers);
+                is_signed_with_auth_token(&signature, &secret, self.urls, &posted_pairs(self.body))
             }
             TelephonyProviderKind::Telnyx => verify_telnyx_webhook_signature(
                 &secret,
@@ -100,7 +100,8 @@ impl Webhook<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice_sms::{compute_twilio_signature, sign_sip_voice_gateway_payload};
+    use crate::provider_webhooks::compute_twilio_signature;
+    use crate::voice_sms::sign_sip_voice_gateway_payload;
     use aws_lc_rs::hmac;
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use axum::http::HeaderValue;

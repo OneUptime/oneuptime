@@ -40,7 +40,7 @@ use ou_domain_incidents::incidents_api::{
 };
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_domain_incidents::paging_feed::PagingFeed;
-use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, PgTwilioAccounts};
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::run_starter::RunStarter;
@@ -59,6 +59,7 @@ use ou_mcp::{AiOutcomeRecordsAsk, AiOutcomesReadError, McpAiOutcomes};
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
+use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioCallbackChecks};
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -68,13 +69,14 @@ use crate::datastores::Datastores;
 use crate::features::WiringParts;
 use crate::keys;
 
-/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
-/// projects' Twilio configs and the server's own. The on-call keypad and the SMS and call status
-/// callbacks are checked against them.
-pub(crate) fn twilio_accounts(datastores: &Datastores, env: &EnvSource) -> Arc<PgTwilioAccounts> {
-    Arc::new(PgTwilioAccounts::new(
-        datastores.postgres.clone(),
-        env.clone(),
+/// What a request to OneUptime's Twilio webhooks is checked with: the accounts of the projects
+/// and the server's own. Each refusal and acceptance is counted where OneUptime Health reads them.
+fn twilio_checks(datastores: &Datastores, env: &EnvSource) -> Arc<TwilioCallbackChecks> {
+    let accounts = PgTwilioAccounts::new(datastores.postgres.clone(), env.clone());
+    Arc::new(TwilioCallbackChecks::new(
+        Arc::new(accounts),
+        datastores.cache_backend(),
+        datastores.atomic_cache(),
     ))
 }
 
@@ -320,7 +322,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     if let Err(error) = state.set_token_signing_key(signing_key.active_key()) {
         tracing::error!(%error, "the incidents domain kept the signing key it had");
     }
-    state.set_twilio_accounts(twilio_accounts(datastores, env));
+    state.set_twilio_checks(twilio_checks(datastores, env));
     state.set_public_base_url(&config.base_url());
     state.set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     state.set_test_page_events(Arc::new(SaasTestPageEventsObserver {

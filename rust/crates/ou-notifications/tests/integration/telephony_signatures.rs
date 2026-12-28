@@ -1,6 +1,5 @@
-//! How calls, texts and their callbacks are signed and checked:
-//! Twilio's `X-Twilio-Signature`, Plivo's V3 signature and the SMS and call gateway's
-//! dual-lock status callbacks.
+//! How calls, texts and their callbacks are signed and checked: Plivo's V3 signature and the SMS
+//! and call gateway's dual-lock status callbacks.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -8,9 +7,7 @@ use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::router::verify_sinch_voice_callback_signature;
 use ou_notifications::{
-    compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
-    verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
-    with_twilio_callback_retry_fragment,
+    verify_gateway_status_callback, verify_plivo_v3_signature, with_twilio_callback_retry_fragment,
 };
 use std::collections::BTreeMap;
 
@@ -35,102 +32,6 @@ fn hmac_sha256_base64(key: &str, data: &str) -> Result<String, hmac::digest::Inv
 }
 
 // ---------------------------------------------------------------- Twilio
-
-#[test]
-fn twilio_signature_is_hmac_sha1_of_url_and_sorted_parameters() -> TestResult {
-    // Parameters sorted by name, each name + value, a name's values in order.
-    let form = params(&[
-        ("To", &["+1555"]),
-        ("CallSid", &["CA1"]),
-        ("Digits", &["1", "2"]),
-    ]);
-    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(b"token")?;
-    mac.update(
-        b"https://oneuptime.example/notification/twilio/voiceCallSidCA1Digits1Digits2To+1555",
-    );
-    assert_eq!(
-        compute_twilio_signature(
-            "token",
-            "https://oneuptime.example/notification/twilio/voice",
-            &form
-        ),
-        STANDARD.encode(mac.finalize().into_bytes())
-    );
-    Ok(())
-}
-
-#[test]
-fn twilio_signature_verifies_against_any_candidate_url() {
-    let form = params(&[("CallStatus", &["completed"])]);
-    let public = "https://status.example/notification/twilio/call-status".to_owned();
-    let signature = compute_twilio_signature("token", &public, &form);
-    let candidates = vec!["https://internal/api/notification/x".to_owned(), public];
-    assert!(verify_twilio_webhook_signature(
-        "token",
-        &format!("  {signature} "),
-        &candidates,
-        &form
-    ));
-    assert!(!verify_twilio_webhook_signature(
-        "token",
-        &signature,
-        &candidates[..1],
-        &form
-    ));
-    assert!(!verify_twilio_webhook_signature(
-        "other-token",
-        &signature,
-        &candidates,
-        &form
-    ));
-}
-
-#[test]
-fn twilio_signature_needs_a_token_and_a_header() {
-    let form = BTreeMap::new();
-    let url = vec!["https://a.example/cb".to_owned()];
-    let signature = compute_twilio_signature("", &url[0], &form);
-    assert!(!verify_twilio_webhook_signature(
-        "", &signature, &url, &form
-    ));
-    assert!(!verify_twilio_webhook_signature(
-        "token", "   ", &url, &form
-    ));
-}
-
-#[test]
-fn twilio_account_sid_is_masked_to_its_prefix_and_last_four() {
-    // concat! keeps GitHub's secret scanning from reading these test values as real account SIDs.
-    assert_eq!(
-        mask_twilio_account_sid(concat!("AC", "0123456789abcdef0123456789ab1234")),
-        "AC…1234"
-    );
-    assert_eq!(
-        mask_twilio_account_sid(concat!(" AC", "0123456789abcdef0123456789ab1234\n")),
-        "AC…1234"
-    );
-    assert_eq!(
-        mask_twilio_account_sid("AC123"),
-        "invalid Twilio account SID"
-    );
-}
-
-#[test]
-fn internal_notification_paths_are_rewritten_to_public_ones() {
-    assert_eq!(
-        rewrite_twilio_public_path("/api/notification"),
-        "/notification"
-    );
-    assert_eq!(
-        rewrite_twilio_public_path("/api/notification/twilio/voice"),
-        "/notification/twilio/voice"
-    );
-    assert_eq!(
-        rewrite_twilio_public_path("/api/notification?x=1"),
-        "/notification?x=1"
-    );
-    assert_eq!(rewrite_twilio_public_path("/api/other"), "/api/other");
-}
 
 #[test]
 fn status_callbacks_ask_twilio_to_retry_unless_a_fragment_is_set() {

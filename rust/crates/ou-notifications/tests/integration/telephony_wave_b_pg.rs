@@ -30,6 +30,7 @@ use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
 use ou_notifications::missed_calls::CallEnd;
 use ou_notifications::on_call_duty::{OnCallDuty, OnCallDutyRelay, OnCallInSchedule};
+use ou_notifications::provider_webhooks::compute_twilio_signature;
 use ou_notifications::router::incoming_call::{
     IncomingCallEscalationRuleRecord, IncomingCallLogItemPatch, IncomingCallLogItemRecord,
     IncomingCallLogPatch, IncomingCallLogRecord, IncomingCallPolicyRecord, IncomingCallResponder,
@@ -39,7 +40,7 @@ use ou_notifications::router::stores::{
     NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
 };
 use ou_notifications::router::NotificationRouterState;
-use ou_notifications::voice_sms::{compute_twilio_signature, sign_sinch_voice_request};
+use ou_notifications::voice_sms::sign_sinch_voice_request;
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;

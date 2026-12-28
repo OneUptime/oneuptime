@@ -19,7 +19,7 @@ use ou_app::AppServer;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_log::EMAIL_SENT_STATUS_MESSAGE;
-use ou_notifications::voice_sms::compute_twilio_signature;
+use ou_notifications::provider_webhooks::compute_twilio_signature;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::testing::run_owed_notices;
 use ou_workers::{register_executors, ExecutorDeps};

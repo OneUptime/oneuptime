@@ -12,7 +12,6 @@
 
 mod incidents;
 mod oncall;
-mod twilio;
 
 pub use incidents::PgIncidentsStore;
 pub use oncall::PgOnCallStore;
@@ -20,7 +19,6 @@ pub(crate) use oncall::{
     get_schedule_ids_off_on_holiday_calendars, mark_schedules_for_roster_refresh,
     mark_schedules_off_on_holiday_calendars, mask_identifier, rotation_of, MaskedIdentifierKind,
 };
-pub use twilio::PgTwilioAccounts;
 
 use crate::state::DomainError;
 use ou_db_pg::{DbError, PostgresErrorTranslator};

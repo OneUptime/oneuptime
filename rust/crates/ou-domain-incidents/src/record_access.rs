@@ -23,6 +23,7 @@
 
 use crate::state::DomainError;
 use ou_config::each_once;
+use ou_config::js::trim as js_trim;
 use ou_db_pg::create_scope::create_scope;
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::record_privacy::kind_of;
@@ -387,11 +388,6 @@ pub fn parse_record_id(raw: &str) -> Result<(Uuid, String), DomainError> {
         Ok(id) if crate::incidents_api::is_uuid_text(text) => Ok((id, text.to_string())),
         _ => Err(DomainError::BadData(RECORD_ID_REFUSAL.to_string())),
     }
-}
-
-/// JavaScript's `trim()`.
-fn js_trim(text: &str) -> &str {
-    ou_config::js::trim(text)
 }
 
 /// The answer to `GET /<kind>/record-access/:recordId` for `record_id` (as the path named it,

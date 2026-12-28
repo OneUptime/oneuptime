@@ -121,6 +121,7 @@ pub mod test_mail;
 pub mod tries;
 pub mod twilio_errors;
 pub mod twilio_numbers;
+pub mod twilio_requests;
 pub mod video_calls;
 pub mod voice_sms;
 pub mod webhook_address;
@@ -220,13 +221,11 @@ pub use voice_sms::{
     build_azure_acs_recognize_payload, build_call_and_sms_gateway_payload, build_plivo_voice_xml,
     build_plivo_voice_xml_with_steps, build_polly_ssml, build_sinch_ace_dtmf_svaml,
     build_speech_attempts, build_telnyx_texml_with_gather, build_twiml_for_call_with_speech,
-    compute_twilio_signature, get_call_voice, get_call_voice_for_language,
-    get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
-    is_twilio_twiml_or_voice_error, mask_twilio_account_sid, render_speech_as_text,
-    render_speech_as_twiml_ssml, resolve_polly_voice_id, rewrite_twilio_public_path,
-    sign_sinch_voice_request, sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus,
-    to_spoken_text, verify_gateway_status_callback, verify_plivo_v3_signature,
-    verify_sip_voice_gateway_signature, verify_twilio_webhook_signature,
+    get_call_voice, get_call_voice_for_language, get_record_number_speech, get_speech_parts,
+    get_spoken_call_voice, is_ssml_voice, is_twilio_twiml_or_voice_error, render_speech_as_text,
+    render_speech_as_twiml_ssml, resolve_polly_voice_id, sign_sinch_voice_request,
+    sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus, to_spoken_text,
+    verify_gateway_status_callback, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
     with_twilio_callback_retry_fragment, write_code_for_call, AlternativeCallGather,
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, AvailablePhoneNumber,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallSpeechOptions, CallVoiceGender,

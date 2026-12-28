@@ -22,7 +22,6 @@ use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
 use ou_domain_incidents::live_notifications::older_servers;
-use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::drop_filter_impact::DropFilterWarnings;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -277,7 +276,7 @@ pub(super) fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioCallbackChecks (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
 
 /// The name in the report of the routes that servers of an older release post their messages to.
 const OLDER_SERVERS_ROUTER: &str = "ou_domain_incidents::live_notifications::older_servers::router (/api/notification/{sms,call,whatsapp,telegram,webhook}: the messages of servers of an older release while an installation is updated) on LiveNotificationDispatcher";
@@ -338,17 +337,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     // What the bot signs in with to answer a press of a card's button where it was pressed.
     let teams_app = TeamsAppCredentials::from_settings(|setting| env.get_non_empty(setting));
 
-    // Twilio's SMS status, call status and answering machine callbacks are checked against the
-    // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
-    // and acceptance is counted where OneUptime Health reads them.
-    let twilio_status_callback_checks = TwilioStatusCallbackSignatures::new(
-        crate::incidents::twilio_accounts(context.datastores, env),
-        Some(context.config.base_url()),
-    )
-    .with_cache(
-        context.datastores.cache_backend(),
-        context.datastores.atomic_cache(),
-    );
     // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
     // read-only observability tools, project AI context, external read-only MCP servers, and
     // per-run limits capped at the chat app's 25-minute window.
@@ -376,7 +364,8 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         mail_service: Some(mail),
         twilio_public_base_url: context.config.base_url(),
         issues_free_custom_domain_certificates: env.issues_free_custom_domain_certificates(),
-        twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
+        // As the keys of a page's call are.
+        twilio_callback_checks: shared.incidents.state.twilio_checks(),
         keypad_answers: context.database.keypad_answers(),
         on_call_duty: context.database.on_call_duty(),
         on_call_pages: context.database.on_call_pages(),

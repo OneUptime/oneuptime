@@ -4,7 +4,6 @@
 //! - Cross-instance email event deduplication backed by Valkey (`SET NX PX`)
 //! - Twilio SMS / Call / AMD status callbacks returning 500 when primary DB writes fail
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aws_lc_rs::encoding::AsDer;
@@ -29,7 +28,6 @@ use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
-use ou_notifications::voice_sms::compute_twilio_signature;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use serde_json::json;
@@ -38,6 +36,7 @@ use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::provider_webhooks::{PostTo as _, Webhook, PUBLIC_BASE};
 use crate::router_support::{
     delete_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
@@ -655,81 +654,37 @@ async fn twilio_status_callbacks_return_500_when_primary_db_write_fails() -> Tes
     .await?;
 
     let service = pg_service(&pool);
-    let public_base = "https://oneuptime.test";
     let app = router(
         NotificationRouterState {
-            twilio_public_base_url: public_base.to_owned(),
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool.clone(), service, None),
     );
 
-    // 1. Twilio SMS status callback returns 500 on SmsLog UPDATE failure.
-    let sms_path = format!("/api/notification/sms/status-callback/{sms_log_id}/{cb_token}");
-    let sms_url = format!("{public_base}/notification/sms/status-callback/{sms_log_id}/{cb_token}");
-    let mut sms_params = BTreeMap::new();
-    sms_params.insert("MessageStatus".to_owned(), vec!["delivered".to_owned()]);
-    let sms_sig = compute_twilio_signature(auth_token, &sms_url, &sms_params);
-    let sms_resp = send(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri(&sms_path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("x-twilio-signature", sms_sig)
-            .body(Body::from("MessageStatus=delivered"))?,
-    )
-    .await?;
-    assert_eq!(
-        sms_resp.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Twilio SMS callback must propagate SmsLog DB write failures as 500"
-    );
-
-    // 2. Twilio Call status callback returns 500 on CallLog UPDATE failure.
-    let call_path = format!("/api/notification/call/status-callback/{call_log_id}/{cb_token}");
-    let call_url =
-        format!("{public_base}/notification/call/status-callback/{call_log_id}/{cb_token}");
-    let mut call_params = BTreeMap::new();
-    call_params.insert("CallStatus".to_owned(), vec!["completed".to_owned()]);
-    let call_sig = compute_twilio_signature(auth_token, &call_url, &call_params);
-    let call_resp = send(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri(&call_path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("x-twilio-signature", call_sig)
-            .body(Body::from("CallStatus=completed"))?,
-    )
-    .await?;
-    assert_eq!(
-        call_resp.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Twilio Call callback must propagate CallLog DB write failures as 500"
-    );
-
-    // 3. Twilio AMD callback returns 500 on CallLog UPDATE failure.
-    let amd_path = format!("/api/notification/call/amd-callback/{call_log_id}/{cb_token}");
-    let amd_url = format!("{public_base}/notification/call/amd-callback/{call_log_id}/{cb_token}");
-    let mut amd_params = BTreeMap::new();
-    amd_params.insert("AnsweredBy".to_owned(), vec!["machine_start".to_owned()]);
-    let amd_sig = compute_twilio_signature(auth_token, &amd_url, &amd_params);
-    let amd_resp = send(
-        &app,
-        Request::builder()
-            .method("POST")
-            .uri(&amd_path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("x-twilio-signature", amd_sig)
-            .body(Body::from("AnsweredBy=machine_start"))?,
-    )
-    .await?;
-    assert_eq!(
-        amd_resp.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Twilio AMD callback must propagate CallLog DB write failures as 500"
-    );
+    // Each of Twilio's reports is answered with 500, on which Twilio sends it again.
+    for (route, log_id, says) in [
+        (
+            "sms/status-callback",
+            sms_log_id,
+            ("MessageStatus", "delivered"),
+        ),
+        (
+            "call/status-callback",
+            call_log_id,
+            ("CallStatus", "completed"),
+        ),
+        (
+            "call/amd-callback",
+            call_log_id,
+            ("AnsweredBy", "machine_start"),
+        ),
+    ] {
+        let path = format!("/{route}/{log_id}/{cb_token}");
+        let report = Webhook::by("Twilio", auth_token, &path, &[says])?;
+        let answer = report.post_to(&app).await?;
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR, "{route}");
+    }
 
     // Confirm row untouched (still at version 1).
     let row = sqlx::query(r#"SELECT "status", "version" FROM "CallLog" WHERE "_id" = $1"#)

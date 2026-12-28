@@ -66,7 +66,6 @@ use crate::state::{
 use crate::subscriber_audience::{
     build_subscriber_audience, parse_subscriber_audience_request, SubscriberAudienceRequest,
 };
-use crate::twilio::{TwilioCallbackHealth, TwilioCallbackKey};
 use chrono::{Duration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
@@ -438,48 +437,11 @@ fn readiness_covers_why_none_is_verified_and_why_none_is_usable_combinations() {
 }
 
 #[tokio::test]
-async fn twilio_callback_health_and_maintenance_schedule_and_fire_drill_cover_all_branches() {
+async fn maintenance_schedule_and_fire_drill_cover_all_branches() {
     ou_testkit::trace_everything();
     let Some(now) = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).single() else {
         return;
     };
-    let health = TwilioCallbackHealth::new();
-    let cache = LocalCacheBackend::new(128);
-    health
-        .record_refusal(
-            TwilioCallbackKey::SmsStatus,
-            "bad signature",
-            now,
-            Some(&cache),
-            Some(&cache),
-        )
-        .await;
-    health
-        .record_accepted(TwilioCallbackKey::SmsStatus, now, Some(&cache))
-        .await;
-    // Second accept within 60s hits throttle branch
-    health
-        .record_accepted(
-            TwilioCallbackKey::SmsStatus,
-            now + Duration::seconds(10),
-            Some(&cache),
-        )
-        .await;
-    let snap_cached = health.snapshot(now, Some(&cache)).await;
-    assert_eq!(
-        snap_cached
-            .get(&TwilioCallbackKey::SmsStatus)
-            .map(|r| r.refused_count),
-        Some(1)
-    );
-    let snap_mem = health.snapshot(now, None).await;
-    assert_eq!(
-        snap_mem
-            .get(&TwilioCallbackKey::SmsStatus)
-            .map(|r| r.refused_count),
-        Some(1)
-    );
-
     // MaintenanceSchedule: due_event exact match, future skip, and fallback lead offset + DST + from_json
     assert!(
         RecurringInterval::from_json(&json!({"intervalType": "Bogus", "intervalCount": 1}))

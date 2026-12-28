@@ -1,11 +1,9 @@
-//! Twilio webhook signature verification, HTTP client with CA bundle & retries, and phone number lifecycle.
+//! Twilio's HTTP client with CA bundle & retries, and phone number lifecycle.
 
 use super::*;
 use crate::installation_brand::installation_brand;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use crate::twilio_errors::{describe_twilio_code, read_twilio_code};
-use aws_lc_rs::hmac;
-use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
 use ou_http_kit::{through_twilios_proxy, trusting_only, trusting_process_roots};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
@@ -16,75 +14,13 @@ use reqwest::{redirect, Client, RequestBuilder, Response};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use subtle::ConstantTimeEq;
-
-// ============================================================================
-// 2. TwilioWebhookSignature (HMAC-SHA1 Base64 + Dual-Lock :token)
-// ============================================================================
-
-/// Computes Twilio's `X-Twilio-Signature`: `base64(HMAC-SHA1(auth_token, url + sorted_params))`.
-pub fn compute_twilio_signature(
-    auth_token: &str,
-    url: &str,
-    params: &BTreeMap<String, Vec<String>>,
-) -> String {
-    let mut data = String::from(url);
-    for (k, values) in params {
-        for v in values {
-            data.push_str(k);
-            data.push_str(v);
-        }
-    }
-    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, auth_token.as_bytes());
-    STANDARD.encode(hmac::sign(&key, data.as_bytes()))
-}
-
-/// Whether `signature_header` (`X-Twilio-Signature`) is what `auth_token` signs `params` with at
-/// one of `candidate_urls`: the public URLs the request may have been made at.
-pub fn verify_twilio_webhook_signature(
-    auth_token: &str,
-    signature_header: &str,
-    candidate_urls: &[String],
-    params: &BTreeMap<String, Vec<String>>,
-) -> bool {
-    if auth_token.is_empty() || signature_header.trim().is_empty() {
-        return false;
-    }
-    let sig = signature_header.trim();
-    candidate_urls.iter().any(|url| {
-        let expected = compute_twilio_signature(auth_token, url, params);
-        bool::from(expected.as_bytes().ct_eq(sig.as_bytes()))
-    })
-}
-
-/// Masks a Twilio Account SID (`AC…1234`) for refusal logs without leaking secrets.
-pub fn mask_twilio_account_sid(sid: &str) -> String {
-    let clean: String = sid.chars().filter(char::is_ascii_alphanumeric).collect();
-    if clean.len() != 34 {
-        return "invalid Twilio account SID".to_owned();
-    }
-    format!("{}…{}", &clean[..2], &clean[clean.len() - 4..])
-}
-
-/// Rewrites internal `/api/notification/...` path to public `/notification/...` path for signature verification.
-pub fn rewrite_twilio_public_path(path: &str) -> String {
-    if path == "/api/notification" {
-        "/notification".to_owned()
-    } else if let Some(rest) = path.strip_prefix("/api/notification/") {
-        format!("/notification/{rest}")
-    } else if let Some(rest) = path.strip_prefix("/api/notification?") {
-        format!("/notification?{rest}")
-    } else {
-        path.to_owned()
-    }
-}
 
 /// Appends `#rc=3&rp=ct,5xx` to a Twilio status callback URL if not already present.
 pub fn with_twilio_callback_retry_fragment(url: &str) -> String {

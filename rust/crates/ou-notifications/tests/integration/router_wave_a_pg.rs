@@ -633,9 +633,6 @@ impl NotificationDataStore for ServerSettingsStore {
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         Ok(None)
     }
-    async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
-        Ok(Vec::new())
-    }
     async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
         Ok(Uuid::new_v4().to_string())
     }
