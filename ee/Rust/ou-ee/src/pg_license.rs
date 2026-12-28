@@ -520,7 +520,7 @@ impl PgLicenseStore {
         ou_crypto::encrypt(plaintext, &secret)
     }
 
-    fn decrypt_column(&self, stored: &str) -> String {
+    fn decrypt_column(&self, stored: &str) -> Option<String> {
         let (secret, prev) = {
             let cfg = self.env_cfg.read();
             (
@@ -528,12 +528,8 @@ impl PgLicenseStore {
                 cfg.previous_encryption_secret.clone(),
             )
         };
-        ou_crypto::decrypt_strict(stored, &secret)
-            .or_else(|| {
-                prev.as_deref()
-                    .and_then(|prev_secret| ou_crypto::decrypt_strict(stored, prev_secret))
-            })
-            .unwrap_or_else(|| stored.to_string())
+        ou_crypto::read_stored_value(stored.trim(), &secret, prev.as_deref())
+            .filter(|plain| !plain.is_empty())
     }
 
     /// Reads the singleton `"GlobalConfig"` license columns (decrypting
@@ -597,7 +593,7 @@ impl PgLicenseStore {
                 }
             };
             inputs.instance_id = instance_id.map(|u| u.to_string());
-            inputs.db_token = db_token.map(|raw| self.decrypt_column(&raw));
+            inputs.db_token = db_token.and_then(|raw| self.decrypt_column(&raw));
             inputs.db_legacy_expires_at = legacy_exp;
             inputs.db_legacy_company_name = company_name;
             inputs.db_legacy_user_limit = user_limit.and_then(|n| u64::try_from(n).ok());
@@ -628,8 +624,8 @@ impl PgLicenseStore {
         Ok(match row {
             Some((id, key, tok)) => (
                 id,
-                key.map(|raw| self.decrypt_column(&raw)),
-                tok.map(|raw| self.decrypt_column(&raw)),
+                key.and_then(|raw| self.decrypt_column(&raw)),
+                tok.and_then(|raw| self.decrypt_column(&raw)),
             ),
             None => (None, None, None),
         })
@@ -667,8 +663,8 @@ impl PgLicenseStore {
                 rel_checked,
                 rel_channel,
             )| LicenseResponseConfig {
-                license_key: key.map(|raw| self.decrypt_column(&raw)),
-                license_token: tok.map(|raw| self.decrypt_column(&raw)),
+                license_key: key.and_then(|raw| self.decrypt_column(&raw)),
+                license_token: tok.and_then(|raw| self.decrypt_column(&raw)),
                 current_user_count: user_count.map(i64::from),
                 user_count_updated_at: user_count_at,
                 instances,
