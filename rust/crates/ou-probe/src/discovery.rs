@@ -64,9 +64,8 @@ pub use scanner::{
 pub use status_message::{build_scan_progress_message, build_scan_status_message};
 
 /// Hard ceiling on how many addresses one discovery scan may sweep (`ScanTargetUtil.MAX_SCAN_HOSTS`).
-pub const MAX_SCAN_HOSTS: usize = 32_768;
-/// Maximum input string length accepted for a scan target (`ScanTargetUtil.MAX_TARGET_LENGTH`).
-pub const MAX_TARGET_LENGTH: usize = 64;
+pub const MAX_SCAN_HOSTS: usize = ou_network_events::address_range::MAX_SCAN_HOSTS as usize;
+pub use ou_network_events::address_range::{OctetRange, MAX_TARGET_LENGTH};
 /// Maximum SNMP credential sets per scan (`MAX_SNMP_CONFIGS_PER_SCAN`).
 pub const MAX_SNMP_CONFIGS_PER_SCAN: usize = 10;
 /// Stable id synthesized for legacy single-credential scans (`LEGACY_SNMP_CONFIG_ID`).
@@ -149,13 +148,6 @@ pub enum ScanTargetNotation {
     OctetRange,
 }
 
-/// Inclusive range `[start, end]` for one IPv4 octet (`0..=255`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OctetRange {
-    pub start: u8,
-    pub end: u8,
-}
-
 /// Parsed IPv4 scan target (CIDR or octet range) with exact host count computed arithmetically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanTarget {
@@ -164,10 +156,6 @@ pub struct ScanTarget {
     pub octet_ranges: Option<[OctetRange; 4]>,
     pub network_u32: Option<u32>,
     pub block_size: Option<u64>,
-}
-
-fn syntax_hint() -> &'static str {
-    "Use CIDR notation (e.g. 192.168.1.0/24) or octet-range notation, where any octet may be an inclusive low-high range (e.g. 10.16-22.0-255.51-66)."
 }
 
 fn format_number_en_us(n: u64) -> String {
@@ -183,144 +171,30 @@ fn format_number_en_us(n: u64) -> String {
     out
 }
 
-/// Parses one scan target (CIDR or octet range) without checking `MAX_SCAN_HOSTS`.
+/// Parses one scan target (CIDR or octet range) without checking `MAX_SCAN_HOSTS`,
+/// delegating to [`ou_network_events::address_range::parse_scan_target`].
 pub fn parse_scan_target(raw: &str) -> Result<ScanTarget, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("A scan target is required. {}", syntax_hint()));
+    let parsed = ou_network_events::address_range::parse_scan_target(raw)?;
+    let host_count = parsed.host_count();
+    match parsed {
+        ou_network_events::address_range::ScanTarget::Cidr {
+            network,
+            block_size,
+        } => Ok(ScanTarget {
+            notation: ScanTargetNotation::Cidr,
+            host_count,
+            octet_ranges: None,
+            network_u32: Some(network),
+            block_size: Some(block_size),
+        }),
+        ou_network_events::address_range::ScanTarget::OctetRanges(ranges) => Ok(ScanTarget {
+            notation: ScanTargetNotation::OctetRange,
+            host_count,
+            octet_ranges: Some(ranges),
+            network_u32: None,
+            block_size: None,
+        }),
     }
-    if trimmed.len() > MAX_TARGET_LENGTH {
-        return Err(format!(
-            "A scan target cannot be longer than {MAX_TARGET_LENGTH} characters. {}",
-            syntax_hint()
-        ));
-    }
-    if trimmed.contains('/') {
-        parse_cidr_target(trimmed)
-    } else {
-        parse_octet_range_target(trimmed)
-    }
-}
-
-fn parse_cidr_target(trimmed: &str) -> Result<ScanTarget, String> {
-    let Some((ip_part, prefix_part)) = trimmed.split_once('/') else {
-        return Err(format!(
-            "\"{trimmed}\" is not a valid IPv4 CIDR. Expected four octets and a prefix length, e.g. 192.168.1.0/24."
-        ));
-    };
-    if prefix_part.contains('/') || prefix_part.is_empty() || prefix_part.len() > 3 {
-        return Err(format!(
-            "\"{trimmed}\" is not a valid IPv4 CIDR. Expected four octets and a prefix length, e.g. 192.168.1.0/24."
-        ));
-    }
-    let parts: Vec<&str> = ip_part.split('.').collect();
-    if parts.len() != 4
-        || !parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
-        || !prefix_part.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(format!(
-            "\"{trimmed}\" is not a valid IPv4 CIDR. Expected four octets and a prefix length, e.g. 192.168.1.0/24."
-        ));
-    }
-
-    let mut base: u32 = 0;
-    for part in parts {
-        let octet: u32 = part.parse().unwrap_or(999);
-        if octet > 255 {
-            return Err(format!(
-                "Octet \"{part}\" in \"{trimmed}\" is out of range. Each octet must be between 0 and 255."
-            ));
-        }
-        base = (base << 8) | octet;
-    }
-
-    let prefix: u32 = prefix_part.parse().unwrap_or(99);
-    if prefix > 32 {
-        return Err(format!(
-            "Prefix length \"/{prefix_part}\" in \"{trimmed}\" is out of range. An IPv4 prefix must be between /0 and /32."
-        ));
-    }
-
-    let host_bits = 32 - prefix;
-    let block_size: u64 = 1u64 << host_bits;
-    let mask: u32 = if host_bits >= 32 {
-        0
-    } else {
-        !0u32 << host_bits
-    };
-    let network_u32 = base & mask;
-    let host_count = if block_size <= 2 {
-        block_size
-    } else {
-        block_size - 2
-    };
-
-    Ok(ScanTarget {
-        notation: ScanTargetNotation::Cidr,
-        host_count,
-        octet_ranges: None,
-        network_u32: Some(network_u32),
-        block_size: Some(block_size),
-    })
-}
-
-fn parse_octet_range_target(trimmed: &str) -> Result<ScanTarget, String> {
-    let terms: Vec<&str> = trimmed.split('.').collect();
-    if terms.len() != 4 {
-        return Err(format!(
-            "\"{trimmed}\" is not a valid scan target. {}",
-            syntax_hint()
-        ));
-    }
-
-    let mut ranges = [OctetRange { start: 0, end: 0 }; 4];
-    let mut host_count: u64 = 1;
-
-    for (idx, term) in terms.iter().enumerate() {
-        let (start_str, end_str) = match term.split_once('-') {
-            Some((a, b)) => (a, Some(b)),
-            None => (*term, None),
-        };
-        let valid_num =
-            |s: &str| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit());
-        if !valid_num(start_str) || end_str.is_some_and(|b| !valid_num(b)) {
-            return Err(format!(
-                "\"{term}\" in \"{trimmed}\" is not a valid octet. Each octet must be a number (42) or an inclusive range (16-22)."
-            ));
-        }
-
-        let start: u32 = start_str.parse().unwrap_or(999);
-        let end: u32 = match end_str {
-            Some(b) => b.parse().unwrap_or(999),
-            None => start,
-        };
-        if start > 255 || end > 255 {
-            return Err(format!(
-                "Octet \"{term}\" in \"{trimmed}\" is out of range. Each octet must be between 0 and 255."
-            ));
-        }
-        if start > end {
-            return Err(format!(
-                "Octet range \"{term}\" in \"{trimmed}\" is reversed. Write the lower bound first, e.g. {end}-{start}."
-            ));
-        }
-
-        ranges[idx] = OctetRange {
-            start: start as u8,
-            end: end as u8,
-        };
-        host_count = host_count.saturating_mul(u64::from(end - start + 1));
-    }
-
-    Ok(ScanTarget {
-        notation: ScanTargetNotation::OctetRange,
-        host_count,
-        octet_ranges: Some(ranges),
-        network_u32: None,
-        block_size: None,
-    })
 }
 
 /// Validates syntax and `max_hosts` ceiling before allocating, then expands to ascending IPv4 strings.

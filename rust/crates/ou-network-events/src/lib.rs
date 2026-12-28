@@ -10,6 +10,7 @@
 //! the attribute the event names as its subject. Network Events, searches, Logs monitors and
 //! dashboards then work on the event, whoever made the device.
 //!
+//! - [`address_range`]: shared IPv4 scan-target and IPv4/IPv6 CIDR parsers and matchers.
 //! - [`event_type`]: the built-in events, their kinds and categories.
 //! - [`attribute`]: the attributes an event is stored with.
 //! - [`device_text`]: the texts a network device keeps, and how probes write them.
@@ -22,6 +23,7 @@
 //! - [`syslog`]: a syslog message's own format read, and the event it is named.
 //! - [`vendor_health_template`]: which OIDs and tables tell of the health of a maker's device.
 
+pub mod address_range;
 pub mod attribute;
 pub mod device_text;
 pub mod device_vendor;
