@@ -1401,17 +1401,15 @@ impl RealtimeServer {
     }
 
     /// Takes the packets a page posted. A packet that ends the connection ends it before any
-    /// message of the body is dispatched, as socket.io dispatches them a tick later.
+    /// message of the body is dispatched, as socket.io dispatches them a tick later. Batches
+    /// exceeding [`MAX_PACKETS_PER_POLLING_BATCH`] close the socket rather than amplifying
+    /// per-packet dispatch work.
     pub(super) async fn take_posted(
         self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         raw: &str,
     ) -> EngineAnswer {
-        let packets: Option<Vec<EnginePacket>> = raw
-            .split(ENGINE_IO_POLLING_SEPARATOR)
-            .map(read_client_packet)
-            .collect();
-        match packets {
+        match read_polling_batch_bounded(raw, MAX_PACKETS_PER_POLLING_BATCH) {
             Some(packets) => {
                 for packet in packets {
                     if !self.handle_engine_packet(sock, packet).await {
@@ -1480,8 +1478,19 @@ impl RealtimeServer {
         let request_id = Uuid::new_v4().to_string();
         let (accepted_tx, accepted_rx) = oneshot::channel();
         let (answered_tx, mut answer_rx) = oneshot::channel();
-        let _pending =
-            PendingRelay::new(&self.relays, request_id.clone(), accepted_tx, answered_tx);
+        let Some(_pending) = PendingRelay::try_new(
+            &self.relays,
+            MAX_PENDING_RELAYS,
+            request_id.clone(),
+            accepted_tx,
+            answered_tx,
+        ) else {
+            return EngineAnswer {
+                status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                content_type: "text/plain; charset=UTF-8".to_string(),
+                body: "Too many relayed polling requests".to_string(),
+            };
+        };
         let mut waits = self.timings.relay_timeout;
         if body.is_none() {
             waits += self.timings.ping_interval + self.timings.ping_timeout;
@@ -1536,12 +1545,17 @@ impl RealtimeServer {
 
 /// What a poll is answered: what waits for it, or once something comes. The server pings every
 /// ping interval, so a poll never waits longer; one waiting when the socket moves to a
-/// WebSocket is let go with a noop, and one waiting when it closes hears so.
+/// WebSocket is let go with a noop, one superseded by a newer poll on the same session is let
+/// go with a noop without consuming queued packets, and one waiting when it closes hears so.
 pub(super) async fn poll(sock: &ConnectedSocket) -> EngineAnswer {
+    let generation = sock.begin_poll();
     loop {
         let more = sock.wakeup.notified();
         tokio::pin!(more);
         more.as_mut().enable();
+        if !sock.is_current_poll(generation) {
+            return polling_answer(&[EnginePacket::Noop]);
+        }
         let packets = match sock.take_waiting() {
             Waiting::Packets(packets) => packets,
             Waiting::Moved => vec![EnginePacket::Noop],
@@ -1552,6 +1566,22 @@ pub(super) async fn poll(sock: &ConnectedSocket) -> EngineAnswer {
         }
         more.await;
     }
+}
+
+/// Parses a `\x1e`-separated polling POST batch up to `max_packets` entries, returning `None`
+/// on any malformed/closing packet or when the batch exceeds `max_packets`.
+pub(super) fn read_polling_batch_bounded(
+    raw: &str,
+    max_packets: usize,
+) -> Option<Vec<EnginePacket>> {
+    let mut packets = Vec::new();
+    for piece in raw.split(ENGINE_IO_POLLING_SEPARATOR) {
+        if packets.len() >= max_packets {
+            return None;
+        }
+        packets.push(read_client_packet(piece)?);
+    }
+    Some(packets)
 }
 
 /// A long-polling answer carrying `packets`.
@@ -1692,7 +1722,17 @@ pub(super) async fn run_websocket_session(
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_session_id;
+    use super::super::{
+        keep_readers_before, ConnectedSocket, EnginePacket, HandshakeCredentials, PendingRelay,
+        SocketSink, MAX_PACKETS_PER_POLLING_BATCH,
+    };
+    use super::{is_valid_session_id, poll, read_polling_batch_bounded};
+    use crate::protocol::ENGINE_IO_POLLING_SEPARATOR;
+    use parking_lot::Mutex;
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tokio::sync::oneshot;
 
     #[test]
     fn a_session_id_is_sixty_four_lower_case_hex_digits() {
@@ -1706,5 +1746,93 @@ mod tests {
         ] {
             assert!(!is_valid_session_id(&sid), "{sid}");
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_long_poll_supersedes_earlier_waiter_without_stealing_packets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sock = Arc::new(ConnectedSocket::new(
+            "0a".repeat(32),
+            HandshakeCredentials::default(),
+            SocketSink::Polling(VecDeque::new()),
+            16,
+        ));
+        let first_sock = Arc::clone(&sock);
+        let first = tokio::spawn(async move { poll(&first_sock).await });
+        // Yield until the first poll registers its wakeup and sleeps.
+        tokio::task::yield_now().await;
+
+        let second_sock = Arc::clone(&sock);
+        let second = tokio::spawn(async move { poll(&second_sock).await });
+
+        // Earlier poll must immediately release with a single Noop packet ("6").
+        let first_answer = tokio::time::timeout(Duration::from_secs(2), first).await??;
+        assert_eq!(first_answer.body, "6");
+
+        // Queued packet is delivered to the newer active poll, never stolen by the superseded one.
+        sock.send_engine(EnginePacket::Message("40".to_string()));
+        let second_answer = tokio::time::timeout(Duration::from_secs(2), second).await??;
+        assert_eq!(second_answer.body, "440");
+        Ok(())
+    }
+
+    #[test]
+    fn polling_batch_rejects_batches_above_packet_cap() {
+        let sep = ENGINE_IO_POLLING_SEPARATOR.to_string();
+        let at_limit = vec!["6"; MAX_PACKETS_PER_POLLING_BATCH].join(&sep);
+        assert_eq!(
+            read_polling_batch_bounded(&at_limit, MAX_PACKETS_PER_POLLING_BATCH).map(|v| v.len()),
+            Some(MAX_PACKETS_PER_POLLING_BATCH)
+        );
+        let over_limit = vec!["6"; MAX_PACKETS_PER_POLLING_BATCH + 1].join(&sep);
+        assert!(read_polling_batch_bounded(&over_limit, MAX_PACKETS_PER_POLLING_BATCH).is_none());
+    }
+
+    #[test]
+    fn pending_relay_enforces_cap_and_releases_slot_on_drop() {
+        let relays = Mutex::new(HashMap::new());
+        let (a1, _) = oneshot::channel();
+        let (r1, _) = oneshot::channel();
+        let first = PendingRelay::try_new(&relays, 1, "req-1".to_string(), a1, r1);
+        assert!(first.is_some());
+
+        let (a2, _) = oneshot::channel();
+        let (r2, _) = oneshot::channel();
+        assert!(PendingRelay::try_new(&relays, 1, "req-2".to_string(), a2, r2).is_none());
+
+        drop(first);
+        let (a3, _) = oneshot::channel();
+        let (r3, _) = oneshot::channel();
+        assert!(PendingRelay::try_new(&relays, 1, "req-3".to_string(), a3, r3).is_some());
+    }
+
+    #[test]
+    fn readers_before_evicts_oldest_when_at_capacity() {
+        let mut kept = HashMap::new();
+        let t0 = Instant::now();
+        let entry = || {
+            let mut m = HashMap::new();
+            m.insert("r1".to_string(), HashSet::from(["id1".to_string()]));
+            m
+        };
+        keep_readers_before(&mut kept, "old".to_string(), entry(), t0, 2);
+        keep_readers_before(
+            &mut kept,
+            "mid".to_string(),
+            entry(),
+            t0 + Duration::from_secs(1),
+            2,
+        );
+        keep_readers_before(
+            &mut kept,
+            "new".to_string(),
+            entry(),
+            t0 + Duration::from_secs(2),
+            2,
+        );
+        assert_eq!(kept.len(), 2);
+        assert!(!kept.contains_key("old"));
+        assert!(kept.contains_key("mid"));
+        assert!(kept.contains_key("new"));
     }
 }
