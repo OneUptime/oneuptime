@@ -60,8 +60,15 @@ async fn reach(
     approved: Option<&[IpAddr]>,
 ) -> Result<PgConnection, sqlx::Error> {
     // The driver goes to such a socket whatever host it is given. A path as the host is another
-    // matter (`way`).
+    // matter (`way`). When the caller pinned approved IP addresses (`connect_at`), refuse any
+    // Unix domain socket so a URL authority socket path cannot bypass egress pinning or the relay.
     if options.get_socket().is_some() {
+        if approved.is_some() {
+            return Err(sqlx::Error::Configuration(
+                "Unix domain socket connections are not allowed when connecting to approved addresses"
+                    .into(),
+            ));
+        }
         return options.connect().await;
     }
     let is_preferred = matches!(options.get_ssl_mode(), PgSslMode::Prefer);

@@ -21,6 +21,8 @@ use sqlx::{Column, Connection, Executor, SqlSafeStr, Statement, TypeInfo};
 use std::io::Error;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -483,5 +485,90 @@ async fn a_connection_given_up_on_is_closed() -> TestResult {
     let (mut connection, _) = accepted?;
     let until_closed = connection.read_to_end(&mut told);
     tokio::time::timeout(Duration::from_secs(20), until_closed).await??;
+    Ok(())
+}
+
+/// `connect_at` pins connections to approved IP addresses and must never bypass the relay or
+/// egress guard to dial a local Unix domain socket, even when a URL sets both an authority socket
+/// path (`%2f...`) and a `?host=` query override (#21426).
+#[tokio::test]
+async fn connect_at_refuses_unix_domain_socket_from_url_authority_or_socket_option() -> TestResult {
+    let url_opts = PgConnectOptions::from_str(
+        "postgres://u:p@%2fvar%2frun%2fpostgresql/postgres?host=public.example.com",
+    )?;
+    assert!(
+        url_opts.get_socket().is_some(),
+        "sqlx parses percent-encoded authority path into options.socket even with ?host="
+    );
+    let direct_opts = PgConnectOptions::new_without_pgpass()
+        .host("public.example.com")
+        .socket("/var/run/postgresql");
+    let approved = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
+
+    for (label, opts) in [
+        ("url authority socket + ?host=", &url_opts),
+        ("explicit .socket()", &direct_opts),
+    ] {
+        for addrs in [&approved[..], &[][..]] {
+            let refused = connect_at(opts, addrs).await;
+            assert!(
+                matches!(refused, Err(sqlx::Error::Configuration(_))),
+                "{label} ({addrs:?}): expected Configuration error, got {refused:?}"
+            );
+            let message = refused
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(
+                message.contains("Unix domain socket"),
+                "{label}: unexpected message {message:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let folder = tempfile::tempdir()?;
+        let socket_path = folder.path().join(".s.PGSQL.5432");
+        let listener = tokio::net::UnixListener::bind(&socket_path)?;
+        let dialed = Arc::new(AtomicBool::new(false));
+        let dialed_hook = Arc::clone(&dialed);
+        let accept_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                dialed_hook.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let encoded_folder = folder.path().to_string_lossy().replace('/', "%2f");
+        let live_url_opts = PgConnectOptions::from_str(&format!(
+            "postgres://shop:secret@{encoded_folder}/postgres?host=public.example.com"
+        ))?;
+        let live_socket_opts = PgConnectOptions::new_without_pgpass()
+            .host("public.example.com")
+            .port(5432)
+            .socket(folder.path());
+
+        for opts in [&live_url_opts, &live_socket_opts] {
+            let refused = connect_at(opts, &approved).await;
+            assert!(
+                matches!(refused, Err(sqlx::Error::Configuration(_))),
+                "live socket must be refused by connect_at: {refused:?}"
+            );
+        }
+        tokio::task::yield_now().await;
+        assert!(
+            !dialed.load(Ordering::SeqCst),
+            "connect_at must never dial the local Unix socket"
+        );
+
+        // `connect` (without approved IP pinning) still dials the Unix socket as before.
+        let _ = connect(&live_socket_opts).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), accept_task).await;
+        assert!(
+            dialed.load(Ordering::SeqCst),
+            "unpinned connect() should still reach the local Unix socket"
+        );
+    }
+
     Ok(())
 }
