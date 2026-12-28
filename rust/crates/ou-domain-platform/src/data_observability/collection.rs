@@ -606,6 +606,9 @@ pub(crate) fn resolve_postgres_approved_addresses<'a>(
     approved: &'a ApprovedHosts,
 ) -> Result<&'a [IpAddr], String> {
     verify_postgres_hosts_approved(engine, connection_string, approved)?;
+    if options.get_socket().is_some() {
+        return Err(SOCKET_PATH_REFUSAL.to_string());
+    }
     if let Some(addr) = last_postgres_hostaddr(connection_string)? {
         return approved
             .addresses_of(&addr)
@@ -656,16 +659,26 @@ pub fn database_connection_hosts(
                 }) {
                     return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
                 }
+                // `sqlx`'s `PgConnectOptions::from_url` parses a socket path in the URL authority
+                // into `options.socket`, and a subsequent `?host=` query parameter does not clear
+                // `options.socket`. Always decode and reject authority socket paths even when
+                // `?host=` is present.
+                let authority =
+                    percent_encoding::percent_decode_str(url.host_str().unwrap_or_default())
+                        .decode_utf8_lossy()
+                        .into_owned();
+                if authority
+                    .split(',')
+                    .any(|host| host.trim_start().starts_with('/'))
+                {
+                    return Err(SOCKET_PATH_REFUSAL.to_string());
+                }
                 // The driver connects to hostaddr, whatever host says, and to the URL's own host
                 // only when no host is named after it.
                 let mut hosts = named_hosts(&url, &["hostaddr"]);
                 let after = named_hosts(&url, &["host"]);
                 if after.is_empty() {
-                    hosts.push(
-                        percent_encoding::percent_decode_str(url.host_str().unwrap_or_default())
-                            .decode_utf8_lossy()
-                            .into_owned(),
-                    );
+                    hosts.push(authority);
                 }
                 hosts.extend(after);
                 hosts
@@ -1543,25 +1556,62 @@ mod tests {
             ])
         );
 
-        // Unix socket paths (quoted, escaped, or in a comma list) are refused.
-        for sock in [
-            "host='/var/run/postgresql' dbname=app",
-            "host=/var/run/postgresql dbname=app",
-            "host=db.example.com,/var/run/postgresql dbname=app",
-            "host = '\\/var/run/postgresql' dbname=app",
-            "mongodb://%2Ftmp%2Fmongodb-27017.sock/app",
+        // Unix socket paths (quoted, escaped, in a comma list, or percent-encoded in the URL
+        // authority even when `?host=` overrides the TCP host) are refused.
+        for (engine, sock) in [
+            ("postgresql", "host='/var/run/postgresql' dbname=app"),
+            ("postgresql", "host=/var/run/postgresql dbname=app"),
+            (
+                "postgresql",
+                "host=db.example.com,/var/run/postgresql dbname=app",
+            ),
+            ("postgresql", "host = '\\/var/run/postgresql' dbname=app"),
+            (
+                "postgresql",
+                "postgres://u:p@%2fvar%2frun%2fpostgresql/postgres?host=public.example.com",
+            ),
+            (
+                "postgresql",
+                "postgres://u:p@%2Fvar%2Frun%2Fpostgresql/postgres?host=public.example.com&hostaddr=93.184.216.34",
+            ),
+            (
+                "postgresql",
+                "postgres://u:p@%20%2fvar%2frun%2fpostgresql/postgres?host=public.example.com",
+            ),
+            (
+                "redshift",
+                "redshift://u:p@%2fvar%2frun%2fpostgresql/dev?host=public.example.com",
+            ),
+            ("mongodb", "mongodb://%2Ftmp%2Fmongodb-27017.sock/app"),
         ] {
-            let engine = if sock.starts_with("mongodb://") {
-                "mongodb"
-            } else {
-                "postgresql"
-            };
             assert_eq!(
                 database_connection_hosts(engine, sock),
                 Err(SOCKET_PATH_REFUSAL.to_string()),
-                "{sock}"
+                "{engine}: {sock}"
             );
         }
+
+        // Defense-in-depth: `resolve_postgres_approved_addresses` also refuses any
+        // `PgConnectOptions` carrying an explicit Unix socket even if the host was approved.
+        let mut approved = ApprovedHosts::default();
+        approved.approve(
+            "public.example.com",
+            vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                93, 184, 216, 34,
+            ))],
+        );
+        let socket_opts = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("public.example.com")
+            .socket("/var/run/postgresql");
+        assert_eq!(
+            resolve_postgres_approved_addresses(
+                "postgresql",
+                "postgres://u:p@public.example.com/postgres",
+                &socket_opts,
+                &approved,
+            ),
+            Err(SOCKET_PATH_REFUSAL.to_string())
+        );
 
         // Unterminated quote in libpq conninfo fails closed.
         assert!(database_connection_hosts("postgresql", "host='127.0.0.1").is_err());
@@ -1578,6 +1628,7 @@ mod tests {
             "host=db.example.com host=127.0.0.1",
             "HOST=127.0.0.1",
             "host='/var/run/postgresql'",
+            "postgres://u:p@%2fvar%2frun%2fpostgresql/postgres?host=public.example.com",
             "dbname=only_db_no_host",
         ] {
             assert!(
