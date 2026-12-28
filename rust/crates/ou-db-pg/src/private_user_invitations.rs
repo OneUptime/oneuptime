@@ -57,7 +57,7 @@ pub enum InvitationDecision {
 }
 
 /// What a private user's invitation is sent with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PrivateUserInvitation {
     /// The kind of resource the user is a private user of.
     pub kind: PrivateUserResource,
@@ -67,6 +67,17 @@ pub struct PrivateUserInvitation {
     pub email: String,
     /// The link's token, never stored (its hash is).
     pub token: String,
+}
+
+impl fmt::Debug for PrivateUserInvitation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrivateUserInvitation")
+            .field("kind", &self.kind)
+            .field("resource_id", &self.resource_id)
+            .field("email", &self.email)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Where OneUptime's own write of an address names who it is for: a key of the update's
@@ -181,5 +192,26 @@ impl PrivateUserInvitationsRelay {
     /// The invitations, once there are some.
     pub fn get(&self) -> Option<&Arc<dyn PrivateUserInvitations>> {
         self.0.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_user_invitation_debug_redacts_token() {
+        let invitation = PrivateUserInvitation {
+            kind: PrivateUserResource::StatusPage,
+            resource_id: "sp-1".to_string(),
+            email: "reader@example.com".to_string(),
+            token: "raw-invite-secret-token".to_string(),
+        };
+        let debug = format!("{invitation:?}");
+        assert!(debug.contains("[REDACTED]"), "{debug}");
+        assert!(
+            !debug.contains("raw-invite-secret-token"),
+            "Debug must redact PrivateUserInvitation.token: {debug}"
+        );
     }
 }
