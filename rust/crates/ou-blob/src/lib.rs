@@ -54,6 +54,9 @@ pub struct BlobMeta {
     pub size: usize,
     /// Optional ETag string.
     pub e_tag: Option<String>,
+    /// Last modification time as Unix epoch seconds, when known by the backend (`#21812`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified_unix_secs: Option<i64>,
 }
 
 /// Supported `ou-blob` backend configurations.
@@ -323,10 +326,15 @@ impl BlobStore {
         let path = Self::parse_key(key)?;
         let size = bytes.len();
         let res = self.inner.put(&path, PutPayload::from(bytes)).await?;
+        let now_unix_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
         Ok(BlobMeta {
             key: key.to_string(),
             size,
             e_tag: res.e_tag,
+            last_modified_unix_secs: now_unix_secs,
         })
     }
 
@@ -345,6 +353,7 @@ impl BlobStore {
             key: key.to_string(),
             size: meta.size,
             e_tag: meta.e_tag,
+            last_modified_unix_secs: Some(meta.last_modified.timestamp()),
         })
     }
 
@@ -370,6 +379,7 @@ impl BlobStore {
                 key: m.location.to_string(),
                 size: m.size,
                 e_tag: m.e_tag,
+                last_modified_unix_secs: Some(m.last_modified.timestamp()),
             })
             .collect();
         out.sort_by(|a, b| a.key.cmp(&b.key));

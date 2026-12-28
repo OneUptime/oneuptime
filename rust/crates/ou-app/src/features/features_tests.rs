@@ -804,3 +804,25 @@ async fn a_model_at_a_private_address_answers_where_the_installation_lets_it(
     }
     Ok(())
 }
+
+/// Regression for #21812: `Builder::not_sold` marks edition-absent features (such as AI credit
+/// billing on Community Edition without `BILLING_ENABLED`) as optional so startup logs them at
+/// debug level and does not count them as "not yet" routers.
+#[test]
+fn not_sold_routers_are_marked_optional_and_excluded_from_missing_count() {
+    let mut builder = Builder::default();
+    builder.not_sold(
+        Some(FeatureSet::BaseApi),
+        "AI credits charged to a payment method",
+        "AI credits are not sold here",
+    );
+    let (_, mounts) = builder.finish();
+    assert_eq!(mounts.not_mounted.len(), 1);
+    assert!(mounts.not_mounted[0].is_optional);
+    let missing = mounts
+        .not_mounted
+        .iter()
+        .filter(|entry| !entry.is_optional)
+        .count();
+    assert_eq!(missing, 0);
+}

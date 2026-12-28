@@ -1364,16 +1364,18 @@ impl PgJobQueue {
             *entry = entry.saturating_add(count);
         }
 
-        // 2. Overdue scheduled runs strictly past `now - overdue_after`.
+        // 2. Overdue scheduled runs strictly past `now - overdue_after`, measuring lateness
+        //    from the later of `available_at` and when OneUptime resumed after a stop (#21815).
         let overdue_delta = ChronoDuration::from_std(overdue_after)
             .unwrap_or_else(|_| ChronoDuration::seconds(5 * 60));
         let overdue_cutoff = now - overdue_delta;
+        let resumed_at = latest_receiving_resumed_at(&self.pool, now).await;
         let overdue_rows = sqlx::query(
             r#"SELECT "queue", COUNT(*) AS "overdue"
                FROM "ou_jobs"
                WHERE "queue" = ANY($1::text[])
                  AND "status" = 'queued'
-                 AND "available_at" < $2
+                 AND GREATEST("available_at", COALESCE($3, "available_at")) < $2
                  AND (
                      "payload"->'isScheduledRun' = 'true'::jsonb
                      OR starts_with(COALESCE("idempotency_key", ''), 'repeat:')
@@ -1382,6 +1384,7 @@ impl PgJobQueue {
         )
         .bind(&queue_list)
         .bind(overdue_cutoff)
+        .bind(resumed_at)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1419,6 +1422,42 @@ impl PgJobQueue {
         }
 
         Ok(snapshots)
+    }
+}
+
+/// Silence in `"InstanceReceivingPeriod"` longer than this (matching `RECEIVING_GAP_THRESHOLD_MS`)
+/// means OneUptime was off before this check.
+const RECEIVING_GAP_THRESHOLD_SECS: i64 = 90;
+
+/// When OneUptime began receiving again after its last stop (`"InstanceReceivingPeriod"`), if
+/// recorded. Returns `None` when the table does not exist or has no rows. When the latest
+/// period is active (`lastReceivingAt` within 90 seconds of `now`), returns its `startedAt`.
+/// When the latest period ended more than 90 seconds ago (a check running right after startup
+/// before the first receiving heartbeat lands), returns `Some(now)` so jobs that fell due while
+/// the server was stopped are counted from startup rather than from while the server was off
+/// (`#21815`).
+pub async fn latest_receiving_resumed_at(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let row: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "startedAt", "lastReceivingAt"
+           FROM "InstanceReceivingPeriod"
+           WHERE "deletedAt" IS NULL
+           ORDER BY "lastReceivingAt" DESC
+           LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (started_at, last_receiving_at) = row?;
+    if now.signed_duration_since(last_receiving_at)
+        > ChronoDuration::seconds(RECEIVING_GAP_THRESHOLD_SECS)
+    {
+        Some(now)
+    } else {
+        Some(started_at)
     }
 }
 
@@ -2721,6 +2760,71 @@ mod tests {
             .ok_or("missing Worker")?;
         assert_eq!(worker_after.workers, Some(0));
 
+        Ok(())
+    }
+
+    /// Regression for #21815: scheduled jobs that fell due while OneUptime was stopped are not
+    /// counted as overdue right after startup, while a genuine backlog lasting past `overdue_after`
+    /// during continuous uptime still triggers.
+    #[tokio::test]
+    async fn queue_liveness_counts_scheduled_job_lateness_from_resume_after_stop(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        sqlx::query(
+            r#"CREATE TABLE "InstanceReceivingPeriod" (
+                   "startedAt" TIMESTAMPTZ NOT NULL,
+                   "lastReceivingAt" TIMESTAMPTZ NOT NULL,
+                   "deletedAt" TIMESTAMPTZ NULL
+               )"#,
+        )
+        .execute(&pool)
+        .await?;
+
+        let now = Utc::now();
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES ('Worker', '{"jobName":"SelfHeartbeat:Send","isScheduledRun":true}'::jsonb, 'queued', 'repeat:SelfHeartbeat:Send:1', $1)"#,
+        )
+        .bind(now - ChronoDuration::hours(2))
+        .execute(&pool)
+        .await?;
+
+        // 1. Server resumed 10 seconds ago after a 2-hour stop -> NOT overdue yet.
+        sqlx::query(
+            r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt")
+               VALUES ($1, $2), ($3, $4)"#,
+        )
+        .bind(now - ChronoDuration::hours(5))
+        .bind(now - ChronoDuration::hours(2))
+        .bind(now - ChronoDuration::seconds(10))
+        .bind(now - ChronoDuration::seconds(1))
+        .execute(&pool)
+        .await?;
+        let snap = queue
+            .queue_liveness(&["Worker"], now, OVERDUE_SCHEDULED_JOB_AFTER)
+            .await?;
+        assert_eq!(snap[0].overdue, Some(0));
+
+        // 2. Server has been running continuously for 20 minutes while the job sat unworked ->
+        // overdue IS reported!
+        sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt")
+               VALUES ($1, $2)"#,
+        )
+        .bind(now - ChronoDuration::minutes(20))
+        .bind(now - ChronoDuration::seconds(5))
+        .execute(&pool)
+        .await?;
+        let snap = queue
+            .queue_liveness(&["Worker"], now, OVERDUE_SCHEDULED_JOB_AFTER)
+            .await?;
+        assert_eq!(snap[0].overdue, Some(1));
         Ok(())
     }
 

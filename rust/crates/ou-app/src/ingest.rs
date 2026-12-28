@@ -1390,8 +1390,8 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
     if !blob_explicit {
         // Without an explicitly configured persistent blob store, keep replay chunks
         // durably inside ClickHouse (`RumSessionChunkV1.payload`) as Node did, rather
-        // than offloading >64 KiB chunks to an ephemeral container temp directory (#14396).
-        tracing::warn!(
+        // than offloading >64 KiB chunks to an ephemeral container temp directory (#14396, #21812).
+        tracing::debug!(
             "BLOB_STORE_BACKEND / BLOB_STORE_LOCAL_DIR not configured; keeping session replay chunks inline in ClickHouse so restarts and multiple replicas never lose recordings"
         );
         chunk_storage = chunk_storage.with_threshold(usize::MAX);

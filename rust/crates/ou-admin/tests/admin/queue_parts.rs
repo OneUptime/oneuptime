@@ -2,9 +2,11 @@
 //! Health counts, lists, retries and discards them with their queue.
 
 use axum::http::{Method, StatusCode};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_admin::build_admin_router;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::{HealthThresholds, PgInstallationHealthFindings};
+use ou_admin::instance_capacity_read::read_queue_waits;
 use ou_admin::support_bundle_probes::queue_diagnostics;
 use ou_jobs::{NackOutcome, PgJobQueue};
 use serde_json::{json, Value};
@@ -185,5 +187,189 @@ async fn failed_reports_are_listed_retried_and_discarded_with_their_queue() -> T
         .fetch_all(&pool)
         .await?;
     assert_eq!(left, ["Worker"]);
+    Ok(())
+}
+
+/// Regression for #21813: `GET /api/admin/health/queue-failures` counts only due waiting jobs
+/// (`available_at <= now`), ignoring future scheduled runs, and returns `waiting: null` instead
+/// of `0` when reading `ou_jobs` fails.
+#[tokio::test]
+async fn queue_failures_counts_only_due_waiting_jobs_and_returns_null_on_read_error() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    // Seed 1 failed job in Worker, 3 future scheduled queued rows (NOT due yet), and 0 due rows.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('Worker', '{"jobName":"SchedA","isScheduledRun":true}', 'queued', NOW() + INTERVAL '10 seconds'),
+                  ('Worker', '{"jobName":"SchedB","isScheduledRun":true}', 'queued', NOW() + INTERVAL '1 hour'),
+                  ('Worker', '{"jobName":"RetryLater"}', 'queued', NOW() + INTERVAL '5 minutes')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_job_dead_letters"
+               ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at", "options")
+           VALUES (10, 'Worker', '{"jobName":"Clean"}', 3, 'boom', NOW() - INTERVAL '1 minute', NULL)"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let (auth, authorization) = master_auth(seed_master_admin(&pool).await?, None)?;
+    let headers = [("authorization", authorization.as_str())];
+    let state = state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None));
+    let router = build_admin_router(state.with_auth_resolver(auth));
+
+    let (status, answer) = req_json(
+        &router,
+        Method::GET,
+        "/api/admin/health/queue-failures",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let worker = of_queue(&answer["queues"], "queueName", "Worker");
+    assert_eq!(worker.len(), 1, "{answer}");
+    assert_eq!(worker[0]["failed"], 1, "{answer}");
+    assert_eq!(
+        worker[0]["waiting"], 0,
+        "future scheduled runs must not inflate waiting count: {answer}"
+    );
+
+    // Add 1 actually due job -> waiting becomes 1.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('Worker', '{"jobName":"DueNow"}', 'queued', NOW() - INTERVAL '2 seconds')"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, answer) = req_json(
+        &router,
+        Method::GET,
+        "/api/admin/health/queue-failures",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let worker = of_queue(&answer["queues"], "queueName", "Worker");
+    assert_eq!(worker[0]["waiting"], 1, "{answer}");
+
+    // Break `ou_jobs` read by dropping its `available_at` column while keeping the table present
+    // so `read_waiting_jobs` returns Err -> `waiting` must be `null`, never `0`.
+    sqlx::query(r#"ALTER TABLE "ou_jobs" DROP COLUMN "available_at""#)
+        .execute(&pool)
+        .await?;
+    let (status, answer) = req_json(
+        &router,
+        Method::GET,
+        "/api/admin/health/queue-failures",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let worker = of_queue(&answer["queues"], "queueName", "Worker");
+    assert!(
+        worker[0]["waiting"].is_null(),
+        "read failure must report waiting: null, got: {answer}"
+    );
+    Ok(())
+}
+
+/// Regression for #21815: after OneUptime restarts from a stop, waiting jobs that fell due while
+/// the server was off have their wait counted from startup (`InstanceReceivingPeriod`) instead of
+/// from the outage, while a genuine backlog during continuous uptime still triggers critical wait.
+#[tokio::test]
+async fn queue_wait_counts_from_resume_after_stop_while_real_backlog_still_triggers() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let now = Utc::now();
+
+    // Job fell due 2 hours ago while the server was stopped.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('Worker', '{"jobName":"ScheduledCheck","isScheduledRun":true}', 'queued', $1)"#,
+    )
+    .bind(now - ChronoDuration::hours(2))
+    .execute(&pool)
+    .await?;
+
+    // Case 1: Server just came back 5 seconds ago after a 2-hour stop (new receiving period).
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
+           VALUES ($1, $2, 1), ($3, $4, 1)"#,
+    )
+    .bind(now - ChronoDuration::hours(5))
+    .bind(now - ChronoDuration::hours(2))
+    .bind(now - ChronoDuration::seconds(5))
+    .bind(now - ChronoDuration::seconds(1))
+    .execute(&pool)
+    .await?;
+
+    let waits = read_queue_waits(&pool, now).await;
+    let worker_ms = waits
+        .iter()
+        .find(|q| q.queue == "Worker")
+        .and_then(|q| q.oldest_waiting_ms)
+        .ok_or("Worker queue reading missing")?;
+    assert!(
+        worker_ms < 15_000.0,
+        "after a 2-hour stop, wait must count from startup (~5s), got {worker_ms}ms"
+    );
+
+    // Case 2: Check runs right after startup before the new receiving period is written
+    // (latest period ended 2 hours ago -> gap > 90s -> counted from now).
+    sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
+           VALUES ($1, $2, 1)"#,
+    )
+    .bind(now - ChronoDuration::hours(5))
+    .bind(now - ChronoDuration::hours(2))
+    .execute(&pool)
+    .await?;
+    let waits_before_first_hb = read_queue_waits(&pool, now).await;
+    let worker_ms_before_hb = waits_before_first_hb
+        .iter()
+        .find(|q| q.queue == "Worker")
+        .and_then(|q| q.oldest_waiting_ms)
+        .ok_or("Worker queue reading missing")?;
+    assert!(
+        worker_ms_before_hb < 1_000.0,
+        "before first receiving heartbeat after a stop, wait must count from now, got {worker_ms_before_hb}ms"
+    );
+
+    // Case 3: Genuine backlog while server has been running continuously for 4 hours ->
+    // wait is the full 2 hours (7,200,000 ms), so capacity alerts still fire!
+    sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "InstanceReceivingPeriod" ("startedAt", "lastReceivingAt", "version")
+           VALUES ($1, $2, 1)"#,
+    )
+    .bind(now - ChronoDuration::hours(4))
+    .bind(now - ChronoDuration::seconds(10))
+    .execute(&pool)
+    .await?;
+    let waits_real = read_queue_waits(&pool, now).await;
+    let worker_ms_real = waits_real
+        .iter()
+        .find(|q| q.queue == "Worker")
+        .and_then(|q| q.oldest_waiting_ms)
+        .ok_or("Worker queue reading missing")?;
+    assert!(
+        worker_ms_real >= 7_190_000.0,
+        "real backlog during continuous uptime must keep full 2h wait, got {worker_ms_real}ms"
+    );
     Ok(())
 }

@@ -252,25 +252,21 @@ pub(super) async fn collect_queue_failures(state: &AdminState) -> Value {
         });
     }
 
-    let waiting_by_queue: HashMap<String, i64> = if pg_table_exists(pool, "ou_jobs").await {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT {QUEUE_OF_SQL} AS "of_queue", COUNT(*) AS cnt FROM "ou_jobs"
-               WHERE "status" = 'queued' GROUP BY 1"#
-        )))
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| {
-            (
-                row.try_get::<String, _>("of_queue").unwrap_or_default(),
-                row.try_get::<i64, _>("cnt").unwrap_or(0),
-            )
-        })
-        .collect()
-    } else {
-        HashMap::new()
-    };
+    let waiting_by_queue: Option<BTreeMap<String, crate::queue_health::WaitingJobs>> =
+        if pg_table_exists(pool, "ou_jobs").await {
+            match crate::queue_health::read_waiting_jobs(pool, Utc::now()).await {
+                Ok(waiting) => Some(waiting),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Could not read waiting job counts from ou_jobs."
+                    );
+                    None
+                }
+            }
+        } else {
+            Some(BTreeMap::new())
+        };
 
     let rows = match sqlx::query(
         r#"
@@ -352,7 +348,9 @@ pub(super) async fn collect_queue_failures(state: &AdminState) -> Value {
     let queues: Vec<Value> = queue_entries
         .into_iter()
         .map(|(queue_name, failed, reasons)| {
-            let waiting = waiting_by_queue.get(&queue_name).copied().unwrap_or(0);
+            let waiting: Option<u64> = waiting_by_queue
+                .as_ref()
+                .map(|map| map.get(&queue_name).map_or(0, |jobs| jobs.count));
             json!({
                 "queueName": queue_name,
                 "failed": failed,

@@ -360,14 +360,33 @@ async fn a_resent_change_valkey_does_not_take_is_tried_again_later() -> TestResu
     Ok(())
 }
 
+/// Regression for #21812: on a single-node install without Valkey (`cache: None`),
+/// generations count locally with no `unreachable` marker, no unsent retry state, and
+/// no warning.
 #[tokio::test]
-async fn without_valkey_every_shared_part_reads_as_unreachable() {
+async fn without_valkey_changes_count_locally_without_retry_or_warning() {
     let clock = ManualClock::new();
     let generations = generations(None, None, &clock);
-    assert_eq!(generations.get("k").await, "unreachable.0");
+    assert_eq!(generations.get("k").await, "0.0");
+    assert!(is_shared_generation(&generations.get("k").await));
     generations.bump(&["k".into()]).await;
-    assert!(generations.has_unsent_change("k"));
-    assert!(generations.get("k").await.starts_with("unreachable."));
+    assert!(!generations.has_unsent_change("k"));
+    let first = generations.get("k").await;
+    assert!(is_shared_generation(&first), "got {first}");
+    assert_ne!(first, "0.0");
+    assert!(first.ends_with(".0"), "got {first}");
+
+    // Even after SHARED_READ_TTL passes, the local bump stays intact without retrying.
+    clock.advance(SHARED_READ_TTL + Duration::from_secs(5));
+    assert_eq!(generations.get("k").await, first);
+    assert!(!generations.has_unsent_change("k"));
+
+    // A second bump advances the generation again cleanly.
+    generations.bump(&["k".into()]).await;
+    let second = generations.get("k").await;
+    assert_ne!(second, first);
+    assert!(is_shared_generation(&second), "got {second}");
+    assert!(!generations.has_unsent_change("k"));
 }
 
 #[tokio::test]

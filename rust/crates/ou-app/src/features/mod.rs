@@ -810,11 +810,19 @@ impl Routes {
                 }
                 let (router, mounts) = mounted?;
                 mounts.log();
-                let report = format!(
-                    "{} routers mounted, {} not yet",
-                    mounts.mounted.len(),
-                    mounts.not_mounted.len()
-                );
+                let missing = mounts
+                    .not_mounted
+                    .iter()
+                    .filter(|entry| !entry.is_optional)
+                    .count();
+                let report = if missing == 0 {
+                    format!("{} routers mounted", mounts.mounted.len())
+                } else {
+                    format!(
+                        "{} routers mounted, {missing} not yet",
+                        mounts.mounted.len()
+                    )
+                };
                 let taken = composition
                     .otlp_service()
                     .filter(|_| composition.takes_telemetry());
@@ -1211,6 +1219,9 @@ pub struct NotMounted {
     pub router: &'static str,
     /// What it needs before it can be mounted: the store it lacks.
     pub lacks: &'static str,
+    /// Whether the absence is expected for this edition or configuration (for example,
+    /// AI credit billing on a self-hosted Community install where credits are not sold, `#21812`).
+    pub is_optional: bool,
 }
 
 /// What a mounted router's state was built with: each of the parts it
@@ -1271,7 +1282,11 @@ impl FeatureMounts {
         for not_mounted in &self.not_mounted {
             let feature_set = feature_set_name(not_mounted.feature_set);
             let (router, lacks) = (not_mounted.router, not_mounted.lacks);
-            tracing::warn!(feature_set, router, lacks, "{}", NOT_MOUNTED);
+            if not_mounted.is_optional {
+                tracing::debug!(feature_set, router, lacks, "AI credits are not sold here");
+            } else {
+                tracing::warn!(feature_set, router, lacks, "{}", NOT_MOUNTED);
+            }
         }
         for wired in &self.wiring {
             let parts = wired
@@ -1402,6 +1417,23 @@ impl Builder {
             feature_set,
             router,
             lacks,
+            is_optional: false,
+        });
+    }
+
+    /// Notes that `router` is intentionally not sold or enabled in this edition/configuration
+    /// (logged at debug level and omitted from the startup "not yet" count, `#21812`).
+    pub fn not_sold(
+        &mut self,
+        feature_set: Option<FeatureSet>,
+        router: &'static str,
+        lacks: &'static str,
+    ) {
+        self.report.not_mounted.push(NotMounted {
+            feature_set,
+            router,
+            lacks,
+            is_optional: true,
         });
     }
 
