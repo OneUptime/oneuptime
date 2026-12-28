@@ -160,7 +160,7 @@ async fn a_failing_kubectl_step_gives_kubectls_reason() -> TestResult {
     );
     assert_eq!(
         run("kill -TERM $$", 10_000).await?,
-        failed("", None, "Exit code ?")
+        failed("", None, "Ended by signal 15 (SIGTERM)")
     );
     // The reason is capped at 500 characters.
     let long = run("printf 'E%.0s' $(seq 600) >&2; exit 1", 10_000).await?;

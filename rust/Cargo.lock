@@ -5700,6 +5700,7 @@ dependencies = [
  "rcgen",
  "regex-automata",
  "reqwest",
+ "russh",
  "rustix",
  "rustls",
  "serde",

@@ -10,6 +10,7 @@ use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
 use ou_runtime::job_failures::one_failed;
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, Transaction};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 pub(super) const RUNBOOK_SCHEDULER_BATCH_SIZE: i64 = 200;
@@ -808,15 +809,16 @@ pub(super) async fn timeout_stuck_runbook_executions(
 
 /// Ends the jobs nobody took in time and the ones whose Runner or AI agent went quiet, each with
 /// the reason its kind of job is given. Whoever waits for a job gives it the same reason when it
-/// finds the job overdue first.
+/// finds the job overdue first, and each affected runbook run is woken immediately so it does not
+/// stay `Running` waiting for its parked claim deadline (#21711).
 async fn time_out_overdue_runner_jobs(
     pool: &PgPool,
     now: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
     let mut transaction = pool.begin().await.map_err(failed)?;
     let overdue = sqlx::query(
-        r#"SELECT "_id", "status", "origin", "stepType", "timeoutInMs", "createdAt",
-                  "claimDeadlineAt", "runsOnGlobalRunner", "resourceType",
+        r#"SELECT "_id", "runbookExecutionId", "status", "origin", "stepType", "timeoutInMs",
+                  "createdAt", "claimDeadlineAt", "runsOnGlobalRunner", "resourceType",
                   "targetKubernetesAiAgentId" IS NOT NULL AS "isForKubernetesAiAgent"
            FROM "RunnerJob"
            WHERE "deletedAt" IS NULL
@@ -838,9 +840,16 @@ async fn time_out_overdue_runner_jobs(
 
     let mut ids: Vec<Uuid> = Vec::with_capacity(overdue.len());
     let mut reasons: Vec<String> = Vec::with_capacity(overdue.len());
+    let mut wake_executions: BTreeSet<Uuid> = BTreeSet::new();
     for job in &overdue {
         ids.push(job.try_get("_id").map_err(failed)?);
         reasons.push(overdue_job_reason(job).map_err(failed)?);
+        if let Some(exec_id) = job
+            .try_get::<Option<Uuid>, _>("runbookExecutionId")
+            .map_err(failed)?
+        {
+            wake_executions.insert(exec_id);
+        }
     }
     let timed_out = sqlx::query(
         r#"UPDATE "RunnerJob" AS job
@@ -859,6 +868,17 @@ async fn time_out_overdue_runner_jobs(
     .await
     .map_err(failed)?;
     transaction.commit().await.map_err(failed)?;
+
+    for exec_id in wake_executions {
+        if let Err(err) = enqueue_runbook_execution_job(pool, exec_id, now).await {
+            tracing::error!(
+                execution_id = %exec_id,
+                error = %err,
+                "time_out_overdue_runner_jobs timed out RunnerJob rows but failed to wake RunbookExecution; it will recover on its next look"
+            );
+        }
+    }
+
     Ok(timed_out.rows_affected())
 }
 

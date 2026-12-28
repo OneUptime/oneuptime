@@ -62,13 +62,14 @@ pub use job_lifecycle::{
 pub use runtime_loop::RunnerRuntime;
 #[cfg(any(test, feature = "testkit"))]
 pub use step_executor::process_trust_roots;
+pub(crate) use step_executor::{
+    describe_signal_termination, run_command, shell_quote, CommandRun, Keep,
+    TRUNCATED_OUTPUT_MARKER,
+};
 pub use step_executor::{
     javascript_step_outcome, process_environment, truncate_bytes, DefaultJsStepEvaluator,
     JsStepEvaluator, RunnerJsStepEvaluator, RunnerStepExecutor,
     GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE,
-};
-pub(crate) use step_executor::{
-    run_command, shell_quote, CommandRun, Keep, TRUNCATED_OUTPUT_MARKER,
 };
 
 use ingest_client::build_runner_http_client;

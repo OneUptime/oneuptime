@@ -53,6 +53,8 @@ parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+# Parses and converts PuTTY (PPK) and encrypted SSH private keys before handing them to OpenSSH.
+russh.workspace = true
 # A global Runner's JavaScript step's process group, killed at its deadline.
 rustix.workspace = true
 serde.workspace = true

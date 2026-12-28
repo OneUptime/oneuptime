@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use ou_config::js_json::{self, JsValue};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use rustix::process::{Pid, Signal};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -309,6 +309,17 @@ pub(crate) struct Captured {
     pub(crate) truncated: bool,
 }
 
+/// How long the Runner waits for stdout/stderr pipes to close after a command exits or is killed
+/// before returning the output captured so far and dropping the readers (#21713).
+const STDIO_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// How long the Runner waits to reap a killed direct child process after `kill_process_group`.
+const CHILD_REAP_GRACE: Duration = Duration::from_secs(2);
+
+/// Note appended when a background process left behind by a step kept stdout/stderr open past
+/// [`STDIO_DRAIN_GRACE`] (#21713).
+const DETACHED_PROCESS_STDIO_NOTE: &str = "[OneUptime] A background process left behind by this step kept stdout/stderr open after the step ended; the Runner stopped waiting for it.";
+
 /// How a command the Runner ran for a step ended, as Node's host driver
 /// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
 #[derive(Debug)]
@@ -323,16 +334,66 @@ pub(crate) enum CommandRun {
         stderr: Captured,
         /// Its exit code; `None` when a signal ended it.
         exit_code: Option<i32>,
-        /// Its timeout ran out, or a SIGKILL ended it.
-        killed: bool,
+        /// Its own timeout ran out and the Runner killed its process group.
+        timed_out: bool,
+        /// The Unix signal that ended the process, if it died from a signal.
+        signal: Option<i32>,
+        /// A background process left behind kept stdout or stderr open past the drain grace window.
+        stdio_left_open: bool,
     },
+}
+
+/// Incremental bounded stream capture shared between a reader task and `run_command` so bytes
+/// printed before a detached daemon wedges the pipe are never lost when the drain grace elapses.
+struct StreamCapture {
+    keep: Keep,
+    kept: Vec<u8>,
+    total: usize,
+}
+
+impl StreamCapture {
+    fn new(keep: Keep) -> Self {
+        Self {
+            keep,
+            kept: Vec::new(),
+            total: 0,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.total = self.total.saturating_add(bytes.len());
+        match self.keep {
+            Keep::Head(max) => {
+                let room = max.saturating_sub(self.kept.len());
+                self.kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
+            }
+            Keep::Tail(max) => {
+                self.kept.extend_from_slice(bytes);
+                if self.kept.len() > 2 * max {
+                    self.kept.drain(..self.kept.len() - max);
+                }
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Captured {
+        let kept = match self.keep {
+            Keep::Tail(max) if self.kept.len() > max => &self.kept[self.kept.len() - max..],
+            _ => &self.kept[..],
+        };
+        Captured {
+            text: String::from_utf8_lossy(kept).into_owned(),
+            truncated: self.total > kept.len(),
+        }
+    }
 }
 
 /// Runs `command` as Node's host driver does: no stdin, in a process group
 /// of its own, killed with that whole group at `timeout_ms` (no timeout
-/// for 0), and once its output is closed whatever it left running in the
-/// group is killed too (`reapProcessGroupOnClose`). Each stream keeps what
-/// `stdout` and `stderr` say.
+/// for 0), and once the command ends whatever it left running in the group
+/// is killed too (`reapProcessGroupOnClose`). Stdout and stderr are drained
+/// for at most [`STDIO_DRAIN_GRACE`] so a detached daemon that inherited the
+/// pipes cannot wedge the Runner indefinitely (#21713).
 pub(crate) async fn run_command(
     mut command: Command,
     timeout_ms: u64,
@@ -350,37 +411,84 @@ pub(crate) async fn run_command(
         Err(err) => return CommandRun::NotStarted(err),
     };
     let group = child.id();
-    let stdout = tokio::spawn(read_stream(child.stdout.take().map(Pipe::from), stdout));
-    let stderr = tokio::spawn(read_stream(child.stderr.take().map(Pipe::from), stderr));
-    // Ended: exited, and both streams closed (Node's "close").
-    let closed = async move {
-        let status = child.wait().await.ok();
-        (
-            status,
-            stdout.await.unwrap_or_default(),
-            stderr.await.unwrap_or_default(),
-        )
-    };
-    tokio::pin!(closed);
-    let mut timed_out = false;
-    let (status, stdout, stderr) = if timeout_ms == 0 {
-        closed.await
+    let stdout_buf = Arc::new(Mutex::new(StreamCapture::new(stdout)));
+    let stderr_buf = Arc::new(Mutex::new(StreamCapture::new(stderr)));
+    let mut stdout_task = tokio::spawn(read_stream(
+        child.stdout.take().map(Pipe::from),
+        Arc::clone(&stdout_buf),
+    ));
+    let mut stderr_task = tokio::spawn(read_stream(
+        child.stderr.take().map(Pipe::from),
+        Arc::clone(&stderr_buf),
+    ));
+
+    let (status, timed_out) = if timeout_ms == 0 {
+        (child.wait().await.ok(), false)
     } else {
+        let timer = tokio::time::sleep(Duration::from_millis(timeout_ms));
+        tokio::pin!(timer);
         tokio::select! {
-            ended = &mut closed => ended,
-            () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
-                timed_out = true;
+            res = child.wait() => (res.ok(), false),
+            () = &mut timer => {
                 kill_process_group(group);
-                closed.await
+                let status = tokio::time::timeout(CHILD_REAP_GRACE, child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                (status, true)
             }
         }
     };
+    // Reap any child processes still in the step's own process group so normal
+    // background commands close their pipes right away.
     kill_process_group(group);
+
+    let drain = async {
+        let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
+    };
+    let stdio_left_open = tokio::time::timeout(STDIO_DRAIN_GRACE, drain)
+        .await
+        .is_err();
+    if stdio_left_open {
+        stdout_task.abort();
+        stderr_task.abort();
+    }
+
+    let stdout = stdout_buf.lock().snapshot();
+    let stderr = stderr_buf.lock().snapshot();
     CommandRun::Ended {
         stdout,
         stderr,
         exit_code: status.and_then(|status| status.code()),
-        killed: timed_out || status.and_then(|status| status.signal()) == Some(9),
+        timed_out,
+        signal: status.and_then(|status| status.signal()),
+        stdio_left_open,
+    }
+}
+
+/// Human-readable reason when a step process was ended by a Unix signal rather than its own
+/// timeout (#21713).
+pub(crate) fn describe_signal_termination(signal: i32) -> String {
+    if signal == 9 {
+        return "Ended by signal 9 (SIGKILL): the system may have run out of memory".to_string();
+    }
+    let name = match signal {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        4 => Some("SIGILL"),
+        6 => Some("SIGABRT"),
+        7 => Some("SIGBUS"),
+        8 => Some("SIGFPE"),
+        11 => Some("SIGSEGV"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    };
+    match name {
+        Some(name) => format!("Ended by signal {signal} ({name})"),
+        None => format!("Ended by signal {signal}"),
     }
 }
 
@@ -396,32 +504,11 @@ fn spawn_error(program: &str, err: &std::io::Error) -> String {
     format!("spawn {program} {reason}")
 }
 
-/// Reads `pipe` to its end, keeping what `keep` says.
-async fn read_stream(mut pipe: Option<Pipe>, keep: Keep) -> Captured {
-    let mut kept = Vec::new();
-    let mut total = 0usize;
+/// Reads `pipe` to its end, appending every chunk into `capture`.
+async fn read_stream(mut pipe: Option<Pipe>, capture: Arc<Mutex<StreamCapture>>) {
     let mut chunk = [0u8; 8_192];
     while let Some(read) = read_chunk(&mut pipe, &mut chunk).await {
-        total += read;
-        match keep {
-            Keep::Head(max) => {
-                let room = max.saturating_sub(kept.len());
-                kept.extend_from_slice(&chunk[..read.min(room)]);
-            }
-            Keep::Tail(max) => {
-                kept.extend_from_slice(&chunk[..read]);
-                if kept.len() > 2 * max {
-                    kept.drain(..kept.len() - max);
-                }
-            }
-        }
-    }
-    if let Keep::Tail(max) = keep {
-        kept.drain(..kept.len().saturating_sub(max));
-    }
-    Captured {
-        text: String::from_utf8_lossy(&kept).into_owned(),
-        truncated: total > kept.len(),
+        capture.lock().push(&chunk[..read]);
     }
 }
 
@@ -877,7 +964,7 @@ impl RunnerStepExecutor {
         let mut command = Command::new("bash");
         command.arg("-c").arg(script).env_clear().envs(clean_env);
 
-        let (stdout, stderr, exit_code, killed) = match run_command(
+        let (stdout, stderr, exit_code, timed_out, signal, stdio_left_open) = match run_command(
             command,
             job.timeout_in_ms,
             Keep::Head(MAX_BASH_OUTPUT_BYTES),
@@ -898,25 +985,47 @@ impl RunnerStepExecutor {
                 stdout,
                 stderr,
                 exit_code,
-                killed,
-            } => (stdout.text, stderr.text, exit_code, killed),
+                timed_out,
+                signal,
+                stdio_left_open,
+            } => (
+                stdout.text,
+                stderr.text,
+                exit_code,
+                timed_out,
+                signal,
+                stdio_left_open,
+            ),
         };
-        let output = truncate_bytes(
-            &[("[stdout]", stdout), ("[stderr]", stderr)]
-                .iter()
-                .filter(|(_, text)| !text.is_empty())
-                .map(|(header, text)| format!("{header}\n{text}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            MAX_BASH_OUTPUT_BYTES,
-        );
-        if killed {
+        let mut combined = [("[stdout]", stdout), ("[stderr]", stderr)]
+            .iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(header, text)| format!("{header}\n{text}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if stdio_left_open {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(DETACHED_PROCESS_STDIO_NOTE);
+        }
+        let output = truncate_bytes(&combined, MAX_BASH_OUTPUT_BYTES);
+        if timed_out {
             return RunnerJobResult {
                 success: false,
                 output,
                 structured_output: None,
                 exit_code: None,
                 error_message: Some(format!("Killed (timeout {}ms)", job.timeout_in_ms)),
+            };
+        }
+        if let Some(sig) = signal {
+            return RunnerJobResult {
+                success: false,
+                output,
+                structured_output: None,
+                exit_code: None,
+                error_message: Some(describe_signal_termination(sig)),
             };
         }
         let success = exit_code == Some(0);
@@ -1044,7 +1153,7 @@ impl RunnerStepExecutor {
             .envs(kubectl_environment(&base_env, dir.path(), uses_credential))
             .current_dir(dir.path().join("home"));
 
-        let (stdout, stderr, exit_code, killed) = match run_command(
+        let (stdout, stderr, exit_code, timed_out, signal) = match run_command(
             command,
             job.timeout_in_ms,
             Keep::Head(MAX_KUBECTL_OUTPUT_BYTES),
@@ -1060,13 +1169,15 @@ impl RunnerStepExecutor {
                 stdout,
                 stderr,
                 exit_code,
-                killed,
-            } => (stdout, stderr, exit_code, killed),
+                timed_out,
+                signal,
+                ..
+            } => (stdout, stderr, exit_code, timed_out, signal),
         };
         let stdout_text = stdout.text.replace('\0', "\u{FFFD}");
         let stderr_text = stderr.text.replace('\0', "\u{FFFD}");
         let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
-        if killed {
+        if timed_out {
             let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
             let api_server = uses_credential.then(|| describe_api_server(&api_server_url));
             return RunnerJobResult {
@@ -1077,6 +1188,19 @@ impl RunnerStepExecutor {
                     produced_output,
                     api_server.as_deref(),
                 ))
+            };
+        }
+        if let Some(sig) = signal {
+            let reason = last_stderr_line(&stderr_text);
+            let message = describe_signal_termination(sig);
+            return RunnerJobResult {
+                output,
+                exit_code: None,
+                ..failure(if reason.is_empty() {
+                    message
+                } else {
+                    format!("{message}: {reason}")
+                })
             };
         }
         if exit_code == Some(0) {

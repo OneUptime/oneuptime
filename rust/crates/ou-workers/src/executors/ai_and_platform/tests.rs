@@ -1697,3 +1697,119 @@ async fn the_daily_check_in_asks_oneuptime_com_unless_it_is_turned_off() -> Resu
     }
     Ok(())
 }
+
+/// Regression test for #21711: when `time_out_overdue_runner_jobs` marks an overdue `RunnerJob`
+/// `TimedOut` after its Runner stopped heartbeating, it immediately wakes the waiting
+/// `RunbookExecution` (pulling its parked 5-minute look job forward to `now`).
+#[tokio::test]
+async fn overdue_runner_job_sweep_wakes_waiting_runbook_execution_immediately() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = test_deps(&pool);
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let project = insert_project(&pool, "RunnerTimeoutWake", true, true)
+        .await?
+        .to_string();
+    let runbook = seed_row(
+        &pool,
+        &project,
+        "Runbook",
+        json!({ "name": "Dead Runner Runbook", "isEnabled": true, "steps": [] }),
+    )
+    .await?;
+    let now = Utc::now();
+    let exec_id_str = seed_row(
+        &pool,
+        &project,
+        "RunbookExecution",
+        json!({
+            "runbookId": runbook,
+            "runbookNameSnapshot": "Dead Runner Runbook",
+            "status": "Running",
+            "stuckAfter": now + ChronoDuration::minutes(30),
+        }),
+    )
+    .await?;
+    let exec_id = Uuid::parse_str(&exec_id_str)?;
+
+    // Park the run's next look 5 minutes out (as `engine/pass.rs` does when queuing a RunnerJob).
+    queue
+        .enqueue(&ou_jobs::runbook_execution_job(
+            exec_id,
+            now,
+            Duration::from_secs(300),
+        ))
+        .await?;
+    // Confirm the parked job is NOT claimable yet.
+    assert!(
+        queue
+            .claim_next("Runbook", "worker-before", Duration::from_secs(60))
+            .await?
+            .is_none(),
+        "parked look job must not be due before sweep"
+    );
+
+    // Seed an overdue RunnerJob tied to this execution (Runner died and lease expired) AND an
+    // overdue AI job without a runbookExecutionId.
+    let overdue_runbook_job = seed_row(
+        &pool,
+        &project,
+        "RunnerJob",
+        json!({
+            "runbookExecutionId": exec_id_str,
+            "stepId": "step-1",
+            "stepType": "Bash",
+            "script": "echo hi",
+            "origin": "Runbook",
+            "status": "Running",
+            "timeoutInMs": 30_000,
+            "createdAt": now - ChronoDuration::minutes(2),
+            "claimDeadlineAt": now + ChronoDuration::minutes(5),
+            "leaseExpiresAt": now - ChronoDuration::seconds(60),
+            "runsOnGlobalRunner": false,
+        }),
+    )
+    .await?;
+    let overdue_ai_job = seed_row(
+        &pool,
+        &project,
+        "RunnerJob",
+        json!({
+            "stepId": "ai-1",
+            "stepType": "Bash",
+            "script": "echo hi",
+            "origin": "AiInvestigation",
+            "status": "Running",
+            "timeoutInMs": 30_000,
+            "createdAt": now - ChronoDuration::minutes(2),
+            "claimDeadlineAt": now + ChronoDuration::minutes(5),
+            "leaseExpiresAt": now - ChronoDuration::seconds(60),
+            "runsOnGlobalRunner": false,
+        }),
+    )
+    .await?;
+
+    let handled = timeout_stuck_runbook_executions(&deps, &JobDeadline::none()).await?;
+    assert_eq!(handled, 2);
+
+    // Both overdue jobs are now TimedOut.
+    for job_id in [&overdue_runbook_job, &overdue_ai_job] {
+        let status: String =
+            sqlx::query_scalar(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1::uuid"#)
+                .bind(job_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(status, "TimedOut");
+    }
+
+    // The waiting RunbookExecution's job is now due immediately!
+    let claimed = queue
+        .claim_next("Runbook", "worker-after", Duration::from_secs(60))
+        .await?
+        .ok_or("expected Runbook:Execute job to be woken immediately after RunnerJob timeout")?;
+    assert_eq!(
+        claimed.payload["runbookExecutionId"].as_str(),
+        Some(exec_id_str.as_str())
+    );
+    Ok(())
+}
