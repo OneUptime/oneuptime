@@ -1,7 +1,6 @@
-//! What is posted to `/sms/send` and `/call/make-call`, and the test SMS and the test call of the
-//! Admin Dashboard, go out through what the server's settings say, or through nothing, and why
-//! (#17416, #17458). A gateway is asked to report, and its reports are taken, where that is
-//! switched on.
+//! The test SMS and the test call of the Admin Dashboard go out through what the server's settings
+//! say, or through nothing, and why (#17416, #17458). A project's gateway is asked to report, and
+//! its reports are taken, where that is switched on.
 
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use crate::router_support::{
-    post_json, post_json_with_headers, router, send, BoxError, TestAuthFixture, TestResult,
+    post_json_with_headers, router, send, BoxError, TestAuthFixture, TestResult,
 };
 use crate::support::{Answer, Captured, FakeServer};
 use crate::telephony_support::{dispatcher_asking, save_account, PUBLIC_URL};
@@ -89,37 +88,7 @@ impl Installation {
         Ok(router(state))
     }
 
-    /// What a message for the project posted to the internal route goes out through, or why
-    /// nothing takes it, which its log says too.
-    async fn posted(&self, app: &Router, is_call: bool) -> Result<String, BoxError> {
-        let (path, body, logs) = if is_call {
-            let call = json!({ "to": TO, "data": [{ "type": "Say", "sayMessage": "Disk full" }] });
-            ("/call/make-call", json!({ "callRequest": call }), "CallLog")
-        } else {
-            ("/sms/send", json!({ "message": "Disk full" }), "SmsLog")
-        };
-        let mut body = body;
-        body["to"] = json!(TO);
-        body["projectId"] = json!(self.auth.project_id);
-        let before = self.stand_in.hits();
-        let reply = post_json(app, path, &body).await?;
-        if reply.status == StatusCode::OK {
-            return Ok(as_asked(&self.stand_in.request(before)?));
-        }
-        assert_eq!(self.stand_in.hits(), before, "nothing was sent");
-        let why = reply.error()?;
-        let newest = format!(
-            r#"SELECT "status", "statusMessage" FROM "{logs}" ORDER BY "createdAt" DESC LIMIT 1"#
-        );
-        let logged: (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(newest.as_str()))
-            .fetch_one(&self.pool)
-            .await?;
-        assert_eq!(logged, ("Error".to_owned(), why.clone()));
-        Ok(why)
-    }
-
-    /// The same for the test an admin sends, which says what is missing in the words of the
-    /// Admin Dashboard.
+    /// What the test that an admin sends goes out through, or what is missing.
     async fn tested(&self, app: &Router, is_call: bool) -> Result<String, BoxError> {
         let path = if is_call {
             "/server-test/call"
@@ -144,16 +113,11 @@ impl Installation {
 }
 
 #[tokio::test]
-async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_missing() -> TestResult
-{
+async fn a_test_is_sent_through_what_the_server_has_for_it_or_says_what_is_missing() -> TestResult {
     let Some(installation) = Installation::start().await? else {
         return Ok(());
     };
     let account = "AC1 from +15550001111";
-    let no_account = |what: &str| {
-        format!("No Twilio account is set up to {what}. The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.")
-    };
-    let (no_sms, no_calls) = (no_account("send SMS"), no_account("make phone calls"));
     let twilio = |more: Value| {
         let mut saved = json!({
             "twilioAccountSID": "AC1", "twilioAuthToken": "token-1",
@@ -173,21 +137,15 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
         "callAndSmsGatewaySecret": GATEWAY_SECRET,
     });
     type Environment = &'static [(&'static str, &'static str)];
-    // For SMS and for calls: what is posted, and what an admin's test says.
-    let cases: Vec<(&str, Value, Environment, [[&str; 2]; 2])> = vec![
+    // What a test SMS says, and a test call.
+    let cases: Vec<(&str, Value, Environment, [&str; 2])> = vec![
         (
             "nothing",
             json!({}),
             &[],
             [
-                [
-                    &no_sms,
-                    "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
-                ],
-                [
-                    &no_calls,
-                    "No Twilio account or call gateway is set up under Settings > Call and SMS.",
-                ],
+                "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+                "No Twilio account or call gateway is set up under Settings > Call and SMS.",
             ],
         ),
         (
@@ -195,11 +153,8 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
             sms_only,
             &[],
             [
-                ["AC1 from +15550002222"; 2],
-                [
-                    &no_calls,
-                    "This Twilio config is used for SMS only, so it makes no calls.",
-                ],
+                "AC1 from +15550002222",
+                "This Twilio config is used for SMS only, so it makes no calls.",
             ],
         ),
         (
@@ -212,11 +167,8 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
                 ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550003333"),
             ],
             [
-                [
-                    &no_sms,
-                    "This Twilio config is used for calls only, so it sends no SMS.",
-                ],
-                ["AC2 from +15550003333"; 2],
+                "This Twilio config is used for calls only, so it sends no SMS.",
+                "AC2 from +15550003333",
             ],
         ),
         (
@@ -226,13 +178,13 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
                 ("GLOBAL_TWILIO_ACCOUNT_SID", "AC2"),
                 ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550003333"),
             ],
-            [["The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token."; 2]; 2],
+            ["The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token."; 2],
         ),
         (
             "Twilio, and the gateway that was used before",
             twilio(old_gateway),
             &[],
-            [[account; 2]; 2],
+            [account; 2],
         ),
         (
             "a gateway of the environment for calls alone",
@@ -244,7 +196,7 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
                     r#"{"url":"https://gateway.example.com/calls"}"#,
                 ),
             ],
-            [[account; 2], ["the gateway at /calls"; 2]],
+            [account, "the gateway at /calls"],
         ),
         (
             "Twilio in the environment, and a gateway saved for both",
@@ -253,7 +205,7 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
                 "smsProviderConfig": { "Gateway": { "url": "https://gateway.example.com/hook" } },
             })),
             &[("GLOBAL_SMS_PROVIDER", "twilio")],
-            [[account; 2], ["the gateway at /hook"; 2]],
+            [account, "the gateway at /hook"],
         ),
         (
             "nobody OneUptime knows, and a key that is missing",
@@ -267,19 +219,17 @@ async fn a_message_is_sent_through_what_the_server_has_for_it_or_says_what_is_mi
                 ),
             ],
             [
-                [r#"GLOBAL_SMS_PROVIDER is set to an unknown provider "telnix"."#; 2],
-                ["GLOBAL_CALL_PROVIDER: Plivo: Auth Token is required."; 2],
+                r#"GLOBAL_SMS_PROVIDER is set to an unknown provider "telnix"."#,
+                "GLOBAL_CALL_PROVIDER: Plivo: Auth Token is required.",
             ],
         ),
     ];
     for (name, saved, environment, expected) in cases {
         save_server_telephony(&installation.pool, &saved).await?;
         let app = installation.app(environment)?;
-        for (is_call, [posted, tested]) in [false, true].into_iter().zip(expected) {
-            let went = installation.posted(&app, is_call).await?;
-            assert_eq!(went, posted, "{name}, a call: {is_call}");
+        for (is_call, expected) in [false, true].into_iter().zip(expected) {
             let went = installation.tested(&app, is_call).await?;
-            assert_eq!(went, tested, "{name}, a test call: {is_call}");
+            assert_eq!(went, expected, "{name}, a call: {is_call}");
         }
     }
     Ok(())
@@ -295,82 +245,65 @@ async fn only_log(pool: &PgPool, logs: &str) -> Result<(String, String), sqlx::E
 
 #[tokio::test]
 async fn a_gateway_reports_on_a_message_where_that_is_switched_on() -> TestResult {
-    for is_projects in [false, true] {
-        for reports in [false, true] {
-            let Some(installation) = Installation::start().await? else {
-                return Ok(());
+    for reports in [false, true] {
+        let Some(installation) = Installation::start().await? else {
+            return Ok(());
+        };
+        let settings = json!({
+            "url": "https://gateway.example.com/hook", "enableStatusCallback": reports,
+        });
+        let secrets = json!({ "secret": GATEWAY_SECRET });
+        let (service, project) = (&installation.service, &installation.auth.project_id);
+        let account = save_account(service, project, "Gateway", settings, &secrets).await?;
+        let owner = installation.auth.owner_headers();
+        let owner: Vec<(&str, &str)> = owner
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let app = installation.app(&[])?;
+        for (path, logs, channel, taken, done) in [
+            (
+                "/sms/test",
+                "SmsLog",
+                "sms",
+                "Sent",
+                ("delivered", "Delivered"),
+            ),
+            ("/call/test", "CallLog", "call", "Success", ("busy", "Busy")),
+        ] {
+            let which = format!("{channel}, reports: {reports}");
+            let test = json!({ "callSMSConfigId": account, "toPhone": TO });
+            let before = installation.stand_in.hits();
+            let reply = post_json_with_headers(&app, path, &owner, &test).await?;
+            assert_eq!(reply.status, StatusCode::OK, "{which}: {}", reply.text());
+            let told = installation.stand_in.request(before)?.json()?;
+            let (log, status) = only_log(&installation.pool, logs).await?;
+            let Some(address) = told["statusCallbackUrl"].as_str() else {
+                assert!(!reports, "{which}: {told}");
+                // Nobody will say more of it.
+                assert_eq!(status, taken, "{which}");
+                continue;
             };
-            let settings = json!({
-                "url": "https://gateway.example.com/hook", "enableStatusCallback": reports,
-            });
-            let secrets = json!({ "secret": GATEWAY_SECRET });
-            let own = if is_projects {
-                let project = &installation.auth.project_id;
-                let service = &installation.service;
-                Some(save_account(service, project, "Gateway", settings, &secrets).await?)
-            } else {
-                let saved = json!({
-                    "smsProvider": "Gateway", "smsProviderConfig": { "Gateway": settings },
-                    "callProvider": "Gateway", "smsProviderSecrets": { "Gateway": secrets },
-                });
-                save_server_telephony(&installation.pool, &saved).await?;
-                None
-            };
-            let app = installation.app(&[])?;
-            for (path, logs, channel, taken, done) in [
-                (
-                    "/sms/send",
-                    "SmsLog",
-                    "sms",
-                    "Sent",
-                    ("delivered", "Delivered"),
-                ),
-                (
-                    "/call/make-call",
-                    "CallLog",
-                    "call",
-                    "Success",
-                    ("busy", "Busy"),
-                ),
+            assert!(reports, "{which}: {told}");
+            let until_it_reports = if channel == "call" { "Calling" } else { taken };
+            assert_eq!(status, until_it_reports, "{which}");
+            let of_the_log = format!("/call-and-sms-gateway/status-callback/{channel}/{log}/");
+            let path = address.strip_prefix(&format!("{PUBLIC_URL}/notification"));
+            let path = path.filter(|path| path.starts_with(&of_the_log));
+            let path = path.ok_or_else(|| format!("{which}: {address}"))?;
+            let report = json!({ "status": done.0 }).to_string();
+            for (secret, answer, says) in [
+                ("another secret", StatusCode::FORBIDDEN, status.as_str()),
+                (GATEWAY_SECRET, StatusCode::OK, done.1),
             ] {
-                let which = format!("{channel}, a project's: {is_projects}, reports: {reports}");
-                let body = json!({
-                    "to": TO, "message": "Disk full",
-                    "steps": [{ "type": "say", "message": "Disk full" }],
-                    "projectId": installation.auth.project_id, "projectCallSmsConfigId": own,
-                });
-                let before = installation.stand_in.hits();
-                let reply = post_json(&app, path, &body).await?;
-                assert_eq!(reply.status, StatusCode::OK, "{which}: {}", reply.text());
-                let told = installation.stand_in.request(before)?.json()?;
-                let (log, status) = only_log(&installation.pool, logs).await?;
-                let Some(address) = told["statusCallbackUrl"].as_str() else {
-                    assert!(!reports, "{which}: {told}");
-                    // Nobody will say more of it.
-                    assert_eq!(status, taken, "{which}");
-                    continue;
-                };
-                assert!(reports, "{which}: {told}");
-                let until_it_reports = if channel == "call" { "Calling" } else { taken };
-                assert_eq!(status, until_it_reports, "{which}");
-                let of_the_log = format!("/call-and-sms-gateway/status-callback/{channel}/{log}/");
-                let path = address.strip_prefix(&format!("{PUBLIC_URL}/notification"));
-                let path = path.filter(|path| path.starts_with(&of_the_log));
-                let path = path.ok_or_else(|| format!("{which}: {address}"))?;
-                let report = json!({ "status": done.0 }).to_string();
-                for (secret, answer, says) in [
-                    ("another secret", StatusCode::FORBIDDEN, status.as_str()),
-                    (GATEWAY_SECRET, StatusCode::OK, done.1),
-                ] {
-                    let signature = hmac_sha256_hex(secret.as_bytes(), report.as_bytes());
-                    let request = Request::post(path)
-                        .header("content-type", "application/json")
-                        .header("x-oneuptime-signature", format!("sha256={signature}"))
-                        .body(Body::from(report.clone()))?;
-                    assert_eq!(send(&app, request).await?.status, answer, "{which}");
-                    let (_, status) = only_log(&installation.pool, logs).await?;
-                    assert_eq!(status, says, "{which}");
-                }
+                let signature = hmac_sha256_hex(secret.as_bytes(), report.as_bytes());
+                let request = Request::post(path)
+                    .header("content-type", "application/json")
+                    .header("x-oneuptime-signature", format!("sha256={signature}"))
+                    .body(Body::from(report.clone()))?;
+                assert_eq!(send(&app, request).await?.status, answer, "{which}");
+                let (_, status) = only_log(&installation.pool, logs).await?;
+                assert_eq!(status, says, "{which}");
             }
         }
     }

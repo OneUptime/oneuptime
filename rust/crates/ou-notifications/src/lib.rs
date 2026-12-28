@@ -170,20 +170,19 @@ pub use messaging_push::{
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
     scrub_telegram_bot_token, send_signed_webhook, send_unified_push, send_web_push,
-    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform, ExpoPushClient,
-    ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, MessagingError, PushDeliveryLevel,
-    PushEndpointOutcome, SignedWebhookDelivery, TelegramClient, TelegramMessage,
-    UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendOnItsWay,
-    WhatsAppSending, WhatsAppSendsOnTheirWay, WHATSAPP_AUTHENTICATION_TEMPLATES,
+    verify_whatsapp_signature, ExpoPlatform, ExpoPushClient, ExpoPushReceipt, ExpoPushTarget,
+    ExpoPushTicket, MessagingError, PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery,
+    TelegramClient, TelegramMessage, UnifiedPushSubscription, WhatsAppClient,
+    WhatsAppDeliveryStatus, WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
 pub use no_answer::WhyNoAnswer;
 pub use ou_auth::user_notification_rule_defaults;
 pub use own_branding_gate::set_own_branding_gate;
 pub use record_channels::log::{log_button_press, PressedAt};
 pub use router::{
-    notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
-    AltProviderCallbackSecrets, AuthResolverSessions, NotificationRouterState, RequestSession,
-    RequestSessions, SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
+    notification_router, project_call_sms_config_to_alternative_config, AltProviderCallbackSecrets,
+    AuthResolverSessions, NotificationRouterState, RequestSession, RequestSessions,
+    SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use rules::OnCallRuleClaimSettlement;
@@ -218,10 +217,9 @@ pub use teams::{
 #[cfg(any(test, feature = "testkit"))]
 pub use voice_sms::build_telnyx_texml;
 pub use voice_sms::{
-    build_azure_acs_recognize_payload, build_call_and_sms_gateway_payload,
-    build_first_spoken_twiml, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
-    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_speech_attempts,
-    build_telnyx_texml_with_gather, build_twiml_for_call, build_twiml_for_call_with_speech,
+    build_azure_acs_recognize_payload, build_call_and_sms_gateway_payload, build_plivo_voice_xml,
+    build_plivo_voice_xml_with_steps, build_polly_ssml, build_sinch_ace_dtmf_svaml,
+    build_speech_attempts, build_telnyx_texml_with_gather, build_twiml_for_call_with_speech,
     compute_twilio_signature, get_call_voice, get_call_voice_for_language,
     get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
     is_twilio_twiml_or_voice_error, mask_twilio_account_sid, render_speech_as_text,
@@ -242,6 +240,6 @@ pub use voice_sms::{
 pub use whatsapp_store::InMemoryWhatsAppStatusStore;
 pub use whatsapp_store::{
     build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
-    PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved, WhatsAppStatusStore,
-    WhatsAppStatusStoreError, WhatsAppStatusTransition,
+    PgWhatsAppStatusStore, WhatsAppStatusMoved, WhatsAppStatusStore, WhatsAppStatusStoreError,
+    WhatsAppStatusTransition,
 };

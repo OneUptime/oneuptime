@@ -12,10 +12,8 @@
 //!   user contact / verification / mail service errors, keypad digits with & without the `OnCallAnswers`
 //!   relay, Telegram verification invalid/already-claimed)
 //! - `router::sms_call_handlers`, `router::messaging_handlers`, `router::email_handlers`
-//!   (held SMS/Call, alt provider dispatch failure updating logs, GlobalConfig Twilio fallback,
-//!   call `sayMessage`/`actionUrl` & query-string gather-input, Telegram connect/verify/register
-//!   rollback/webhook-info/test error paths, SES SNS signed `Notification` + `GlobalConfig` topic
-//!   merge).
+//!   (query-string gather-input, Telegram connect/verify/register rollback/webhook-info/test error
+//!   paths, SES SNS signed `Notification` + `GlobalConfig` topic merge).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -48,14 +46,11 @@ use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient};
 use ou_notifications::on_call_answers::{
     AfterKey, KeyPress, OnCallKeypadAnswers, OnCallKeypadAnswersRelay,
 };
-use ou_notifications::project_messaging::ProjectSendChecks;
 use ou_notifications::router::stores::{
-    CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
-    PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
-    UserPushDeviceRecord,
+    CallLogCallbackRecord, NewCallLog, NewSmsLog, NotificationDataStore, PgNotificationDataStore,
+    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
 };
 use ou_notifications::router::{AuthResolverSessions, NotificationRouterState};
-use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use parking_lot::Mutex;
@@ -676,9 +671,6 @@ impl NotificationDataStore for ServerSettingsStore {
         _: Option<&str>,
     ) -> Result<(), DbError> {
         Ok(())
-    }
-    async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-        Ok(Uuid::new_v4().to_string())
     }
     async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
         Ok(None)
@@ -1678,63 +1670,22 @@ async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
 }
 
 // ============================================================================
-// 4. sms_call_handlers + messaging_handlers + email_handlers live PG/HTTP sweep
+// 4. messaging_handlers + email_handlers live PG/HTTP sweep
 // ============================================================================
 
 #[tokio::test]
-async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
+async fn the_telegram_bot_is_connected_and_tested_and_the_events_of_mails_are_checked() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let svc = pg_service(&pool);
     let project_id = Uuid::new_v4();
-    let disabled_proj = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     insert_project(&pool, project_id, "SMS/TG Active", true, true).await?;
-    insert_project(&pool, disabled_proj, "SMS/Call Off", false, false).await?;
     insert_user(&pool, user_id, "Admin", Some("admin@example.test"), true).await?;
 
-    // Mock servers: alt provider (can fail), Twilio (can fail), Telegram (can fail setWebhook/sendMessage).
-    let alt_fail = Arc::new(AtomicBool::new(false));
-    let alt_app = Router::new().fallback(any({
-        let alt_fail = Arc::clone(&alt_fail);
-        move || {
-            let alt_fail = Arc::clone(&alt_fail);
-            async move {
-                if alt_fail.load(Ordering::SeqCst) {
-                    (StatusCode::BAD_GATEWAY, "alt provider failed").into_response()
-                } else {
-                    (StatusCode::OK, Json(json!({ "id": "alt-ok-1" }))).into_response()
-                }
-            }
-        }
-    }));
-    let (alt_url, alt_handle) = spawn_axum(alt_app).await?;
-
-    let tw_fail = Arc::new(AtomicBool::new(false));
-    let tw_app = Router::new().fallback(any({
-        let tw_fail = Arc::clone(&tw_fail);
-        move || {
-            let tw_fail = Arc::clone(&tw_fail);
-            async move {
-                if tw_fail.load(Ordering::SeqCst) {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({ "code": 21211, "message": "Invalid To number" })),
-                    )
-                        .into_response()
-                } else {
-                    (
-                        StatusCode::CREATED,
-                        Json(json!({ "sid": "SM_GLB_1", "status": "queued" })),
-                    )
-                        .into_response()
-                }
-            }
-        }
-    }));
-    let (tw_url, tw_handle) = spawn_axum(tw_app).await?;
-
+    // Telegram, which may refuse the webhook, the message and the token.
     let tg_fail_webhook = Arc::new(AtomicBool::new(false));
     let tg_fail_send = Arc::new(AtomicBool::new(false));
     let tg_fail_me = Arc::new(AtomicBool::new(false));
@@ -1825,17 +1776,13 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
         );
     let (tg_url, tg_handle) = spawn_axum(tg_app).await?;
 
-    // Seed GlobalConfig with Twilio creds and SNS allowed topic ARNs!
+    // The topic that brings the events of the server's Amazon SES.
     let gc_uuid = Uuid::try_parse(GLOBAL_CONFIG_ID)?;
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" (
-               "_id", "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
-               "amazonSesEventTopicArns", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, 'AC_GLOBAL', 'tok_global', '+15550000100', 'arn:aws:sns:us-east-1:123456789012:ses-topic', NOW(), NOW(), 1)
+               "_id", "amazonSesEventTopicArns", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, 'arn:aws:sns:us-east-1:123456789012:ses-topic', NOW(), NOW(), 1)
            ON CONFLICT ("_id") DO UPDATE SET
-               "twilioAccountSID" = EXCLUDED."twilioAccountSID",
-               "twilioAuthToken" = EXCLUDED."twilioAuthToken",
-               "twilioPrimaryPhoneNumber" = EXCLUDED."twilioPrimaryPhoneNumber",
                "amazonSesEventTopicArns" = EXCLUDED."amazonSesEventTopicArns""#,
     )
     .bind(gc_uuid)
@@ -1858,200 +1805,16 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
             Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
         ),
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
-        twilio_api_base_url_override: Some(tw_url),
         telegram_client: Some(Arc::new(TelegramClient::new(tg_url.clone()))),
-        alternative_dispatcher: Arc::new(
-            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
-        ),
         data_store: Some(Arc::new(PgNotificationDataStore::new(
             pool.clone(),
             Arc::clone(&svc),
-        ))),
-        project_sends: Some(Arc::new(ProjectSendChecks::new(
-            pool.clone(),
-            Arc::new(PgEmailStore::new(Arc::clone(&svc))),
-            false,
-            Default::default(),
         ))),
         ..NotificationRouterState::default()
     };
     let app = router(state);
 
-    // --- SMS & Call handlers ---
-    // 1. Missing message -> 400
-    assert_eq!(
-        post_json(&app, "/sms/send", &json!({ "to": "+15551234567" }))
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-    // 2. Alternative provider held by project (enableSmsNotifications=false, enableCallNotifications=false)
-    let custom_gw = json!({
-        "providerType": "Gateway",
-        "providerConfig": { "url": format!("{alt_url}/gw"), "fromNumber": "+15550000200" },
-        "providerSecrets": { "secret": "s1" }
-    });
-    let r_sms_held = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15551234567",
-            "message": "held sms",
-            "projectId": disabled_proj.to_string(),
-            "failIfNotSent": true,
-            "customProviderConfig": custom_gw
-        }),
-    )
-    .await?;
-    assert_eq!(r_sms_held.status, StatusCode::BAD_REQUEST);
-    let r_call_held = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15551234567",
-            "projectId": disabled_proj.to_string(),
-            "failIfNotSent": true,
-            "callRequest": { "data": [{ "sayMessage": "held call" }] },
-            "customProviderConfig": custom_gw
-        }),
-    )
-    .await?;
-    // A4-T3-15: `call_held` honors `failIfNotSent: true` (400 BadDataException) and stays quiet (200) when omitted/false.
-    assert_eq!(r_call_held.status, StatusCode::BAD_REQUEST);
-    let r_call_held_quiet = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15551234567",
-            "projectId": disabled_proj.to_string(),
-            "failIfNotSent": false,
-            "callRequest": { "data": [{ "sayMessage": "held call quiet" }] },
-            "customProviderConfig": custom_gw
-        }),
-    )
-    .await?;
-    assert_eq!(r_call_held_quiet.status, StatusCode::OK);
-    let held_calls: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "CallLog" WHERE "projectId" = $1"#)
-            .bind(disabled_proj)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(held_calls, 2);
-
-    // 3. Alt provider without projectId uses explicit statusCallbackUrl; and with projectId + failure logs "Error"
-    assert_eq!(
-        post_json(
-            &app,
-            "/sms/send",
-            &json!({
-                "to": "+15551234567",
-                "message": "alt no proj",
-                "statusCallbackUrl": "https://oneuptime.test/cb",
-                "customProviderConfig": custom_gw
-            })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        post_json(
-            &app,
-            "/call/make-call",
-            &json!({
-                "to": "+15551234567",
-                "statusCallbackUrl": "https://oneuptime.test/cb",
-                "callRequest": { "data": [{ "sayMessage": "hello" }, { "gather": { "actionUrl": "https://oneuptime.test/gather", "numDigits": 1 } }] },
-                "customProviderConfig": custom_gw
-            })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
-    alt_fail.store(true, Ordering::SeqCst);
-    assert!(post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15551234567",
-            "message": "alt fail",
-            "projectId": project_id.to_string(),
-            "customProviderConfig": custom_gw
-        })
-    )
-    .await?
-    .status
-    .is_server_error());
-    assert!(post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15551234567",
-            "projectId": project_id.to_string(),
-            "callRequest": { "data": [{ "sayMessage": "alt call fail" }] },
-            "customProviderConfig": custom_gw
-        })
-    )
-    .await?
-    .status
-    .is_server_error());
-    alt_fail.store(false, Ordering::SeqCst);
-
-    // 4. GlobalConfig Twilio fallback (no state.twilio_client) + Twilio failure updating SmsLog/CallLog to Error!
-    assert_eq!(
-        post_json(
-            &app,
-            "/sms/send",
-            &json!({ "to": "+15551234567", "message": "global tw sms", "projectId": project_id.to_string() })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        post_json(
-            &app,
-            "/call/make-call",
-            &json!({
-                "to": "+15551234567",
-                "projectId": project_id.to_string(),
-                "callRequest": { "data": [{ "sayMessage": "global tw call" }] }
-            })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    tw_fail.store(true, Ordering::SeqCst);
-    assert_eq!(
-        post_json(
-            &app,
-            "/sms/send",
-            &json!({ "to": "+15551234567", "message": "tw fail sms", "projectId": project_id.to_string() })
-        )
-        .await?
-        .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        post_json(
-            &app,
-            "/call/make-call",
-            &json!({
-                "to": "+15551234567",
-                "projectId": project_id.to_string(),
-                "callRequest": { "data": [{ "sayMessage": "tw fail call" }] }
-            })
-        )
-        .await?
-        .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    tw_fail.store(false, Ordering::SeqCst);
-
-    // 5. Query-string gather-input (`/call/gather-input?itemId=...`)
+    // A key pressed on a call, with the page in the query.
     let gather_req = Request::builder()
         .method("POST")
         .uri(format!("/call/gather-input?itemId={}", Uuid::new_v4()))
@@ -2231,42 +1994,18 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
     .await?;
     assert_eq!(r_ses.status, StatusCode::UNAUTHORIZED);
 
-    // Verify SmsLog and CallLog Error rows were persisted
-    let err_sms: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Error'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(err_sms >= 2);
-    let err_call: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "CallLog" WHERE "projectId" = $1 AND "status" = 'Error'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(err_call >= 2);
-
-    alt_handle.abort();
-    tw_handle.abort();
     tg_handle.abort();
     Ok(())
 }
 
 #[tokio::test]
-async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answer_url() -> TestResult
-{
+async fn a_late_answer_moves_no_log_back_and_plivos_test_call_can_be_answered() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let svc = pg_service(&pool);
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
-    let on_call_log_id = Uuid::new_v4();
-    let policy_id = Uuid::new_v4();
-    let sms_timeline_id = Uuid::new_v4();
-    let call_timeline_id = Uuid::new_v4();
-    let held_timeline_id = Uuid::new_v4();
 
     let (resolver, hdr_sets) =
         build_auth_resolver(project_id, &[(user_id, false, &["ProjectOwner"])])?;
@@ -2300,77 +2039,7 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
     .execute(&pool)
     .await?;
 
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Policy A4T315', $3, NOW(), NOW(), 1)"#,
-    )
-    .bind(policy_id)
-    .bind(project_id)
-    .bind(format!("pol-{}", policy_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    let exec_log_id = Uuid::new_v4();
-    let exec_tl_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
-               "_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage",
-               "userNotificationEventType", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, 'Executing', 'running', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(exec_log_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" (
-               "_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
-               "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, 'Executing', 'running', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(exec_tl_id)
-    .bind(project_id)
-    .bind(policy_id)
-    .bind(exec_log_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" (
-               "_id", "projectId", "userId", "onCallDutyPolicyId",
-               "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-               "userNotificationEventType", "status", "statusMessage", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, $5, $6, 'Incident Created', 'Executing', 'running', NOW(), NOW(), 1)"#,
-    )
-    .bind(on_call_log_id)
-    .bind(project_id)
-    .bind(user_id)
-    .bind(policy_id)
-    .bind(exec_log_id)
-    .bind(exec_tl_id)
-    .execute(&pool)
-    .await?;
-
-    for tid in [sms_timeline_id, call_timeline_id, held_timeline_id] {
-        sqlx::query(
-            r#"INSERT INTO "UserOnCallLogTimeline" (
-                   "_id", "projectId", "userId", "userNotificationLogId",
-                   "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-                   "userNotificationEventType", "status", "statusMessage",
-                   "createdAt", "updatedAt", "version"
-               ) VALUES ($1, $2, $3, $4, $5, $6, 'Incident Created', 'Sending', 'sending', NOW(), NOW(), 1)"#,
-        )
-        .bind(tid)
-        .bind(project_id)
-        .bind(user_id)
-        .bind(on_call_log_id)
-        .bind(exec_log_id)
-        .bind(exec_tl_id)
-        .execute(&pool)
-        .await?;
-    }
-
-    // Capture incoming Gateway and Plivo HTTP payloads.
+    // What Plivo is asked for.
     let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_ref = Arc::clone(&captured);
     let mock_app = Router::new().fallback(any(move |req: Request<Body>| {
@@ -2381,34 +2050,14 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
                 .await
                 .unwrap_or_default();
             let payload: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
-            captured_ref.lock().push((path.clone(), payload));
-            if path.contains("/Call/") {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({ "request_uuid": "plivo-req-1" })),
-                )
-                    .into_response()
-            } else {
-                (StatusCode::OK, Json(json!({ "id": "gw-ext-1" }))).into_response()
-            }
+            captured_ref.lock().push((path, payload));
+            (
+                StatusCode::CREATED,
+                Json(json!({ "request_uuid": "plivo-req-1" })),
+            )
         }
     }));
     let (mock_url, mock_handle) = spawn_axum(mock_app).await?;
-
-    // The server's SMS and calls go out through its gateway, which reports what becomes of them.
-    let gateway = json!({
-        "Gateway": { "url": format!("{mock_url}/srv-gw"), "enableStatusCallback": true },
-    });
-    save_server_telephony(
-        &pool,
-        &json!({
-            "smsProvider": "Gateway",
-            "smsProviderConfig": gateway,
-            "smsProviderSecrets": { "Gateway": { "secret": "srv-gw-secret" } },
-            "callProvider": "Gateway",
-        }),
-    )
-    .await?;
 
     let store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
     let state = NotificationRouterState {
@@ -2423,84 +2072,11 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
                 .asking_instead(Url::parse(&mock_url)?),
         ),
         data_store: Some(Arc::clone(&store) as Arc<dyn NotificationDataStore>),
-        project_sends: Some(Arc::new(ProjectSendChecks::new(
-            pool.clone(),
-            Arc::new(PgEmailStore::new(Arc::clone(&svc))),
-            false,
-            Default::default(),
-        ))),
         ..NotificationRouterState::default()
     };
     let app = router(state);
 
-    // 1. Server-level Gateway dispatch on /sms/send & /call/make-call + UserOnCallLogTimeline updates.
-    let r_sms = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15551234567",
-            "message": "server gateway sms",
-            "projectId": project_id.to_string(),
-            "userOnCallLogTimelineId": sms_timeline_id.to_string()
-        }),
-    )
-    .await?;
-    assert_eq!(r_sms.status, StatusCode::OK, "sms: {}", r_sms.text());
-
-    let r_call = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15551234567",
-            "projectId": project_id.to_string(),
-            "userOnCallLogTimelineId": call_timeline_id.to_string(),
-            "callRequest": { "data": [{ "sayMessage": "server gateway call" }] }
-        }),
-    )
-    .await?;
-    assert_eq!(r_call.status, StatusCode::OK, "call: {}", r_call.text());
-
-    // Confirm both UserOnCallLogTimeline rows moved from Sending -> Sent.
-    let sms_tl_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
-            .bind(sms_timeline_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(sms_tl_status, "Sent");
-    let call_tl_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
-            .bind(call_timeline_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(call_tl_status, "Sent");
-
-    // Confirm server gateway received Call & SMS Gateway v1 payload with `id`, `event: "call"`,
-    // and `statusCallbackUrl` on the call request.
-    {
-        let reqs = captured.lock();
-        let gw_call = reqs.iter().find(|(p, body)| {
-            p.ends_with("/srv-gw")
-                && body.get("event").and_then(Value::as_str) == Some("call")
-                && body.get("id").is_some()
-        });
-        assert!(
-            gw_call.is_some(),
-            "server gateway should receive CallAndSmsGateway v1 call payload: {:?}",
-            *reqs
-        );
-        if let Some((_, body)) = gw_call {
-            assert!(
-                body.get("statusCallbackUrl")
-                    .and_then(Value::as_str)
-                    .is_some_and(
-                        |u| u.contains("/notification/call-and-sms-gateway/status-callback/call/")
-                    ),
-                "gateway call payload should include statusCallbackUrl: {body}"
-            );
-        }
-    }
-
-    // 2. Atomic SmsLog CAS: callback advancing Sending -> Delivered prevents regression to Sent, while cost still persists.
+    // The provider reported it as delivered before its answer to the send was read.
     let sms_log_id = store
         .create_sms_log(&NewSmsLog {
             project_id: Some(project_id.to_string()),
@@ -2519,22 +2095,18 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
             .move_sms_log_status(&sms_log_id, Some("Sending"), "Delivered", Some("ok"), None)
             .await?
     );
-    // Late post-send update from Sending -> Sent must NOT regress Delivered!
     assert!(
         !store
             .move_sms_log_status(&sms_log_id, Some("Sending"), "Sent", Some("late"), None)
             .await?
     );
-    store.set_sms_log_cost(&sms_log_id, 15).await?;
-    let (final_sms_status, final_sms_cost): (String, Option<i32>) =
-        sqlx::query_as(r#"SELECT "status", "smsCostInUSDCents" FROM "SmsLog" WHERE "_id" = $1"#)
-            .bind(Uuid::try_parse(&sms_log_id)?)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(final_sms_status, "Delivered");
-    assert_eq!(final_sms_cost, Some(15));
+    let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "SmsLog" WHERE "_id" = $1"#)
+        .bind(Uuid::try_parse(&sms_log_id)?)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(status, "Delivered");
 
-    // 3. A4-T3-16: POST /call/test with Plivo sets `answer_url` pointing to `/notification/call/plivo-answer/{log_id}/{token}`.
+    // Plivo asks at `answer_url` what the test call says.
     let plivo_cfg_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ProjectCallSMSConfig" (

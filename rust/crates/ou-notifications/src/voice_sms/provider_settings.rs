@@ -117,7 +117,7 @@ fn written(of: &Map<String, Value>, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-pub(crate) fn read_json_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+fn read_json_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Some(val) = obj.get(*key) {
             if let Some(s) = val.as_str() {

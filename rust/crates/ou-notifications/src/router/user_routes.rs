@@ -559,7 +559,7 @@ async fn send_server_test(
         None => ServerTelephonyConfig::default(),
     };
     let answer = ServerTestSendAnswer::accepted(sending, to, Some(server.sent_through(is_call)));
-    let sender = match message_senders::servers_sender(state, &server, to, is_call, None) {
+    let sender = match message_senders::servers_sender(state, &server, to, is_call) {
         Ok(sender) => sender,
         Err(why) => {
             let missing = server.set_up_problem(is_call).unwrap_or(why);

@@ -7,15 +7,13 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::any;
 use axum::Router;
-use ou_http_kit::testing::TestCa;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::{TcpListener, TcpSocket};
-use tokio_rustls::TlsAcceptor;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -289,35 +287,4 @@ pub async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<Strin
             return Some(head);
         }
     }
-}
-
-/// An HTTPS server on 127.0.0.1 presenting a certificate `ca` signed for `names`, answering
-/// every request it reads in full 200: its base URL, and how many it took.
-pub async fn https_server(
-    ca: &TestCa,
-    names: &[&str],
-) -> Result<(String, Arc<AtomicUsize>), Box<dyn std::error::Error + Send + Sync>> {
-    let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(names)?));
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("https://127.0.0.1:{}", listener.local_addr()?.port());
-    let taken = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&taken);
-    tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
-            let (acceptor, counted) = (acceptor.clone(), Arc::clone(&counted));
-            tokio::spawn(async move {
-                let Ok(mut stream) = acceptor.accept(socket).await else {
-                    return;
-                };
-                if read_request(&mut stream).await.is_none() {
-                    return;
-                }
-                counted.fetch_add(1, Ordering::SeqCst);
-                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-                let _ = stream.write_all(answer).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-    Ok((base, taken))
 }

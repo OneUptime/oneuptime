@@ -19,7 +19,7 @@ openssl = [
 ]
 # Test fixtures (`ou_http_kit::testing`) for the crates whose clients trust
 # this process's roots.
-testing = ["dep:rcgen", "dep:tempfile"]
+testing = ["dep:rcgen", "dep:tempfile", "dep:tokio-rustls"]
 
 [dependencies]
 ou-config.workspace = true
@@ -52,6 +52,7 @@ sha2.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
 # A client's own limit for connecting.
 tower = { workspace = true, features = ["timeout"] }
 # The warning Node prints for a file of extra certificates it cannot read.

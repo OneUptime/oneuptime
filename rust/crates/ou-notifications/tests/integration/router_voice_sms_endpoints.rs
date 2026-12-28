@@ -1,222 +1,19 @@
-//! The notification router's voice, SMS and Call & SMS Gateway endpoints, with Twilio and the
-//! gateway faked on 127.0.0.1.
-use crate::router_support::{
-    assert_unexplained, post_json, router, send, FakeProvider, Reply, TestResult,
-};
+//! The notification router's callbacks of Twilio, its incoming calls and the test of the Call & SMS
+//! Gateway, with the gateway faked on 127.0.0.1.
+use crate::router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::router::{sign_on_call_keypad_token, NotificationRouterState};
-use ou_notifications::voice_sms::{
-    compute_twilio_signature, CallAndSmsGatewayClient, TwilioClient,
-};
+use ou_notifications::voice_sms::{compute_twilio_signature, CallAndSmsGatewayClient};
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-// concat! keeps GitHub's secret scanning from reading this test value as a real account SID.
-const ACCOUNT_SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
 const AUTH_TOKEN: &str = "twilio-auth-token";
 const PUBLIC_BASE: &str = "https://oneuptime.example.com";
-
-fn state_with_twilio(base_url: &str) -> NotificationRouterState {
-    NotificationRouterState {
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            ACCOUNT_SID,
-            AUTH_TOKEN,
-            "+15550001111",
-            Some(base_url.to_owned()),
-        ))),
-        ..NotificationRouterState::default()
-    }
-}
-
-async fn twilio_answering(status: StatusCode, body: &str) -> Result<FakeProvider, std::io::Error> {
-    FakeProvider::start(status, body).await
-}
-
-// ----------------------------------------------------------------------------
-// SMS and calls
-// ----------------------------------------------------------------------------
-
-#[tokio::test]
-async fn sms_send_posts_the_message_to_twilio_and_answers_its_sid() -> TestResult {
-    let twilio = twilio_answering(StatusCode::CREATED, r#"{"sid":"SM42"}"#).await?;
-    let app = router(state_with_twilio(&twilio.base_url));
-
-    let reply = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15557654321",
-            "body": "Checkout API is down",
-            "status_callback_url": "https://oneuptime.example.com/notification/sms/status-callback/t1"
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({}));
-    let request = twilio.single_request()?;
-    assert_eq!(request.method, "POST");
-    assert_eq!(
-        request.path,
-        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/Messages.json")
-    );
-    let basic = format!(
-        "Basic {}",
-        STANDARD.encode(format!("{ACCOUNT_SID}:{AUTH_TOKEN}"))
-    );
-    assert_eq!(request.header("authorization"), Some(basic.as_str()));
-    assert_eq!(request.form_value("To").as_deref(), Some("+15557654321"));
-    assert_eq!(request.form_value("From").as_deref(), Some("+15550001111"));
-    assert_eq!(
-        request.form_value("Body").as_deref(),
-        Some("Checkout API is down")
-    );
-    assert_eq!(
-        request.form_value("StatusCallback").as_deref(),
-        Some("https://oneuptime.example.com/notification/sms/status-callback/t1#rc=3&rp=ct,5xx")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn sms_send_answers_500_with_twilios_refusal() -> TestResult {
-    let twilio = twilio_answering(
-        StatusCode::BAD_REQUEST,
-        r#"{"code":21211,"message":"The 'To' number is not a valid phone number."}"#,
-    )
-    .await?;
-    let app = router(state_with_twilio(&twilio.base_url));
-
-    let reply = post_json(&app, "/sms/send", &json!({ "to": "+1", "body": "hi" })).await?;
-
-    assert_unexplained(&reply)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_message_nothing_can_send_says_what_is_missing() -> TestResult {
-    let app = router(NotificationRouterState::default());
-    let internal_requests = [
-        (
-            "/sms/send",
-            json!({ "to": "+1555", "message": "hi" }),
-            "No Twilio account is set up to send SMS. ",
-        ),
-        (
-            "/call/make-call",
-            json!({ "to": "+1555", "steps": [{ "type": "hangup" }] }),
-            "No Twilio account is set up to make phone calls. ",
-        ),
-    ];
-    for (path, body, missing) in internal_requests {
-        let reply = post_json(&app, path, &body).await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
-        assert!(reply.error()?.starts_with(missing), "{path}");
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn make_call_places_the_call_with_answering_machine_detection_by_default() -> TestResult {
-    let twilio = twilio_answering(StatusCode::CREATED, r#"{"sid":"CA7"}"#).await?;
-    let app = router(state_with_twilio(&twilio.base_url));
-
-    let reply = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15557654321",
-            "steps": [{ "type": "say", "message": "Checkout API is down" }, { "type": "hangup" }],
-            "status_callback_url": "https://oneuptime.example.com/notification/call/status-callback/t2",
-            "voicemail_callback_url": "https://oneuptime.example.com/notification/call/amd-callback/l2/t2"
-        }),
-    )
-    .await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({}));
-
-    let without_amd = post_json(
-        &app,
-        "/call/make-call",
-        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }] }),
-    )
-    .await?;
-    assert_eq!(without_amd.status, StatusCode::OK);
-
-    let requests = twilio.requests();
-    let [with_amd_request, without_amd_request] = requests.as_slice() else {
-        return Err("expected two calls placed".into());
-    };
-    assert_eq!(
-        with_amd_request.path,
-        format!("/2010-04-01/Accounts/{ACCOUNT_SID}/Calls.json")
-    );
-    let twiml = with_amd_request
-        .form_value("Twiml")
-        .ok_or("no Twiml posted")?;
-    assert!(twiml.contains("Checkout API is down"));
-    assert!(twiml.contains("<Hangup/>"));
-    assert_eq!(
-        with_amd_request.form_value("MachineDetection").as_deref(),
-        Some("DetectMessageEnd")
-    );
-    assert_eq!(
-        with_amd_request.form_value("StatusCallback").as_deref(),
-        Some("https://oneuptime.example.com/notification/call/status-callback/t2#rc=3&rp=ct,5xx")
-    );
-    assert_eq!(without_amd_request.form_value("MachineDetection"), None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn make_call_answers_500_when_twilio_refuses_the_call() -> TestResult {
-    let twilio = twilio_answering(
-        StatusCode::UNAUTHORIZED,
-        r#"{"code":20003,"message":"Authenticate"}"#,
-    )
-    .await?;
-    let app = router(state_with_twilio(&twilio.base_url));
-
-    let reply = post_json(
-        &app,
-        "/call/make-call",
-        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }] }),
-    )
-    .await?;
-
-    assert_unexplained(&reply)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn twiml_endpoint_renders_the_steps_as_xml() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let reply = post_json(
-        &app,
-        "/call/twiml",
-        &json!({ "steps": [{ "type": "say", "message": "Database <primary> is down" }, { "type": "hangup" }] }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.header("content-type"),
-        Some("application/xml; charset=utf-8")
-    );
-    let xml = reply.text();
-    assert!(xml.contains("<Response>"));
-    assert!(xml.contains("Database &lt;primary&gt; is down"));
-    assert!(xml.contains("<Hangup/>"));
-    Ok(())
-}
 
 // ----------------------------------------------------------------------------
 // Keypad input
@@ -585,103 +382,44 @@ fn gateway_state(url: &str) -> NotificationRouterState {
 }
 
 #[tokio::test]
-async fn gateway_send_posts_a_signed_payload_and_reports_delivery() -> TestResult {
-    let gateway = FakeProvider::start(StatusCode::OK, "{}").await?;
-    let app = router(gateway_state(&format!("{}/hook", gateway.base_url)));
+async fn a_test_of_the_gateway_says_whether_it_takes_messages() -> TestResult {
+    for (answers, says) in [
+        (
+            StatusCode::NO_CONTENT,
+            json!({
+                "ok": true, "statusCode": 204,
+                "message": "Sent to the SMS and call gateway (HTTP 204).",
+            }),
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({
+                "ok": false, "statusCode": 400,
+                "message": "Not delivered: the SMS and call gateway answered HTTP 400.",
+            }),
+        ),
+    ] {
+        let gateway = FakeProvider::start(answers, "").await?;
+        let app = router(gateway_state(&format!("{}/hook", gateway.base_url)));
 
-    let reply = post_json(
-        &app,
-        "/call-and-sms-gateway/send",
-        &json!({
-            "event": "sms",
-            "id": "msg-1",
-            "to": "+15557654321",
-            "message": "Your code is 123456",
-            "is_sensitive": true,
-            "project": ["project-1", "Acme"]
-        }),
-    )
-    .await?;
+        let reply = post_json(&app, "/call-and-sms-gateway/test", &json!({})).await?;
 
-    assert_eq!(reply.status, StatusCode::OK);
-    let outcome = reply.json()?;
-    assert_eq!(outcome["delivered"], true);
-    assert_eq!(outcome["status_code"], 200);
-    assert_eq!(outcome["attempts"], 1);
-    let request = gateway.single_request()?;
-    assert_eq!(request.path, "/hook");
-    assert_eq!(request.header("x-oneuptime-event"), Some("sms"));
-    let expected_signature = sign_oneuptime_webhook(GATEWAY_SECRET, &request.body);
-    assert_eq!(
-        request.header("x-oneuptime-signature"),
-        Some(expected_signature.as_str())
-    );
-    let payload = request.json()?;
-    assert_eq!(payload["event"], "sms");
-    assert_eq!(payload["id"], "msg-1");
-    assert_eq!(payload["to"], "+15557654321");
-    assert_eq!(payload["message"], "Your code is 123456");
-    assert_eq!(payload["isSensitive"], true);
-    assert_eq!(
-        payload["project"],
-        json!({ "id": "project-1", "name": "Acme" })
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn gateway_send_answers_500_when_the_gateway_refuses() -> TestResult {
-    let gateway = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"error":"bad number"}"#).await?;
-    let app = router(gateway_state(&gateway.base_url));
-
-    let reply = post_json(
-        &app,
-        "/call-and-sms-gateway/send",
-        &json!({ "event": "call", "id": "msg-2", "to": "+1", "message": "Down" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    let outcome = reply.json()?;
-    assert_eq!(outcome["delivered"], false);
-    assert_eq!(outcome["status_code"], 400);
-    // A 4xx is final: the gateway is not asked again.
-    assert_eq!(outcome["attempts"], 1);
-    assert_eq!(gateway.requests().len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn gateway_test_always_sends_a_test_event() -> TestResult {
-    let gateway = FakeProvider::start(StatusCode::NO_CONTENT, "").await?;
-    let app = router(gateway_state(&gateway.base_url));
-
-    let reply = post_json(
-        &app,
-        "/call-and-sms-gateway/test",
-        &json!({ "event": "sms", "id": "test-1", "message": "Test from OneUptime" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    let request = gateway.single_request()?;
-    assert_eq!(request.header("x-oneuptime-event"), Some("test"));
-    assert_eq!(request.json()?["event"], "test");
-    Ok(())
-}
-
-#[tokio::test]
-async fn gateway_endpoints_answer_400_without_a_gateway() -> TestResult {
-    let app = router(NotificationRouterState::default());
-    for path in ["/call-and-sms-gateway/send", "/call-and-sms-gateway/test"] {
-        let reply = post_json(
-            &app,
-            path,
-            &json!({ "event": "sms", "id": "m", "to": "+1", "message": "hi" }),
-        )
-        .await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(reply.error()?, "Call and SMS gateway is not configured.");
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json()?, says);
+        let request = gateway.single_request()?;
+        assert_eq!(request.path, "/hook");
+        assert_eq!(request.header("x-oneuptime-event"), Some("test"));
+        let signature = sign_oneuptime_webhook(GATEWAY_SECRET, &request.body);
+        assert_eq!(
+            request.header("x-oneuptime-signature"),
+            Some(signature.as_str())
+        );
+        assert_eq!(request.json()?["event"], "test");
     }
+
+    let nowhere = router(NotificationRouterState::default());
+    let reply = post_json(&nowhere, "/call-and-sms-gateway/test", &json!({})).await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "Call and SMS gateway is not configured.");
     Ok(())
 }

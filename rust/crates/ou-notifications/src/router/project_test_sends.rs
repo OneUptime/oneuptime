@@ -17,7 +17,6 @@ use super::auth::{
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, ProjectCallSmsConfigRecord};
-use super::taken_messages::{hears_back, status_before, SentMessage};
 use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
@@ -79,6 +78,21 @@ pub(crate) async fn handle_call_test(
     test_send(&state, &headers, &raw, true)
         .await
         .unwrap_or_else(|refused| refused)
+}
+
+/// Whether a provider can report to this server what becomes of a message: it has an address for
+/// the outside. Without one a message's log has no token, for nobody will show it.
+fn hears_back(state: &NotificationRouterState) -> bool {
+    !state.twilio_public_base_url.trim().is_empty()
+}
+
+/// The status a message's log is written with, before the message is sent.
+fn status_before(is_call: bool) -> &'static str {
+    if is_call {
+        "Calling"
+    } else {
+        "Sending"
+    }
 }
 
 /// One test, past the checks of who sends it.
@@ -305,32 +319,46 @@ impl TestSend<'_> {
         }
         dispatch.end_as_sent(sent.is_ok());
         self.note_sending(sent.as_ref().err()).await;
-        let (store, id) = (self.store, log.id.as_str());
-        let error = match sent {
+        let id = log.id.as_str();
+        match sent {
             Ok(taken) => {
-                let message = SentMessage {
-                    is_call: self.calls,
-                    log_id: Some(id),
-                    page: None,
-                    cost_cents: None,
-                };
-                message.was_taken(store, taken).await;
-                return store.tell_of_log(self.calls, id).await;
+                self.keep_provider_id(id, taken).await;
+                self.write_status(id, taken.log_status, &taken.log_message)
+                    .await;
             }
-            Err(error) => error.to_string(),
-        };
-        let (was, why) = (Some(status_before(self.calls)), Some(error.as_str()));
-        let written = if self.calls {
-            store
-                .move_call_log_status(id, was, "Error", why, None)
-                .await
-        } else {
-            store.move_sms_log_status(id, was, "Error", why, None).await
-        };
-        if let Err(error) = written {
-            tracing::error!(%error, log_id = id, "a test send's log could not be finished");
+            Err(error) => self.write_status(id, "Error", &error.to_string()).await,
         }
-        store.tell_of_log(self.calls, id).await;
+        self.store.tell_of_log(self.calls, id).await;
+    }
+
+    /// Keeps what the provider calls the message, which its reports name it by.
+    async fn keep_provider_id(&self, log_id: &str, taken: &TakenMessage) {
+        let Some(id) = taken.provider_id.as_deref().map(str::trim) else {
+            return;
+        };
+        let kept = match (id.is_empty(), self.calls) {
+            (true, _) => Ok(()),
+            (false, true) => self.store.set_call_log_provider_call_id(log_id, id).await,
+            (false, false) => self.store.set_sms_log_provider_message_id(log_id, id).await,
+        };
+        if let Err(error) = kept {
+            tracing::warn!(%error, log_id, provider_id = id, "Could not keep the ID a provider gave a message");
+        }
+    }
+
+    /// Writes on the log how the message stands. A report that was faster than the provider's
+    /// answer says more, and stays.
+    async fn write_status(&self, log_id: &str, status: &str, says: &str) {
+        let (was, says) = (Some(status_before(self.calls)), Some(says));
+        let store = self.store;
+        let written = if self.calls {
+            store.move_call_log_status(log_id, was, status, says, None)
+        } else {
+            store.move_sms_log_status(log_id, was, status, says, None)
+        };
+        if let Err(error) = written.await {
+            tracing::error!(%error, log_id, status, "a test send's log could not be finished");
+        }
     }
 
     /// A test says how the configuration does, as every message through it. `failed` is why it

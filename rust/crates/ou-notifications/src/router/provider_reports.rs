@@ -468,8 +468,7 @@ mod tests {
 
     use super::super::alt_callbacks::StoreSmppReceipts;
     use super::super::stores::{
-        NewCallLog, NewSmsLog, NewWorkspaceLog, ProjectCallSmsConfigRecord, UserContactRecord,
-        UserPushDeviceRecord,
+        NewCallLog, NewSmsLog, ProjectCallSmsConfigRecord, UserContactRecord, UserPushDeviceRecord,
     };
     use super::*;
     use crate::delivery_health::DeliveryFailureKind;
@@ -651,9 +650,6 @@ mod tests {
             _: Option<&str>,
         ) -> Result<(), DbError> {
             Ok(())
-        }
-        async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-            Ok(String::new())
         }
         async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
             Ok(None)

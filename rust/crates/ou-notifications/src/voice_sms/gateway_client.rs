@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 // ============================================================================
 // 4. Call & SMS Gateway (`version: 1`, 3 attempts `[1s, 4s]`, Dual-Lock Callback)
@@ -209,6 +210,28 @@ impl CallAndSmsGatewayClient {
             // One attempt waits 10s for its answer (`SIGNED_WEBHOOK_REQUEST_TIMEOUT_MS`).
             client: non_redirecting_client(Duration::from_secs(10)),
         }
+    }
+
+    /// Asks the gateway whether it takes what OneUptime sends, as `event`, to `to` or to nobody.
+    pub async fn send_test(
+        &self,
+        event: CallAndSmsGatewayEvent,
+        to: Option<String>,
+    ) -> GatewaySendOutcome {
+        let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+            event,
+            id: Uuid::new_v4().to_string(),
+            sent_at: Utc::now(),
+            to,
+            message: "This is a test request from OneUptime to check your Call and SMS Gateway."
+                .to_owned(),
+            is_sensitive: false,
+            project: None,
+            actions: None,
+            in_language: None,
+            status_callback_url: None,
+        });
+        self.send(event, &payload).await
     }
 
     /// Sends a signed payload (`X-OneUptime-Event`, `X-OneUptime-Signature: sha256=<hex>`)

@@ -209,8 +209,8 @@ pub use provider_config::{
     AlternativeCallGather, AlternativeProviderConfig, InEnglish, MessageAbout, OutgoingMessage,
     ProviderOwner,
 };
+pub(crate) use provider_settings::parse_secrets_object;
 pub use provider_settings::ProviderSettings;
-pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
 pub use provider_words::provider_error_text;
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
@@ -228,13 +228,12 @@ pub(crate) use twilio_client::{
     node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,
 };
 pub use twiml_speech::{
-    build_first_spoken_twiml, build_speech_attempts, build_twiml_for_call,
-    build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language,
-    get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
-    is_twilio_twiml_or_voice_error, render_speech_as_text, render_speech_as_twiml_ssml,
-    to_spoken_text, write_code_for_call, CallSentence, CallSpeechOptions, CallVoiceGender,
-    CallVoiceProvider, CatalogCallVoice, SpeechPart, TwimlStep, CALL_CODE_CHARACTER_SEPARATOR,
-    CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD, CALL_VOICES,
-    ONEUPTIME_SPOKEN_NAME,
+    build_speech_attempts, build_twiml_for_call_with_speech, get_call_voice,
+    get_call_voice_for_language, get_record_number_speech, get_speech_parts, get_spoken_call_voice,
+    is_ssml_voice, is_twilio_twiml_or_voice_error, render_speech_as_text,
+    render_speech_as_twiml_ssml, to_spoken_text, write_code_for_call, CallSentence,
+    CallSpeechOptions, CallVoiceGender, CallVoiceProvider, CatalogCallVoice, SpeechPart, TwimlStep,
+    CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD,
+    CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
 };
 pub use voicemail::VoicemailMessage;

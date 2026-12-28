@@ -9,11 +9,10 @@
 //!   Automation, Sinch Voice (ACE/DICE SVAML), SIP Voice Gateway.
 
 use crate::email::is_amazon_sns_host;
+use crate::router::constant_time_str_eq;
 use crate::router::stores::ProjectCallSmsConfigRecord;
-use crate::router::{constant_time_str_eq, send_checks};
 use crate::voice_sms::{
-    parse_secrets_object, read_json_str, sign_sinch_voice_request, AlternativeProviderConfig,
-    ProviderOwner, ProviderSettings, TelephonyProviderKind,
+    sign_sinch_voice_request, AlternativeProviderConfig, ProviderSettings, TelephonyProviderKind,
 };
 use aws_lc_rs::{hmac, signature};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -173,42 +172,6 @@ pub fn project_call_sms_config_to_alternative_config(
         .as_deref()
         .and_then(parse_telephony_provider_kind)?;
     AlternativeProviderConfig::from_saved(kind, record.owner(), ProviderSettings::of(record))
-}
-
-/// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`:
-/// the settings of a project, as Node resolves them.
-pub fn parse_custom_provider_config(body: &Value) -> Option<AlternativeProviderConfig> {
-    let custom = body
-        .get("customProviderConfig")
-        .or_else(|| body.get("custom_provider_config"))?
-        .as_object()?;
-    let provider_type = read_json_str(custom, &["providerType", "provider_type", "kind"])?;
-    let kind = parse_telephony_provider_kind(&provider_type)?;
-    let mut settings = custom
-        .get("providerConfig")
-        .or_else(|| custom.get("provider_config"))
-        .and_then(Value::as_object)
-        .unwrap_or(custom)
-        .clone();
-    if let Some(voice) = custom.get("callVoice") {
-        settings.entry("callVoice").or_insert_with(|| voice.clone());
-    }
-    let secrets = custom
-        .get("providerSecrets")
-        .or_else(|| custom.get("provider_secrets"))
-        .and_then(|secrets| {
-            secrets.as_object().cloned().or_else(|| {
-                secrets
-                    .as_str()
-                    .map(|text| parse_secrets_object(Some(text)))
-            })
-        })
-        .unwrap_or_else(|| custom.clone());
-    let owner = ProviderOwner::Project {
-        project_id: send_checks::project_of(body).unwrap_or_default(),
-        config_id: read_json_str(custom, &["configId"]),
-    };
-    AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::new(settings, secrets))
 }
 
 /// Builds the public status-callback URL for an outbound message dispatched via an alternative provider.

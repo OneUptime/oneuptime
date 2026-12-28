@@ -1,10 +1,7 @@
 use crate::email::MailTransport;
 use crate::email_service::MailService;
 use crate::emails_to_all_users::EmailsToAllUsers;
-use crate::messaging_push::{
-    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay, WEBHOOK_RETRY_DELAYS,
-};
-use crate::project_messaging::ProjectSendChecks;
+use crate::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
 use crate::project_notices::dashboard_url;
 use crate::server_test_sends::SmsDeliveryWait;
 use crate::slack::SlackClient;
@@ -62,11 +59,9 @@ pub mod project_test_sends;
 mod provider_reports;
 mod push_relay;
 mod seen_deliveries;
-mod send_checks;
 pub(crate) mod slack_handlers;
 mod sms_call_handlers;
 pub mod stores;
-mod taken_messages;
 mod teams_handlers;
 pub mod twilio_callbacks;
 pub mod user_routes;
@@ -80,9 +75,8 @@ pub use alt_callbacks::{
     map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status, map_sinch_dice_outcome,
     map_sinch_sms_status, map_sip_voice_gateway_outcome, map_telnyx_call_status,
     map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
-    parse_custom_provider_config, parse_telephony_provider_kind,
-    project_call_sms_config_to_alternative_config, provider_kind_db_name,
-    verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
+    parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
+    provider_kind_db_name, verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
     verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
 };
 pub use call_keypad::{
@@ -112,9 +106,9 @@ pub use push_relay::{
 };
 pub use stores::{
     CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, EmailEventSecrets,
-    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
-    NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
-    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
+    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NotificationDataStore,
+    PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
+    UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
     TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -122,23 +116,18 @@ pub use twilio_callbacks::{
 pub use workspace_common::{add_private_note, CHAT_AI_NOT_AVAILABLE};
 
 use callback_gateway_handlers::{
-    handle_call_amd_callback, handle_call_and_sms_gateway_send, handle_call_and_sms_gateway_test,
+    handle_call_amd_callback, handle_call_and_sms_gateway_test,
     handle_call_status_callback_per_log, handle_gateway_status_callback_per_log,
     handle_incoming_call_webhook, handle_sms_status_callback_per_log,
     handle_twilio_status_callback,
 };
 use email_handlers::{handle_email_events, handle_email_send};
 use messaging_handlers::{
-    handle_outgoing_webhook_send, handle_server_aws_identity, handle_slack_send, handle_teams_send,
-    handle_teams_webhook, handle_telegram_connect, handle_telegram_register_webhook,
-    handle_telegram_send, handle_telegram_test, handle_telegram_verify_bot,
-    handle_telegram_webhook, handle_telegram_webhook_info, handle_whatsapp_send,
-    handle_whatsapp_webhook_event, handle_whatsapp_webhook_verify,
+    handle_server_aws_identity, handle_telegram_connect, handle_telegram_register_webhook,
+    handle_telegram_test, handle_telegram_verify_bot, handle_telegram_webhook,
+    handle_telegram_webhook_info, handle_whatsapp_webhook_event, handle_whatsapp_webhook_verify,
 };
-use sms_call_handlers::{
-    handle_call_gather_input, handle_call_gather_input_path, handle_call_make, handle_call_twiml,
-    handle_sms_send,
-};
+use sms_call_handlers::{handle_call_gather_input, handle_call_gather_input_path};
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
@@ -204,7 +193,7 @@ pub struct NotificationRouterState {
     /// Server-level webhook verification secrets for non-Twilio provider callbacks (`#14109`).
     pub alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets,
     pub telegram_client: Option<Arc<TelegramClient>>,
-    /// Optional server-level Telegram bot token used when `/telegram/send` omits `bot_token`.
+    /// The server's Telegram bot, unless its settings name one.
     pub telegram_bot_token: Option<String>,
     pub telegram_webhook_secret: Option<String>,
     /// Where the Telegram bot's `/start` attempts are counted (`VerificationCodeRateLimit`):
@@ -213,15 +202,9 @@ pub struct NotificationRouterState {
     /// How long a Telegram verification link lasts (`NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES`).
     pub verification_code_expiry_minutes: i64,
     pub whatsapp_client: Option<Arc<WhatsAppClient>>,
-    /// Optional server-level WhatsApp access token used when `/whatsapp/send` omits `access_token`.
-    pub whatsapp_access_token: Option<String>,
-    /// Optional server-level WhatsApp phone number ID used when `/whatsapp/send` omits `phone_number_id`.
-    pub whatsapp_phone_number_id: Option<String>,
     pub whatsapp_app_secret: Option<String>,
     pub whatsapp_verify_token: Option<String>,
     pub whatsapp_statuses: Arc<dyn WhatsAppStatusStore>,
-    /// The `/whatsapp/send` requests Meta has not answered yet.
-    pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
     /// Whether this server relays pushes for servers without Expo credentials of their
     /// own (Node `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED`); everywhere else the relay's
@@ -246,7 +229,7 @@ pub struct NotificationRouterState {
     /// wired to the shared store by [`Self::with_shared_rate_limit_store`].
     pub slack_replay_store: Arc<dyn RateLimitStore>,
     /// Server-side Slack bot token fallback used when no per-project `WorkspaceProjectAuthToken`
-    /// is loaded from `data_store` (`#13926`: `/api/slack/send` never reads tokens from caller JSON).
+    /// is loaded from `data_store` (`#13926`).
     pub slack_bot_token: Option<String>,
     /// The Dashboard's address, which messages in chats link to: `https://<HOST>/dashboard` of
     /// this server. None on one without a `HOST`.
@@ -303,14 +286,8 @@ pub struct NotificationRouterState {
     /// The events the email providers sent, each recorded once.
     pub seen_email_events: SeenDeliveries,
     pub webhook_ssrf_policy: SsrfPolicy,
-    pub webhook_retry_delays: [Duration; 2],
     /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
     pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
-    /// What the internal send routes hold a message for a project to before it goes out - a
-    /// master admin's block, the project's switch for a paid channel, its balance where the
-    /// server bills - and the charge once one went out on the server's account, as Node's
-    /// senders made them (#15518). Without them (a test's router) nothing is held back or paid.
-    pub project_sends: Option<Arc<ProjectSendChecks>>,
     /// Server-wide product switches (`ServerProducts`, #6815) for refusing routes whose product
     /// is turned off (`ProductKey::OnCall`, `ProductKey::StatusPages`). Automatically wired by
     /// [`Self::with_pg_stores`] and overridable with [`Self::with_server_products`].
@@ -363,7 +340,6 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_chat_ai", &self.chat_ai.is_some())
             .field("product_name", &self.product_name)
             .field("has_cache", &self.cache.is_some())
-            .field("has_project_sends", &self.project_sends.is_some())
             .field("has_server_products", &self.server_products.is_some())
             .finish()
     }
@@ -428,12 +404,9 @@ impl NotificationRouterState {
             verification_rate_limit_store: Arc::new(InMemoryRateLimitStore::new()),
             verification_code_expiry_minutes: DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
             whatsapp_client: None,
-            whatsapp_access_token: None,
-            whatsapp_phone_number_id: None,
             whatsapp_app_secret: None,
             whatsapp_verify_token: None,
             whatsapp_statuses,
-            whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
             push_relay_server_enabled: false,
             push_relay_rate_limits: PushRelayRateLimits::default(),
@@ -468,9 +441,7 @@ impl NotificationRouterState {
             answered_azure_calls: SeenDeliveries::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
-            webhook_retry_delays: WEBHOOK_RETRY_DELAYS,
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
-            project_sends: None,
             server_products: None,
         }
     }
@@ -504,14 +475,6 @@ impl NotificationRouterState {
     pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.request_sessions = Some(Arc::new(AuthResolverSessions::new(Arc::clone(&resolver))));
         self.auth_resolver = Some(resolver);
-        self
-    }
-
-    /// Holds every message the internal send routes send for a project to `checks`, and pays
-    /// for one that went out on the server's account with them (#15518).
-    #[must_use]
-    pub fn with_project_send_checks(mut self, checks: ProjectSendChecks) -> Self {
-        self.project_sends = Some(Arc::new(checks));
         self
     }
 
@@ -624,27 +587,13 @@ pub(crate) fn twilio_webhook_urls(
 }
 
 /// Build the complete notification Axum router mounted at BOTH `/*` and `/api/notification/*`,
-/// plus workspace endpoints `/api/slack/*`, `/api/microsoft-bot/*`, and `/api/microsoft-teams/*`.
+/// plus workspace endpoints `/api/slack/*` and `/api/microsoft-bot/*`.
 pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
     let core = core_notification_routes(&state);
     Router::new()
         .merge(core.clone())
         .nest("/api/notification", core)
         .merge(workspace_routes(&state))
-        .merge(admin_email_routes())
-        .with_state(state)
-}
-
-/// The notification routes a server mounts (#13848): those of [`notification_router`]
-/// that answer as Node's notification routes do and keep nothing in memory that Node
-/// keeps in its tables - `/email/send`, the master admin's broadcast emails and the
-/// push relay. Node's core routes are served at the root and under `/api/notification`,
-/// as Node mounts them.
-pub fn server_notification_router(state: Arc<NotificationRouterState>) -> Router {
-    let core = server_core_routes(&state);
-    Router::new()
-        .merge(core.clone())
-        .nest("/api/notification", core)
         .merge(admin_email_routes())
         .with_state(state)
 }
@@ -664,26 +613,6 @@ fn admin_email_routes() -> Router<Arc<NotificationRouterState>> {
             "/api/admin/email/sent-to-all-users",
             get(admin_email::handle_sent_to_all_users),
         )
-}
-
-/// The core routes a server mounts (see [`server_notification_router`]).
-fn server_core_routes(
-    state: &Arc<NotificationRouterState>,
-) -> Router<Arc<NotificationRouterState>> {
-    let open = Router::new()
-        // Behind MasterAdminAuthorization, as Node mounts BroadcastEmailAPI.
-        .route(
-            "/broadcast-email/send-test",
-            post(admin_email::handle_send_test),
-        )
-        .route(
-            "/broadcast-email/send-to-all-users",
-            post(admin_email::handle_send_to_all_users),
-        )
-        // Open by design, as Node's PushRelayAPI is.
-        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
-    let internal = Router::new().route("/email/send", post(handle_email_send));
-    open.merge(state.cluster_key.guard(internal))
 }
 
 fn core_notification_routes(
@@ -893,17 +822,22 @@ fn core_notification_routes(
         .route(
             "/server-test/send",
             post(user_routes::handle_server_test_send),
-        );
-
-    // Internal routes: only OneUptime's own services may call these, carrying the cluster key.
-    let internal = Router::new()
-        .route("/sms/send", post(handle_sms_send))
-        .route("/call/make-call", post(handle_call_make))
-        .route("/call/twiml", post(handle_call_twiml))
-        .route(
-            "/call-and-sms-gateway/send",
-            post(handle_call_and_sms_gateway_send),
         )
+        .route(
+            "/broadcast-email/send-test",
+            post(admin_email::handle_send_test),
+        )
+        .route(
+            "/broadcast-email/send-to-all-users",
+            post(admin_email::handle_send_to_all_users),
+        )
+        // Open by design, as Node's PushRelayAPI is.
+        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
+
+    // For servers of an older release alone, with the cluster key. Why they are served, and the
+    // messages of such servers: `ou_domain_incidents::live_notifications::older_servers`.
+    let internal = Router::new()
+        .route("/email/send", post(handle_email_send))
         .route(
             "/call-and-sms-gateway/test",
             post(handle_call_and_sms_gateway_test),
@@ -911,13 +845,8 @@ fn core_notification_routes(
         .route(
             "/phone-number/internal/release",
             post(user_routes::handle_phone_number_internal_release),
-        )
-        .route("/telegram/send", post(handle_telegram_send))
-        .route("/whatsapp/send", post(handle_whatsapp_send))
-        .route("/webhook/send", post(handle_outgoing_webhook_send));
-    server_core_routes(state)
-        .merge(open)
-        .merge(state.cluster_key.guard(internal))
+        );
+    open.merge(state.cluster_key.guard(internal))
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
@@ -971,13 +900,7 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
             "/api/microsoft-bot/test",
             get(teams_handlers::handle_microsoft_bot_test),
         );
-    let internal = Router::new()
-        .route("/api/slack/send", post(handle_slack_send))
-        .route("/api/microsoft-teams/send", post(handle_teams_send))
-        .route("/api/microsoft-teams/webhook", post(handle_teams_webhook));
-    slack_webhooks
-        .merge(open)
-        .merge(state.cluster_key.guard(internal))
+    slack_webhooks.merge(open)
 }
 
 pub(super) async fn require_slack_authorization(

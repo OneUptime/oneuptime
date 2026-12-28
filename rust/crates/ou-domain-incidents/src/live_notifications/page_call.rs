@@ -55,18 +55,18 @@ fn call_about_no_record(ctx: &MethodDeliveryContext<'_>) -> PageCall {
 }
 
 /// The page a call is about, and the server that a key pressed on the call is brought to.
-struct AnsweredBy<'a> {
-    base_url: &'a str,
-    notification: &'a str,
-    signing_key: &'a str,
-    now: DateTime<Utc>,
+pub(super) struct AnsweredBy<'a> {
+    pub(super) base_url: &'a str,
+    pub(super) notification: &'a str,
+    pub(super) signing_key: &'a str,
+    pub(super) now: DateTime<Utc>,
 }
 
 impl AnsweredBy<'_> {
     /// `call` as it is placed in `voice`: all it says but the question, and step by step. The
     /// address that is brought the key carries a token with what the keys answer. What 2 did,
     /// which escalates the page, is known only then.
-    fn a_key_on(&self, call: PageCall, voice: Option<&str>) -> (String, Vec<TwimlStep>) {
+    pub(super) fn a_key_on(&self, call: PageCall, voice: Option<&str>) -> (String, Vec<TwimlStep>) {
         let mut answers = Map::from_iter([
             ("1".to_string(), json!({ "sayMessage": call.answered })),
             (
@@ -204,7 +204,8 @@ mod tests {
     use crate::policy_runs::execute_pending::PendingRecordKind;
     use ou_i18n::ServerTranslator;
     use ou_notifications::voice_sms::{
-        build_twiml_for_call, get_call_voice, get_call_voice_for_language,
+        build_speech_attempts, build_twiml_for_call_with_speech, get_call_voice,
+        get_call_voice_for_language,
     };
 
     /// Twilio takes no script of more than 4,000 characters, and the token for the keys is part
@@ -251,7 +252,8 @@ mod tests {
                 let call = page.call(&CallMessage::default());
                 let (question, no_key) = (call.question.clone(), call.no_key.clone());
                 let (_, steps) = answered_by.a_key_on(call, Some(voice.value));
-                let script = build_twiml_for_call(&steps, language, chosen);
+                let speech = build_speech_attempts(language, chosen, &[]);
+                let script = build_twiml_for_call_with_speech(&steps, &speech[0]);
                 let length = script.encode_utf16().count();
                 assert!(length <= 4_000, "{language}: {length} characters");
                 assert!(script.contains(voice.value), "{language}: {script}");

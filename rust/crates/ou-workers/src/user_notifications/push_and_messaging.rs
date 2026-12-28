@@ -7,11 +7,11 @@ use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, Deli
 use ou_notifications::email_log::clip_text;
 use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
-    send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPushTarget,
-    TelegramMessage, WEBHOOK_RETRY_DELAYS,
+    send_signed_webhook_checked, telegram_failure_reason, whatsapp_failure_reason, ExpoPushTarget,
+    TelegramMessage, WebhookCertificateCheck, WEBHOOK_RETRY_DELAYS,
 };
 // A project's paid messaging - its channel switches, its balance and what each message costs -
-// which the Notification service's internal send routes and the workflows check too.
+// which the workflows check too.
 use super::*;
 use ou_notifications::project_messaging::{MessageForProject, PaidMessagingChannel};
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
@@ -711,50 +711,38 @@ impl ChannelDispatcher {
         payload: &Value,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
-        self.send_webhook_on(
-            DeliveryChannel::Webhook,
-            webhook_url,
-            secret,
-            event_type,
-            payload,
-            about,
-        )
-        .await
+        let check = &WebhookCertificateCheck::AsEveryRequest;
+        self.send_webhook_checked(webhook_url, secret, event_type, payload, check, about)
+            .await
     }
 
-    /// [`Self::send_webhook`], counted for OneUptime Health > Delivery on `channel`: a
-    /// person's webhook (`Webhook`, on its own endpoint, as the Node release's `WebhookService`
-    /// counted it), or a custom channel's (`CustomChannel`, the server's own).
-    pub async fn send_webhook_on(
+    /// [`Self::send_webhook`], with the certificate of its receiver checked as `check` says.
+    pub async fn send_webhook_checked(
         &self,
-        channel: DeliveryChannel,
         webhook_url: &str,
         secret: Option<&str>,
         event_type: Option<&str>,
         payload: &Value,
+        check: &WebhookCertificateCheck,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let channel = DeliveryChannel::Webhook;
         if let Some(refused) = self.refuse_for_blocked_project(channel, about).await {
             return refused;
         }
-        let (config, provider) = if channel == DeliveryChannel::Webhook {
-            (DeliveryConfig::Project, DeliveryProvider::Webhook)
-        } else {
-            (DeliveryConfig::Server, DeliveryProvider::CustomChannel)
-        };
         let mut delivery = self
             .start_delivery(channel, about)
-            .via(provider)
-            .on_settings(config);
+            .via(DeliveryProvider::Webhook)
+            .on_settings(DeliveryConfig::Project);
         let outcome = self
-            .send_webhook_measured(webhook_url, secret, event_type, payload, about)
+            .send_webhook_measured(webhook_url, secret, event_type, payload, check, about)
             .await;
         delivery.end_as_sent(outcome.sent);
         self.tell_page(about, &outcome).await;
         outcome
     }
 
-    /// [`Self::send_webhook_on`]'s send: what it says of the endpoint's answer is its status
+    /// [`Self::send_webhook_checked`]'s send: what it says of the endpoint's answer is its status
     /// alone, which the Node release's `WebhookService` counted no reason for.
     async fn send_webhook_measured(
         &self,
@@ -762,6 +750,7 @@ impl ChannelDispatcher {
         secret: Option<&str>,
         event_type: Option<&str>,
         payload: &Value,
+        check: &WebhookCertificateCheck,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let req_body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
@@ -773,7 +762,7 @@ impl ChannelDispatcher {
         )
         .await;
         let res = match target {
-            Ok((_, ips)) => send_signed_webhook(
+            Ok((_, ips)) => send_signed_webhook_checked(
                 &self.webhook_ssrf_policy,
                 webhook_url,
                 ips,
@@ -781,9 +770,11 @@ impl ChannelDispatcher {
                 event_type,
                 payload,
                 WEBHOOK_RETRY_DELAYS,
+                check,
             )
             .outside()
             .await
+            .map(|checked| checked.delivery)
             .map_err(NotSent::from),
             Err(refused) => Err(NotSent::from(refused)),
         };

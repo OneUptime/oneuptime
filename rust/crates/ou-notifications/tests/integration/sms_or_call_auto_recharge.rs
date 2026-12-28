@@ -1,8 +1,8 @@
 //! Recharging a project's SMS and call balance: by Auto Recharge before a message the balance
 //! cannot pay for (#15626), by hand, and as Auto Recharge is saved (#17139), as Node's
-//! `NotificationService` did it: against a real PostgreSQL, with the payment provider faked, and
-//! each SMS sent through the Notification service's internal send route to a fake Twilio on
-//! 127.0.0.1.
+//! `NotificationService` did it: against a real PostgreSQL, with the payment provider faked. A
+//! message goes out once the project's checks let it, and is then paid for, as every sender does
+//! it.
 //!
 //! - An empty balance with Auto Recharge on is charged once, what Auto Recharge adds, invoiced
 //!   "SMS or Call Balance Recharge", and the SMS goes out, paid from the balance it added.
@@ -18,10 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::router_support::{post_json, router, BoxError, FakeProvider, RecordingMailTransport};
+use crate::router_support::{BoxError, FakeProvider, RecordingMailTransport};
 use async_trait::async_trait;
 use axum::http::StatusCode;
-use axum::Router;
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
     InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
@@ -40,26 +39,22 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::project_messaging::{
-    register_auto_recharge_handler, AutoRechargeHandler, MessagingCostConfig, ProjectSendChecks,
+    check_project_channel_gate_with_notice, pay_for_message, register_auto_recharge_handler,
+    AutoRechargeHandler, ChannelGateOutcome, MessageForProject, PaidMessagingChannel,
 };
 use ou_notifications::project_notices::{RechargeFailedNotice, RECHARGE_FAILED_NOTICE_JOB_NAME};
-use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::{
     add_sms_or_call_balance, AutoRechargeChange, SmsOrCallAutoRecharge, NO_PAYMENT_METHODS_MESSAGE,
     SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
 };
-use ou_notifications::voice_sms::TwilioClient;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
-use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 type TestResult = Result<(), BoxError>;
 
-// concat! keeps GitHub's secret scanning from reading this test value as a real account SID.
-const ACCOUNT_SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
 const TO: &str = "+15557654321";
 const OWNER: &str = "owner@acme.test";
 const CUSTOMER: &str = "cus_acme";
@@ -69,6 +64,11 @@ const DECLINED: &str = "Your card was declined.";
 const SMS_COST_CENTS: i32 = 5;
 /// What a call of up to a minute costs.
 const CALL_COST_CENTS: i32 = 7;
+/// What becomes of an SMS while the balance is used up.
+const HELD_BACK: ChannelGateOutcome = ChannelGateOutcome::LowBalance {
+    current_cents: 0,
+    required_cents: SMS_COST_CENTS,
+};
 
 /// What the fake payment provider was asked to charge.
 #[derive(Debug, Clone, PartialEq)]
@@ -356,9 +356,11 @@ enum Billed {
 struct World {
     _database: TestPgDatabase,
     pool: PgPool,
-    app: Router,
     project_id: Uuid,
-    twilio: FakeProvider,
+    /// How many messages went out.
+    sent: AtomicUsize,
+    /// What became of the others.
+    held_back: Mutex<Vec<ChannelGateOutcome>>,
     operator_slack: FakeProvider,
     payments: Arc<FakePayments>,
     mail: Arc<RecordingMailTransport>,
@@ -438,35 +440,12 @@ impl World {
         // As the server registers it when it starts: every message's gate asks it.
         register_auto_recharge_handler(Some(Arc::clone(&auto_recharge) as _));
 
-        let twilio = FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM42"}"#).await?;
-        let checks = ProjectSendChecks::new(
-            pool.clone(),
-            Arc::new(PgEmailStore::new(Arc::clone(&service))),
-            true,
-            MessagingCostConfig {
-                sms_default_cents: SMS_COST_CENTS,
-                call_default_cents_per_min: CALL_COST_CENTS,
-                ..MessagingCostConfig::default()
-            },
-        );
-        let state = NotificationRouterState {
-            twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
-            twilio_client: Some(Arc::new(TwilioClient::new(
-                ACCOUNT_SID,
-                "twilio-auth-token",
-                "+15550001111",
-                Some(twilio.base_url.clone()),
-            ))),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(pool.clone(), service, None)
-        .with_project_send_checks(checks);
         Ok(Some(Self {
             _database: database,
             pool,
-            app: router(state),
             project_id,
-            twilio,
+            sent: AtomicUsize::new(0),
+            held_back: Mutex::default(),
             operator_slack,
             payments,
             mail,
@@ -475,27 +454,33 @@ impl World {
         }))
     }
 
-    /// Sends an SMS of the project through the internal send route.
+    /// Sends an SMS of the project.
     async fn sms(&self) -> Result<(), BoxError> {
-        let reply = post_json(
-            &self.app,
-            "/sms/send",
-            &json!({ "to": TO, "message": "Checkout API is down", "projectId": self.project_id }),
-        )
-        .await?;
-        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.json());
-        Ok(())
+        self.send(PaidMessagingChannel::Sms, SMS_COST_CENTS).await
     }
 
-    /// Places a call of the project through the internal send route.
+    /// Calls somebody for the project.
     async fn call(&self) -> Result<(), BoxError> {
-        let call = json!({
-            "to": TO,
-            "steps": [{ "type": "say", "message": "Checkout API is down" }],
-            "projectId": self.project_id,
-        });
-        let reply = post_json(&self.app, "/call/make-call", &call).await?;
-        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.json());
+        self.send(PaidMessagingChannel::Call, CALL_COST_CENTS).await
+    }
+
+    /// Sends a message that the project's balance pays for, unless its checks hold it back.
+    async fn send(&self, channel: PaidMessagingChannel, cost_cents: i32) -> Result<(), BoxError> {
+        let message = MessageForProject {
+            channel,
+            cost_cents,
+            should_charge: true,
+            to: TO,
+            said: None,
+        };
+        let (pool, project) = (&self.pool, self.project_id);
+        match check_project_channel_gate_with_notice(pool, project, &message, None, "").await? {
+            ChannelGateOutcome::Allowed => {
+                pay_for_message(pool, project, cost_cents).await?;
+                self.sent.fetch_add(1, Ordering::SeqCst);
+            }
+            held_back => self.held_back.lock().push(held_back),
+        }
         Ok(())
     }
 
@@ -511,9 +496,9 @@ impl World {
         self.payments.is_held.store(false, Ordering::SeqCst);
     }
 
-    /// The SMS and calls that reached Twilio.
+    /// How many messages went out.
     fn sent(&self) -> usize {
-        self.twilio.requests().len()
+        self.sent.load(Ordering::SeqCst)
     }
 
     async fn balance(&self) -> Result<i32, BoxError> {
@@ -535,16 +520,6 @@ impl World {
         )
         .bind(self.project_id)
         .fetch_one(&self.pool)
-        .await?)
-    }
-
-    /// The project's SMS logs, oldest first.
-    async fn sms_statuses(&self) -> Result<Vec<String>, BoxError> {
-        Ok(sqlx::query_scalar(
-            r#"SELECT "status" FROM "SmsLog" WHERE "projectId" = $1 ORDER BY "createdAt", "_id""#,
-        )
-        .bind(self.project_id)
-        .fetch_all(&self.pool)
         .await?)
     }
 
@@ -695,7 +670,6 @@ async fn an_empty_balance_with_auto_recharge_on_is_charged_once_and_the_sms_goes
     );
     assert_eq!(world.payments.marketplace.lock().len(), 0);
     assert_eq!(world.balance().await?, 2500 - SMS_COST_CENTS);
-    assert_eq!(world.sms_statuses().await?.len(), 1);
     assert_eq!(world.owner_notice_flags().await?, (false, false));
     assert_eq!(world.failure_remembered().await?, None);
     assert!(world.owed().await?.is_empty());
@@ -743,7 +717,7 @@ async fn a_failed_charge_holds_the_sms_back_and_is_not_tried_again_within_the_ho
     world.sms().await?;
 
     assert_eq!(world.sent(), 0, "nothing went out");
-    assert_eq!(world.sms_statuses().await?, vec!["Low Balance".to_string()]);
+    assert_eq!(*world.held_back.lock(), [HELD_BACK]);
     assert_eq!(world.payments.tries(), 1);
     assert!(world.payments.charged().is_empty());
     assert_eq!(world.balance().await?, 0);
@@ -779,10 +753,7 @@ async fn a_failed_charge_holds_the_sms_back_and_is_not_tried_again_within_the_ho
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 1, "not tried again within the hour");
     assert_eq!(world.owed().await?, owed);
-    assert_eq!(
-        world.sms_statuses().await?,
-        vec!["Low Balance".to_string(), "Low Balance".to_string()]
-    );
+    assert_eq!(*world.held_back.lock(), [HELD_BACK; 2]);
 
     // The hour is over (the memory of the failure expires), and the card works now.
     world
@@ -921,7 +892,7 @@ async fn without_auto_recharge_registered_an_empty_balance_holds_the_sms_back() 
 
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 0);
-    assert_eq!(world.sms_statuses().await?, vec!["Low Balance".to_string()]);
+    assert_eq!(*world.held_back.lock(), [HELD_BACK]);
     Ok(())
 }
 

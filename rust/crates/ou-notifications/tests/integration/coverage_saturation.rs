@@ -40,9 +40,8 @@ use ou_notifications::teams::{
     MicrosoftTeamsServiceUrl, TeamsCardButton,
 };
 use ou_notifications::voice_sms::{
-    build_twiml_for_call, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallWebhooks, TelephonyProviderKind,
-    TwilioClient, TwimlStep,
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, CallWebhooks, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -88,12 +87,6 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
             "/smtp-config/test",
             json!({ "to": "a@b.c", "from_email": "f@b.c", "subject": "s" }),
         ),
-        ("/sms/send", json!({ "to": "+1555", "message": "hi" })),
-        ("/call/make-call", json!({ "to": "+1555", "message": "hi" })),
-        (
-            "/call-and-sms-gateway/send",
-            json!({ "event": "sms", "to": "+1555", "message": "hi" }),
-        ),
         ("/call-and-sms-gateway/test", json!({})),
         ("/phone-number/search", json!({ "country_code": "US" })),
         (
@@ -104,23 +97,9 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
             "/phone-number/release",
             json!({ "incoming_number_sid": "PN123" }),
         ),
-        ("/telegram/send", json!({ "chat_id": "123", "text": "hi" })),
-        ("/whatsapp/send", json!({ "to": "+1555", "body": "hi" })),
         (
             "/server-test/send",
             json!({ "to": "a@b.c", "from_email": "f@b.c", "subject": "s", "html": "<p>h</p>" }),
-        ),
-        (
-            "/api/slack/send",
-            json!({ "auth_token": "xoxb-1", "channel": "C1", "text": "hi" }),
-        ),
-        (
-            "/api/microsoft-teams/send",
-            json!({ "access_token": "tok", "service_url": "https://smba.trafficmanager.net/amer/", "conversation_id": "c1", "title": "t", "markdown": "hi" }),
-        ),
-        (
-            "/api/microsoft-teams/webhook",
-            json!({ "webhook_url": "https://prod.webhook.office.com/x", "title": "t", "markdown": "b" }),
         ),
     ];
 
@@ -497,16 +476,6 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
         .await
         .is_err());
 
-    let xml_no_caller = build_twiml_for_call(
-        &[TwimlStep::Dial {
-            phone_number: "+15551234567".to_owned(),
-            caller_id: None,
-        }],
-        "en-US",
-        None,
-    );
-    assert!(xml_no_caller.contains("<Dial><Number>+15551234567</Number></Dial>"));
-
     let card = build_adaptive_card_v15(
         "Title",
         &format!("Alert body ![diagram]({png_uri})"),
@@ -652,24 +621,6 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
         .send_incoming_webhook(&format!("{tbase}/wh"), "Title", "hi")
         .await
         .is_err());
-
-    for lang in ["pt", "ja", "zh", "fr", "de", "es"] {
-        let xml = build_twiml_for_call(
-            &[
-                TwimlStep::Say {
-                    message: "Hello".to_owned(),
-                },
-                TwimlStep::Dial {
-                    phone_number: "+15551234567".to_owned(),
-                    caller_id: Some("+15550001111".to_owned()),
-                },
-                TwimlStep::Hangup,
-            ],
-            lang,
-            None,
-        );
-        assert!(xml.contains("<Dial"));
-    }
 
     let tw_err = TwilioClient::new("AC1", "tok", "+15550001111", Some(sbase.clone()));
     assert!(tw_err.send_sms("+1555", "hi", None).await.is_err());

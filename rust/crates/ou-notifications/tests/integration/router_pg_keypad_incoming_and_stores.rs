@@ -4,14 +4,12 @@
 //!   incoming-call policy routing (`/incoming-call/voice` & `/incoming-call/dial-status`)
 //!   with escalation, repeat, disabled policy, and `IncomingCallLog`/`IncomingCallLogItem` writes.
 //! - `#13923` & `#13924` & Wave 1 handoff: `PgEmailStore::project_smtp_config`,
-//!   `POST /smtp-config/test` loading saved `ProjectSMTPConfig` with tenant isolation,
-//!   `POST /sms/send` + `POST /call/make-call` writing `SmsLog`/`CallLog` with per-log
-//!   status callbacks, and `POST /subscriber-notification-preview/{preview,send-test}`
-//!   against live Postgres tables.
+//!   `POST /smtp-config/test` loading saved `ProjectSMTPConfig` with tenant isolation, what
+//!   Twilio reports of an SMS and a call at the address its log gave out, and
+//!   `POST /subscriber-notification-preview/{preview,send-test}` against live Postgres tables.
 use crate::router_support::{
-    assert_unexplained, counted_fields, failed_projects, post_json, post_json_with_headers, router,
-    send, FakeProvider, OwnLedger, RecordedAnswers, RecordingMailTransport, TestAuthFixture,
-    TestResult,
+    assert_unexplained, counted_fields, failed_projects, post_json_with_headers, router, send,
+    OwnLedger, RecordedAnswers, RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -1019,7 +1017,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         .ok_or("PgEmailStore::project_smtp_config returned None")?;
     assert_eq!(loaded_row["hostname"], "smtp.project-a.test");
 
-    // Wire full MailService + fake Twilio + PgNotificationDataStore
+    // Wire full MailService + PgNotificationDataStore
     let recording_mail = Arc::new(RecordingMailTransport::default());
     let mail_service = Arc::new(MailService::new(
         pg_email_store,
@@ -1028,7 +1026,6 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         EmailRenderSettings::default(),
         "https://oneuptime.example.com/admin".to_owned(),
     ));
-    let fake_twilio = FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM_PG_1"}"#).await?;
 
     // Add both projects to auth fixture so project_id matches
     auth.resolver.add_project(ProjectAuthState {
@@ -1061,7 +1058,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
             "AC3333",
             project_twilio_auth,
             "+14155550222",
-            Some(fake_twilio.base_url.clone()),
+            None,
         ))),
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
         ..NotificationRouterState::default()
@@ -1101,31 +1098,17 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     .await?;
     assert_eq!(cross_tenant.status, StatusCode::BAD_REQUEST);
 
-    // 2. POST /sms/send writes `SmsLog` with per-log `statusCallbackToken` & updates via callback!
-    let sms_res = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "projectId": project_id.to_string(),
-            "to": "+14155550999",
-            "message": "Checkout down"
-        }),
+    // 2. Twilio reports of an SMS at the address its `SmsLog` gave out.
+    let (sms_log_id, sms_cb_token) = (Uuid::new_v4(), "sms-token");
+    sqlx::query(
+        r#"INSERT INTO "SmsLog" ("_id", "projectId", "toNumber", "smsText", "status", "statusCallbackToken", "version")
+           VALUES ($1, $2, '+14155550999', 'Checkout down', 'Sending', $3, 1)"#,
     )
-    .await?;
-    assert_eq!(sms_res.status, StatusCode::OK);
-    assert_eq!(sms_res.json()?, json!({}));
-
-    let sms_row = sqlx::query(
-        r#"SELECT "_id", "status", "statusCallbackToken" FROM "SmsLog" WHERE "projectId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
+    .bind(sms_log_id)
     .bind(project_id)
-    .fetch_one(&pool)
+    .bind(sms_cb_token)
+    .execute(&pool)
     .await?;
-    let sms_log_id: Uuid = sms_row.get("_id");
-    let sms_cb_token: String = sms_row
-        .get::<Option<String>, _>("statusCallbackToken")
-        .ok_or("SmsLog missing statusCallbackToken")?;
-    assert_eq!(sms_row.get::<String, _>("status"), "Sending");
 
     // Wrong per-log token -> 403
     let bad_cb_path = format!("/api/notification/sms/status-callback/{sms_log_id}/wrong-token");
@@ -1177,30 +1160,17 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
             .await?;
     assert_eq!(sms_status_still, "Delivered");
 
-    // 3. POST /call/make-call writes `CallLog` & per-log callback updates it!
-    let call_res = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "projectId": project_id.to_string(),
-            "callRequest": {
-                "to": "+14155550999",
-                "data": [{ "type": "Say", "sayMessage": "Alert" }]
-            }
-        }),
+    // 3. And of a call at the one its `CallLog` gave out.
+    let (call_log_id, call_cb_token) = (Uuid::new_v4(), "call-token");
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "projectId", "toNumber", "callData", "status", "statusCallbackToken", "version")
+           VALUES ($1, $2, '+14155550999', '{}', 'Calling', $3, 1)"#,
     )
-    .await?;
-    assert_eq!(call_res.status, StatusCode::OK);
-    let call_row = sqlx::query(
-        r#"SELECT "_id", "statusCallbackToken" FROM "CallLog" WHERE "projectId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
+    .bind(call_log_id)
     .bind(project_id)
-    .fetch_one(&pool)
+    .bind(call_cb_token)
+    .execute(&pool)
     .await?;
-    let call_log_id: Uuid = call_row.get("_id");
-    let call_cb_token: String = call_row
-        .get::<Option<String>, _>("statusCallbackToken")
-        .ok_or("CallLog missing statusCallbackToken")?;
     let call_cb_path =
         format!("/api/notification/call/status-callback/{call_log_id}/{call_cb_token}");
     let call_cb_pub =

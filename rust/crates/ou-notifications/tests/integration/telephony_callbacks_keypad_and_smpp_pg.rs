@@ -5,10 +5,8 @@
 //! - `smpp_snpp` & `voice_sms::alternative_providers` (SNPP TCP & TLS `rcgen` mock server with all protocol errors
 //!   & level-1 fallback, SMPP PDU/TLV/TON-NPI/validation + live PG `StoreSmppReceipts`/`apply_smpp_delivery_receipt`,
 //!   Polly voice/SSML, Telnyx TeXML, SSRF refusals)
-//! - `router::alt_callbacks`, `router::callback_gateway_handlers`, `router::sms_call_handlers` (all SMS & Call
-//!   status/answer callbacks across Gateway, AWS, Telnyx Ed25519, Vonage HS256 JWT, Plivo v3 HMAC, Azure ACS,
-//!   Sinch HMAC, SIP Voice Gateway HMAC; `/call-and-sms-gateway/{send,test}`; `/sms/send` & `/call/make-call` via
-//!   project alt provider & `callRequest.data` steps)
+//! - `router::alt_callbacks` & `router::callback_gateway_handlers` (all SMS & Call status/answer callbacks across
+//!   Gateway, AWS, Telnyx Ed25519, Vonage HS256 JWT, Plivo v3 HMAC, Azure ACS, Sinch HMAC, SIP Voice Gateway HMAC)
 //! - `router::call_keypad`, `router::incoming_call::handlers`, `router::messaging_handlers` (`PgCallKeypadHandler`
 //!   across Incident/Alert/IncidentEpisode/AlertEpisode + pass-on + replay; incoming call escalation/repeat/completed/
 //!   caller-hung-up/missed-call; Telegram connect/verify/register-webhook/rollback/webhook-info/test)
@@ -866,7 +864,7 @@ async fn smpp_snpp_and_alternative_providers_end_to_end() -> TestResult {
 }
 
 #[tokio::test]
-async fn gateway_and_all_alt_provider_callbacks_and_sms_call_send_end_to_end() -> TestResult {
+async fn gateway_and_all_alt_provider_callbacks_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = pg_service(&pool);
     let project_id = insert_project(&pool, "Callbacks Proj").await?;
@@ -876,24 +874,6 @@ async fn gateway_and_all_alt_provider_callbacks_and_sms_call_send_end_to_end() -
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
     let ed_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())?;
     let telnyx_pub_b64 = STANDARD.encode(ed_pair.public_key().as_ref());
-
-    let gw_mock = FakeProvider::start(StatusCode::OK, r#"{"id":"gw-ext-1"}"#).await?;
-    let gw_fail_mock = FakeProvider::start(StatusCode::INTERNAL_SERVER_ERROR, "down").await?;
-    let alt_http_mock = FakeProvider::start(StatusCode::OK, r#"{"id":"alt-msg-1"}"#).await?;
-
-    // Seed ProjectCallSMSConfig for project custom HTTP template & Sinch & AWS
-    let custom_cfg_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ProjectCallSMSConfig"
-           ("_id", "projectId", "name", "slug", "providerType", "providerConfig", "providerSecrets", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'CustomHTTP', $3, 'CustomHttp', $4, '{"apiKey":"k1"}', NOW(), NOW(), 1)"#,
-    )
-    .bind(custom_cfg_id)
-    .bind(project_id)
-    .bind(format!("cfg-{}", custom_cfg_id.simple()))
-    .bind(json!({ "url": format!("{}/send", alt_http_mock.base_url), "fromNumber": "+15550001111" }))
-    .execute(&pool)
-    .await?;
 
     // Seed SmsLog & CallLog rows for callbacks
     let insert_sms_log = |pid: Uuid, token: &'static str, prov_id: &'static str| {
@@ -957,74 +937,34 @@ async fn gateway_and_all_alt_provider_callbacks_and_sms_call_send_end_to_end() -
     let _ = other_si_call;
 
     let sinch_secret_b64 = STANDARD.encode(b"sinch-app-secret-bytes");
-    let make_state = |gw_url: String| {
-        let mut gw_client = CallAndSmsGatewayClient::new(gw_url, "gw-shared-secret".to_owned());
-        gw_client.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
-        NotificationRouterState {
-            twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            gateway_client: Some(Arc::new(gw_client)),
-            alternative_dispatcher: Arc::new(
-                AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
-            ),
-            alt_callback_secrets: AltProviderCallbackSecrets {
-                aws_webhook_verify_tokens: vec!["aws-tok-1".to_owned()],
-                telnyx_public_keys: vec![telnyx_pub_b64.clone()],
-                vonage_signature_secrets: vec!["vonage-sec-1".to_owned()],
-                plivo_auth_tokens: vec!["plivo-auth-1".to_owned()],
-                azure_webhook_secrets: vec!["azure-sec-1".to_owned()],
-                sinch_voice_apps: vec![SinchVoiceAppSecret {
-                    application_key: "sinch-key-1".to_owned(),
-                    application_secret: sinch_secret_b64.clone(),
-                    project_id: Some(project_id.to_string()),
-                }],
-                sip_gateway_secrets: vec!["sip-sec-1".to_owned()],
-            },
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(pool.clone(), Arc::clone(&service), None)
-    };
-    let app = router(make_state(gw_mock.base_url.clone()));
+    let state = NotificationRouterState {
+        twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        gateway_client: Some(Arc::new(CallAndSmsGatewayClient::new(
+            "https://gateway.example.com/send".to_owned(),
+            "gw-shared-secret".to_owned(),
+        ))),
+        alternative_dispatcher: Arc::new(
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+        ),
+        alt_callback_secrets: AltProviderCallbackSecrets {
+            aws_webhook_verify_tokens: vec!["aws-tok-1".to_owned()],
+            telnyx_public_keys: vec![telnyx_pub_b64],
+            vonage_signature_secrets: vec!["vonage-sec-1".to_owned()],
+            plivo_auth_tokens: vec!["plivo-auth-1".to_owned()],
+            azure_webhook_secrets: vec!["azure-sec-1".to_owned()],
+            sinch_voice_apps: vec![SinchVoiceAppSecret {
+                application_key: "sinch-key-1".to_owned(),
+                application_secret: sinch_secret_b64.clone(),
+                project_id: Some(project_id.to_string()),
+            }],
+            sip_gateway_secrets: vec!["sip-sec-1".to_owned()],
+        },
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(pool.clone(), Arc::clone(&service), None);
+    let app = router(state);
 
-    // 1) Gateway /send, /test, and /status-callback/{sms,call}
-    assert_eq!(
-        post_json(
-            &app,
-            "/call-and-sms-gateway/send",
-            &json!({ "event": "sms", "id": "g1", "to": "+15551234567", "message": "hi" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        post_json(
-            &app,
-            "/call-and-sms-gateway/test",
-            &json!({ "event": "test", "id": "g2", "message": "ping" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        post_json(&app, "/call-and-sms-gateway/send", &json!({ "bad": true }))
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-    let app_gw_fail = router(make_state(gw_fail_mock.base_url.clone()));
-    assert_eq!(
-        post_json(
-            &app_gw_fail,
-            "/call-and-sms-gateway/send",
-            &json!({ "event": "sms", "id": "g3", "message": "hi" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_GATEWAY
-    );
-
-    // Invalid channel & bad sig -> 400 / 403
+    // 1) Gateway: invalid channel & bad sig -> 400 / 403, then its signed reports
     assert_eq!(
         post_json(
             &app,
@@ -1241,34 +1181,6 @@ async fn gateway_and_all_alt_provider_callbacks_and_sms_call_send_end_to_end() -
         .header("x-oneuptime-signature", sip_sig)
         .body(Body::from(sip_body))?;
     assert_eq!(send(&app, req).await?.status, StatusCode::OK);
-
-    // 9) /sms/send & /call/make-call via project alternative provider & Node callRequest.data
-    let sms_r = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15551234567",
-            "message": "Server alert",
-            "projectId": project_id.to_string(),
-            "projectCallSmsConfigId": custom_cfg_id.to_string()
-        }),
-    )
-    .await?;
-    assert_eq!(sms_r.status, StatusCode::OK);
-
-    let call_r = post_json(&app, "/call/make-call", &json!({
-        "callRequest": {
-            "to": "+15551234567",
-            "data": [
-                { "type": "Say", "sayMessage": "Alert fired" },
-                { "type": "GatherInput", "introMessage": "Press 1", "responseUrl": "https://oneuptime.test/gather", "numDigits": 1, "timeoutInSeconds": 5 },
-                { "type": "Hangup" }
-            ]
-        },
-        "projectId": project_id.to_string(),
-        "projectCallSmsConfigId": custom_cfg_id.to_string()
-    })).await?;
-    assert_eq!(call_r.status, StatusCode::OK);
 
     Ok(())
 }

@@ -44,8 +44,8 @@ pub(super) use ou_db_pg::{
 };
 pub(super) use ou_notifications::telephony_config::ServerTelephonyConfig;
 pub(super) use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, TelephonyProviderKind,
 };
 pub(super) use ou_notifications::webhook_address::mask_webhook_address;
 pub(super) use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};

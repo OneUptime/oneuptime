@@ -115,6 +115,8 @@ pub(crate) struct IncidentsParts {
     pub(crate) call_transcripts: CallTranscripts,
     /// What pages people for somebody who asks for it in a chat.
     pub(crate) on_call_pages: Arc<DomainOnCallPages>,
+    /// What sends the pages.
+    pub(crate) dispatcher: Arc<LiveNotificationDispatcher>,
 }
 
 impl IncidentsParts {
@@ -326,7 +328,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         oncall_store,
         ai_drafts,
         transcripts,
-        dispatcher,
+        Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
         secret,
         Arc::new(SystemClock),
         IncidentsSharedParts {
@@ -373,6 +375,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         run_starter,
         call_transcripts: transcripts_of_calls,
         on_call_pages,
+        dispatcher,
     }
 }
 

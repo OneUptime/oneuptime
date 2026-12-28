@@ -79,6 +79,7 @@ mod moved_with_episode_pg;
 mod next_reminders_pg;
 mod notices_behind_pg;
 mod notification_methods_pg;
+mod older_servers_pg;
 mod on_a_policy_pg;
 mod on_call_requests_pg;
 mod on_call_time_pg;
