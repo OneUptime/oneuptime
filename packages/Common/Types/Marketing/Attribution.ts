@@ -2,7 +2,7 @@
  * The visitor-attribution wire contract, shared by every place that reads or
  * writes it.
  *
- * Attribution starts in the browser (Home/Views/head-basic.ejs stores it in
+ * Attribution starts in the browser (rust/crates/ou-home/templates/head-basic.html.j2 stores it in
  * localStorage) and reaches the server through the signup form
  * (App/FeatureSet/Accounts/src/Pages/Register.tsx), which posts it onto the
  * User record.

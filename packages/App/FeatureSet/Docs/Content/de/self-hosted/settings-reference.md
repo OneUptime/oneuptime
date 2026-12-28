@@ -53,7 +53,7 @@ Im Admin-Dashboard listet **Einstellungen** > **Konfiguration** jede Einstellung
 
 Auf Kubernetes wird eine Einstellung, die für verschiedene Teile von OneUptime unterschiedlich gesetzt ist, etwa ein Log-Level nur für die Worker, für jeden Teil angezeigt.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

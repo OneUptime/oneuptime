@@ -6,12 +6,12 @@ cut from `main`, once `main` has pull requests the last one did not ship.
 
 The other release guides cover one part each:
 [the mobile apps](packages/MobileApp/RELEASING.md),
-[the infrastructure agent's package managers](agents/InfrastructureAgent/RELEASING.md),
-[Slack](packages/Common/Server/Utils/Workspace/Slack/RELEASING.md) and
-[Microsoft Teams](packages/Common/Server/Utils/Workspace/MicrosoftTeams/RELEASING.md),
-[the GitHub Apps](packages/Common/Server/Utils/CodeRepository/GitHub/RELEASING.md),
-[the cloud marketplaces](packages/Common/Server/Utils/Marketplace/RELEASING.md) and
-[self-hosted marketplace editions](packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[the agent package managers](Scripts/PackageManagers/README.md),
+[Slack](Docs/releasing/slack-app.md) and
+[Microsoft Teams](Docs/releasing/microsoft-teams.md),
+[the GitHub Apps](Docs/releasing/github-app.md),
+[the cloud marketplaces](Docs/releasing/cloud-marketplace.md) and
+[self-hosted marketplace editions](Docs/releasing/self-hosted-marketplace.md).
 Release notes are written from pull request titles; AGENTS.md's "Release notes"
 section says how to title a change.
 
@@ -437,7 +437,7 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   elsewhere (a package manager): re-run it once its cause is fixed, or fix it in
   the next release. `Publish the infrastructure agent to winget` depends on
   Microsoft's review of the pull request it opens: see
-  [agents/InfrastructureAgent/RELEASING.md](agents/InfrastructureAgent/RELEASING.md).
+  [Scripts/PackageManagers/README.md](Scripts/PackageManagers/README.md).
 - `publish-android-to-play-store` and `publish-ios-to-app-store` are skipped
   unless the run is dispatched with them turned on:
   [packages/MobileApp/RELEASING.md](packages/MobileApp/RELEASING.md).

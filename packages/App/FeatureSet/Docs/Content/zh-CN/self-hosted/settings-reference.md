@@ -53,7 +53,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 在 Kubernetes 上，如果某个设置在 OneUptime 的不同部分中设得不同（例如只为 worker 设置的日志级别），则会按部分分别显示。
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

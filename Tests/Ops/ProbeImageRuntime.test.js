@@ -3,14 +3,11 @@
 /**
  * The probe image, run as it ships, doing what a probe does.
  *
- * The image is pruned to the packages the probe reaches
- * (Scripts/Docker/PruneUnreachablePackages.js, packages/Probe/Dockerfile.tpl),
- * and it never has the build toolchain its native pieces were built with: a
- * package the walk missed, or a library only the build stage had, would be
- * gone from the image and fail only when the code that needs it runs. So
- * this runs the built image as docker-compose.base.yml runs a probe (every
- * capability dropped but the ones it needs, Playwright's seccomp profile, the
- * Chromium sandbox required), and as the Helm chart does, and checks:
+ * The probe image (rust/Dockerfile.probe) ships the Rust probe binary and
+ * browser/synthetic runtime without build toolchains. This runs the built
+ * image as docker-compose.base.yml runs a probe (every capability dropped but
+ * the ones it needs, Playwright's seccomp profile, the Chromium sandbox
+ * required), and as the Helm chart does, and checks:
  *
  *   - started with its own command, against a stand-in for the OneUptime
  *     server on this machine, the probe says it is alive with its id and key,

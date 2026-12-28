@@ -4,11 +4,11 @@ This is the runbook for maintainers and AI agents who change **OneUptime
 Meetings**, the Zoom app behind one-click **Connect** for Zoom on OneUptime
 Cloud: its settings in the Zoom App Marketplace, its Marketplace listing, or
 what the code expects of it (scopes, redirect URLs, events). Follow the
-repository's [AGENTS.md](../../../../../AGENTS.md) as well.
+repository's [AGENTS.md](../../AGENTS.md) as well.
 
 It does not cover self-hosted installations: a self-hosted server that wants
 one-click Connect for Zoom creates a Zoom app of its own
-([One-click connect on a self-hosted server](../../../../App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#one-click-connect-on-a-self-hosted-server)).
+([One-click connect on a self-hosted server](../../packages/App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#one-click-connect-on-a-self-hosted-server)).
 Keep that section in step when you change what the code needs from the app,
 since self-hosters copy their settings from it. Nor does it cover a
 project's own Zoom Server-to-Server OAuth app (**Use your own Zoom app**),
@@ -58,7 +58,7 @@ So the order matters:
 | Type          | **General app**, managed by **users** (user-managed): each Zoom user who connects authorizes it for their own Zoom user, rather than an admin for the whole account                                                                |
 | Where         | The Zoom App Marketplace ([marketplace.zoom.us](https://marketplace.zoom.us/)), **Manage** > **Created Apps**, signed in to the Zoom account that owns the app                                                                     |
 | Listing       | Published; the update with the transcript scopes is not approved yet ([Review history](#review-history)). Installed **From your site**, with the Direct landing URL `https://oneuptime.com/dashboard/connect-return?provider=zoom` |
-| Documentation | The listing's Documentation URL points at [Connect in one click](../../../../App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#connect-in-one-click)                                                             |
+| Documentation | The listing's Documentation URL points at [Connect in one click](../../packages/App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#connect-in-one-click)                                                             |
 
 Do not create a replacement app: every customer's sign-in belongs to this
 one, and a new app would start without any of them and need Zoom's full
@@ -75,16 +75,16 @@ test.oneuptime.com instead, so the review instructions must say so
 
 ### The code that uses it
 
-- [OAuth/ZoomOAuthApp.ts](OAuth/ZoomOAuthApp.ts): the authorize URL, the code
+- [video_call_oauth/provider.rs](../../rust/crates/ou-domain-platform/src/video_call_oauth/provider.rs): the authorize URL, the code
   exchange (it refuses a grant without `meeting:write`), `GET /users/me`,
   refreshing, and revoking when a connection is deleted. Zoom answers each
   refresh with a new refresh token. The worker refreshes every sign-in at
   least once a week (`VideoCallOAuthTokenStore`), so Zoom's 90-day expiry of
   an unused refresh token never comes.
-- [OAuth/ZoomOAuthEvents.ts](OAuth/ZoomOAuthEvents.ts): checks the signature
+- [video_call_oauth/handlers.rs](../../rust/crates/ou-domain-platform/src/video_call_oauth/handlers.rs): checks the signature
   of each event with the Secret Token, answers Zoom's endpoint validation,
   and reads `app_deauthorized`.
-- [API/VideoCallOAuthAPI.ts](../../API/VideoCallOAuthAPI.ts): the routes,
+- [video_call_oauth/handlers.rs](../../rust/crates/ou-domain-platform/src/video_call_oauth/handlers.rs): the routes,
   under `/api/video-call-oauth/zoom/`: `authorize-url`, `callback` and
   `events`. On `app_deauthorized` it deletes the sign-in from every
   connection signed in as that Zoom user, which then shows **Not working**,
@@ -95,26 +95,26 @@ test.oneuptime.com instead, so the review instructions must say so
   the Workers job `DeleteTranscriptsOfRemovedSignIns` deletes those
   transcripts within minutes, with what OneUptime AI read in them and its
   posts in the incidents' feeds and channels
-  ([Transcripts/IncidentCallTranscriptRemoval.ts](Transcripts/IncidentCallTranscriptRemoval.ts)),
+  ([video_calls.rs](../../rust/crates/ou-domain-incidents/src/hooks/video_calls.rs)),
   and leaves transcripts people added. A second event finds nothing left.
-- [Providers/ZoomMeetingClient.ts](Providers/ZoomMeetingClient.ts): creates
+- [video_call.rs](../../rust/crates/ou-domain-platform/src/dashboards_integrations/workspaces/video_call.rs): creates
   the meetings.
-- [Transcripts/ZoomTranscriptClient.ts](Transcripts/ZoomTranscriptClient.ts):
+- [video_and_ai_query.rs](../../rust/crates/ou-domain-platform/src/dashboards_integrations/video_and_ai_query.rs):
   reads a meeting's transcript.
-- [OAuth/ZoomTranscriptReconnect.ts](OAuth/ZoomTranscriptReconnect.ts):
+- [video_call_oauth/token_store.rs](../../rust/crates/ou-domain-platform/src/video_call_oauth/token_store.rs):
   which of a project's connections to sign in again for the transcript
   scopes, answered by `GET /api/video-call-connection/zoom-transcript-reconnect`
-  ([API/VideoCallConnectionAPI.ts](../../API/VideoCallConnectionAPI.ts)) and
+  ([video_call.rs](../../rust/crates/ou-domain-platform/src/dashboards_integrations/workspaces/video_call.rs)) and
   drawn as a warning on **Video Calls** (the Dashboard's
   `ZoomTranscriptReconnectNotice`). See
   [Once the update is live](#once-the-update-is-live).
 - The scope names are constants in
-  [VideoCallProviderCatalog.ts](../../../Types/VideoCall/VideoCallProviderCatalog.ts)
+  [VideoCallProviderCatalog.ts](../../packages/Common/Types/VideoCall/VideoCallProviderCatalog.ts)
   (`ZOOM_OAUTH_*`).
 - The user docs are
-  [video-calls.md](../../../../App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md),
+  [video-calls.md](../../packages/App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md),
   and the privacy policy's **Connected Services** section is in
-  [privacy.ejs](../../../../Home/Views/privacy.ejs).
+  [privacy.html.j2](../../rust/crates/ou-home/templates/privacy.html.j2).
 
 ## The two environments
 
@@ -181,21 +181,21 @@ someone clicks **Connect**.
 
 Where they are wired:
 
-- [config.example.env](../../../../../config.example.env): documented for
+- [config.example.env](../../config.example.env): documented for
   Docker Compose, with the redirect URL and the events endpoint.
-- [docker-compose.base.yml](../../../../../docker-compose.base.yml): the
+- [docker-compose.base.yml](../../docker-compose.base.yml): the
   client ID in `x-common-variables`, the client secret and the Secret Token in
   `x-common-runtime-variables`.
-- [\_helpers.tpl](../../../../../HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl):
+- [\_helpers.tpl](../../HelmChart/Public/oneuptime/charts/oneuptime-partials/templates/_helpers.tpl):
   the client ID in `oneuptime.env.common`, the other two in
   `oneuptime.env.runtime`, each read from `zoomApp.existingSecret` when one is
   named (keys `clientIdKey`, `clientSecretKey`, `webhookSecretTokenKey`).
   The values are `zoomApp` in
-  [values.yaml](../../../../../HelmChart/Public/oneuptime/values.yaml), and
+  [values.yaml](../../HelmChart/Public/oneuptime/values.yaml), and
   `HelmChart/Public/oneuptime/tests/video-call-apps_test.yaml` tests them.
-- [EnvironmentConfig.ts](../../EnvironmentConfig.ts) reads them
-  (`ZoomAppClientId`, `ZoomAppClientSecret`, `ZoomAppWebhookSecretToken`) and
-  lists `ZOOM_APP_CLIENT_ID` among the values sent to the Dashboard.
+- `rust/crates/ou-config` reads them (`ZOOM_APP_CLIENT_ID`,
+  `ZOOM_APP_CLIENT_SECRET`, `ZOOM_APP_WEBHOOK_SECRET_TOKEN`) and lists
+  `ZOOM_APP_CLIENT_ID` among the values sent to the Dashboard.
 
 The app and the worker both need the client ID and secret: the worker's
 daily keep-alive refreshes the sign-ins. A server offers one-click Connect
@@ -222,7 +222,7 @@ The two `cloud_recording` scopes came with call transcripts (PR #4959,
 October 2026), and were the update Zoom returned in November 2026. A sign-in
 made before them cannot read transcripts. 90 days after the update goes live,
 Zoom stops accepting it, and its connection stops starting calls until it is
-reconnected ([user docs](../../../../App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#connect-in-one-click)).
+reconnected ([user docs](../../packages/App/FeatureSet/Docs/Content/en/workspace-connections/video-calls.md#connect-in-one-click)).
 **Project Settings** > **Workspace** > **Video Calls** asks for the
 reconnect ([Once the update is live](#once-the-update-is-live)).
 
@@ -233,7 +233,7 @@ When a scope changes, change all of these together:
 3. The user docs: the Zoom row of the table under **Connect in one click**,
    and the Zoom item under **One-click connect on a self-hosted server**.
 4. The privacy policy's **Connected Services** section
-   ([privacy.ejs](../../../../Home/Views/privacy.ejs)), which names each
+   ([privacy.html.j2](../../rust/crates/ou-home/templates/privacy.html.j2)), which names each
    scope and says what OneUptime does with the data.
 5. The comments on the Zoom app in `config.example.env` and `values.yaml`.
 6. The listing's long description, and the release notes of the update.
@@ -267,7 +267,7 @@ change means every existing user has to authorize the app again.
      at `https://test.oneuptime.com/accounts/register` cannot sign in until
      its owner clicks the link in a confirmation email
      (`isEmailVerified = !IsBillingEnabled` in the `/signup` route of
-     [Authentication.ts](../../../../App/FeatureSet/Identity/API/Authentication.ts)).
+     [ou-auth](../../rust/crates/ou-auth/src/lib.rs)).
      Staging has no Continue with Google or Microsoft either: its `env.js`
      has empty `GOOGLE_SIGN_IN_CLIENT_ID` and `MICROSOFT_SIGN_IN_CLIENT_ID`.
    - So a maintainer makes the account and the project before submitting: a

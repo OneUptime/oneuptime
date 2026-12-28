@@ -13,7 +13,7 @@ pub const UNTRANSLATED_PAGE_MARKER: &str = "TODO(i18n)";
 
 /// Where the settings reference's generated part starts (SettingFiles.ts
 /// `REFERENCE_MARKER`): what follows it is no one's writing.
-pub const REFERENCE_MARKER: &str = "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
+pub const REFERENCE_MARKER: &str = "<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->";
 
 /// A line reads as a sentence when it has at least this many letters, in any script.
 const SENTENCE_LETTERS: usize = 20;

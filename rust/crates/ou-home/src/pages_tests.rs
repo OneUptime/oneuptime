@@ -342,7 +342,7 @@ fn written_in(folder: &Path, ending: &str) -> TestResult<String> {
 /// The stylesheet is built from the classes these files write (`packages/Home/tailwind.config.ts`).
 fn classes_of_the_stylesheet() -> TestResult<BTreeSet<String>> {
     let written = [
-        written_in(&repository("packages/Home/Views"), ".ejs")?,
+        written_in(&repository("rust/crates/ou-home/templates"), ".html.j2")?,
         written_in(&repository("packages/Home/Static/js"), ".js")?,
         std::fs::read_to_string(repository("packages/Home/tailwind.config.ts"))?,
         std::fs::read_to_string(repository(

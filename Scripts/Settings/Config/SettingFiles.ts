@@ -147,7 +147,7 @@ const CLOUD_BANNER: ReadonlyArray<string> = [
   "# older config.example.env still holds them, which works as before.",
   "#",
   `# Made by ${GENERATE_SETTINGS_COMMAND} from the list of settings`,
-  "# (packages/Common/Server/Config/Settings.ts): change them there.",
+  "# (Scripts/Settings/Config/Settings/): change them there.",
   RULE,
 ];
 
@@ -409,7 +409,7 @@ export const renderSettingRegistry: (data: {
 
   return [
     "{",
-    `  "about": "Every setting OneUptime reads, made by ${GENERATE_SETTINGS_COMMAND} from packages/Common/Server/Config/Settings.ts: change it there.",`,
+    `  "about": "Every setting OneUptime reads, made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings/: change it there.",`,
     `  "version": 1,`,
     `  "groups": [`,
     data.groups
@@ -730,7 +730,7 @@ export const renderChartSettingsNotRead: (
 };
 
 // The line of settings-reference.md from which the list writes the rest.
-export const REFERENCE_MARKER: string = `<!-- Everything below is made by ${GENERATE_SETTINGS_COMMAND} from packages/Common/Server/Config/Settings.ts: change it there. -->`;
+export const REFERENCE_MARKER: string = `<!-- Everything below is made by ${GENERATE_SETTINGS_COMMAND} from Scripts/Settings/Config/Settings/: change it there. -->`;
 
 // Text outside code, in a table cell: nothing Markdown would read as a column or a tag.
 const cellText: (text: string) => string = (text: string): string => {

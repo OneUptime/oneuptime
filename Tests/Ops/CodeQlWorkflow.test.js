@@ -1084,7 +1084,7 @@ describe("the checks on the languages files hold code in", () => {
         "packages/App/FeatureSet/MobileRecorder/ios/OneUptimeReplayViewTreeModule.m",
         null,
       ],
-      ["packages/Home/Views/index.ejs", null],
+      ["rust/crates/ou-home/templates/index.html.j2", null],
       ["package.json", null],
       ["README.md", null],
     ]) {

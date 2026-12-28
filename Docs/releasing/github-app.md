@@ -3,11 +3,11 @@
 This is the runbook for maintainers and AI agents who change the GitHub Apps
 that OneUptime Cloud customers install, their settings on GitHub, or what the
 code expects of them. Follow the repository's
-[AGENTS.md](../../../../../../AGENTS.md) as well.
+[AGENTS.md](../../AGENTS.md) as well.
 
 It does not cover self-hosted installations: every self-hosted server registers
 a GitHub App of its own
-([self-hosted GitHub integration](../../../../../App/FeatureSet/Docs/Content/en/self-hosted/github-integration.md)).
+([self-hosted GitHub integration](../../packages/App/FeatureSet/Docs/Content/en/self-hosted/github-integration.md)).
 Keep that guide in step when you change what the code needs from an app, since
 self-hosters copy their settings from it.
 

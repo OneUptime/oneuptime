@@ -53,7 +53,7 @@ Admin Dashboard では、**設定** > **構成** に、各設定が、OneUptime 
 
 Kubernetes では、ワーカーだけのログレベルのように、OneUptime の部分ごとに異なる値が設定された設定は、部分ごとに表示されます。
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

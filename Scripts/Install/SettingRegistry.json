@@ -1,5 +1,5 @@
 {
-  "about": "Every setting OneUptime reads, made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there.",
+  "about": "Every setting OneUptime reads, made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there.",
   "version": 1,
   "groups": [
     {"id":"host","title":"Start here","template":"start"},

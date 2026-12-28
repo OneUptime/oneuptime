@@ -3,15 +3,11 @@
 /**
  * The App image, started as Docker Compose starts it, serving what it serves.
  *
- * Each edition's image copies /usr/src out of a pruned build
- * (packages/App/Dockerfile.tpl, Scripts/Docker/PruneUnreachablePackages.js):
- * Common pruned to the packages the App reaches, the App without its
- * development packages, the six frontends without their own installs (their
- * bundles are built), and no tests or type-check output. A package the walk
- * missed, or a file the build needed that went with them, would fail only
- * when something reads it. So this starts the image with the repository's
- * docker-compose.yml - its PostgreSQL, ClickHouse and Valkey, in a project of
- * its own - and checks, through curl inside the App's container:
+ * The App image (rust/Dockerfile.app) bundles the Rust server binary with the
+ * six compiled frontends, the docs, and the API reference. This starts the
+ * image with the repository's docker-compose.yml - its PostgreSQL, ClickHouse
+ * and Valkey, in a project of its own - and checks, through curl inside the
+ * App's container:
  *
  *   - it boots: every module of its import graph loaded, the migrations ran,
  *     and /status/ready answers (database, cache and ClickHouse reached),

@@ -500,6 +500,6 @@ and, with one exception, nowhere else: a free trial that converts is also sent
 to GA4 as a `purchase`, once the Measurement Protocol API secret is set
 ([`first_payment`](#first_payment)), because no browser is there to send it.
 Google Tag Manager and GA4 are otherwise browser-side, on the marketing site
-(`packages/Home/Views/head-basic.ejs`, consent-gated), and a GA4 property
+(`rust/crates/ou-home/templates/head-basic.html.j2`, consent-gated), and a GA4 property
 linked to a Google Ads account still imports its key events — that is a
 separate pipeline which this one does not feed.

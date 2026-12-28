@@ -3,7 +3,7 @@
 This is the runbook for maintainers and AI agents who change the **OneUptime**
 Microsoft Teams app that OneUptime Cloud customers install from the Teams store:
 its manifest, its Microsoft Graph permissions, or its store listing. Follow the
-repository's [AGENTS.md](../../../../../../AGENTS.md) as well.
+repository's [AGENTS.md](../../AGENTS.md) as well.
 
 It does not cover self-hosted installations: every self-hosted server registers
 its own Entra app and uploads the manifest its server generates
@@ -103,7 +103,7 @@ https://oneuptime.com/api/microsoft-teams/app-manifest-zip` returns it
    > `HOST=oneuptime.com`, `HTTP_PROTOCOL=https` and `APP_VERSION=<version>` set,
    > set `icons.color` and `icons.outline` to `color.png` and `outline.png` as the
    > route does, and zip `manifest.json` with
-   > `packages/Common/Server/Images/MicrosoftTeams/color.png` and `outline.png`.
+   > `rust/crates/ou-domain-platform/src/teams_app/color.png` and `outline.png`.
    > Delete the test file afterwards.
 3. **Check the version.** It must be higher than the version on Partner
    Center's **Packages** page. Release builds use `APP_VERSION`, so this holds

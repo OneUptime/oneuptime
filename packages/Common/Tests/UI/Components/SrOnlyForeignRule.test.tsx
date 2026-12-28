@@ -464,9 +464,9 @@ const REPOSITORY_ROOT: string = path.resolve(
   "..",
 );
 
-// The static sites render EJS views, which the TypeScript walk never reads.
+// The static sites render EJS and Minijinja views, which the TypeScript walk never reads.
 const EJS_VIEW_ROOTS: Array<string> = [
-  path.join(REPOSITORY_ROOT, "packages", "Home", "Views"),
+  path.join(REPOSITORY_ROOT, "rust", "crates", "ou-home", "templates"),
   path.join(REPOSITORY_ROOT, "packages", "App", "FeatureSet", "Docs", "Views"),
   path.join(
     REPOSITORY_ROOT,
@@ -482,7 +482,7 @@ const COMMON_MASTER_PAGE_FILE: string =
   "packages/Common/UI/Components/MasterPage/MasterPage.tsx";
 const STATUS_PAGE_MASTER_PAGE_FILE: string =
   "packages/App/FeatureSet/StatusPage/src/Components/MasterPage/MasterPage.tsx";
-const HOME_NAV_VIEW_FILE: string = "packages/Home/Views/nav.ejs";
+const HOME_NAV_VIEW_FILE: string = "rust/crates/ou-home/templates/nav.html.j2";
 const API_REFERENCE_INDEX_VIEW_FILE: string =
   "packages/App/FeatureSet/APIReference/views/pages/index.ejs";
 
@@ -501,20 +501,24 @@ const CONVERTED_LABEL_FILES: Array<string> = [
 ];
 
 /*
- * The static class attributes of an EJS view. Everything inside <% %> is
- * blanked first (newlines kept, so line numbers hold): only the text the
- * browser receives verbatim is read.
+ * The static class attributes of an EJS or Minijinja view. Everything inside
+ * <% %> or {{ }} / {% %} / {# #} is blanked first (newlines kept, so line
+ * numbers hold): only the text the browser receives verbatim is read.
  */
 function collectViewCandidates(
   relativePath: string,
   viewText: string,
 ): Array<ClassCandidate> {
-  const staticText: string = viewText.replace(
-    /<%[\s\S]*?%>/g,
-    (tag: string): string => {
+  const staticText: string = viewText
+    .replace(/<%[\s\S]*?%>/g, (tag: string): string => {
       return tag.replace(/[^\n]/g, " ");
-    },
-  );
+    })
+    .replace(
+      /\{(?:%[\s\S]*?%|\{[\s\S]*?\}|#[\s\S]*?#)\}/g,
+      (tag: string): string => {
+        return tag.replace(/[^\n]/g, " ");
+      },
+    );
   const candidates: Array<ClassCandidate> = [];
 
   for (const match of staticText.matchAll(
@@ -542,7 +546,10 @@ function listViewFiles(directory: string): Array<string> {
 
     if (entry.isDirectory()) {
       found.push(...listViewFiles(fullPath));
-    } else if (entry.isFile() && entry.name.endsWith(".ejs")) {
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".ejs") || entry.name.endsWith(".html.j2"))
+    ) {
       found.push(fullPath);
     }
   }

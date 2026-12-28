@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 
 const REFERENCE_MARKER: string =
-  "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
+  "<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->";
 
 const DOCS_CONTAINER_NAMES: ReadonlyArray<string> = [
   "steps",

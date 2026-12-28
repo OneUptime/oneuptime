@@ -7,7 +7,7 @@
  * and the migration scripts' database. config.example.env, which npm start
  * copies to config.env, leaves them out; config.cloud.example.env holds
  * them, made from the list of settings (the groups it marks Cloud,
- * packages/Common/Server/Config/Settings.ts) by npm run generate-settings.
+ * Scripts/Settings/Config/Settings/) by npm run generate-settings.
  *
  * Docker Compose gives each one the value a new install ran with when
  * config.example.env still held it, so a new config.env renders without a

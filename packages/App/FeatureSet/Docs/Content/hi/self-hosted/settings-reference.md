@@ -53,7 +53,7 @@ Admin Dashboard में, **सेटिंग्स** > **कॉन्फ़�
 
 Kubernetes पर, OneUptime के अलग-अलग हिस्सों के लिए अलग-अलग सेट की गई सेटिंग, जैसे केवल वर्कर के लिए लॉग स्तर, हर हिस्से के लिए दिखाई जाती है।
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

@@ -4,8 +4,8 @@ This is the runbook for maintainers and AI agents who list **OneUptime Cloud**
 (`https://oneuptime.com`) as a **native integration** on the
 [Vercel Marketplace](https://vercel.com/marketplace), in the **Observability**
 category, set up the integration in Vercel's Integration Console, and keep it
-running. Follow the repository's [AGENTS.md](../../../../../AGENTS.md) and the
-cloud marketplace guide, [RELEASING.md](RELEASING.md), as well: a Vercel
+running. Follow the repository's [AGENTS.md](../../AGENTS.md) and the
+cloud marketplace guide, [cloud-marketplace.md](cloud-marketplace.md), as well: a Vercel
 resource is billed by the same hourly usage report as an AWS, Microsoft or
 Google Cloud purchase.
 
@@ -79,11 +79,11 @@ A master admin can switch products off for every project on the server
 (**Admin Dashboard > Settings > Products**). Vercel's calls are still
 answered: the installation, a resource, its secrets, its bill and the
 webhook are billing, which every product is paid with, as on the other
-marketplaces (`ee/Tests/Server/ProductRouteDecisions.ts`). What those calls
+marketplaces (`ee/Rust/ou-ee/src/vercel_marketplace_api.rs`). What those calls
 would make in a product that is off is not made: the server would make it
 as root, in a product the team cannot open, and such work is refused where
 it starts (the header of
-[ProductWriteRefusal.ts](../ServerProducts/ProductWriteRefusal.ts); the
+[vercel_marketplace_provider.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_provider.rs); the
 code asks `ServerProducts.getOffReasonOfServerWork`).
 
 - **Status Pages off**: a resource added is provisioned without its status
@@ -105,25 +105,25 @@ billed as an active monitor, until it is.
 ## How it is built
 
 The integration is OneUptime Cloud's, so its code lives in the enterprise
-module, [ee/Server/CloudMarketplace](../../../../../ee/Server/CloudMarketplace)
+module, [ee/Rust/ou-ee/src/vercel_marketplace_api.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_api.rs)
 (OneUptime Cloud runs the Enterprise image; the Community image has none of
 it). The log drain is a product feature of every edition and stays in core,
 with the signature check it shares with the webhooks,
-[Vercel/VercelSignature.ts](Vercel/VercelSignature.ts).
+[vercel.rs](../../rust/crates/ou-ingest/src/secondary/vercel.rs).
 
 | Piece                                                                                                                | Code                                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Provider API Vercel calls (`/api/marketplace/vercel/v1/...`)                                                         | [API/VercelMarketplaceProviderAPI.ts](../../../../../ee/Server/CloudMarketplace/API/VercelMarketplaceProviderAPI.ts), [Vercel/VercelMarketplaceProvider.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceProvider.ts) |
-| Who is calling: Vercel's OIDC token (RS256, `https://marketplace.vercel.com/.well-known/jwks`, audience = client ID) | [Vercel/VercelMarketplaceAuth.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceAuth.ts)                                                                                                                               |
-| A resource: its project, key, status page, secrets; deprovisioning                                                   | [Vercel/VercelMarketplaceResources.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceResources.ts), [Vercel/VercelResource.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelResource.ts)                     |
-| Plans (OneUptime's, from `SUBSCRIPTION_PLAN_*`)                                                                      | [Vercel/VercelMarketplacePlans.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplacePlans.ts)                                                                                                                             |
-| Billing: running totals, invoices, uninstall                                                                         | [Vercel/VercelMarketplaceBilling.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceBilling.ts), job `Marketplace:VercelBilling`                                                                                        |
-| The marketplace framework's adapter                                                                                  | [Vercel/VercelMarketplaceAdapter.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceAdapter.ts)                                                                                                                         |
-| Calls OneUptime makes to Vercel                                                                                      | [Vercel/VercelMarketplaceAPI.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceAPI.ts)                                                                                                                                 |
-| Webhooks (`x-vercel-signature`, HMAC-SHA1 with the client secret)                                                    | [Vercel/VercelMarketplaceWebhooks.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceWebhooks.ts)                                                                                                                       |
-| Monitors of connected projects                                                                                       | [Vercel/VercelMarketplaceMonitors.ts](../../../../../ee/Server/CloudMarketplace/Vercel/VercelMarketplaceMonitors.ts)                                                                                                                       |
+| Provider API Vercel calls (`/api/marketplace/vercel/v1/...`)                                                         | [vercel_marketplace_api.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_api.rs), [vercel_marketplace_provider.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_provider.rs) |
+| Who is calling: Vercel's OIDC token (RS256, `https://marketplace.vercel.com/.well-known/jwks`, audience = client ID) | [vercel_marketplace_provider.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_provider.rs)                                                                                                                               |
+| A resource: its project, key, status page, secrets; deprovisioning                                                   | [vercel_marketplace_provider.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_provider.rs)                                                                                                                               |
+| Plans (OneUptime's, from `SUBSCRIPTION_PLAN_*`)                                                                      | [vercel_marketplace_billing.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_billing.rs)                                                                                                                             |
+| Billing: running totals, invoices, uninstall                                                                         | [vercel_marketplace_billing.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_billing.rs), job `Marketplace:VercelBilling`                                                                                        |
+| The marketplace framework's adapter                                                                                  | [cloud_marketplace_adapters.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_adapters.rs)                                                                                                                         |
+| Calls OneUptime makes to Vercel                                                                                      | [vercel_marketplace_api.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_api.rs)                                                                                                                                 |
+| Webhooks (`x-vercel-signature`, HMAC-SHA1 with the client secret)                                                    | [vercel_marketplace_api.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_api.rs)                                                                                                                       |
+| Monitors of connected projects                                                                                       | [vercel_marketplace_monitors.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_monitors.rs)                                                                                                                       |
 | Sign-in from Vercel                                                                                                  | [vercel_marketplace_sign_in.rs](../../ee/Rust/ou-ee/src/vercel_marketplace_sign_in.rs)                                                                                                                                                     |
-| Log drain endpoint                                                                                                   | [App/FeatureSet/Telemetry/API/VercelLogDrain.ts](../../../../App/FeatureSet/Telemetry/API/VercelLogDrain.ts), its service and `Utils/VercelLogDrain.ts`                                                                                    |
+| Log drain endpoint                                                                                                   | [rust/crates/ou-ingest/src/secondary/vercel.rs](../../rust/crates/ou-ingest/src/secondary/vercel.rs)                                                                                    |
 
 A resource is a `MarketplaceSubscription` with `marketplace` `Vercel`:
 `externalSubscriptionId` is the resource's ID (OneUptime makes it),
@@ -139,7 +139,7 @@ not Enterprise), each a resource-level **subscription** plan whose ID is the
 plan's name lowercased. Each charges its per-user price, and on every plan
 active monitors ($1 per monitor per month) and telemetry (per GB) as used -
 the same prices as [oneuptime.com/pricing](https://oneuptime.com/pricing) and
-the other marketplaces (see [RELEASING.md](RELEASING.md#pricing-the-same-prices-as-oneuptimecom-in-usage-units)).
+the other marketplaces (see [cloud-marketplace.md](cloud-marketplace.md#pricing-the-same-prices-as-oneuptimecom-in-usage-units)).
 
 So **every plan needs a payment method** in Vercel (`paymentMethodRequired:
 true`), the Free plan too: a project on the Free plan with no payment method

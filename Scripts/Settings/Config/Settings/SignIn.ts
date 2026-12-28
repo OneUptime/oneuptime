@@ -131,7 +131,7 @@ const SignInSettings: SettingGroupDefinition = {
           "  https://<HOST>/identity/google/callback",
           "Only an address Google has verified and manages (Gmail, or a Google",
           "Workspace domain) signs in. Leave empty to not offer it.",
-          "How to set it up: packages/Common/Server/Utils/GoogleSignIn/RELEASING.md",
+          "How to set it up: Docs/releasing/google-sign-in.md",
         ],
       },
     },
