@@ -33,9 +33,9 @@ pub(crate) const PEOPLE: [&str; 4] = ["Ann", "Bob", "Cat", "Dan"];
 pub(crate) struct ImportWorld {
     _database: TestPgDatabase,
     pub(crate) pool: PgPool,
-    deps: ExecuteDeps,
-    project_id: Uuid,
-    user_id: Uuid,
+    pub(crate) deps: ExecuteDeps,
+    pub(crate) project_id: Uuid,
+    pub(crate) user_id: Uuid,
 }
 
 impl ImportWorld {
