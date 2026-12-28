@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
+use chrono::TimeZone;
 use flate2::read::GzDecoder;
 use fred::interfaces::KeysInterface;
 use ou_admin::health_catalogue::HealthFinding;
@@ -19,11 +20,21 @@ use ou_runtime::app_metrics::telemetry_ingest::{
     FANIN_ACTIVE_INSERTS, FANIN_BUFFERED_ROWS, FANIN_PENDING_BYTES, REJECTED_COUNT,
 };
 use ou_telemetry::auth::{BudgetSignal, QueueShedder};
+use ou_telemetry::exception::extract_exceptions_from_span;
+use ou_telemetry::exception_store::TelemetryExceptionPayload;
+use ou_telemetry::otlp_codec::{
+    log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, AnyValue, ExponentialBuckets,
+    ExponentialHistogramDataPoint, HistogramDataPoint, KeyValue, NumberDataPoint, NumberValue,
+    OtlpLogRecord, OtlpMetric, OtlpMetricData, OtlpProfile, OtlpProfileSample, OtlpSpan,
+    OtlpSpanEvent, ProfilesDictionary, RowMaterializeContext, ScalarEntityKeys, SummaryDataPoint,
+    MAX_STORABLE_UNIX_NANO,
+};
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
 use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -896,7 +907,8 @@ impl IngestLossSink for Lost {
     }
 }
 
-/// A ClickHouse that refuses for good any body holding `POISON`, and takes the rest.
+/// A ClickHouse that refuses `BAD_VALUE` with Code 407 (row-data error) and `STORAGE_REFUSED`
+/// with Code 16 (table/schema refusal), and takes the rest.
 async fn start_refusing_clickhouse(
 ) -> Result<(String, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
     let app = Router::new().route(
@@ -913,10 +925,15 @@ async fn start_refusing_clickhouse(
             } else {
                 String::from_utf8_lossy(&body).to_string()
             };
-            if payload.contains("POISON") {
+            if payload.contains("STORAGE_REFUSED") {
                 (
                     http::StatusCode::BAD_REQUEST,
-                    "Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)",
+                    "Code: 16. DB::Exception: No such column in table (NO_SUCH_COLUMN_IN_TABLE)",
+                )
+            } else if payload.contains("BAD_VALUE") {
+                (
+                    http::StatusCode::BAD_REQUEST,
+                    "Code: 407. DB::Exception: Decimal value is too big (DECIMAL_OVERFLOW)",
                 )
             } else {
                 (http::StatusCode::OK, "")
@@ -936,10 +953,9 @@ async fn start_refusing_clickhouse(
     Ok((format!("http://{addr}"), tx))
 }
 
-/// Telemetry the log took and ClickHouse then refused for good is counted as refused once taken
-/// in (`storage_refused`, as Node's fan-in counted it) and handed to the sink as lost, from about
-/// when it was received (Node's `TelemetryIngestLoss`). What ClickHouse takes is neither. The
-/// counters are this process's, and nextest runs each test in a process of its own.
+/// Row-data refusals (e.g., Code 407 `DECIMAL_OVERFLOW`) are dead-lettered and counted under
+/// `row_data_rejected` without marking the whole installation as not receiving telemetry; only
+/// storage-level refusals are counted as `storage_refused` and handed to the ingest-loss sink.
 #[tokio::test]
 async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -948,14 +964,28 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
     let writer = WalBatchWriter::open(cfg)?;
     let lost = Arc::new(Lost::default());
     writer.set_loss_sink(lost.clone());
-    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
 
+    let (ch_url, shutdown_tx) = start_refusing_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+
+    let row_data_rejected = [
+        ("telemetry.signal", "unknown"),
+        ("telemetry.surface", "fan-in"),
+        ("reason", "row_data_rejected"),
+    ];
+    let storage_refused = [
+        ("telemetry.signal", "unknown"),
+        ("telemetry.surface", "fan-in"),
+        ("reason", "storage_refused"),
+    ];
+
+    // 1. A sender's unreadable row value (Code 407) is dead-lettered without calling loss_sink.
     writer
         .enqueue_rows(
             "LogItemV3",
             &[TestRow {
                 id: 1,
-                msg: "POISON".into(),
+                msg: "BAD_VALUE".into(),
             }],
         )
         .await?;
@@ -968,16 +998,28 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
             }],
         )
         .await?;
-    let (ch_url, shutdown_tx) = start_refusing_clickhouse().await?;
-    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(REJECTED_COUNT.sum_of(&row_data_rejected), 1.0);
+    assert_eq!(REJECTED_COUNT.sum_of(&storage_refused), 0.0);
+    assert!(
+        lost.0.lock().is_empty(),
+        "row-data rejection must never record an instance-wide ingest loss period"
+    );
+
+    // 2. A genuine storage/table refusal records storage_refused and notifies loss_sink.
+    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+    writer
+        .enqueue_rows(
+            "LogItemV3",
+            &[TestRow {
+                id: 3,
+                msg: "STORAGE_REFUSED".into(),
+            }],
+        )
+        .await?;
     writer.drain_wal_to_clickhouse(&ch).await?;
 
-    let refused = [
-        ("telemetry.signal", "unknown"),
-        ("telemetry.surface", "fan-in"),
-        ("reason", "storage_refused"),
-    ];
-    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    assert_eq!(REJECTED_COUNT.sum_of(&storage_refused), 1.0);
     {
         let lost = lost.0.lock();
         assert_eq!(lost.len(), 1);
@@ -986,19 +1028,215 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
         assert!(received_at >= before && received_at <= chrono::Utc::now());
     }
 
-    // Nothing more is lost when ClickHouse takes it all.
+    // 3. Nothing more is lost when ClickHouse takes it all.
     writer
         .enqueue_rows(
             "LogItemV3",
             &[TestRow {
-                id: 3,
+                id: 4,
                 msg: "fine too".into(),
             }],
         )
         .await?;
     writer.drain_wal_to_clickhouse(&ch).await?;
-    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    assert_eq!(REJECTED_COUNT.sum_of(&storage_refused), 1.0);
     assert_eq!(lost.0.lock().len(), 1);
     let _ = shutdown_tx.send(());
+    Ok(())
+}
+
+#[test]
+fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -> TestResult {
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+    let now_ns = now.timestamp_nanos_opt().ok_or("now_ns")? as u64;
+    let valid_obs_ns = now_ns - 5_000_000_000;
+    let ctx = RowMaterializeContext {
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: "OpenTelemetry".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 15,
+        now,
+    };
+
+    // 1. Logs: timeUnixNano past 2262 falls back to valid observedTimeUnixNano, else arrival.
+    let log_with_obs = OtlpLogRecord {
+        time_unix_nano: u64::MAX,
+        observed_time_unix_nano: valid_obs_ns,
+        ..OtlpLogRecord::default()
+    };
+    let row_obs = log_record_to_row(&log_with_obs, None, None, &ctx);
+    assert_eq!(row_obs.time_unix_nano, valid_obs_ns);
+    assert!(row_obs.time.starts_with("2026-12-28 11:59:55"));
+
+    let log_both_bad = OtlpLogRecord {
+        time_unix_nano: u64::MAX,
+        observed_time_unix_nano: MAX_STORABLE_UNIX_NANO + 1,
+        ..OtlpLogRecord::default()
+    };
+    let row_arr = log_record_to_row(&log_both_bad, None, None, &ctx);
+    assert_eq!(row_arr.time_unix_nano, now_ns);
+    assert_eq!(row_arr.observed_time_unix_nano, None);
+    assert!(row_arr.time.starts_with("2026-12-28 12:00:00"));
+
+    // 2. Spans & span exceptions: start, end, and event timestamps past 2262 fall back to arrival.
+    let bad_span = OtlpSpan {
+        trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+        span_id: "0123456789abcdef".to_string(),
+        name: "GET /bad-clock".to_string(),
+        start_time_unix_nano: u64::MAX,
+        end_time_unix_nano: u64::MAX,
+        events: vec![OtlpSpanEvent {
+            time_unix_nano: u64::MAX,
+            name: "exception".to_string(),
+            attributes: vec![
+                KeyValue {
+                    key: "exception.type".to_string(),
+                    value: AnyValue::String("RuntimeError".to_string()),
+                },
+                KeyValue {
+                    key: "exception.message".to_string(),
+                    value: AnyValue::String("boom".to_string()),
+                },
+            ],
+            dropped_attributes_count: 0,
+        }],
+        ..OtlpSpan::default()
+    };
+    let span_row = span_to_row(&bad_span, None, None, &ctx);
+    assert_eq!(span_row.start_time_unix_nano, now_ns);
+    assert_eq!(span_row.end_time_unix_nano, now_ns);
+    assert!(span_row.start_time.starts_with("2026-12-28 12:00:00"));
+    assert!(span_row.end_time.starts_with("2026-12-28 12:00:00"));
+
+    let exceptions = extract_exceptions_from_span(&span_row, None, "secret", now, 15);
+    assert_eq!(exceptions.len(), 1);
+    let exc_row = &exceptions[0];
+    assert_eq!(exc_row.time_unix_nano, now_ns);
+    assert!(exc_row.time.starts_with("2026-12-28 12:00:00"));
+    let payload = TelemetryExceptionPayload::from_exception_item(exc_row);
+    assert_eq!(payload.occurred_at, Some(now));
+
+    // Even if a pre-built ExceptionItemV3 carried u64::MAX, payload conversion never wraps negative.
+    let mut raw_exc = exc_row.clone();
+    raw_exc.time_unix_nano = u64::MAX;
+    let safe_payload = TelemetryExceptionPayload::from_exception_item(&raw_exc);
+    assert!(safe_payload
+        .occurred_at
+        .is_some_and(|dt| dt.timestamp() > 0));
+
+    // 3. Metrics (all 5 point types): bad time falls back to arrival, bad startTime becomes None.
+    let metrics = [
+        OtlpMetric {
+            name: "g".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                start_time_unix_nano: u64::MAX,
+                time_unix_nano: u64::MAX,
+                value: Some(NumberValue::Double(1.0)),
+                ..NumberDataPoint::default()
+            }]),
+        },
+        OtlpMetric {
+            name: "s".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Sum {
+                data_points: vec![NumberDataPoint {
+                    start_time_unix_nano: u64::MAX,
+                    time_unix_nano: u64::MAX,
+                    value: Some(NumberValue::Int(2)),
+                    ..NumberDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+                is_monotonic: true,
+            },
+        },
+        OtlpMetric {
+            name: "h".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Histogram {
+                data_points: vec![HistogramDataPoint {
+                    start_time_unix_nano: u64::MAX,
+                    time_unix_nano: u64::MAX,
+                    count: 1,
+                    sum: Some(3.0),
+                    ..HistogramDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+            },
+        },
+        OtlpMetric {
+            name: "eh".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::ExponentialHistogram {
+                data_points: vec![ExponentialHistogramDataPoint {
+                    start_time_unix_nano: u64::MAX,
+                    time_unix_nano: u64::MAX,
+                    count: 1,
+                    sum: Some(4.0),
+                    positive: ExponentialBuckets::default(),
+                    negative: ExponentialBuckets::default(),
+                    ..ExponentialHistogramDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+            },
+        },
+        OtlpMetric {
+            name: "sum".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Summary(vec![SummaryDataPoint {
+                start_time_unix_nano: u64::MAX,
+                time_unix_nano: u64::MAX,
+                count: 1,
+                sum: 5.0,
+                ..SummaryDataPoint::default()
+            }]),
+        },
+    ];
+    for metric in &metrics {
+        let rows = metric_to_rows(metric, None, None, &ctx);
+        assert_eq!(rows.len(), 1, "{}", metric.name);
+        assert_eq!(rows[0].time_unix_nano, now_ns, "{}", metric.name);
+        assert!(rows[0].time.starts_with("2026-12-28 12:00:00"));
+        assert_eq!(rows[0].start_time, None, "{}", metric.name);
+        assert_eq!(rows[0].start_time_unix_nano, None, "{}", metric.name);
+    }
+
+    // 4. Profiles & profile samples: bad start, overflowing duration, and bad sample timestamp.
+    let bad_profile = OtlpProfile {
+        time_unix_nano: u64::MAX,
+        duration_nano: u64::MAX,
+        samples: vec![OtlpProfileSample {
+            timestamps_unix_nano: vec![u64::MAX],
+            values: vec![10],
+            ..OtlpProfileSample::default()
+        }],
+        ..OtlpProfile::default()
+    };
+    let (prof_row, sample_rows, _) = profile_to_rows(
+        &bad_profile,
+        &ProfilesDictionary::default(),
+        None,
+        None,
+        &ctx,
+    );
+    assert_eq!(prof_row.start_time_unix_nano, now_ns);
+    assert_eq!(prof_row.end_time_unix_nano, now_ns);
+    assert!(prof_row.start_time.starts_with("2026-12-28 12:00:00"));
+    assert!(prof_row.end_time.starts_with("2026-12-28 12:00:00"));
+    assert_eq!(sample_rows.len(), 1);
+    assert_eq!(sample_rows[0].time_unix_nano, now_ns);
+    assert!(sample_rows[0].time.starts_with("2026-12-28 12:00:00"));
+
     Ok(())
 }

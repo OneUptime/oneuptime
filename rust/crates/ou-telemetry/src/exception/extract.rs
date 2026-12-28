@@ -178,8 +178,10 @@ pub fn extract_exceptions_with_fingerprints_from_span(
         let ev_nano = obj
             .get("timeUnixNano")
             .and_then(|v| v.as_str())
-            .and_then(|digits| digits.parse().ok())
-            .unwrap_or(span.start_time_unix_nano);
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .and_then(crate::otlp_codec::storable_unix_nano)
+            .or_else(|| crate::otlp_codec::storable_unix_nano(span.start_time_unix_nano))
+            .unwrap_or_else(|| now.timestamp_nanos_opt().unwrap_or(0) as u64);
         let escaped = stored_attrs
             .and_then(|a| a.get("exception.escaped"))
             .and_then(|v| v.as_bool().or_else(|| sent_values::flag(v.as_str()?)));

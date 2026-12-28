@@ -1503,3 +1503,167 @@ async fn wal_flush_retries_code_60_and_81_on_fresh_connection_without_dead_lette
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn wal_flush_classifies_row_data_vs_storage_refusal_and_isolates_records_across_projects(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Classification separates sender row-data refusals from ClickHouse storage/table refusals.
+    for row_data_err in [
+        ClickHouseError::Http(
+            "insert HTTP 400: Code: 407. DB::Exception: Decimal value is too big (DECIMAL_OVERFLOW)"
+                .into(),
+        ),
+        ClickHouseError::Http(
+            "insert HTTP 400: Code: 41. DB::Exception: Cannot parse DateTime (CANNOT_PARSE_DATETIME)"
+                .into(),
+        ),
+        ClickHouseError::Http(
+            "insert HTTP 400: Code: 27. DB::Exception: bad json (CANNOT_PARSE_INPUT_ASSERTION_FAILED)"
+                .into(),
+        ),
+        ClickHouseError::Http(
+            "telemetry writer HTTP 400: {\"message\":\"bad row\",\"rowsRefused\":true}".into(),
+        ),
+    ] {
+        assert!(is_row_data_clickhouse_error(&row_data_err), "{row_data_err}");
+    }
+    for storage_err in [
+        ClickHouseError::Http(
+            "insert HTTP 400: Code: 16. DB::Exception: No such column in table (NO_SUCH_COLUMN_IN_TABLE)"
+                .into(),
+        ),
+        ClickHouseError::Http(
+            "insert HTTP 500: Code: 252. DB::Exception: Too many partitions for single insert block"
+                .into(),
+        ),
+        ClickHouseError::Http(
+            "insert HTTP 507: Code: 243. DB::Exception: not enough space (NOT_ENOUGH_SPACE)".into(),
+        ),
+        ClickHouseError::TooLarge {
+            limit: ReadLimit::Answer,
+            message: "over limit".into(),
+        },
+    ] {
+        assert!(
+            !is_row_data_clickhouse_error(&storage_err),
+            "{storage_err}"
+        );
+    }
+
+    // 2. Project A sends 100 bad rows (Code 407, exhausting its own 64-split budget) in one WAL
+    //    record; Project B sends 20 WAL records of 20 good rows each (400 rows) in the same
+    //    segment. All 400 of Project B's rows must be flushed without counting as storage loss.
+    let stored_rows: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let stored_srv = Arc::clone(&stored_rows);
+    let (ch_url, ch_handle) = spawn_custom_ch_server(move |_, body| {
+        if body.contains("\"bad\":true") {
+            (
+                "400 Bad Request",
+                b"Code: 407. DB::Exception: Decimal value overflow (DECIMAL_OVERFLOW)".to_vec(),
+            )
+        } else if body.contains("\"schema_refused\":true") {
+            (
+                "400 Bad Request",
+                b"Code: 16. DB::Exception: No such column in table (NO_SUCH_COLUMN_IN_TABLE)"
+                    .to_vec(),
+            )
+        } else {
+            let mut guard = stored_srv.lock();
+            for line in body.lines().filter(|l| !l.trim().is_empty()) {
+                guard.push(line.to_string());
+            }
+            ("200 OK", Vec::new())
+        }
+    })
+    .await?;
+
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+
+    // One WAL record for Project A: 100 bad rows interleaved with 20 good rows (> 64 splits).
+    let mut proj_a_payload = String::new();
+    for i in 0..100 {
+        proj_a_payload.push_str(&format!(
+            "{{\"projectId\":\"proj-a\",\"seq\":{i},\"bad\":true}}\n"
+        ));
+    }
+    for i in 0..20 {
+        proj_a_payload.push_str(&format!(
+            "{{\"projectId\":\"proj-a\",\"seq\":{i},\"bad\":false}}\n"
+        ));
+    }
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: proj_a_payload.into_bytes(),
+    })?;
+
+    // 20 separate WAL records for Project B (400 good rows total) coalesced with Project A.
+    for batch_idx in 0..20 {
+        let mut proj_b_payload = String::new();
+        for row_idx in 0..20 {
+            proj_b_payload.push_str(&format!(
+                "{{\"projectId\":\"proj-b\",\"batch\":{batch_idx},\"row\":{row_idx}}}\n"
+            ));
+        }
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".into(),
+            payload: proj_b_payload.into_bytes(),
+        })?;
+    }
+
+    let client = ClickHouseClient::new(ClickHouseConfig::new(ch_url.clone()))?;
+    let report = client.flush_wal_detailed(&wal).await?;
+    let proj_b_stored = stored_rows
+        .lock()
+        .iter()
+        .filter(|line| line.contains("\"projectId\":\"proj-b\""))
+        .count();
+    assert_eq!(proj_b_stored, 400, "all 400 rows of Project B must survive");
+    assert!(report.row_data_rejected_records > 0);
+    assert_eq!(report.storage_refused_records, 0);
+    assert_eq!(report.storage_refused_since, None);
+    assert_eq!(
+        report.dead_lettered_records,
+        report.row_data_rejected_records
+    );
+
+    // 3. Even inside a single mixed-project WAL record, Project B's rows are isolated by
+    //    projectId and survive Project A's 100 bad rows.
+    stored_rows.lock().clear();
+    let mut mixed_payload = String::new();
+    for i in 0..100 {
+        mixed_payload.push_str(&format!(
+            "{{\"projectId\":\"proj-a\",\"seq\":{i},\"bad\":true}}\n"
+        ));
+    }
+    for i in 0..50 {
+        mixed_payload.push_str(&format!("{{\"projectId\":\"proj-b\",\"seq\":{i}}}\n"));
+    }
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: mixed_payload.into_bytes(),
+    })?;
+    let mixed_report = client.flush_wal_detailed(&wal).await?;
+    let proj_b_mixed = stored_rows
+        .lock()
+        .iter()
+        .filter(|line| line.contains("\"projectId\":\"proj-b\""))
+        .count();
+    assert_eq!(proj_b_mixed, 50);
+    assert!(mixed_report.row_data_rejected_records > 0);
+    assert_eq!(mixed_report.storage_refused_records, 0);
+    assert_eq!(mixed_report.storage_refused_since, None);
+
+    // 4. Genuine table/storage refusal records storage_refused_records & storage_refused_since.
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"projectId\":\"proj-c\",\"schema_refused\":true}\n".to_vec(),
+    })?;
+    let storage_report = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(storage_report.storage_refused_records, 1);
+    assert_eq!(storage_report.row_data_rejected_records, 0);
+    assert!(storage_report.storage_refused_since.is_some());
+
+    ch_handle.abort();
+    Ok(())
+}
