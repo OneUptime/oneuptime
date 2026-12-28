@@ -1224,6 +1224,34 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         comp_nr["userComplianceStatuses"].as_array().map(Vec::len),
         Some(0)
     );
+    let member_no_team_read = ids.member(p1, &["ReadProjectIncident"])?;
+    let member_read_team = ids.member(p1, &["ReadProjectTeam"])?;
+    // Member without TeamComplianceSetting read permission must be refused with 422 and receive
+    // no team roster or member email addresses.
+    let (st_no_perm, body_no_perm) = send(
+        &tc,
+        "GET",
+        &format!("/team/compliance-status/{team_id}"),
+        &[member_no_team_read, tenant(p1)],
+        None,
+    )
+    .await?;
+    assert_eq!(st_no_perm, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!body_no_perm.to_string().contains("noncomp@acme.test"));
+    assert!(!body_no_perm.to_string().contains("comp@acme.test"));
+    // Member with ReadProjectTeam (without ProjectOwner) is permitted.
+    assert_eq!(
+        send(
+            &tc,
+            "GET",
+            &format!("/team/compliance-status/{team_id}"),
+            &[member_read_team, tenant(p1)],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
     // Cross-tenant access refused with 422, bad caller project UUID with 422, invalid team UUID with 400!
     assert_eq!(
         send(

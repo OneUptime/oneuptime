@@ -1030,12 +1030,26 @@ pub fn owned_only_team_ids(
     props: &InteractionProps,
     op: DatabaseRequestType,
 ) -> Option<Vec<Uuid>> {
-    if !narrows_records(table, op) {
+    let accepted = RbacEngine::table_permissions(table, op);
+    owned_only_team_ids_for_permissions(table, props, op, accepted)
+}
+
+/// Like [`owned_only_team_ids`], evaluated against an explicit permission list `accepted`
+/// (such as a column's update permissions, mirroring Node's
+/// `OwnedScopePermission.getOwnedOnlyTeamIdsForPermissions`): used where the table's own
+/// operation list contains `CurrentUser`, while a specific column (such as
+/// `TeamMember.inviteeName`) is granted only through owned-scoped project permissions.
+pub fn owned_only_team_ids_for_permissions(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    accepted: &[&str],
+) -> Option<Vec<Uuid>> {
+    if props.is_root || props.is_master_admin || !narrows_records(table, op) {
         return None;
     }
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-    let accepted = RbacEngine::table_permissions(table, op);
-    let wildcard = operational_wildcard_for(table, op);
+    let wildcard = crate::rbac::column_wildcard_for(table, op, accepted);
     let rows = held.matching_allow_rows(accepted, wildcard);
     let usable_wildcard = wildcard.filter(|wildcard| !held.blocked.contains(*wildcard));
     let reaches_project = accepted
@@ -1307,6 +1321,29 @@ impl PgService {
             not_owned.retain(|id| !owners.get(id).is_some_and(RecordOwners::has_any));
         }
         Ok(not_owned)
+    }
+
+    /// Whether every ID in `parent_ids` is owned by the caller or by one of `team_ids` for the
+    /// parent tables `table` is owned through (Node's `OwnedScopePermission.getOwnedIds` check
+    /// for column-level owned-scope guards like `TeamMember.inviteeName`).
+    pub async fn are_all_owned_parents(
+        &self,
+        table: &PgTableDescriptor,
+        parent_ids: &[String],
+        props: &InteractionProps,
+        team_ids: &[Uuid],
+    ) -> Result<bool, DbError> {
+        let Some(model) = owned_through(table.table_name) else {
+            return Ok(true);
+        };
+        let named = ids_named(parent_ids);
+        if named.is_empty() {
+            return Ok(false);
+        }
+        let not_owned = self
+            .parents_not_owned(model, &named, props, (team_ids, &[][..]))
+            .await?;
+        Ok(not_owned.is_empty())
     }
 
     /// Whether the caller may put a record under `parent_ids`, which a write names for `model`:

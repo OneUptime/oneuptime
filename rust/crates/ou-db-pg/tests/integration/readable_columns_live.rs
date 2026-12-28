@@ -1069,3 +1069,234 @@ async fn owned_scoped_column_filter_narrows_update_and_delete_to_owned_records()
     );
     Ok(())
 }
+
+/// Filtering through two relations (e.g. `dataStore.cloudAccount` or `monitors.labels`) must
+/// enforce the same per-record reach on the intermediate related record as filtering directly on
+/// its foreign-key column, for label-limited callers, label-blocked callers, and Owned grants.
+#[tokio::test]
+async fn two_relation_filter_matches_foreign_key_filter_under_labels_blocks_and_owned() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+
+    let acct_pay = Uuid::new_v4().to_string();
+    let acct_sec = Uuid::new_v4().to_string();
+    let ds_pay = Uuid::new_v4().to_string();
+    let ds_sec = Uuid::new_v4().to_string();
+    let da_pay = Uuid::new_v4().to_string();
+    let da_sec = Uuid::new_v4().to_string();
+    let mon_owned = Uuid::new_v4().to_string();
+    let mon_other = Uuid::new_v4().to_string();
+    let mon_status = Uuid::new_v4().to_string();
+
+    run(
+        &pool,
+        vec![
+            format!(
+                r#"INSERT INTO "CloudAccount" (_id, version, "projectId", name, provider, "accountId") VALUES
+                   ('{acct_pay}', 1, '{PROJECT}', 'Payments AWS', 'AWS', '111111111111'),
+                   ('{acct_sec}', 1, '{PROJECT}', 'Secret AWS', 'AWS', '222222222222')"#
+            ),
+            format!(
+                r#"INSERT INTO "DataStore" (_id, version, "projectId", name, "storeKey", kind, "cloudAccountId") VALUES
+                   ('{ds_pay}', 1, '{PROJECT}', 'Payments DB', 'pg-pay', 'PostgreSQL', '{acct_pay}'),
+                   ('{ds_sec}', 1, '{PROJECT}', 'Secret DB', 'pg-sec', 'PostgreSQL', '{acct_sec}')"#
+            ),
+            format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES
+                   ('{ds_pay}', '{PAYMENTS}'),
+                   ('{ds_sec}', '{SECRET}')"#
+            ),
+            format!(
+                r#"INSERT INTO "DataAsset" (_id, version, "projectId", "dataStoreId", "assetKey", name, "assetKind") VALUES
+                   ('{da_pay}', 1, '{PROJECT}', '{ds_pay}', 'public.invoices', 'invoices', 'Table'),
+                   ('{da_sec}', 1, '{PROJECT}', '{ds_sec}', 'public.payroll', 'payroll', 'Table')"#
+            ),
+            format!(
+                r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority) VALUES
+                   ('{mon_status}', 1, '{PROJECT}', 'Operational', 'operational', '#00ff00', 1)"#
+            ),
+            format!(
+                r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, description, "monitorType", "currentMonitorStatusId") VALUES
+                   ('{mon_owned}', 1, '{PROJECT}', 'Owned Monitor', 'owned-mon', 'Owned description', 'Manual', '{mon_status}'),
+                   ('{mon_other}', 1, '{PROJECT}', 'Other Monitor', 'other-mon', 'Other description', 'Manual', '{mon_status}')"#
+            ),
+            format!(
+                r#"INSERT INTO "MonitorOwnerUser" (_id, version, "projectId", "userId", "monitorId") VALUES
+                   ('{}', 1, '{PROJECT}', '{CALLER}', '{mon_owned}')"#,
+                Uuid::new_v4()
+            ),
+            format!(
+                r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES
+                   ('{mon_owned}', '{PAYMENTS}'),
+                   ('{mon_other}', '{SECRET}')"#
+            ),
+            format!(
+                r#"INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "order") VALUES
+                   ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"#
+            ),
+            format!(
+                r#"INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order") VALUES
+                   ('{SEVERITY}', 1, '{PROJECT}', 'Critical', 'critical', '#ff0000', 1)"#
+            ),
+            format!(
+                r#"INSERT INTO "Incident" (_id, version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId") VALUES
+                   ('{INCIDENT_OF_PAYMENTS}', 1, '{PROJECT}', 'Payments Incident', 'inc-pay', '{STATE}', '{SEVERITY}'),
+                   ('{INCIDENT_OF_SECRET}', 1, '{PROJECT}', 'Secret Incident', 'inc-sec', '{STATE}', '{SEVERITY}')"#
+            ),
+            format!(
+                r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES
+                   ('{INCIDENT_OF_PAYMENTS}', '{mon_owned}'),
+                   ('{INCIDENT_OF_SECRET}', '{mon_other}')"#
+            ),
+        ],
+    )
+    .await?;
+
+    // 1. Label-limited caller: ReadDataAsset (all), ReadDataStore (PAYMENTS only), ReadCloudResource (all).
+    let label_limited = caller(vec![
+        UserPermission::allow("ReadDataAsset"),
+        UserPermission::allow("ReadDataStore").with_labels([PAYMENTS]),
+        UserPermission::allow("ReadCloudResource"),
+    ]);
+    let by_fk = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccountId": { "_type": "NotNull" } } }),
+            json!({ "_id": true }),
+        ),
+        &label_limited,
+    )
+    .await?;
+    let by_two_rel_id = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccount": { "_id": { "_type": "NotNull" } } } }),
+            json!({ "_id": true }),
+        ),
+        &label_limited,
+    )
+    .await?;
+    let by_two_rel_name = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccount": { "name": { "_type": "NotNull" } } } }),
+            json!({ "_id": true }),
+        ),
+        &label_limited,
+    )
+    .await?;
+    let probe_secret = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccount": { "name": { "_type": "Search", "value": "Secret" } } } }),
+            json!({ "_id": true }),
+        ),
+        &label_limited,
+    )
+    .await?;
+    assert_eq!(by_fk, json!([{ "_id": da_pay }]));
+    assert_eq!(by_two_rel_id, by_fk);
+    assert_eq!(by_two_rel_name, by_fk);
+    assert_eq!(probe_secret, json!([]));
+
+    // 2. Label-blocked caller: ReadDataAsset (all), ReadDataStore (all) + block on SECRET.
+    let label_blocked = caller(vec![
+        UserPermission::allow("ReadDataAsset"),
+        UserPermission::allow("ReadDataStore"),
+        UserPermission::block("ReadDataStore").with_labels([SECRET]),
+        UserPermission::allow("ReadCloudResource"),
+    ]);
+    let blocked_fk = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccountId": { "_type": "NotNull" } } }),
+            json!({ "_id": true }),
+        ),
+        &label_blocked,
+    )
+    .await?;
+    let blocked_two_rel = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccount": { "_id": { "_type": "NotNull" } } } }),
+            json!({ "_id": true }),
+        ),
+        &label_blocked,
+    )
+    .await?;
+    let blocked_secret_probe = rows(
+        &service,
+        "DataAsset",
+        (
+            json!({ "dataStore": { "cloudAccount": { "name": "Secret AWS" } } }),
+            json!({ "_id": true }),
+        ),
+        &label_blocked,
+    )
+    .await?;
+    assert_eq!(blocked_fk, json!([{ "_id": da_pay }]));
+    assert_eq!(blocked_two_rel, blocked_fk);
+    assert_eq!(blocked_secret_probe, json!([]));
+
+    // 3. Owned-scoped caller on to-many -> to-one and to-many -> to-many relations:
+    //    ReadProjectIncident (all), ReadProjectMonitor (Owned only), ReadProjectLabel / MonitorStatus.
+    let owned_caller = caller(vec![
+        UserPermission::allow("ReadProjectIncident"),
+        UserPermission::allow("ReadProjectMonitor").with_scope(PermissionScope::Owned),
+        UserPermission::allow("ReadProjectMonitorStatus"),
+        UserPermission::allow("ReadProjectLabel"),
+    ]);
+    let owned_fk = rows(
+        &service,
+        "Incident",
+        (
+            json!({ "monitors": { "description": { "_type": "NotNull" } } }),
+            json!({ "_id": true }),
+        ),
+        &owned_caller,
+    )
+    .await?;
+    let owned_m2m_m2o = rows(
+        &service,
+        "Incident",
+        (
+            json!({ "monitors": { "currentMonitorStatus": { "name": { "_type": "NotNull" } } } }),
+            json!({ "_id": true }),
+        ),
+        &owned_caller,
+    )
+    .await?;
+    let owned_m2m_m2m = rows(
+        &service,
+        "Incident",
+        (
+            json!({ "monitors": { "labels": { "_id": { "_type": "NotNull" } } } }),
+            json!({ "_id": true }),
+        ),
+        &owned_caller,
+    )
+    .await?;
+    let owned_probe_unowned_label = rows(
+        &service,
+        "Incident",
+        (
+            json!({ "monitors": { "labels": { "_id": SECRET } } }),
+            json!({ "_id": true }),
+        ),
+        &owned_caller,
+    )
+    .await?;
+    assert_eq!(owned_fk, json!([{ "_id": INCIDENT_OF_PAYMENTS }]));
+    assert_eq!(owned_m2m_m2o, owned_fk);
+    assert_eq!(owned_m2m_m2m, owned_fk);
+    assert_eq!(owned_probe_unowned_label, json!([]));
+
+    Ok(())
+}

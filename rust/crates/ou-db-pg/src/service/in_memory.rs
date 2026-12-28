@@ -1053,6 +1053,30 @@ pub(super) fn eval_field_cond(
             if let Ok(u) = extract_uuid(cond) {
                 return linked.contains(&u);
             }
+            if let (Some(target), Some(nested)) = (target_table_of(rel), cond.as_object()) {
+                let mut seen = relation_conditions(table, key, props, true);
+                seen.extend(filter_conditions(target, nested, props, None));
+                let mut deeper = props.clone();
+                deeper.ignore_hooks = false;
+                return state.tables.get(target.table_name).is_some_and(|trows| {
+                    linked.iter().any(|linked_id| {
+                        let lid_s = linked_id.to_string();
+                        trows.iter().any(|tr| {
+                            tr.get("_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                                .as_deref()
+                                == Some(lid_s.as_str())
+                                && nested.iter().all(|(nk, nv)| {
+                                    eval_field_cond(state, target, tr, nk, nv, &deeper)
+                                })
+                                && seen
+                                    .iter()
+                                    .all(|condition| eval_scope_pred(state, tr, condition))
+                        })
+                    })
+                });
+            }
             return true;
         }
         Some((false, Some(fk), rel)) => {

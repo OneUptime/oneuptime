@@ -11,10 +11,17 @@ use crate::project_defaults::WhoLeft;
 use crate::set_up_with_record::MembershipSetUp;
 use ou_auth::joined_and_left::TeamsLeft;
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
+use ou_db_pg::owned_scope::owned_only_team_ids_for_permissions;
+use ou_db_pg::{effective_column_permissions, DatabaseRequestType, PostgresErrorTranslator};
 use ou_model_hooks::account_addresses::cloud_account_refusal;
 use ou_model_hooks::on_call_now::ON_CALL_FOR_RULES;
 use ou_model_hooks::state_changes::in_background;
 use sqlx::AssertSqlSafe;
+
+/// Refusal when a caller whose `inviteeName` update grant is scoped to Owned tries to rename
+/// an invitee on a team they do not own (Node's `TeamMemberService.onBeforeUpdate`).
+const TEAM_MEMBER_UPDATE_REFUSED_MESSAGE: &str =
+    "You do not have permission to update this team member.";
 
 /// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
 pub(crate) const SCIM_FEATURE: &str = "scim";
@@ -554,10 +561,21 @@ impl ModelHooks for TeamMemberHooks {
                         }
                     }
                     Err(err) => {
-                        if let Some(planned) = invitation {
-                            self.take_back(planned).await;
+                        // A concurrent invitation for the same new address may have just
+                        // created the User row; re-read by email before failing so the
+                        // UniqueTeamMember lock can serialize cleanly.
+                        let raced = Invitee::read(&ctx, &create_by.data, Some(email))
+                            .await
+                            .ok()
+                            .and_then(|found| found.user_id);
+                        if let Some(existing_id) = raced {
+                            target_user_id = Some(existing_id);
+                        } else {
+                            if let Some(planned) = invitation {
+                                self.take_back(planned).await;
+                            }
+                            return Err(err);
                         }
-                        return Err(err);
                     }
                 }
                 if let (Some(planned), Some(project), Some(user)) =
@@ -703,11 +721,7 @@ impl ModelHooks for TeamMemberHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key("inviteeName") {
-            let cleaned = to_invitee_name(update_by.data.get("inviteeName"))
-                .map_or(Value::Null, Value::String);
-            update_by.data.insert("inviteeName".to_string(), cleaned);
-        }
+        check_invitee_name_update(ctx, &mut update_by).await?;
         // What the write sets the flag to, read as the write binds it.
         let accepts = update_by
             .data
@@ -834,7 +848,7 @@ impl ModelHooks for TeamMemberHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let snapshots: Vec<DeletedTeamMemberSnapshot> = rows
+        let mut snapshots: Vec<DeletedTeamMemberSnapshot> = rows
             .into_iter()
             .filter_map(|row| {
                 let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
@@ -854,6 +868,11 @@ impl ModelHooks for TeamMemberHooks {
                 })
             })
             .collect();
+
+        // If duplicate memberships exist for the same (projectId, userId, teamId), removing one
+        // removes all of them atomically so the person does not keep the team's rights via a
+        // leftover duplicate row.
+        expand_duplicate_team_memberships(&ctx, &mut delete_by, &mut snapshots).await?;
 
         // Enforce SCIM Push Groups lock and `Team.shouldHaveAtLeastOneMember` (#14487 Finding 3):
         // an identity provider alone decides who is in the teams it keeps.
@@ -989,6 +1008,168 @@ impl ModelHooks for TeamMemberHooks {
     ) -> Result<(), DbError> {
         self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
+}
+
+/// Normalizes `inviteeName` on update and enforces Owned-scoped `inviteeName` update grants
+/// against team ownership (`TeamMemberService.onBeforeUpdate`). Because `TeamMember`'s
+/// table-level update list includes `CurrentUser` (so invitees can accept), table-level
+/// `OwnedScopePermission` does not narrow updates by team ownership; column-level owned grants
+/// must therefore be enforced explicitly here.
+async fn check_invitee_name_update(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(raw) = update_by.data.get("inviteeName").cloned() else {
+        return Ok(());
+    };
+    let normalized = to_invitee_name(Some(&raw)).map_or(Value::Null, Value::String);
+    update_by.data.insert("inviteeName".to_string(), normalized);
+
+    if update_by.props.is_root || update_by.props.is_master_admin {
+        return Ok(());
+    }
+    let Some(column) = ctx.table.find_column("inviteeName") else {
+        return Ok(());
+    };
+    let perms = effective_column_permissions(ctx.table, column, DatabaseRequestType::Update);
+    let Some(owned_grant_team_ids) = owned_only_team_ids_for_permissions(
+        ctx.table,
+        &update_by.props,
+        DatabaseRequestType::Update,
+        &perms,
+    ) else {
+        return Ok(());
+    };
+
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("teamId".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+    ]);
+    let target_memberships = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    if target_memberships.is_empty() {
+        return Ok(());
+    }
+    let mut team_ids: Vec<String> = Vec::with_capacity(target_memberships.len());
+    for membership in &target_memberships {
+        let Some(team_id) = membership.get("teamId").and_then(relation_id::read) else {
+            return Err(DbError::NotAuthorized(
+                TEAM_MEMBER_UPDATE_REFUSED_MESSAGE.to_string(),
+            ));
+        };
+        team_ids.push(team_id);
+    }
+    if !ctx
+        .service
+        .are_all_owned_parents(
+            ctx.table,
+            &team_ids,
+            &update_by.props,
+            &owned_grant_team_ids,
+        )
+        .await?
+    {
+        return Err(DbError::NotAuthorized(
+            TEAM_MEMBER_UPDATE_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Finds any sibling duplicate `TeamMember` rows sharing `(projectId, userId, teamId)` with
+/// `snapshots`, adds them to `snapshots`, and widens `delete_by` to remove all of them in the
+/// same delete transaction.
+async fn expand_duplicate_team_memberships(
+    ctx: &HookContext<'_>,
+    delete_by: &mut DeleteBy,
+    snapshots: &mut Vec<DeletedTeamMemberSnapshot>,
+) -> Result<(), DbError> {
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let mut seen_ids: HashSet<String> = snapshots
+        .iter()
+        .map(|s| s.id.to_ascii_lowercase())
+        .collect();
+    let mut pairs: BTreeSet<(String, String, String)> = BTreeSet::new();
+    for snap in snapshots.iter() {
+        if let Some(ref tid) = snap.team_id {
+            pairs.insert((
+                snap.project_id.to_ascii_lowercase(),
+                snap.user_id.to_ascii_lowercase(),
+                tid.to_ascii_lowercase(),
+            ));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(());
+    }
+
+    let mut added = false;
+    if let Some(pool) = ctx.service.primary_pool() {
+        let mut proj_ids = Vec::with_capacity(pairs.len());
+        let mut user_ids = Vec::with_capacity(pairs.len());
+        let mut team_ids = Vec::with_capacity(pairs.len());
+        for (p, u, t) in &pairs {
+            if let (Ok(pu), Ok(uu), Ok(tu)) =
+                (Uuid::parse_str(p), Uuid::parse_str(u), Uuid::parse_str(t))
+            {
+                proj_ids.push(pu);
+                user_ids.push(uu);
+                team_ids.push(tu);
+            }
+        }
+        if !proj_ids.is_empty() {
+            let siblings: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+                r#"SELECT "_id"::text, "projectId"::text, "userId"::text, "teamId"::text,
+                          COALESCE("hasAcceptedInvitation", false)
+                   FROM "TeamMember"
+                   WHERE "deletedAt" IS NULL
+                     AND ("projectId", "userId", "teamId") IN (
+                         SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[])
+                     )"#,
+            )
+            .bind(&proj_ids)
+            .bind(&user_ids)
+            .bind(&team_ids)
+            .fetch_all(pool)
+            .await
+            .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("TeamMember")))?;
+            for (id, project_id, user_id, team_id, has_accepted_invitation) in siblings {
+                if seen_ids.insert(id.to_ascii_lowercase()) {
+                    snapshots.push(DeletedTeamMemberSnapshot {
+                        id,
+                        project_id,
+                        user_id,
+                        team_id,
+                        has_accepted_invitation,
+                    });
+                    added = true;
+                }
+            }
+        }
+    }
+
+    if added {
+        let all_ids: Vec<Value> = snapshots
+            .iter()
+            .map(|s| Value::String(s.id.clone()))
+            .collect();
+        let kept_project = delete_by.query.get("projectId").cloned();
+        delete_by.query.clear();
+        if let Some(project_val) = kept_project {
+            delete_by.query.insert("projectId".to_string(), project_val);
+        }
+        delete_by.query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": all_ids }),
+        );
+        delete_by.limit = u32::try_from(snapshots.len().max(1)).unwrap_or(u32::MAX);
+    }
+    Ok(())
 }
 
 /// Node's `TeamMemberService.onBeforeUpdate`, for a caller who is neither OneUptime itself nor a

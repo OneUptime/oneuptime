@@ -25,6 +25,8 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
+use ou_db_pg::DatabaseRequestType;
 use ou_model_hooks::audit_log_export::{
     read_record_version, ExportSettings, NEWEST_RECORD_VERSION,
 };
@@ -629,6 +631,9 @@ async fn pg_audit_export_instance_lost_at(
     entries_lost_at_response(&state, &item).await
 }
 
+const TEAM_COMPLIANCE_SETTING_PERMISSIONS: ModelPermissions =
+    ModelPermissions::from_ir(ou_schema_ir::table_permissions::TEAM_COMPLIANCE_SETTING);
+
 async fn pg_team_compliance_status(
     State(state): State<Arc<PgGovernanceApiState>>,
     AxumPath(team_id_raw): AxumPath<String>,
@@ -636,6 +641,13 @@ async fn pg_team_compliance_status(
 ) -> Result<Response, Response> {
     let session = caller.session().await?;
     let caller_project_id = session.assert_authenticated_project_member()?;
+    assert_can_operate_on_table(
+        &TEAM_COMPLIANCE_SETTING_PERMISSIONS,
+        session.props(),
+        DatabaseRequestType::Read,
+        "You do not have permission to read team compliance settings.",
+    )
+    .map_err(|err| thrown(StatusCode::UNPROCESSABLE_ENTITY, &err.to_string()))?;
     let Some(team_id) = Uuid::try_parse(&team_id_raw)
         .ok()
         .filter(|_| team_id_raw.len() == 36)

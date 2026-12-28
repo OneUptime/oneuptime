@@ -26,12 +26,12 @@ use crate::pending_invitee_profiles::is_account_date_column;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{extract_uuid, is_selected, ScopePredicate};
 use crate::rbac::{
-    column_wildcard_for, effective_column_permissions, is_excluded_for_read_with_props,
-    is_protected, list_conditions, HeldPermissions, RbacEngine,
+    column_wildcard_for, effective_column_permissions, effective_relation_permissions,
+    is_excluded_for_read_with_props, is_protected, list_conditions, HeldPermissions, RbacEngine,
 };
 use crate::relation_id;
 use crate::service::{PgRow, PgService};
-use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
@@ -197,6 +197,37 @@ pub(crate) fn related_reach(
     column: &PgColumnDescriptor,
     props: &InteractionProps,
 ) -> Vec<ScopePredicate> {
+    let accepted = effective_column_permissions(related, column, DatabaseRequestType::Read);
+    related_reach_for_permissions(
+        related,
+        accepted,
+        column.has_declared_access_control(),
+        props,
+    )
+}
+
+/// Where `props` read `relation` of `related`'s records when traversing a nested relation filter
+/// (`RelatedRecordReach.getReach` on a relation column).
+pub(crate) fn related_reach_for_relation(
+    related: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+    props: &InteractionProps,
+) -> Vec<ScopePredicate> {
+    let accepted = effective_relation_permissions(related, relation, DatabaseRequestType::Read);
+    related_reach_for_permissions(
+        related,
+        accepted,
+        relation.has_declared_access_control(),
+        props,
+    )
+}
+
+fn related_reach_for_permissions(
+    related: &PgTableDescriptor,
+    mut accepted: Vec<&'static str>,
+    has_declared_access_control: bool,
+    props: &InteractionProps,
+) -> Vec<ScopePredicate> {
     if props.is_root || props.is_master_admin {
         return Vec::new();
     }
@@ -211,10 +242,9 @@ pub(crate) fn related_reach(
     let Some(through_parent) = parent_reach(related, props, &held) else {
         return vec![ScopePredicate::False];
     };
-    // The table's read and the column's own: a record is read by both, and by neither where the
-    // column's is not held.
-    let mut accepted = effective_column_permissions(related, column, read);
-    if accepted.is_empty() && !column.has_declared_access_control() {
+    // The table's read and the column/relation's own: a record is read by both, and by neither
+    // where the column/relation's is not held.
+    if accepted.is_empty() && !has_declared_access_control {
         accepted = related.read_permissions().to_vec();
     }
     let wildcard = column_wildcard_for(related, read, &accepted);
@@ -269,8 +299,9 @@ fn parent_reach(
     })
 }
 
-/// Whether any column named in `filter` on `related` requires per-record reach checks for `props`
-/// (i.e., is neither always-readable metadata nor readable by every reader of the relation).
+/// Whether any column or relation named in `filter` on `related` requires per-record reach
+/// checks for `props` (i.e., is neither always-readable metadata nor readable by every reader
+/// of the relation).
 pub(crate) fn needs_filter_conditions(
     related: &PgTableDescriptor,
     filter: &Map<String, Value>,
@@ -280,17 +311,20 @@ pub(crate) fn needs_filter_conditions(
         return false;
     }
     filter.keys().any(|name| {
-        find_column(related, name).is_some_and(|column| {
+        if let Some(column) = find_column(related, name) {
             !is_excluded_for_read_with_props(column.name, props)
                 && !is_read_by_every_reader_of_relation(column)
-        })
+        } else {
+            find_relation(related, name)
+                .is_some_and(|rel| !is_excluded_for_read_with_props(rel.property_name, props))
+        }
     })
 }
 
 /// What a filter through a relation to `related` adds beside the caller's own conditions there
-/// (Node's `RelatedRecordReach.addToRelationFilters`): for each column it compares that is no
-/// label of the relation's, the related records the caller reads it on - by their grants in
-/// `project`, when the read is one of several projects.
+/// (Node's `RelatedRecordReach.addToRelationFilters`): for each column or relation it compares
+/// that is no label of the relation's, the related records the caller reads it on - by their
+/// grants in `project`, when the read is one of several projects.
 pub(crate) fn filter_conditions(
     related: &PgTableDescriptor,
     filter: &Map<String, Value>,
@@ -304,15 +338,22 @@ pub(crate) fn filter_conditions(
     let props = in_project.as_ref().unwrap_or(props);
     let mut conditions: Vec<ScopePredicate> = Vec::new();
     for name in filter.keys() {
-        let Some(column) = find_column(related, name) else {
+        let reached = if let Some(column) = find_column(related, name) {
+            if is_excluded_for_read_with_props(column.name, props)
+                || is_read_by_every_reader_of_relation(column)
+            {
+                continue;
+            }
+            related_reach(related, column, props)
+        } else if let Some(relation) = find_relation(related, name) {
+            if is_excluded_for_read_with_props(relation.property_name, props) {
+                continue;
+            }
+            related_reach_for_relation(related, relation, props)
+        } else {
             continue;
         };
-        if is_excluded_for_read_with_props(column.name, props)
-            || is_read_by_every_reader_of_relation(column)
-        {
-            continue;
-        }
-        for condition in related_reach(related, column, props) {
+        for condition in reached {
             if !conditions.contains(&condition) {
                 conditions.push(condition);
             }
