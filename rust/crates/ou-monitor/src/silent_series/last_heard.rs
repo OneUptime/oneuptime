@@ -17,10 +17,24 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::promql_loki::to_promql_label_name;
 use ou_telemetry::canonicalize_entity_value;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as SqlxRow};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use uuid::Uuid;
+
+/// Attribute naming a Data Observability check on `oneuptime.data.check.value`.
+pub(crate) const DATA_CHECK_ID_ATTR: &str = "oneuptime.data.check.id";
+/// Attribute naming a Data Observability reconciliation on `oneuptime.data.reconciliation.drifted`.
+pub(crate) const DATA_RECONCILIATION_ID_ATTR: &str = "oneuptime.data.reconciliation.id";
+/// PromQL-sanitized spellings of the two attributes above.
+const DATA_CHECK_ID_PROMQL: &str = "oneuptime_data_check_id";
+const DATA_RECONCILIATION_ID_PROMQL: &str = "oneuptime_data_reconciliation_id";
+/// `DataCheckType.DbtTest`.
+const DBT_TEST_CHECK_TYPE: &str = "dbt Test";
+/// `DataCheckRunStatus.Failed` / `DataReconciliationStatus.Failed`.
+const FAILED_STATUS: &str = "Failed";
+/// `DBT_TEST_ERRORED_STATUS`.
+const DBT_ERRORED_STATUS: &str = "Errored";
 
 /// The kinds of resources that a series of any metric monitor can name.
 static LISTED: [AbsenceKind; 12] = [
@@ -58,17 +72,93 @@ static ATTRIBUTES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
         .collect()
 });
 
-/// A series that a monitor acts on, that its check did not find and that is about a resource that
-/// was not heard of in the window of the check.
+/// A data check or reconciliation that a series or metric monitor watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DataWatchId {
+    Check(Uuid),
+    Reconciliation(Uuid),
+}
+
+/// A data check or reconciliation whose last run could not complete, so silence is not recovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CannotRunWatch {
+    /// `"Data check"` or `"Data reconciliation"`.
+    pub(crate) kind: &'static str,
+    /// Human-readable name.
+    pub(crate) name: String,
+    /// Why it could not run (`lastRunMessage` / `statusMessage`), when known.
+    pub(crate) reason: Option<String>,
+}
+
+/// Why a series that a check did not find is kept open instead of resolving.
+#[derive(Debug, Clone)]
+pub(crate) enum SilentReason {
+    /// A listed infrastructure resource was not heard of in the window.
+    ResourceSilent {
+        /// The resource as people know it: "Host: web-03".
+        resource: String,
+        last_heard_at: DateTime<Utc>,
+    },
+    /// The data check or reconciliation behind the series could not run on its last run.
+    CannotRun(CannotRunWatch),
+}
+
+/// A series that a monitor acts on, that its check did not find and that is either about a
+/// resource that was not heard of in the window or about a data check/reconciliation that could
+/// not run.
 #[derive(Debug, Clone)]
 pub(crate) struct SilentSeries {
     pub(crate) fingerprint: String,
     pub(crate) labels: Map<String, Value>,
-    /// The resource as people know it: "Host: web-03".
-    pub(crate) resource: String,
-    pub(crate) last_heard_at: DateTime<Utc>,
+    pub(crate) reason: SilentReason,
     /// The criteria whose incident or alert is open for it, and would resolve by itself.
     pub(crate) open_for: HashSet<String>,
+}
+
+/// Extracts the data check or reconciliation named by a series' labels, if any.
+pub(crate) fn data_watch_in_labels(labels: &Map<String, Value>) -> Option<DataWatchId> {
+    for key in [DATA_CHECK_ID_ATTR, DATA_CHECK_ID_PROMQL] {
+        if let Some(id) = labels
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        {
+            return Some(DataWatchId::Check(id));
+        }
+    }
+    for key in [DATA_RECONCILIATION_ID_ATTR, DATA_RECONCILIATION_ID_PROMQL] {
+        if let Some(id) = labels
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        {
+            return Some(DataWatchId::Reconciliation(id));
+        }
+    }
+    None
+}
+
+/// The data checks and/or reconciliations named by every query of a metric monitor step.
+/// Returns `None` when the step has no queries or any query watches something else.
+pub(crate) fn data_watches_in_step(step: &Map<String, Value>) -> Option<Vec<DataWatchId>> {
+    let queries = step
+        .get("metricMonitor")
+        .and_then(|m| m.pointer("/metricViewConfig/queryConfigs"))
+        .and_then(Value::as_array)?;
+    if queries.is_empty() {
+        return None;
+    }
+    let mut watches = Vec::with_capacity(queries.len());
+    for query in queries {
+        let attributes = query
+            .pointer("/metricQueryData/filterData/attributes")
+            .and_then(Value::as_object)?;
+        let watch = data_watch_in_labels(attributes)?;
+        if !watches.contains(&watch) {
+            watches.push(watch);
+        }
+    }
+    Some(watches)
 }
 
 /// A resource as a label of a series names it.
@@ -99,14 +189,21 @@ fn attribute_of(kind_of_monitor: &str, label: &str) -> Option<&'static str> {
     is_listed.then_some(attribute)
 }
 
-/// The labels of a series that name a resource OneUptime lists.
+/// The labels of a series that name a resource OneUptime lists, or a data check / reconciliation.
 pub(crate) fn labels_of_resources(
     kind_of_monitor: &str,
     labels: &Map<String, Value>,
 ) -> Map<String, Value> {
-    let of_resources = labels
-        .iter()
-        .filter(|(label, _)| attribute_of(kind_of_monitor, label).is_some());
+    let of_resources = labels.iter().filter(|(label, _)| {
+        attribute_of(kind_of_monitor, label).is_some()
+            || matches!(
+                label.as_str(),
+                DATA_CHECK_ID_ATTR
+                    | DATA_CHECK_ID_PROMQL
+                    | DATA_RECONCILIATION_ID_ATTR
+                    | DATA_RECONCILIATION_ID_PROMQL
+            )
+    });
     of_resources
         .map(|(label, name)| (label.clone(), name.clone()))
         .collect()
@@ -236,6 +333,135 @@ impl Registry<'_> {
             .fetch_all(self.pool)
             .await
     }
+
+    /// Which of `watches` (data checks and reconciliations of this project) currently stand as
+    /// Could Not Run: enabled, not deleted, and their last run failed (or dbt test errored).
+    pub(crate) async fn look_up_cannot_run(
+        &self,
+        watches: &[DataWatchId],
+    ) -> Result<HashMap<DataWatchId, CannotRunWatch>, sqlx::Error> {
+        let mut check_ids = Vec::new();
+        let mut reconciliation_ids = Vec::new();
+        for watch in watches {
+            match watch {
+                DataWatchId::Check(id) if !check_ids.contains(id) => check_ids.push(*id),
+                DataWatchId::Reconciliation(id) if !reconciliation_ids.contains(id) => {
+                    reconciliation_ids.push(*id);
+                }
+                _ => {}
+            }
+        }
+        let mut cannot_run = HashMap::new();
+        if !check_ids.is_empty() {
+            let rows = sqlx::query(
+                r#"SELECT "_id", "name", "checkType", "lastRunStatus", "lastRunMessage"
+                   FROM "DataCheck"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "isEnabled" IS NOT FALSE
+                     AND "_id" = ANY($2)"#,
+            )
+            .bind(self.project_id)
+            .bind(&check_ids)
+            .fetch_all(self.pool)
+            .await?;
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let check_type: Option<String> = row.try_get("checkType")?;
+                let status: Option<String> = row.try_get("lastRunStatus")?;
+                let is_failed = if check_type.as_deref() == Some(DBT_TEST_CHECK_TYPE) {
+                    status.as_deref() == Some(DBT_ERRORED_STATUS)
+                } else {
+                    status.as_deref() == Some(FAILED_STATUS)
+                };
+                if !is_failed {
+                    continue;
+                }
+                let name = row
+                    .try_get::<Option<String>, _>("name")?
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| id.to_string());
+                let reason = row
+                    .try_get::<Option<String>, _>("lastRunMessage")?
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                cannot_run.insert(
+                    DataWatchId::Check(id),
+                    CannotRunWatch {
+                        kind: "Data check",
+                        name,
+                        reason,
+                    },
+                );
+            }
+        }
+        if !reconciliation_ids.is_empty() {
+            let rows = sqlx::query(
+                r#"SELECT r."_id", r."name", r."status", r."statusMessage",
+                          src."isEnabled" AS src_enabled,
+                          src."lastRunStatus" AS src_status,
+                          src."lastRunMessage" AS src_message,
+                          tgt."isEnabled" AS tgt_enabled,
+                          tgt."lastRunStatus" AS tgt_status,
+                          tgt."lastRunMessage" AS tgt_message
+                   FROM "DataReconciliation" r
+                   LEFT JOIN "DataCheck" src
+                     ON src."_id" = r."sourceDataCheckId" AND src."deletedAt" IS NULL
+                   LEFT JOIN "DataCheck" tgt
+                     ON tgt."_id" = r."targetDataCheckId" AND tgt."deletedAt" IS NULL
+                   WHERE r."projectId" = $1
+                     AND r."deletedAt" IS NULL
+                     AND r."_id" = ANY($2)"#,
+            )
+            .bind(self.project_id)
+            .bind(&reconciliation_ids)
+            .fetch_all(self.pool)
+            .await?;
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let status: Option<String> = row.try_get("status")?;
+                let status_message: Option<String> = row.try_get("statusMessage")?;
+                let src_enabled: Option<bool> = row.try_get("src_enabled")?;
+                let src_status: Option<String> = row.try_get("src_status")?;
+                let src_message: Option<String> = row.try_get("src_message")?;
+                let tgt_enabled: Option<bool> = row.try_get("tgt_enabled")?;
+                let tgt_status: Option<String> = row.try_get("tgt_status")?;
+                let tgt_message: Option<String> = row.try_get("tgt_message")?;
+                let clean = |text: Option<String>| {
+                    text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                };
+                let failed_reason = if status.as_deref() == Some(FAILED_STATUS) {
+                    Some(clean(status_message))
+                } else if src_enabled != Some(false) && src_status.as_deref() == Some(FAILED_STATUS)
+                {
+                    Some(clean(src_message))
+                } else if tgt_enabled != Some(false) && tgt_status.as_deref() == Some(FAILED_STATUS)
+                {
+                    Some(clean(tgt_message))
+                } else {
+                    None
+                };
+                let Some(reason) = failed_reason else {
+                    continue;
+                };
+                let name = row
+                    .try_get::<Option<String>, _>("name")?
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| id.to_string());
+                cannot_run.insert(
+                    DataWatchId::Reconciliation(id),
+                    CannotRunWatch {
+                        kind: "Data reconciliation",
+                        name,
+                        reason,
+                    },
+                );
+            }
+        }
+        Ok(cannot_run)
+    }
 }
 
 impl AbsenceKind {
@@ -325,5 +551,59 @@ mod tests {
             let expected = last_heard_at.filter(|_| is_silent);
             assert_eq!(listed.silent_since(&window), expected, "{heard:?}");
         }
+    }
+
+    #[test]
+    fn extracts_data_check_and_reconciliation_ids_from_step_and_labels() {
+        let check_id = Uuid::new_v4();
+        let rec_id = Uuid::new_v4();
+        let step_map = |queries: Value| {
+            let val = json!({
+                "metricMonitor": {
+                    "metricViewConfig": {
+                        "queryConfigs": queries
+                    }
+                }
+            });
+            val.as_object().cloned().unwrap_or_default()
+        };
+        let query_with = |attrs: Value| {
+            json!({
+                "metricQueryData": {
+                    "filterData": {
+                        "metricName": "oneuptime.data.check.value",
+                        "attributes": attrs
+                    }
+                }
+            })
+        };
+        assert_eq!(
+            data_watches_in_step(&step_map(json!([query_with(
+                json!({ "oneuptime.data.check.id": check_id.to_string() })
+            )]))),
+            Some(vec![DataWatchId::Check(check_id)])
+        );
+        assert_eq!(
+            data_watches_in_step(&step_map(json!([query_with(
+                json!({ "oneuptime.data.reconciliation.id": rec_id.to_string() })
+            )]))),
+            Some(vec![DataWatchId::Reconciliation(rec_id)])
+        );
+        // Mixed monitor (data check + unrelated host query): not wholly a data watch.
+        assert_eq!(
+            data_watches_in_step(&step_map(json!([
+                query_with(json!({ "oneuptime.data.check.id": check_id.to_string() })),
+                query_with(json!({ "host.name": "web-1" })),
+            ]))),
+            None
+        );
+        // Series labels (both dotted and PromQL underscore spellings).
+        let labels = json!({ "oneuptime_data_check_id": check_id.to_string() });
+        let labels = labels.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            data_watch_in_labels(&labels),
+            Some(DataWatchId::Check(check_id))
+        );
+        assert!(labels_of_resources(METRICS, &labels).contains_key("oneuptime_data_check_id"));
     }
 }

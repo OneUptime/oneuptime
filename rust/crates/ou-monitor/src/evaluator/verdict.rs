@@ -128,6 +128,7 @@ impl PgMonitorEvaluator {
             configured_destination,
             started,
             attach_incoming_summary,
+            cannot_run,
         } = req;
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
@@ -186,6 +187,7 @@ impl PgMonitorEvaluator {
             resources: MonitorRecordResources::for_evaluation(Some(&monitor.steps)),
             acted_on: fingerprints_of(&verdict.series_matches),
             is_status_left: AtomicBool::new(false),
+            cannot_run,
         };
         let keeping = verdict.series_keeping_status.iter();
         judged
@@ -405,8 +407,22 @@ impl PgMonitorEvaluator {
         // A criteria that is met without any series says that they are all gone.
         let is_met = !met.is_empty() || verdict.first_met.is_some();
         let says_nothing = says_nothing_of_recovery(judged);
-        if !is_met && verdict.explicit_resolved_fingerprints.is_none() && says_nothing {
-            return Ok(false);
+        if !is_met && verdict.explicit_resolved_fingerprints.is_none() {
+            if !judged.cannot_run.is_empty() {
+                if !summary
+                    .events
+                    .iter()
+                    .any(|e| e.event_type == MonitorEvaluationEventType::SeriesSilent)
+                {
+                    summary
+                        .events
+                        .extend(cannot_run_event(&judged.cannot_run, judged.now));
+                }
+                return Ok(false);
+            }
+            if says_nothing {
+                return Ok(false);
+            }
         }
 
         let evaluated_set: HashSet<String> = verdict
@@ -740,6 +756,12 @@ impl PgMonitorEvaluator {
         evaluation: &mut Evaluation,
         guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
+        if !judged.cannot_run.is_empty() {
+            summary
+                .events
+                .extend(cannot_run_event(&judged.cannot_run, judged.now));
+            return Ok(());
+        }
         if says_nothing_of_recovery(judged) {
             return Ok(());
         }

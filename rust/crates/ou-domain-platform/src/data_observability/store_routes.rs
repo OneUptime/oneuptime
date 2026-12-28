@@ -60,6 +60,7 @@ use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::{DbError, PgRow, UpdateBy};
+use ou_monitor::probe_extras::{pending_work_feature, ProbePendingWorkHints};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -123,8 +124,9 @@ impl Call {
             .ok_or_else(|| DbError::BadData(NOT_FOUND.to_string()))
     }
 
-    /// Makes these stores due now, and has OneUptime's workers collect the ones they read: a
-    /// probe's or a Database Agent's is picked up at its next poll.
+    /// Makes these stores due now, queues collection for those OneUptime's workers read, and
+    /// notifies any custom probe whose stores were made due so it starts at its next heartbeat
+    /// instead of waiting for its 5-minute fallback poll.
     async fn collect_stores(&self, stores: &[Uuid]) -> Result<(), DbError> {
         let due: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             r#"UPDATE "DataStore" SET "nextTableHealthCollectionAt" = $3, "updatedAt" = now()
@@ -137,15 +139,34 @@ impl Call {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        let here: Vec<DueStoreCollection> = due
-            .into_iter()
-            .filter(|(_, server, probe)| Collector::of(*server, *probe) == Collector::OneUptime)
-            .map(|(data_store_id, ..)| DueStoreCollection {
-                project_id: self.project_id,
-                data_store_id,
-            })
-            .collect();
+        let mut here = Vec::new();
+        let mut probes = BTreeSet::new();
+        for (data_store_id, server, probe) in due {
+            match Collector::of(server, probe) {
+                Collector::OneUptime => here.push(DueStoreCollection {
+                    project_id: self.project_id,
+                    data_store_id,
+                }),
+                Collector::Probe => {
+                    if let Some(probe_id) = probe {
+                        probes.insert(probe_id);
+                    }
+                }
+                Collector::DatabaseAgent => {}
+            }
+        }
         queue_collections(&self.pool, &here).await;
+        if !probes.is_empty() {
+            let hints = ProbePendingWorkHints::new(Some(Arc::clone(&self.cache)));
+            for probe_id in probes {
+                hints
+                    .mark_pending(
+                        &probe_id.to_string(),
+                        pending_work_feature::DATA_OBSERVABILITY,
+                    )
+                    .await;
+            }
+        }
         Ok(())
     }
 

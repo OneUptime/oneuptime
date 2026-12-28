@@ -10,7 +10,9 @@ use super::behind_status::MAX_SERIES_BEHIND_STATUS;
 use super::grouped::{grouped_check, identity_of, judge_each_series, GroupedCheck};
 use super::*;
 use crate::evaluation_summary::MonitorEvaluationEventType;
-use crate::silent_series::{judges_silence, labels_of_resources, SilentSeries, MAX_EXPECTED};
+use crate::silent_series::{
+    judges_silence, labels_of_resources, CannotRunWatch, SilentReason, SilentSeries, MAX_EXPECTED,
+};
 
 /// How many silent resources the evaluation names.
 const RESOURCES_NAMED: usize = 10;
@@ -150,11 +152,77 @@ pub(super) fn not_all_expected(
     Some(MonitorEvaluationEvent::new(kind, title, message, now))
 }
 
-/// What the evaluation says of the resources that something is kept for because they are silent.
+/// Describes data checks or reconciliations that could not run, so open incidents/alerts and the
+/// monitor's status are kept until they can run again.
+pub(crate) fn cannot_run_event(
+    watches: &[CannotRunWatch],
+    now: DateTime<Utc>,
+) -> Option<MonitorEvaluationEvent> {
+    let mut unique: Vec<&CannotRunWatch> = Vec::new();
+    for watch in watches {
+        if !unique
+            .iter()
+            .any(|seen| seen.kind == watch.kind && seen.name == watch.name)
+        {
+            unique.push(watch);
+        }
+    }
+    let first = *unique.first()?;
+    let (title, message) = if unique.len() == 1 {
+        let title = if first.kind == "Data reconciliation" {
+            "Data reconciliation could not run"
+        } else {
+            "Data check could not run"
+        };
+        let because = match first.reason.as_deref() {
+            Some(reason) => format!(" ({reason})"),
+            None => String::new(),
+        };
+        let message = EvaluationSentence::new(
+            "{{kind}} \"{{name}}\" could not run{{because}}, so nobody knows whether it has \
+             recovered. What is open for it stays open, and the monitor keeps its status until it \
+             runs again.",
+        )
+        .with("kind", first.kind)
+        .with("name", first.name.as_str())
+        .with("because", because);
+        (title, message)
+    } else {
+        let mut named: Vec<String> = unique
+            .iter()
+            .take(RESOURCES_NAMED)
+            .map(|watch| match watch.reason.as_deref() {
+                Some(reason) => format!("{} \"{}\" ({reason})", watch.kind, watch.name),
+                None => format!("{} \"{}\"", watch.kind, watch.name),
+            })
+            .collect();
+        let unnamed = unique.len().saturating_sub(RESOURCES_NAMED);
+        if unnamed > 0 {
+            named.push(format!("{unnamed} more"));
+        }
+        let message = EvaluationSentence::new(
+            "{{count}} data checks could not run, so nobody knows whether they have recovered: \
+             {{checks}}. What is open for them stays open, and the monitor keeps its status until \
+             they run again.",
+        )
+        .with("count", unique.len().to_string())
+        .with("checks", named.join("; "));
+        ("Data checks could not run", message)
+    };
+    Some(MonitorEvaluationEvent::new(
+        MonitorEvaluationEventType::SeriesSilent,
+        EvaluationSentence::new(title),
+        message,
+        now,
+    ))
+}
+
+/// What the evaluation says of the resources or data checks that something is kept for because
+/// they are silent or could not run.
 pub(super) fn event(
     input: &PerSeriesStepInput<'_>,
     criteria: &[CriteriaOverSeries<'_>],
-) -> Option<MonitorEvaluationEvent> {
+) -> Vec<MonitorEvaluationEvent> {
     let behind_status = silent_behind_status(input, criteria);
     let is_kept_for = |one: &&SilentSeries| {
         behind_status.contains(&one.fingerprint)
@@ -162,43 +230,58 @@ pub(super) fn event(
                 one.open_for.contains(&judged.id) && judged.silent.contains(&one.fingerprint)
             })
     };
-    let kept_for = silent_series(input).iter().filter(is_kept_for);
-    let resources: BTreeMap<&str, DateTime<Utc>> = kept_for
-        .map(|one| (one.resource.as_str(), one.last_heard_at))
-        .collect();
-    let since = |at: &DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S UTC").to_string();
-    let (resource, first_at) = resources.first_key_value()?;
-    let message = match resources.len() {
-        1 => EvaluationSentence::new(
-            "Nothing has been heard of {{resource}} since {{since}}, so nobody knows whether it \
-             has recovered. What is open for it stays open, and the monitor keeps a status that it \
-             has from it, until it reports again, is archived, or has been silent for 24 hours.",
-        )
-        .with("resource", *resource)
-        .with("since", since(first_at)),
-        count => {
-            let named = resources.iter().take(RESOURCES_NAMED);
-            let mut named: Vec<String> = named
-                .map(|(resource, at)| format!("{resource} since {}", since(at)))
-                .collect();
-            let unnamed = count.saturating_sub(RESOURCES_NAMED);
-            if unnamed > 0 {
-                named.push(format!("{unnamed} more"));
+    let mut resources: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
+    let mut cannot_run: Vec<CannotRunWatch> = Vec::new();
+    for one in silent_series(input).iter().filter(is_kept_for) {
+        match &one.reason {
+            SilentReason::ResourceSilent {
+                resource,
+                last_heard_at,
+            } => {
+                resources.insert(resource.as_str(), *last_heard_at);
             }
-            EvaluationSentence::new(
-                "Nothing has been heard of {{count}} resources, so nobody knows whether they have \
-                 recovered: {{resources}}. What is open for them stays open, and the monitor keeps \
-                 a status that it has from them, until they report again, are archived, or have \
-                 been silent for 24 hours.",
-            )
-            .with("count", count.to_string())
-            .with("resources", named.join("; "))
+            SilentReason::CannotRun(watch) => cannot_run.push(watch.clone()),
         }
-    };
-    let title = EvaluationSentence::new("Series gone silent");
-    let kind = MonitorEvaluationEventType::SeriesSilent;
+    }
     let now = input.ctx.monitor.now;
-    Some(MonitorEvaluationEvent::new(kind, title, message, now))
+    let mut out = Vec::new();
+    let since = |at: &DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    if let Some((resource, first_at)) = resources.first_key_value() {
+        let message = match resources.len() {
+            1 => EvaluationSentence::new(
+                "Nothing has been heard of {{resource}} since {{since}}, so nobody knows whether it \
+                 has recovered. What is open for it stays open, and the monitor keeps a status that it \
+                 has from it, until it reports again, is archived, or has been silent for 24 hours.",
+            )
+            .with("resource", *resource)
+            .with("since", since(first_at)),
+            count => {
+                let named = resources.iter().take(RESOURCES_NAMED);
+                let mut named: Vec<String> = named
+                    .map(|(resource, at)| format!("{resource} since {}", since(at)))
+                    .collect();
+                let unnamed = count.saturating_sub(RESOURCES_NAMED);
+                if unnamed > 0 {
+                    named.push(format!("{unnamed} more"));
+                }
+                EvaluationSentence::new(
+                    "Nothing has been heard of {{count}} resources, so nobody knows whether they have \
+                     recovered: {{resources}}. What is open for them stays open, and the monitor keeps \
+                     a status that it has from them, until they report again, are archived, or have \
+                     been silent for 24 hours.",
+                )
+                .with("count", count.to_string())
+                .with("resources", named.join("; "))
+            }
+        };
+        let title = EvaluationSentence::new("Series gone silent");
+        let kind = MonitorEvaluationEventType::SeriesSilent;
+        out.push(MonitorEvaluationEvent::new(kind, title, message, now));
+    }
+    if let Some(event) = cannot_run_event(&cannot_run, now) {
+        out.push(event);
+    }
+    out
 }
 
 /// Who sends the series that this check acted on and those that stay behind the status (`after`):

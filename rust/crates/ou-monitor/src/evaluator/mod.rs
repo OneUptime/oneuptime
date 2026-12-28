@@ -15,9 +15,9 @@
 use crate::check_secret_values::{hide_in_check, secret_values_to_hide};
 use crate::criteria::recovery::{may_wait_for_series, SeriesOfCheck};
 use crate::criteria::{
-    changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
-    sets_a_problem_status, stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged,
-    PerSeriesMatch, StepVerdict,
+    cannot_run_event, changes_monitor_status, check_on, filter_type, judge_step_async,
+    judge_step_async_read_only, sets_a_problem_status, stored_id, AsyncJudgeContext, JudgedMonitor,
+    MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
@@ -27,8 +27,8 @@ use crate::criteria_types::{
 };
 use crate::evaluation_details::{evaluation_details, DescribedCheck};
 use crate::evaluation_summary::{
-    MonitorEvaluationEvent, MonitorEvaluationSummary, MonitorEvaluationWindow,
-    SkippedIncomingRequestsNote,
+    MonitorEvaluationEvent, MonitorEvaluationEventType, MonitorEvaluationSummary,
+    MonitorEvaluationWindow, SkippedIncomingRequestsNote,
 };
 use crate::evidence_redaction::{
     configured_destination_of_step, redact_json, strip_agent_credentials, to_stored_check,
@@ -78,6 +78,7 @@ use crate::records::{
     Resolution, Resolving,
 };
 use crate::retry_hints::has_recovery_condition;
+use crate::silent_series::CannotRunWatch;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
 use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
@@ -262,6 +263,9 @@ struct ApplyVerdictRequest<'a> {
     configured_destination: Option<String>,
     started: Instant,
     attach_incoming_summary: bool,
+    /// Data checks or reconciliations watched by this step that could not run, when the check read
+    /// no readings at all.
+    cannot_run: Vec<CannotRunWatch>,
 }
 
 struct WriteMonitorLogRequest<'a> {
@@ -842,6 +846,9 @@ struct Judged<'a> {
     acted_on: HashSet<&'a str>,
     /// Whether somebody else changed the monitor's status just then, so that the check did not.
     is_status_left: AtomicBool,
+    /// Data checks or reconciliations watched by this step that could not run, when the check read
+    /// no readings at all.
+    cannot_run: Vec<CannotRunWatch>,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,

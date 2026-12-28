@@ -26,7 +26,6 @@ use crate::data_observability::table_health::{
     query_history_lookback_in_seconds, MAX_COLUMNS_PER_COLLECTION, MAX_TABLES_PER_COLLECTION,
 };
 use crate::data_observability::table_health_ingest::record_failure;
-use crate::data_security::kinds::provider;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::probe_variable::{is_read_by_earlier_probes, why_a_variable_is_not_read};
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
@@ -43,14 +42,14 @@ use uuid::Uuid;
 const STORES_PER_POLL: i64 = 5;
 
 /// A store whose tables its probe may collect now (`getTableHealthCollectableSql`): `$2` the
-/// provider, `$3` the kinds, `$4` the statuses of a served project. The probe is the project's
-/// own, and no Database Agent reads the store.
+/// kinds, `$3` the statuses of a served project. The probe is the project's own, and no Database
+/// Agent reads the store. Any supported Data Observability kind (including cloud-hosted BigQuery,
+/// Redshift and Athena) may be collected through a custom probe.
 const IS_COLLECTABLE: &str = r#"ds."deletedAt" IS NULL
     AND ds."isTableHealthEnabled" = true
     AND ds."tableHealthDatabaseServerId" IS NULL
     AND ds."isArchived" = false
-    AND ds."provider" = $2
-    AND ds."kind" = ANY($3::text[])
+    AND ds."kind" = ANY($2::text[])
     AND ds."probeConnectionVariable" IS NOT NULL
     AND ds."probeConnectionVariable" <> ''
     AND pr."isGlobalProbe" = false
@@ -58,8 +57,8 @@ const IS_COLLECTABLE: &str = r#"ds."deletedAt" IS NULL
     AND pr."deletedAt" IS NULL
     AND p."deletedAt" IS NULL
     AND p."isBlocked" = false
-    AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
-    AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))"#;
+    AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($3::text[]))
+    AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($3::text[]))"#;
 
 fn kinds() -> Vec<&'static str> {
     DATA_OBSERVABILITY_KINDS.to_vec()
@@ -114,15 +113,15 @@ async fn claim_due_stores(
   INNER JOIN "Project" p ON ds."projectId" = p."_id"
   INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
   WHERE ds."scanProbeId" = $1
-    AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $5)
+    AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $4)
     AND {IS_COLLECTABLE}
   ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST
-  LIMIT $6
+  LIMIT $5
   FOR NO KEY UPDATE OF ds SKIP LOCKED
 ),
 "claimed" AS (
   UPDATE "DataStore" AS ds
-  SET "nextTableHealthCollectionAt" = $7::timestamptz
+  SET "nextTableHealthCollectionAt" = $6::timestamptz
   FROM "due"
   WHERE ds."_id" = "due"."_id"
   RETURNING ds."_id", ds."projectId", ds."name", ds."kind", ds."probeConnectionVariable",
@@ -136,7 +135,6 @@ ORDER BY "due"."dueAt" ASC NULLS FIRST"#
     );
     let claimed = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(probe_id)
-        .bind(provider::SELF_MANAGED)
         .bind(kinds())
         .bind(statuses())
         .bind(now)
@@ -171,8 +169,7 @@ async fn set_aside_unclaimable_table_health_stores(
           AND ds."isTableHealthEnabled" = true
           AND ds."tableHealthDatabaseServerId" IS NULL
           AND ds."isArchived" = false
-          AND ds."provider" = $6
-          AND ds."kind" = ANY($7::text[])
+          AND ds."kind" = ANY($6::text[])
           AND ds."probeConnectionVariable" IS NOT NULL
           AND ds."probeConnectionVariable" <> ''
           AND pr."_id" IS NOT NULL
@@ -182,8 +179,8 @@ async fn set_aside_unclaimable_table_health_stores(
           AND p."_id" IS NOT NULL
           AND p."deletedAt" IS NULL
           AND p."isBlocked" = false
-          AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($8::text[]))
-          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($8::text[]))"#,
+          AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($7::text[]))
+          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($7::text[]))"#,
         make_unscheduled_due_when: Some("TRUE"),
     });
     let allowed_kinds = kinds();
@@ -199,7 +196,6 @@ async fn set_aside_unclaimable_table_health_stores(
                 .bind(SET_ASIDE_PER_CLAIM)
                 .bind(SET_ASIDE_FOR_MINUTES)
                 .bind(SET_ASIDE_SPREAD_IN_MINUTES)
-                .bind(provider::SELF_MANAGED)
                 .bind(&allowed_kinds)
                 .bind(&allowed_statuses)
                 .fetch_one(pool)
@@ -226,12 +222,11 @@ FROM "DataStore" ds
 INNER JOIN "Project" p ON ds."projectId" = p."_id"
 INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"
 WHERE ds."scanProbeId" = $1
-    AND ds."nextTableHealthCollectionAt" > $5
+    AND ds."nextTableHealthCollectionAt" > $4
     AND {IS_COLLECTABLE}"#
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(probe_id)
-        .bind(provider::SELF_MANAGED)
         .bind(kinds())
         .bind(statuses())
         .bind(after)

@@ -18,6 +18,7 @@ use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_base_api::router::route_error_answer;
 use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::CacheBackend;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
@@ -66,6 +67,8 @@ pub(crate) struct Call {
     pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
     /// By which what works on one record waits for what works on it already, on any server.
     pub(crate) turns: Semaphore,
+    /// Shared cache used to notify custom probes when work is due immediately.
+    pub(crate) cache: Arc<dyn CacheBackend>,
 }
 
 impl Call {
@@ -125,6 +128,7 @@ impl Call {
             code_tasks: state.code_tasks.clone(),
             project_llm: state.project_llm.clone(),
             turns: Semaphore::from_backend(state.workspace_cache.as_valkey()),
+            cache: Arc::clone(&state.workspace_cache),
         })
     }
 
