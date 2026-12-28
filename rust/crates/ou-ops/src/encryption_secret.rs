@@ -275,9 +275,42 @@ struct EncryptedColumnSpec {
 #[derive(Debug, Clone)]
 struct EncryptedTableSpec {
     table: String,
+    pk_column: String,
+    pk_is_uuid: bool,
     columns: Vec<EncryptedColumnSpec>,
     has_name: bool,
     has_project_id: bool,
+    /// When true, the column mixes plaintext and `enc:v1:`-sealed values (for example
+    /// `ou_kept_values` / `ou_copied_values`), so scans and dry-run counts filter to
+    /// `LIKE 'enc:v1:%'`.
+    only_encrypted_prefix: bool,
+}
+
+impl EncryptedTableSpec {
+    /// Predicate selecting rows that may hold encrypted values in this table.
+    fn row_filter_sql(&self) -> String {
+        self.columns
+            .iter()
+            .map(|c| {
+                let col = quote_ident(&c.column);
+                if self.only_encrypted_prefix {
+                    format!("{col}::text LIKE '{ENCRYPTED_VALUE_PREFIX}%'")
+                } else {
+                    format!("{col} IS NOT NULL")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    }
+
+    /// SQL cast suffix for binding a primary-key parameter (`"::uuid"` or `""`).
+    fn pk_cast(&self) -> &'static str {
+        if self.pk_is_uuid {
+            "::uuid"
+        } else {
+            ""
+        }
+    }
 }
 
 fn quote_ident(name: &str) -> String {
@@ -454,12 +487,52 @@ async fn read_public_schema(pool: &PgPool) -> Result<HashMap<String, HashSet<Str
     Ok(existing)
 }
 
-/// The tables of the server's own that keep a value encrypted, each with the column: in no
-/// model, so not in `ou_schema_ir::PG_TABLES`.
-const OWN_ENCRYPTED_COLUMNS: [(&str, &str); 1] = [
+/// A table of the server's own (in no schema-IR model) that keeps values encrypted with
+/// `ENCRYPTION_SECRET`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnEncryptedColumnSpec {
+    /// PostgreSQL table name.
+    pub table: &'static str,
+    /// Primary key column used for batch pagination and `UPDATE ... WHERE`.
+    pub pk_column: &'static str,
+    /// Whether `pk_column` is a PostgreSQL `uuid` (false for `text` keys like `ou_kept_values`).
+    pub pk_is_uuid: bool,
+    /// Column holding the encrypted or sealed value.
+    pub column: &'static str,
+    /// Whether the column mixes plaintext and `enc:v1:` ciphertexts.
+    pub only_encrypted_prefix: bool,
+}
+
+/// The tables of the server's own that keep a value encrypted, each with its key and value
+/// column: in no model, so not in `ou_schema_ir::PG_TABLES`.
+pub const OWN_ENCRYPTED_COLUMNS: &[OwnEncryptedColumnSpec] = &[
     // What the webhooks of playbooks are signed with
     // (`ou_domain_platform::security_playbook_webhook`).
-    ("ou_playbook_webhook_secrets", "secret"),
+    OwnEncryptedColumnSpec {
+        table: "ou_playbook_webhook_secrets",
+        pk_column: "_id",
+        pk_is_uuid: true,
+        column: "secret",
+        only_encrypted_prefix: false,
+    },
+    // Sealed namespaces kept in PostgreSQL (MCP agent webhooks, Plivo/ACS call state;
+    // `ou_app::kept_keys::KEPT_SEALED` via `ou_db_pg::kept_values`).
+    OwnEncryptedColumnSpec {
+        table: "ou_kept_values",
+        pk_column: "key",
+        pk_is_uuid: false,
+        column: "value",
+        only_encrypted_prefix: true,
+    },
+    // Sealed cache handoff parts written on graceful shutdown (`left:*` in
+    // `ou_db_pg::copied_values`).
+    OwnEncryptedColumnSpec {
+        table: "ou_copied_values",
+        pk_column: "key",
+        pk_is_uuid: false,
+        column: "value",
+        only_encrypted_prefix: true,
+    },
 ];
 
 /// Discovers the encrypted tables/columns declared in `ou_schema_ir::PG_TABLES`, and the
@@ -501,27 +574,33 @@ fn discover_encrypted_tables_in(
         if !cols.is_empty() {
             specs.push(EncryptedTableSpec {
                 table: table.table_name.to_string(),
+                pk_column: "_id".to_string(),
+                pk_is_uuid: true,
                 columns: cols,
                 has_name: db_cols.contains("name"),
                 has_project_id: db_cols.contains("projectId"),
+                only_encrypted_prefix: false,
             });
         }
     }
-    for (table, column) in OWN_ENCRYPTED_COLUMNS {
+    for own in OWN_ENCRYPTED_COLUMNS {
         if existing
-            .get(table)
-            .is_some_and(|db_cols| db_cols.contains(column))
+            .get(own.table)
+            .is_some_and(|db_cols| db_cols.contains(own.pk_column) && db_cols.contains(own.column))
         {
             specs.push(EncryptedTableSpec {
-                table: table.to_string(),
+                table: own.table.to_string(),
+                pk_column: own.pk_column.to_string(),
+                pk_is_uuid: own.pk_is_uuid,
                 columns: vec![EncryptedColumnSpec {
-                    column: column.to_string(),
+                    column: own.column.to_string(),
                     is_json: false,
                     is_object_id: false,
                     lookup_hash_column: None,
                 }],
                 has_name: false,
                 has_project_id: false,
+                only_encrypted_prefix: own.only_encrypted_prefix,
             });
         }
     }
@@ -539,7 +618,7 @@ async fn report_rehashed_on_use(
     rehashed_columns: &[RehashedOnUseColumn],
     has_begun: bool,
     console: &mut Console<'_>,
-) {
+) -> Result<(), String> {
     console.say("");
     console.say(if has_begun {
         "Kept only as a hash of ENCRYPTION_SECRET_PREVIOUS, and not presented since the rotation began (each is hashed again with ENCRYPTION_SECRET the first time it is, while ENCRYPTION_SECRET_PREVIOUS is set):"
@@ -573,13 +652,17 @@ async fn report_rehashed_on_use(
                 .bind(&col.column)
                 .fetch_one(pool)
                 .await
-                .unwrap_or(0)
         } else {
             sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
                 .fetch_one(pool)
                 .await
-                .unwrap_or(0)
-        };
+        }
+        .map_err(|err| {
+            format!(
+                "Could not count pending rehashes for {}.{}: {err}",
+                col.table, col.column
+            )
+        })?;
         if count == 0 {
             continue;
         }
@@ -602,32 +685,36 @@ async fn report_rehashed_on_use(
             let list_sql = format!(
                 r#"SELECT "row"."_id"::text AS "id", {name_expr}, {project_expr} FROM {quoted_table} AS "row" WHERE {deleted_clause}({predicate}) ORDER BY "row"."_id" LIMIT {MOST_LISTED_REHASH}"#
             );
-            if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
                 .bind(&col.table)
                 .bind(&col.column)
                 .fetch_all(pool)
                 .await
-            {
-                let shown = i64::try_from(rows.len()).unwrap_or(0);
-                for row in rows {
-                    let id: String = row.try_get("id").unwrap_or_default();
-                    let name: Option<String> = row.try_get("name").ok().flatten();
-                    let project_id: Option<String> = row.try_get("projectId").ok().flatten();
-                    let name_prefix = name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| format!("{s} "))
-                        .unwrap_or_default();
-                    let project_suffix = project_id
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| format!(", project {s}"))
-                        .unwrap_or_default();
-                    console.say(&format!("    - {name_prefix}(id {id}{project_suffix})"));
-                }
-                if count > shown {
-                    console.say(&format!("    - and {} more", count - shown));
-                }
+                .map_err(|err| {
+                    format!(
+                        "Could not list pending rehashes for {}.{}: {err}",
+                        col.table, col.column
+                    )
+                })?;
+            let shown = i64::try_from(rows.len()).unwrap_or(0);
+            for row in rows {
+                let id: String = row.try_get("id").unwrap_or_default();
+                let name: Option<String> = row.try_get("name").ok().flatten();
+                let project_id: Option<String> = row.try_get("projectId").ok().flatten();
+                let name_prefix = name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("{s} "))
+                    .unwrap_or_default();
+                let project_suffix = project_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(", project {s}"))
+                    .unwrap_or_default();
+                console.say(&format!("    - {name_prefix}(id {id}{project_suffix})"));
+            }
+            if count > shown {
+                console.say(&format!("    - and {} more", count - shown));
             }
         }
     }
@@ -642,6 +729,7 @@ async fn report_rehashed_on_use(
             "Take ENCRYPTION_SECRET_PREVIOUS out once the rotation has finished and these are presented or reissued: after that, an API key or token listed is refused, and a user listed signs in only after resetting their password."
         });
     }
+    Ok(())
 }
 
 fn json_has_undecryptable(value: &Value, secret: &str) -> bool {
@@ -689,23 +777,18 @@ async fn report_rotation_dry_run(
     rehashed_on_use: &[RehashedOnUseColumn],
     has_begun: bool,
     console: &mut Console<'_>,
-) {
+) -> Result<(), String> {
     let mut total_rows: i64 = 0;
     for table in tables {
-        let any_non_null = table
-            .columns
-            .iter()
-            .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let row_filter = table.row_filter_sql();
         let sql = format!(
-            "SELECT count(*)::bigint FROM {} WHERE ({any_non_null})",
+            "SELECT count(*)::bigint FROM {} WHERE ({row_filter})",
             quote_ident(&table.table)
         );
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .fetch_one(pool)
             .await
-            .unwrap_or(0);
+            .map_err(|err| format!("Could not count encrypted rows in {}: {err}", table.table))?;
         if count > 0 {
             console.say(&format!(
                 "  {}: {} rows with encrypted columns",
@@ -718,9 +801,10 @@ async fn report_rotation_dry_run(
         "Checked {} tables: {total_rows} rows hold encrypted values.",
         tables.len()
     ));
-    report_rehashed_on_use(pool, rehashed_on_use, has_begun, console).await;
+    report_rehashed_on_use(pool, rehashed_on_use, has_begun, console).await?;
     console.say("");
     console.say(WHAT_ROTATING_BREAKS);
+    Ok(())
 }
 
 async fn record_rotation_start(
@@ -891,7 +975,12 @@ pub async fn rotate_database(
         let has_begun = previous_secret.is_some()
             && reads_check(rotation_check, current_secret)
             && has_pending_table;
-        report_rotation_dry_run(pool, &tables, &rehashed_on_use, has_begun, console).await;
+        if let Err(err) =
+            report_rotation_dry_run(pool, &tables, &rehashed_on_use, has_begun, console).await
+        {
+            console.warn(&err);
+            return 1;
+        }
         return 0;
     }
 
@@ -966,13 +1055,24 @@ pub async fn rotate_database(
             }
             console.say("");
             console.say("Done: every value ENCRYPTION_SECRET_PREVIOUS encrypted is encrypted with ENCRYPTION_SECRET, and the database is marked as encrypted with it. A OneUptime process started with only ENCRYPTION_SECRET_PREVIOUS now stops at start.");
-            let post_check = read_key_check_row(pool).await.ok().flatten();
+            let post_check = match read_key_check_row(pool).await {
+                Ok(row) => row,
+                Err(err) => {
+                    console.warn(&err);
+                    return 1;
+                }
+            };
             let post_has_begun = has_pending_table
                 && reads_check(
                     post_check.as_ref().and_then(|(_, rkc)| rkc.as_deref()),
                     current_secret,
                 );
-            report_rehashed_on_use(pool, &rehashed_on_use, post_has_begun, console).await;
+            if let Err(err) =
+                report_rehashed_on_use(pool, &rehashed_on_use, post_has_begun, console).await
+            {
+                console.warn(&err);
+                return 1;
+            }
             return 0;
         }
     }
@@ -1092,13 +1192,10 @@ pub async fn adopt_encryption_secret(
     let mut undecryptable: Vec<UndecryptableColumn> = Vec::new();
     for table in &tables {
         let mut by_column: Vec<UndecryptableColumn> = Vec::new();
-        let any_non_null = table
-            .columns
-            .iter()
-            .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let mut select_cols = vec![r#""_id"::text AS "__id""#.to_string()];
+        let row_filter = table.row_filter_sql();
+        let pk_ident = quote_ident(&table.pk_column);
+        let pk_cast = table.pk_cast();
+        let mut select_cols = vec![format!(r#"{pk_ident}::text AS "__id""#)];
         if table.has_name {
             select_cols.push(r#""name"::text AS "__name""#.to_string());
         }
@@ -1127,19 +1224,25 @@ pub async fn adopt_encryption_secret(
                     is_complete: false,
                 });
             }
-            let cmp = if after_id.is_none() { ">=" } else { ">" };
-            let cursor = after_id
-                .as_deref()
-                .unwrap_or("00000000-0000-0000-0000-000000000000");
-            let sql = format!(
-                "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
-                quote_ident(&table.table)
-            );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(cursor)
-                .fetch_all(pool)
-                .await
-                .map_err(|err| format!("Error scanning {}: {err}", table.table))?;
+            let rows = if let Some(cursor) = after_id.as_deref() {
+                let sql = format!(
+                    "SELECT {select_list} FROM {} WHERE {pk_ident} > $1{pk_cast} AND ({row_filter}) ORDER BY {pk_ident} LIMIT {BATCH_SIZE}",
+                    quote_ident(&table.table)
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(cursor)
+                    .fetch_all(pool)
+                    .await
+            } else {
+                let sql = format!(
+                    "SELECT {select_list} FROM {} WHERE ({row_filter}) ORDER BY {pk_ident} LIMIT {BATCH_SIZE}",
+                    quote_ident(&table.table)
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .fetch_all(pool)
+                    .await
+            }
+            .map_err(|err| format!("Error scanning {}: {err}", table.table))?;
             if rows.is_empty() {
                 break;
             }

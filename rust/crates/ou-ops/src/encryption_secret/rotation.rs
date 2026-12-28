@@ -16,7 +16,6 @@ const SAMPLE_SIZE: usize = 24;
 const SAMPLE_PER_COLUMN: i64 = 3;
 const SAMPLE_STATEMENT_TIMEOUT_MS: i64 = 5_000;
 const MOST_TRIES_OF_A_ROW: usize = 3;
-const FIRST_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Classification of a stored ciphertext under `(current_secret, previous_secret)`
 /// (Node's `KeyOfCiphertext.read`).
@@ -385,8 +384,9 @@ fn replace_hashed_string_envelope_value(stored: &str, replacement: String) -> Op
 }
 
 fn select_list_of(table: &EncryptedTableSpec) -> String {
+    let pk_ident = quote_ident(&table.pk_column);
     let mut select_cols = vec![
-        r#""_id"::text AS "__id""#.to_string(),
+        format!(r#"{pk_ident}::text AS "__id""#),
         r#"xmin::text AS "__xmin""#.to_string(),
     ];
     for col in &table.columns {
@@ -511,8 +511,10 @@ where
         }
         let id_param = updates.len() + 1;
         let xmin_param = updates.len() + 2;
+        let pk_ident = quote_ident(&table.pk_column);
+        let pk_cast = table.pk_cast();
         let update_sql = format!(
-            "UPDATE {} SET {} WHERE \"_id\" = ${id_param}::uuid AND xmin::text = ${xmin_param}",
+            "UPDATE {} SET {} WHERE {pk_ident} = ${id_param}{pk_cast} AND xmin::text = ${xmin_param}",
             quote_ident(&table.table),
             set_clauses.join(", ")
         );
@@ -542,8 +544,10 @@ async fn rotate_row_again(
     prev_secret: &str,
     tally: &mut TableTally,
 ) -> Result<(), sqlx::Error> {
+    let pk_ident = quote_ident(&table.pk_column);
+    let pk_cast = table.pk_cast();
     let sql = format!(
-        "SELECT {select_list} FROM {} WHERE \"_id\" = $1::uuid",
+        "SELECT {select_list} FROM {} WHERE {pk_ident} = $1{pk_cast}",
         quote_ident(&table.table)
     );
     for _ in 0..MOST_TRIES_OF_A_ROW {
@@ -574,26 +578,30 @@ pub(super) async fn rotate_encrypted_table_pass(
 ) -> Option<TableTally> {
     let mut tally = TableTally::default();
     let mut after_id: Option<String> = None;
-    let any_non_null = table
-        .columns
-        .iter()
-        .map(|c| format!("{} IS NOT NULL", quote_ident(&c.column)))
-        .collect::<Vec<_>>()
-        .join(" OR ");
+    let row_filter = table.row_filter_sql();
+    let pk_ident = quote_ident(&table.pk_column);
+    let pk_cast = table.pk_cast();
     let select_list = select_list_of(table);
 
     loop {
-        let cmp = if after_id.is_none() { ">=" } else { ">" };
-        let cursor = after_id.as_deref().unwrap_or(FIRST_ID);
-        let sql = format!(
-            "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
-            quote_ident(&table.table)
-        );
-        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-        {
+        let rows = match if let Some(cursor) = after_id.as_deref() {
+            let sql = format!(
+                "SELECT {select_list} FROM {} WHERE {pk_ident} > $1{pk_cast} AND ({row_filter}) ORDER BY {pk_ident} LIMIT {BATCH_SIZE}",
+                quote_ident(&table.table)
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(cursor)
+                .fetch_all(pool)
+                .await
+        } else {
+            let sql = format!(
+                "SELECT {select_list} FROM {} WHERE ({row_filter}) ORDER BY {pk_ident} LIMIT {BATCH_SIZE}",
+                quote_ident(&table.table)
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_all(pool)
+                .await
+        } {
             Ok(rows) => rows,
             Err(err) => {
                 console.warn(&format!("Error reading {}: {err}", table.table));

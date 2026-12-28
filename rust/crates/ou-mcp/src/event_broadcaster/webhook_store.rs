@@ -251,10 +251,23 @@ impl AgentEventWebhookStore for CacheAgentEventWebhookStore {
         }
         if let Some(cache) = &self.cache {
             let cache_key = webhook_store_cache_key(key);
-            let raw = cache
-                .get(&cache_key)
-                .await
-                .map_err(|err| format!("Failed to read webhook subscriptions from cache: {err}"))?;
+            let raw = match cache.get(&cache_key).await {
+                Ok(raw) => raw,
+                Err(err) if err.is_unreadable_sealed() => {
+                    tracing::warn!(
+                        project_id = %key,
+                        cache_key = %cache_key,
+                        error = %err,
+                        "McpEventBroadcaster: stored webhook subscriptions cannot be decrypted with the current ENCRYPTION_SECRET; treating list as empty so it can be replaced"
+                    );
+                    return Ok(Vec::new());
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "Failed to read webhook subscriptions from cache: {err}"
+                    ));
+                }
+            };
             let Some(json_str) = raw else {
                 return Ok(Vec::new());
             };
@@ -645,5 +658,63 @@ mod tests {
             lock_timeout.add_subscription("p1", sub("s1"), 5).await,
             Err(WebhookRegistrationError::Store(msg)) if msg.contains("Timed out")
         ));
+
+        // Unreadable sealed value (encrypted with a rotated-out ENCRYPTION_SECRET) is treated
+        // as empty with a warning so list/add/remove can recover and replace the entry.
+        struct UnreadableSealedCache {
+            value: Mutex<Option<String>>,
+            unreadable: std::sync::atomic::AtomicBool,
+        }
+        #[async_trait]
+        impl CacheBackend for UnreadableSealedCache {
+            async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+                if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(CacheError::Backend(format!(
+                        "{key} {}",
+                        ou_cache::UNREADABLE_SEALED_VALUE_REASON
+                    )));
+                }
+                Ok(self.value.lock().clone())
+            }
+            async fn set(
+                &self,
+                _key: &str,
+                value: String,
+                _ttl: Duration,
+            ) -> Result<(), CacheError> {
+                self.unreadable
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                *self.value.lock() = Some(value);
+                Ok(())
+            }
+            async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+                self.unreadable
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                *self.value.lock() = None;
+                Ok(())
+            }
+        }
+        let sealed_cache = Arc::new(UnreadableSealedCache {
+            value: Mutex::new(None),
+            unreadable: std::sync::atomic::AtomicBool::new(true),
+        });
+        let recoverable = CacheAgentEventWebhookStore::with_cache(sealed_cache, None);
+        assert_eq!(recoverable.list_by_project("p1").await, Ok(Vec::new()));
+        assert_eq!(
+            recoverable.remove_subscription("p1", "old-id").await,
+            Ok(false)
+        );
+        assert!(recoverable
+            .add_subscription("p1", sub("s-new"), 5)
+            .await
+            .is_ok());
+        assert_eq!(
+            recoverable
+                .list_by_project("p1")
+                .await
+                .unwrap_or_default()
+                .len(),
+            1
+        );
     }
 }
