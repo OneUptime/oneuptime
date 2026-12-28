@@ -1258,6 +1258,103 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
     Ok(())
 }
 
+/// Regression test for `#21371`: `PgWorkspaceAuthLoader` never returns raw undecryptable
+/// ciphertext as a bearer token, and defaults to `DEFAULT_ENCRYPTION_SECRET` when
+/// `ENCRYPTION_SECRET` is unset.
+#[tokio::test]
+async fn pg_workspace_auth_loader_rejects_undecryptable_ciphertext_and_uses_default_secret(
+) -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+
+    let wrong_cipher = ou_crypto::encrypt("xoxb-secret-under-old-key", "old-unrotated-secret");
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("_id", "projectId", "workspaceProjectId", "workspaceType", "authToken", "miscData", "version")
+           VALUES ($1, $2::uuid, 'T-BAD', 'Slack', $3, '{"teamId":"T-BAD"}'::jsonb, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project)
+    .bind(&wrong_cipher)
+    .execute(pool)
+    .await?;
+
+    let wrong_loader = ou_workflow::PgWorkspaceAuthLoader::new(pool.clone())
+        .with_secrets("different-current-secret", None);
+    assert_eq!(
+        ou_workflow::WorkspaceAuthLoader::load_auth_token(&wrong_loader, &project, "Slack").await?,
+        None
+    );
+    assert!(
+        ou_workflow::WorkspaceAuthLoader::load_auth_record(&wrong_loader, &project, "Slack")
+            .await?
+            .is_none()
+    );
+
+    // MicrosoftTeams rows with undecryptable authToken stay connected via Bot Framework,
+    // with an empty Graph token rather than raw ciphertext.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("_id", "projectId", "workspaceProjectId", "workspaceType", "authToken", "miscData", "version")
+           VALUES ($1, $2::uuid, 'tenant-bad', 'MicrosoftTeams', $3, '{"teamId":"team-bad"}'::jsonb, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project)
+    .bind(&wrong_cipher)
+    .execute(pool)
+    .await?;
+    assert_eq!(
+        ou_workflow::WorkspaceAuthLoader::load_auth_token(
+            &wrong_loader,
+            &project,
+            "MicrosoftTeams"
+        )
+        .await?,
+        None
+    );
+    let teams_record = ou_workflow::WorkspaceAuthLoader::load_auth_record(
+        &wrong_loader,
+        &project,
+        "MicrosoftTeams",
+    )
+    .await?
+    .ok_or("MicrosoftTeams row should still load without Graph token")?;
+    assert!(teams_record.auth_token.is_empty());
+
+    // An installation without ENCRYPTION_SECRET decrypts tokens encrypted with DEFAULT_ENCRYPTION_SECRET.
+    let project_default = seed_project(pool).await?;
+    let default_cipher = ou_crypto::encrypt(
+        "xoxb-default-secret-tok",
+        ou_config::DEFAULT_ENCRYPTION_SECRET,
+    );
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("_id", "projectId", "workspaceProjectId", "workspaceType", "authToken", "miscData", "version")
+           VALUES ($1, $2::uuid, 'T-DEF', 'Slack', $3, '{"teamId":"T-DEF"}'::jsonb, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(&project_default)
+    .bind(&default_cipher)
+    .execute(pool)
+    .await?;
+
+    let default_loader =
+        ou_workflow::PgWorkspaceAuthLoader::from_env(pool.clone(), &ou_config::EnvSource::new());
+    assert_eq!(
+        ou_workflow::WorkspaceAuthLoader::load_auth_token(
+            &default_loader,
+            &project_default,
+            "Slack"
+        )
+        .await?,
+        Some("xoxb-default-secret-tok".to_owned())
+    );
+    Ok(())
+}
+
 /// A run's row as the dashboard reads it.
 #[derive(Debug, Clone)]
 pub(crate) struct RunRow {

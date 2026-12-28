@@ -15,7 +15,7 @@ use chrono::Utc;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
@@ -134,7 +134,7 @@ pub trait WorkspaceAuthLoader: Send + Sync {
 }
 
 /// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`
-/// and decrypting `authToken` via `ou_crypto::decrypt_with_rotation` (`#14449` F2).
+/// and decrypting `authToken` via `ou_crypto::read_stored_value` (`#14449` F2, `#21371`).
 #[derive(Clone)]
 pub struct PgWorkspaceAuthLoader {
     pool: PgPool,
@@ -152,14 +152,20 @@ impl fmt::Debug for PgWorkspaceAuthLoader {
 
 impl PgWorkspaceAuthLoader {
     /// Creates a new PostgreSQL workspace auth loader, reading `ENCRYPTION_SECRET`
-    /// and `ENCRYPTION_SECRET_PREVIOUS` from the process environment when present.
+    /// (falling back to [`ou_config::DEFAULT_ENCRYPTION_SECRET`] when unset) and
+    /// `ENCRYPTION_SECRET_PREVIOUS` from the process environment.
     pub fn new(pool: PgPool) -> Self {
         // Through `EnvSource`, so a key read from `ENCRYPTION_SECRET_FILE` is
         // the key, as it is everywhere else.
         let env = EnvSource::from_process_env().unwrap_or_default();
+        Self::from_env(pool, &env)
+    }
+
+    /// Creates a new PostgreSQL workspace auth loader using secrets from `env`.
+    pub fn from_env(pool: PgPool, env: &EnvSource) -> Self {
         Self {
             pool,
-            encryption_secret: env.encryption_secret(),
+            encryption_secret: Some(env.encryption_secret_or_default()),
             previous_encryption_secret: env.previous_encryption_secret(),
         }
     }
@@ -172,29 +178,37 @@ impl PgWorkspaceAuthLoader {
         previous_encryption_secret: Option<String>,
     ) -> Self {
         let sec = encryption_secret.into();
-        self.encryption_secret = (!sec.trim().is_empty()).then_some(sec);
-        self.previous_encryption_secret = previous_encryption_secret
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+        self.encryption_secret = (!sec.is_empty()).then_some(sec);
+        self.previous_encryption_secret = previous_encryption_secret.filter(|s| !s.is_empty());
         self
     }
 
     fn decrypt_token(&self, raw: Option<String>) -> Option<String> {
-        let raw = raw?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let plain = match self.encryption_secret.as_deref() {
-            Some(sec) => {
-                decrypt_with_rotation(trimmed, sec, self.previous_encryption_secret.as_deref())
-                    .unwrap_or_else(|_| trimmed.to_owned())
-            }
-            None => trimmed.to_owned(),
-        };
-        let cleaned = plain.trim().to_owned();
-        (!cleaned.is_empty()).then_some(cleaned)
+        decrypt_workspace_auth_token(
+            raw,
+            self.encryption_secret.as_deref(),
+            self.previous_encryption_secret.as_deref(),
+        )
     }
+}
+
+/// Decrypts a stored `WorkspaceProjectAuthToken.authToken` value. Legacy plaintext values pass
+/// through trimmed, while ciphertext that cannot be decrypted with the configured current or
+/// previous secret returns `None` rather than leaking raw ciphertext as an outbound bearer token.
+fn decrypt_workspace_auth_token(
+    raw: Option<String>,
+    encryption_secret: Option<&str>,
+    previous_encryption_secret: Option<&str>,
+) -> Option<String> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let current = encryption_secret.unwrap_or_default();
+    let plain = read_stored_value(trimmed, current, previous_encryption_secret)?;
+    let cleaned = plain.trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 #[async_trait]
@@ -1444,6 +1458,8 @@ pub(crate) fn required_str(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_config::DEFAULT_ENCRYPTION_SECRET;
+    use ou_crypto::encrypt;
 
     #[test]
     fn live_integration_backend_wires_default_irc_tls_connector() {
@@ -1451,6 +1467,53 @@ mod tests {
         assert!(
             backend.irc_tls_connector.is_some(),
             "LiveIntegrationBackend::new() must provide a default KitIrcTlsConnector"
+        );
+    }
+
+    #[test]
+    fn decrypt_workspace_auth_token_never_returns_undecryptable_ciphertext() {
+        let current = "current-workspace-secret-123";
+        let previous = "previous-workspace-secret-456";
+        let wrong = "unrelated-workspace-secret-789";
+
+        let with_current = encrypt("xoxb-current-token", current);
+        let with_previous = encrypt("xoxb-previous-token", previous);
+        let with_default = encrypt("xoxb-default-token", DEFAULT_ENCRYPTION_SECRET);
+        let with_wrong = encrypt("xoxb-unreachable-token", wrong);
+
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_current), Some(current), None),
+            Some("xoxb-current-token".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_previous), Some(current), Some(previous)),
+            Some("xoxb-previous-token".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_default), Some(DEFAULT_ENCRYPTION_SECRET), None),
+            Some("xoxb-default-token".to_owned())
+        );
+        // Undecryptable ciphertext returns None instead of raw ciphertext (#21371).
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_wrong.clone()), Some(current), Some(previous)),
+            None
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some(with_wrong), None, None),
+            None
+        );
+        // Legacy plaintext tokens remain readable regardless of secret configuration.
+        assert_eq!(
+            decrypt_workspace_auth_token(Some("  xoxb-legacy-plain  ".to_owned()), None, None),
+            Some("xoxb-legacy-plain".to_owned())
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(Some("   ".to_owned()), Some(current), None),
+            None
+        );
+        assert_eq!(
+            decrypt_workspace_auth_token(None, Some(current), None),
+            None
         );
     }
 }
