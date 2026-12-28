@@ -156,7 +156,7 @@ struct GlobalConfigFacts {
 async fn read_global_config(pool: &PgPool) -> Option<GlobalConfigFacts> {
     let row = sqlx::query(
         r#"SELECT "latestReleaseVersion", "serverProducts" FROM "GlobalConfig"
-           WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC LIMIT 1"#,
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(pool)
     .await

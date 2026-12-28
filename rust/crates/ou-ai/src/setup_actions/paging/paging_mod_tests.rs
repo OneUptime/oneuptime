@@ -566,7 +566,7 @@ async fn covers_live_postgres_paging_counts_responders_reach_and_levels() -> Tes
     let gc_id = match gc_id {
         Some(id) => id,
         None => {
-            let id = Uuid::new_v4();
+            let id = Uuid::nil();
             sqlx::query(r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)"#)
                 .bind(id)
                 .execute(&pool)

@@ -224,7 +224,7 @@ pub async fn allow_unverified_admin_phone_notifications(ctx: &SetupActionContext
         return false;
     }
     sqlx::query_scalar::<_, Option<bool>>(
-        r#"SELECT "allowUnverifiedAdminPhoneNotifications" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        r#"SELECT "allowUnverifiedAdminPhoneNotifications" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(&ctx.pool)
     .await

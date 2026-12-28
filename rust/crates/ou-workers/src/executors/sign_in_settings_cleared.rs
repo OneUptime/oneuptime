@@ -593,7 +593,7 @@ async fn read_management(
         return Ok(None);
     }
     let is_sso_required: Option<Option<bool>> = sqlx::query_scalar(
-        r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" ORDER BY "createdAt" LIMIT 1"#,
+        r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(pool)
     .await?;

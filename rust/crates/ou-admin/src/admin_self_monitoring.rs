@@ -130,8 +130,8 @@ fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringSettings {
 /// The settings that Monitor This OneUptime keeps: off where it never was on.
 async fn read_settings(pool: &PgPool) -> Result<StoredSelfMonitoringSettings, sqlx::Error> {
     let stored: Option<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "selfMonitoring" FROM "GlobalConfig" WHERE "deletedAt" IS NULL
-           ORDER BY "createdAt" LIMIT 1"#,
+        r#"SELECT "selfMonitoring" FROM "GlobalConfig"
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(pool)
     .await?;

@@ -264,7 +264,7 @@ pub fn read_state(value: Option<&Value>) -> Vec<HostChecksReport> {
 /// (`HostChecksStore.readState`).
 pub async fn read_host_checks(pool: &PgPool) -> Result<Vec<HostChecksReport>, String> {
     let kept: Option<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(pool)
     .await

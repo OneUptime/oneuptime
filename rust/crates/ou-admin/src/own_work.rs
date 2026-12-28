@@ -146,7 +146,7 @@ pub async fn read_global_runners(
     starting_products: &str,
 ) -> Result<Vec<GlobalRunner>, sqlx::Error> {
     let saved: Option<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "serverProducts" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        r#"SELECT "serverProducts" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
     )
     .fetch_optional(pool)
     .await?;

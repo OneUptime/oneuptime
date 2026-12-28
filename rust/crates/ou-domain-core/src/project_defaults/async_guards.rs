@@ -24,11 +24,11 @@ async fn saved_choice_of_call_voices(service: &PgService) -> Result<Option<bool>
         return Ok(None);
     };
     let select = Map::from_iter([(column.to_string(), Value::Bool(true))]);
-    let (props, everything) = (root_no_hooks(), Map::new());
+    let props = root_no_hooks();
     let found = service
-        .find_by(table, everything, Some(&select), None, 0, 1, &props, false)
+        .find_one_by_id(table, Uuid::nil(), Some(&select), &props)
         .await?;
-    let saved = found.rows.first().and_then(|row| row.get(column));
+    let saved = found.as_ref().and_then(|row| row.get(column));
     Ok(saved.and_then(Value::as_bool))
 }
 
@@ -170,20 +170,10 @@ pub async fn apply_creator_checks_and_contact(
                     // server closed to new projects never opens because its database stalled.
                     // No settings row at all is the default, which lets people create projects.
                     let found = service
-                        .find_by(
-                            gc_table,
-                            Map::new(),
-                            Some(&sel),
-                            None,
-                            0,
-                            1,
-                            &root_no_hooks(),
-                            false,
-                        )
+                        .find_one_by_id(gc_table, Uuid::nil(), Some(&sel), &root_no_hooks())
                         .await?;
                     if found
-                        .rows
-                        .first()
+                        .as_ref()
                         .and_then(|r| r.get("disableUserProjectCreation"))
                         .and_then(Value::as_bool)
                         == Some(true)

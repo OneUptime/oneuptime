@@ -367,7 +367,7 @@ pub(crate) async fn assert_may_change_local_sign_in(
     let config = rows_of(
         ctx,
         "GlobalConfig",
-        json!({}),
+        json!({ "_id": Uuid::nil().to_string() }),
         json!({ "requireSsoForLogin": true }),
         1,
     );

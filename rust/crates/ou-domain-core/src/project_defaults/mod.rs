@@ -1104,19 +1104,10 @@ pub async fn apply_server_retention_defaults(
         ("maxTelemetryRetentionInDays".to_string(), Value::Bool(true)),
     ]);
     let gc = match service
-        .find_by(
-            gc_table,
-            Map::new(),
-            Some(&select),
-            None,
-            0,
-            1,
-            &root_no_hooks(),
-            false,
-        )
+        .find_one_by_id(gc_table, Uuid::nil(), Some(&select), &root_no_hooks())
         .await
     {
-        Ok(res) => res.rows.into_iter().next(),
+        Ok(row) => row,
         Err(err) => {
             warn!(
                 project_id = %project_id,
@@ -1413,6 +1404,75 @@ mod coverage_push_tests {
                 .is_empty()
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disable_user_project_creation_and_retention_read_singleton_despite_shadow_row(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let uid = Uuid::new_v4();
+        let pid = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isMasterAdmin")
+               VALUES ($1, 1, $2, 'Member', $3, false)"#,
+        )
+        .bind(uid)
+        .bind(format!("member-{uid}@example.com"))
+        .bind(format!("member-{uid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "disableUserProjectCreation" = true,
+                   "defaultIncidentRetentionInDays" = 90,
+                   "defaultAlertRetentionInDays" = 60
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+        // Insert a newer stray row with opposite values (distinct disableSignup and
+        // isMasterApiKeyEnabled values to satisfy the table's unique constraints).
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" (
+                   "_id", "version", "createdAt", "updatedAt",
+                   "disableSignup",
+                   "isMasterApiKeyEnabled",
+                   "disableUserProjectCreation",
+                   "defaultIncidentRetentionInDays",
+                   "defaultAlertRetentionInDays"
+               ) VALUES (
+                   $1, 1, NOW() + interval '1 hour', NOW() + interval '1 hour',
+                   true, true, false, 30, 30
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+
+        let project_table = find_table("Project").ok_or("Project table")?;
+        let mut data = Map::from_iter([("name".to_string(), json!("Pinned"))]);
+        let user_props = InteractionProps::for_user(uid.to_string(), None::<String>);
+        let err = apply_creator_checks_and_contact(&service, project_table, &mut data, &user_props)
+            .await
+            .err()
+            .ok_or("singleton disableUserProjectCreation=true must refuse non-admin create")?;
+        assert!(
+            matches!(err, DbError::NotAuthorized(ref msg) if msg == PROJECT_CREATION_RESTRICTED_MESSAGE),
+            "unexpected error: {err:?}"
+        );
+
+        let patch =
+            apply_server_retention_defaults(&service, project_table, &pid.to_string()).await;
+        assert_eq!(patch.get("incidentRetentionInDays"), Some(&json!(90)));
+        assert_eq!(patch.get("alertRetentionInDays"), Some(&json!(60)));
         Ok(())
     }
 

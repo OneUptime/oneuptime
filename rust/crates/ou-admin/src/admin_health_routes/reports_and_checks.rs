@@ -427,7 +427,7 @@ pub(crate) async fn handle_post_backup_run(
     let now = Utc::now();
     let previous = match state.postgres_pool() {
         Some(pool) => match sqlx::query_scalar::<_, Option<Value>>(
-            r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+            r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(pool)
         .await
@@ -524,7 +524,7 @@ pub(crate) async fn handle_post_host_checks(
         let mut forgotten = state.forget_host_check(tool) | state.forget_host_check(source_key);
         if let Some(pool) = state.postgres_pool() {
             let existing: Option<Value> = match sqlx::query_scalar::<_, Option<Value>>(
-                r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+                r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
             )
             .fetch_optional(pool)
             .await
@@ -661,7 +661,7 @@ pub(crate) async fn handle_post_host_checks(
 
     if let Some(pool) = state.postgres_pool() {
         let existing: Option<Value> = match sqlx::query_scalar::<_, Option<Value>>(
-            r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+            r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL"#,
         )
         .fetch_optional(pool)
         .await
