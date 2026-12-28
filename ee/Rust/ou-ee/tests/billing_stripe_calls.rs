@@ -2971,3 +2971,43 @@ async fn update_customer_business_details_clears_line2_and_country() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_coupon_delete_ignores_missing_and_surfaces_other_errors() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    mock.on(
+        "DELETE /coupons/cpn_ok",
+        vec![reply(200, json!({ "id": "cpn_ok", "deleted": true }))],
+    );
+    mock.on(
+        "DELETE /coupons/cpn_404",
+        vec![refusal(
+            404,
+            "invalid_request_error",
+            Some("resource_missing"),
+            "No such coupon",
+        )],
+    );
+    mock.on(
+        "DELETE /coupons/cpn_missing_code",
+        vec![refusal(
+            400,
+            "invalid_request_error",
+            Some("resource_missing"),
+            "No such coupon",
+        )],
+    );
+    mock.on(
+        "DELETE /coupons/cpn_err",
+        always(5, refusal(500, "api_error", None, "Stripe down")),
+    );
+
+    stripe.delete_coupon("cpn_ok").await?;
+    stripe.delete_coupon("cpn_404").await?;
+    stripe.delete_coupon("cpn_missing_code").await?;
+    let err = stripe.delete_coupon("cpn_err").await;
+    assert!(err.is_err(), "expected 500 error to propagate");
+    Ok(())
+}

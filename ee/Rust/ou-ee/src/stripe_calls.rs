@@ -1473,6 +1473,16 @@ impl StripeApi<'_> {
         let created = self.post("/coupons", &params, None).await?;
         Ok(text(&created["id"]))
     }
+
+    /// Deletes a Stripe coupon, treating 404 or `resource_missing` as already deleted.
+    pub(crate) async fn delete_coupon(&self, coupon_id: &str) -> Result<(), BillingError> {
+        let path = format!("/coupons/{}", encode_path_segment(coupon_id));
+        match self.delete(&path, &[]).await {
+            Ok(_) => Ok(()),
+            Err(err) if err.status == Some(404) || err.is_resource_missing() => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

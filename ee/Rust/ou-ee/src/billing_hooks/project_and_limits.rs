@@ -279,7 +279,6 @@ impl ModelHooks for ProjectBillingHooks {
         };
 
         type PromoRow = (
-            bool,
             Option<String>,
             Option<String>,
             Option<Uuid>,
@@ -289,7 +288,7 @@ impl ModelHooks for ProjectBillingHooks {
             Option<i32>,
         );
         let promo: Option<PromoRow> = sqlx::query_as(
-            r#"SELECT pc."isPromoCodeUsed", pc."userEmail", pc."planType",
+            r#"SELECT pc."userEmail", pc."planType",
                       pc."resellerId", pc."resellerPlanId", pc."resellerLicenseId",
                       rp."monitorLimit", rp."teamMemberLimit"
                FROM "PromoCode" pc
@@ -303,7 +302,6 @@ impl ModelHooks for ProjectBillingHooks {
         .map_err(sqlx_db_err)?;
 
         let Some((
-            is_used,
             promo_email,
             promo_plan_type,
             reseller_id,
@@ -313,10 +311,7 @@ impl ModelHooks for ProjectBillingHooks {
             seat_limit,
         )) = promo
         else {
-            return Ok(OnCreate::with_carry_forward(
-                create_by,
-                CarryForward::new(PromoCodeCreateCarry { promo_code: code }),
-            ));
+            return Ok(OnCreate::new(create_by));
         };
 
         if let Some(expected_email) = promo_email
@@ -349,11 +344,6 @@ impl ModelHooks for ProjectBillingHooks {
                 ));
             }
         }
-        if is_used {
-            return Err(DbError::BadData(
-                "This promo code has already been used. Leave Promo Code empty to create the project without it.".to_string(),
-            ));
-        }
         let requested_plan_name = create_by
             .data
             .get("paymentProviderPlanId")
@@ -369,6 +359,16 @@ impl ModelHooks for ProjectBillingHooks {
                     "Promocode is not valid for this plan. Please select the {expected_plan} plan."
                 )));
             }
+        }
+        let store = PgBillingStore::new(pool.clone());
+        let claimed = store
+            .claim_promo_code(&code, Utc::now())
+            .await
+            .map_err(sqlx_db_err)?;
+        if !claimed {
+            return Err(DbError::BadData(
+                "This promo code has already been used. Leave Promo Code empty to create the project without it.".to_string(),
+            ));
         }
         if let Some(ml) = monitor_limit.filter(|&v| v > 0) {
             create_by
@@ -414,13 +414,37 @@ impl ModelHooks for ProjectBillingHooks {
             on_create.carry_forward.take::<PromoCodeCreateCarry>(),
         ) {
             let store = PgBillingStore::new(pool.clone());
-            let redeemed = store.redeem_promo_code(&carry.promo_code, pid, Utc::now());
+            let attached = store.attach_claimed_promo_code_to_project(&carry.promo_code, pid);
             let not_used = format!(
                 "Project {pid} was made with a promo code, which could not be marked as used"
             );
-            or_logged(redeemed.await, not_used);
+            or_logged(attached.await, not_used);
         }
         Ok(created)
+    }
+
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        let runtime = self.runtime.get();
+        if let (Some(pool), Some(carry)) = (
+            runtime.pool.as_ref(),
+            on_create.and_then(|oc| oc.carry_forward.take::<PromoCodeCreateCarry>()),
+        ) {
+            let store = PgBillingStore::new(pool.clone());
+            let released = store.release_promo_code_claim(&carry.promo_code).await;
+            or_logged(
+                released,
+                format_args!(
+                    "Could not release claimed promo code {} after project creation failed",
+                    carry.promo_code
+                ),
+            );
+        }
     }
 
     async fn on_update_success(

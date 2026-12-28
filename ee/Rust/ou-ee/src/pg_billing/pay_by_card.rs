@@ -22,7 +22,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE;
 use ou_domain_core::billing_projects::{PlanChanged, CUSTOM_PRICING_MARKETPLACE_MESSAGE};
 use ou_domain_core::projects_served_again::{read_served, resume};
 use serde_json::json;
@@ -119,13 +118,6 @@ pub(super) async fn pg_pay_by_card(
     let may = MAY_PAY_BY_CARD;
     let (session, body) =
         checked_billing_request(&state, &caller, &raw_body, may, NOT_BILLING_MANAGER).await?;
-    if session.props().is_read_only_credential {
-        let refusal = thrown(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            READ_ONLY_CREDENTIAL_MESSAGE,
-        );
-        return Err(refusal);
-    }
     let plan_id = body
         .get("data")
         .and_then(|data| data["paymentProviderPlanId"].as_str());

@@ -47,7 +47,7 @@ use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingH
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
-use ou_security::CaptchaVerifier;
+use ou_security::{CaptchaVerifier, ClientIpResolver};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
@@ -88,8 +88,9 @@ use crate::pg_marketplace::{
     build_pg_cloud_marketplace_api_router, NewProjects, PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
-    build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
-    PgScimApiState, PgScimStore,
+    build_pg_scim_api_router, build_pg_scim_identity_router_with_oauth_limit,
+    register_scim_model_hooks, PgScimApiState, PgScimStore, SCIM_OAUTH_TOKEN_RATE_LIMIT_PER_IP,
+    SCIM_OAUTH_TOKEN_RATE_LIMIT_WINDOW_SECS,
 };
 use crate::plan_change_notices::{RememberedPlans, SubscriptionNotices};
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
@@ -778,7 +779,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
         {
             let router = match spec.kind {
                 EnterpriseRouterKind::ScimIdentity => {
-                    build_pg_scim_identity_router(Arc::clone(&scim_state))
+                    build_pg_scim_identity_router_with_oauth_limit(
+                        Arc::clone(&scim_state),
+                        SCIM_OAUTH_TOKEN_RATE_LIMIT_PER_IP,
+                        SCIM_OAUTH_TOKEN_RATE_LIMIT_WINDOW_SECS,
+                        ClientIpResolver::from_env(context.env),
+                    )
                 }
                 EnterpriseRouterKind::ScimApi => {
                     build_pg_scim_api_router(Arc::clone(&scim_state), auth.clone())
@@ -833,11 +839,12 @@ impl EnterpriseModule for OneUptimeEnterprise {
                         Some(context.database.enterprise_features()),
                     );
                     let plans = subscription_plans_from_env(context.env);
+                    let stripe_raw = stripe_client(context.env);
                     let marketing_sink: Arc<dyn MarketingEventSink> =
                         Arc::new(SaasBillingMarketingSink::new(
                             context.datastores.postgres.clone(),
                             plans.clone(),
-                            stripe_client(context.env),
+                            stripe_raw.clone(),
                             Arc::new(SaasAnalytics::from_env(context.env, true)),
                         ));
                     let billing_state = Arc::new(
@@ -854,6 +861,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                             ),
                         )
                         .with_pg_service(context.database.service())
+                        .with_stripe_client(stripe_raw)
                         .with_cache(cache)
                         .with_semaphore(semaphore)
                         .with_plans(plans)

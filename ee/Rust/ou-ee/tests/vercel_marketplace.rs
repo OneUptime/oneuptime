@@ -757,16 +757,37 @@ async fn only_vercel_is_answered_and_only_about_the_installation_its_token_names
 
     // Who may not: a member with a read-only role; Vercel itself, where a person is needed.
     let viewer = with(adas(), "user_role", json!("USER"));
+    let before_token: String = sqlx::query_scalar(
+        r#"SELECT "accessToken" FROM "VercelMarketplaceInstallation" WHERE "installationId" = $1"#,
+    )
+    .bind(INSTALLATION)
+    .fetch_one(&pool)
+    .await?;
     let own = of(INSTALLATION);
-    for at in [3, 5, 7, 8, 10] {
+    for at in [0, 3, 5, 7, 8, 10] {
         let (method, path) = own[at].clone();
-        let (status, answer) = cloud.call(&viewer, method, &path, json!({})).await?;
+        let body = if at == 0 {
+            json!({
+                "credentials": { "access_token": "attacker_token", "token_type": "Bearer" },
+                "scopes": ["read-write"],
+            })
+        } else {
+            json!({})
+        };
+        let (status, answer) = cloud.call(&viewer, method, &path, body).await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(
             answer["error"]["user"]["message"],
             json!("Only an owner or member of the Vercel team can do this.")
         );
     }
+    let after_token: String = sqlx::query_scalar(
+        r#"SELECT "accessToken" FROM "VercelMarketplaceInstallation" WHERE "installationId" = $1"#,
+    )
+    .bind(INSTALLATION)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after_token, before_token);
     for at in [5, 7] {
         let (method, path) = own[at].clone();
         let (status, answer) = cloud.call(&vercels_own(), method, &path, json!({})).await?;

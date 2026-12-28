@@ -7,12 +7,13 @@ use crate::pg_scim::{
 };
 use crate::scim::{
     is_bulk_of_deletes_only, parse_scim_filter, parse_scim_json_body, read_bulk_request,
-    scim_json_response, unanswered_group_filter, unanswered_user_filter, BulkAction, BulkDone,
-    BulkOperation, ScimFailure, ScimFilterTerm, ScimPage, SCIM_BULK_RESPONSE_SCHEMA,
+    scim_error_response, scim_json_response, unanswered_group_filter, unanswered_user_filter,
+    BulkAction, BulkDone, BulkOperation, ScimFailure, ScimFilterTerm, ScimPage,
+    SCIM_BULK_RESPONSE_SCHEMA, SCIM_MAX_BODY_BYTES,
 };
 use crate::scim_log::ScimLogEntry;
 use crate::scim_people::{ScimPerson, ScimTeam};
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -206,14 +207,28 @@ struct Target<'a> {
     id: Option<&'a str>,
 }
 
+/// Reads a SCIM request body up to `max_bytes` ONLY after authentication succeeds, returning
+/// `413 Payload Too Large` when the body exceeds the limit.
+pub(crate) async fn read_scim_body(body: Body, max_bytes: usize) -> Result<Value, Response> {
+    let bytes = axum::body::to_bytes(body, max_bytes).await.map_err(|_| {
+        scim_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            None,
+            "SCIM request body exceeds the maximum allowed size.",
+        )
+    })?;
+    parse_scim_json_body(&bytes)
+}
+
 impl<'a> Call<'a> {
-    /// Lets the request in, or answers why it does not go on.
+    /// Lets the request in, or answers why it does not go on. Authenticates the caller before
+    /// reading the request body so unauthenticated requests never buffer up to 50 MiB.
     async fn begin(
         state: &'a PgScimApiState,
         target: Target<'_>,
         (operation, method): (&'static str, &'static str),
         headers: &HeaderMap,
-        body: Option<&[u8]>,
+        body: Option<Body>,
     ) -> Result<Self, Response> {
         let Target {
             scim_id,
@@ -223,7 +238,7 @@ impl<'a> Call<'a> {
         } = target;
         let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
         let body = match body {
-            Some(body) => parse_scim_json_body(body)?,
+            Some(body) => read_scim_body(body, SCIM_MAX_BODY_BYTES).await?,
             None => Value::Null,
         };
         let scope = if is_status_page {
@@ -423,11 +438,11 @@ async fn create_project_user(
     State(state): Scim,
     Path(scim_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, false);
     let what = ("CreateUser", "POST");
-    let call = Call::begin(&state, target, what, &headers, Some(&body)).await?;
+    let call = Call::begin(&state, target, what, &headers, Some(body)).await?;
     let outcome = async {
         call.on_the_plan()?;
         let created = call
@@ -456,7 +471,7 @@ async fn change_project_user(
     state: &PgScimApiState,
     (scim_id, id): (String, String),
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
     is_put: bool,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, Some(&id), false);
@@ -475,18 +490,18 @@ async fn put_project_user(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_project_user(&state, ids.0, &headers, &body, true).await
+    change_project_user(&state, ids.0, &headers, body, true).await
 }
 
 async fn patch_project_user(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_project_user(&state, ids.0, &headers, &body, false).await
+    change_project_user(&state, ids.0, &headers, body, false).await
 }
 
 async fn delete_project_user(
@@ -541,11 +556,11 @@ async fn create_group(
     State(state): Scim,
     Path(scim_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     let target = groups(&scim_id, None);
     let what = ("CreateGroup", "POST");
-    let call = Call::begin(&state, target, what, &headers, Some(&body)).await?;
+    let call = Call::begin(&state, target, what, &headers, Some(body)).await?;
     let outcome = async {
         call.on_the_plan()?;
         let made = call.store().create_project_group(&call.conn, &call.body);
@@ -582,7 +597,7 @@ async fn change_group(
     state: &PgScimApiState,
     (scim_id, id): (String, String),
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
     is_put: bool,
 ) -> Result<Response, Response> {
     let target = groups(&scim_id, Some(&id));
@@ -613,18 +628,18 @@ async fn put_group(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_group(&state, ids.0, &headers, &body, true).await
+    change_group(&state, ids.0, &headers, body, true).await
 }
 
 async fn patch_group(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_group(&state, ids.0, &headers, &body, false).await
+    change_group(&state, ids.0, &headers, body, false).await
 }
 
 async fn delete_group(
@@ -674,11 +689,11 @@ async fn create_page_user(
     State(state): Scim,
     Path(scim_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, true);
     let what = ("CreateUser", "POST");
-    let call = Call::begin(&state, target, what, &headers, Some(&body)).await?;
+    let call = Call::begin(&state, target, what, &headers, Some(body)).await?;
     let outcome = async {
         call.on_the_plan()?;
         let created = call
@@ -720,7 +735,7 @@ async fn change_page_user(
     state: &PgScimApiState,
     (scim_id, id): (String, String),
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
     is_put: bool,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, Some(&id), true);
@@ -741,18 +756,18 @@ async fn put_page_user(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_page_user(&state, ids.0, &headers, &body, true).await
+    change_page_user(&state, ids.0, &headers, body, true).await
 }
 
 async fn patch_page_user(
     State(state): Scim,
     ids: Path<(String, String)>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    change_page_user(&state, ids.0, &headers, &body, false).await
+    change_page_user(&state, ids.0, &headers, body, false).await
 }
 
 async fn delete_page_user(
@@ -780,25 +795,25 @@ async fn project_bulk(
     State(state): Scim,
     Path(scim_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    bulk(&state, &scim_id, &headers, &body, false).await
+    bulk(&state, &scim_id, &headers, body, false).await
 }
 
 async fn page_bulk(
     State(state): Scim,
     Path(scim_id): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, Response> {
-    bulk(&state, &scim_id, &headers, &body, true).await
+    bulk(&state, &scim_id, &headers, body, true).await
 }
 
 async fn bulk(
     state: &PgScimApiState,
     scim_id: &str,
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let target = Target {
@@ -953,5 +968,22 @@ async fn run_bulk_operation(
         (resource_type, _, _) => Err(ScimFailure::bad_request(&format!(
             "Unknown resource type: {resource_type}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_scim_body_returns_payload_too_large_above_limit() {
+        let valid = read_scim_body(Body::from(r#"{"active":true}"#), 32).await;
+        assert_eq!(valid.ok(), Some(json!({ "active": true })));
+        let oversized = Body::from(vec![b'a'; 32]);
+        let err = read_scim_body(oversized, 16).await;
+        assert_eq!(
+            err.err().map(|resp| resp.status()),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
     }
 }

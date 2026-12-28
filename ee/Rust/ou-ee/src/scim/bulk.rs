@@ -595,22 +595,36 @@ impl ScimPage<Value> {
     }
 }
 
+/// Maximum number of parameters accepted by `/scim/oauth/token`.
+pub const SCIM_OAUTH_TOKEN_MAX_PARAMS: usize = 32;
+
 /// Parses `/scim/oauth/token` body accepting either JSON or `application/x-www-form-urlencoded`
-/// (`#14489` #12).
-pub(crate) fn parse_oauth_token_params(body: &str) -> HashMap<String, String> {
+/// (`#14489` #12), capping parameter count at [`SCIM_OAUTH_TOKEN_MAX_PARAMS`] to prevent
+/// unbounded allocation on unauthenticated token requests.
+pub(crate) fn parse_oauth_token_params(
+    body: &str,
+) -> Result<HashMap<String, String>, &'static str> {
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-            return map
+            if map.len() > SCIM_OAUTH_TOKEN_MAX_PARAMS {
+                return Err("Too many parameters in token request.");
+            }
+            return Ok(map
                 .into_iter()
                 .filter_map(|(k, v)| match v {
                     Value::String(s) => Some((k, s)),
                     _ => None,
                 })
-                .collect();
+                .collect());
         }
     }
-    url::form_urlencoded::parse(body.as_bytes())
-        .into_owned()
-        .collect()
+    let mut params = HashMap::new();
+    for (count, (key, value)) in url::form_urlencoded::parse(body.as_bytes()).enumerate() {
+        if count >= SCIM_OAUTH_TOKEN_MAX_PARAMS {
+            return Err("Too many parameters in token request.");
+        }
+        params.insert(key.into_owned(), value.into_owned());
+    }
+    Ok(params)
 }

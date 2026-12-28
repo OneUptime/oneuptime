@@ -7,7 +7,8 @@
 use crate::license::{
     compute_effective_user_count, is_license_live, sanitize_master_admin_emails,
     sanitize_user_email_hashes, sha256_hex, EffectiveLicenseUsageInput, LicenseInputs,
-    LicenseUserCountSource, ReportedInstanceUsage, MAX_INSTANCES_PER_LICENSE, TOO_MANY_INSTANCES,
+    LicenseUserCountSource, ReportedInstanceUsage, MAX_INSTANCES_PER_LICENSE,
+    MAX_SELF_SERVED_OFFLINE_INSTALLATIONS, TOO_MANY_INSTANCES,
 };
 use crate::license_hooks::parse_license_contacts;
 use crate::pg_billing::BillingMailer;
@@ -25,7 +26,7 @@ use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Row as _};
+use sqlx::{PgConnection, PgPool, Row as _};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -1256,15 +1257,67 @@ impl PgLicenseStore {
         Ok(rows)
     }
 
-    /// Lists distinct installation IDs that already received an offline token for `license_id`.
-    pub async fn list_offline_token_installations(
+    /// Atomically opens an access link while locking the parent `"EnterpriseLicense"` row
+    /// (`FOR UPDATE OF l`), checks the self-served offline-installation cap
+    /// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`), verifies signing availability and license expiry,
+    /// and records `"EnterpriseLicenseActivity"` before committing so concurrent requests cannot
+    /// race past the 10-installation cap.
+    pub async fn reserve_offline_token_by_link_hash(
         &self,
-        license_id: Uuid,
-    ) -> Result<BTreeSet<String>, sqlx::Error> {
-        let history = self
-            .list_offline_token_installation_history(license_id)
-            .await?;
-        Ok(history.into_iter().map(|(id, _)| id).collect())
+        token_hash: &str,
+        instance_id: &str,
+        has_signing_key: bool,
+        now: DateTime<Utc>,
+    ) -> Result<ReserveOfflineTokenOutcome, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(opened) = open_access_link_by_hash_with(&mut tx, token_hash, now, true).await?
+        else {
+            return Ok(ReserveOfflineTokenOutcome::NotFound);
+        };
+        let rec = opened.license;
+        let installations: BTreeSet<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "instanceId"
+               FROM "EnterpriseLicenseActivity"
+               WHERE "enterpriseLicenseId" = $1
+                 AND "activityType" = $2
+                 AND "instanceId" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rec.id)
+        .bind(ACTIVITY_OFFLINE_TOKEN_ISSUED)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        if !installations.contains(instance_id)
+            && installations.len() >= MAX_SELF_SERVED_OFFLINE_INSTALLATIONS
+        {
+            return Ok(ReserveOfflineTokenOutcome::LimitReached(
+                installations.len(),
+            ));
+        }
+        if !has_signing_key {
+            return Ok(ReserveOfflineTokenOutcome::Unavailable);
+        }
+        if !is_license_live(rec.expires_at, now) {
+            return Ok(ReserveOfflineTokenOutcome::Expired);
+        }
+        sqlx::query(
+            r#"INSERT INTO "EnterpriseLicenseActivity"
+               (_id, version, "enterpriseLicenseId", "activityType",
+                "instanceId", "licenseExpiresAt", "actorEmail", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'System')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(rec.id)
+        .bind(ACTIVITY_OFFLINE_TOKEN_ISSUED)
+        .bind(instance_id)
+        .bind(rec.expires_at)
+        .bind(&opened.viewer_email)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ReserveOfflineTokenOutcome::Reserved(Box::new(rec)))
     }
 
     /// Creates a new `"EnterpriseLicenseAccessLink"` row storing full 64-hex-char SHA-256 of
@@ -1302,91 +1355,8 @@ impl PgLicenseStore {
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<PgOpenedLicensePage>, sqlx::Error> {
-        let row = sqlx::query(
-            r#"SELECT a._id AS link_id, a.email AS viewer_email, a."expiresAt" AS link_expires_at,
-                      l._id AS id, l."companyName" AS company_name, l."licenseKey" AS license_key,
-                      l."expiresAt" AS expires_at, l."userLimit" AS user_limit,
-                      l."isEvaluationLicense" AS is_eval, l."canBeWhiteLabelled" AS white_label,
-                      l.email AS email, l."otherContactEmails" AS other_contacts,
-                      l."currentUserCount" AS current_user_count,
-                      l."userCountUpdatedAt" AS user_count_updated_at,
-                      l."userCountSource" AS user_count_source,
-                      l."legacyUserCount" AS legacy_user_count,
-                      l."legacyUserCountUpdatedAt" AS legacy_user_count_updated_at,
-                      l."customerNotifiedExpiresAt" AS customer_notified_expires_at
-               FROM "EnterpriseLicenseAccessLink" a
-               JOIN "EnterpriseLicense" l ON l._id = a."enterpriseLicenseId"
-               WHERE a."tokenHash" = $1
-                 AND a."revokedAt" IS NULL
-                 AND a."expiresAt" > $2
-                 AND a."deletedAt" IS NULL
-                 AND l."deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(token_hash)
-        .bind(now)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let link_id: Uuid = row.try_get("link_id")?;
-        let viewer_email: String = row.try_get("viewer_email")?;
-        let link_expires_at: DateTime<Utc> = row.try_get("link_expires_at")?;
-        let id: Uuid = row.try_get("id")?;
-        let company_name: String = row.try_get("company_name")?;
-        let license_key: String = row.try_get("license_key")?;
-        let expires_at: DateTime<Utc> = row.try_get("expires_at")?;
-        let user_limit: Option<i32> = row.try_get("user_limit")?;
-        let is_eval: bool = row.try_get("is_eval")?;
-        let white_label: bool = row.try_get("white_label")?;
-        let email: Option<String> = row.try_get("email")?;
-        let other_contacts: Option<String> = row.try_get("other_contacts")?;
-        let current_user_count: Option<i32> = row.try_get("current_user_count")?;
-        let user_count_updated_at: Option<DateTime<Utc>> = row.try_get("user_count_updated_at")?;
-        let user_count_source: Option<String> = row.try_get("user_count_source")?;
-        let legacy_user_count: Option<i32> = row.try_get("legacy_user_count")?;
-        let legacy_user_count_updated_at: Option<DateTime<Utc>> =
-            row.try_get("legacy_user_count_updated_at")?;
-        let customer_notified_expires_at: Option<DateTime<Utc>> =
-            row.try_get("customer_notified_expires_at")?;
-        let license = row_to_license((
-            id,
-            company_name,
-            license_key,
-            expires_at,
-            user_limit,
-            is_eval,
-            white_label,
-            email,
-            other_contacts,
-            current_user_count,
-            user_count_updated_at,
-            user_count_source,
-            legacy_user_count,
-            legacy_user_count_updated_at,
-            customer_notified_expires_at,
-        ));
-        let normalized_viewer = viewer_email.trim().to_ascii_lowercase();
-        let contacts = license.contacts();
-        if !contacts.iter().any(|c| c == &normalized_viewer) {
-            return Ok(None);
-        }
-        sqlx::query(
-            r#"UPDATE "EnterpriseLicenseAccessLink"
-               SET "lastUsedAt" = $2, "updatedAt" = NOW()
-               WHERE _id = $1"#,
-        )
-        .bind(link_id)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(Some(PgOpenedLicensePage {
-            link_id,
-            viewer_email: normalized_viewer,
-            link_expires_at,
-            license,
-        }))
+        let mut conn = self.pool.acquire().await?;
+        open_access_link_by_hash_with(&mut conn, token_hash, now, false).await
     }
 
     /// Finds the active `"EnterpriseLicense"` matching an unrevoked, unexpired portal access link hash.
@@ -1421,6 +1391,116 @@ impl PgLicenseStore {
         .await?;
         Ok(res.rows_affected())
     }
+}
+
+/// Outcome of atomically reserving an offline license token installation slot.
+#[derive(Debug)]
+pub enum ReserveOfflineTokenOutcome {
+    /// Access link or parent license not found / no longer valid.
+    NotFound,
+    /// License already reached the self-served offline installation limit.
+    LimitReached(usize),
+    /// Server does not have an Ed25519 offline signing key configured.
+    Unavailable,
+    /// License has already expired.
+    Expired,
+    /// Reservation committed; caller may sign and return the offline token for this license.
+    Reserved(Box<PgEnterpriseLicense>),
+}
+
+async fn open_access_link_by_hash_with(
+    conn: &mut PgConnection,
+    token_hash: &str,
+    now: DateTime<Utc>,
+    lock_license: bool,
+) -> Result<Option<PgOpenedLicensePage>, sqlx::Error> {
+    let lock_clause = if lock_license { " FOR UPDATE OF l" } else { "" };
+    let sql = format!(
+        r#"SELECT a._id AS link_id, a.email AS viewer_email, a."expiresAt" AS link_expires_at,
+                  l._id AS id, l."companyName" AS company_name, l."licenseKey" AS license_key,
+                  l."expiresAt" AS expires_at, l."userLimit" AS user_limit,
+                  l."isEvaluationLicense" AS is_eval, l."canBeWhiteLabelled" AS white_label,
+                  l.email AS email, l."otherContactEmails" AS other_contacts,
+                  l."currentUserCount" AS current_user_count,
+                  l."userCountUpdatedAt" AS user_count_updated_at,
+                  l."userCountSource" AS user_count_source,
+                  l."legacyUserCount" AS legacy_user_count,
+                  l."legacyUserCountUpdatedAt" AS legacy_user_count_updated_at,
+                  l."customerNotifiedExpiresAt" AS customer_notified_expires_at
+           FROM "EnterpriseLicenseAccessLink" a
+           JOIN "EnterpriseLicense" l ON l._id = a."enterpriseLicenseId"
+           WHERE a."tokenHash" = $1
+             AND a."revokedAt" IS NULL
+             AND a."expiresAt" > $2
+             AND a."deletedAt" IS NULL
+             AND l."deletedAt" IS NULL
+           LIMIT 1{lock_clause}"#,
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(token_hash)
+        .bind(now)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let link_id: Uuid = row.try_get("link_id")?;
+    let viewer_email: String = row.try_get("viewer_email")?;
+    let link_expires_at: DateTime<Utc> = row.try_get("link_expires_at")?;
+    let id: Uuid = row.try_get("id")?;
+    let company_name: String = row.try_get("company_name")?;
+    let license_key: String = row.try_get("license_key")?;
+    let expires_at: DateTime<Utc> = row.try_get("expires_at")?;
+    let user_limit: Option<i32> = row.try_get("user_limit")?;
+    let is_eval: bool = row.try_get("is_eval")?;
+    let white_label: bool = row.try_get("white_label")?;
+    let email: Option<String> = row.try_get("email")?;
+    let other_contacts: Option<String> = row.try_get("other_contacts")?;
+    let current_user_count: Option<i32> = row.try_get("current_user_count")?;
+    let user_count_updated_at: Option<DateTime<Utc>> = row.try_get("user_count_updated_at")?;
+    let user_count_source: Option<String> = row.try_get("user_count_source")?;
+    let legacy_user_count: Option<i32> = row.try_get("legacy_user_count")?;
+    let legacy_user_count_updated_at: Option<DateTime<Utc>> =
+        row.try_get("legacy_user_count_updated_at")?;
+    let customer_notified_expires_at: Option<DateTime<Utc>> =
+        row.try_get("customer_notified_expires_at")?;
+    let license = row_to_license((
+        id,
+        company_name,
+        license_key,
+        expires_at,
+        user_limit,
+        is_eval,
+        white_label,
+        email,
+        other_contacts,
+        current_user_count,
+        user_count_updated_at,
+        user_count_source,
+        legacy_user_count,
+        legacy_user_count_updated_at,
+        customer_notified_expires_at,
+    ));
+    let normalized_viewer = viewer_email.trim().to_ascii_lowercase();
+    let contacts = license.contacts();
+    if !contacts.iter().any(|c| c == &normalized_viewer) {
+        return Ok(None);
+    }
+    sqlx::query(
+        r#"UPDATE "EnterpriseLicenseAccessLink"
+           SET "lastUsedAt" = $2, "updatedAt" = NOW()
+           WHERE _id = $1"#,
+    )
+    .bind(link_id)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
+    Ok(Some(PgOpenedLicensePage {
+        link_id,
+        viewer_email: normalized_viewer,
+        link_expires_at,
+        license,
+    }))
 }
 
 async fn lock_license_by_id_in_tx(

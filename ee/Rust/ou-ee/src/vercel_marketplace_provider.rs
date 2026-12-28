@@ -738,6 +738,7 @@ impl VercelProvider {
         installation_id: &str,
         body: &Value,
     ) -> Result<(), VercelRefusal> {
+        caller.assert_admin_or_vercel()?;
         let credentials = &body["credentials"];
         let text = |value: &Value| {
             let text = value.as_str().filter(|text| !text.is_empty());
