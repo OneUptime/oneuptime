@@ -8,16 +8,30 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Once};
+use std::time::Instant;
 
+use bytes::Bytes;
+use chrono::Utc;
+use http::{HeaderMap, Method, StatusCode};
 use ou_config::EnvSource;
 use ou_connect::{BoxError, Whose};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::dns::{Name, Resolve, Resolving};
-use reqwest::{ClientBuilder, Proxy};
+use reqwest::{redirect, Client, ClientBuilder, Proxy};
 use thiserror::Error;
 use url::{Host, Url};
 
+use crate::client::{
+    backoff_delay, causes, is_retryable_status, parse_retry_after, read_answer, refused_tunnel,
+    unanswered_reason, BoundedResponse, HttpClientError, RetryConfig, Unanswered,
+};
 use crate::connect::{resolved, SystemResolver};
-use crate::ssrf::SsrfError;
+use crate::ssrf::{SsrfError, SsrfPolicy};
+use crate::step_failure::{
+    no_tls_with_the_proxy, proxy_not_reached, proxy_opened_no_connection, proxy_refused,
+    proxy_wants_a_login,
+};
+use crate::tls::{trusting_process_roots, Failure};
 
 /// The settings that name a host of one of OneUptime's own services, as `host` or `host:port`, or
 /// several of them with commas in between (`OWN_SERVICE_HOST_SETTINGS`).
@@ -317,6 +331,139 @@ pub fn through_twilios_proxy(builder: ClientBuilder) -> ClientBuilder {
 
 fn is_http(proxy: &Url) -> bool {
     matches!(proxy.scheme(), "http" | "https")
+}
+
+/// Whether `raw_url` has a domain host that routes through an outbound proxy
+/// configured in the process environment (`HTTPS_PROXY` / `HTTP_PROXY` /
+/// `NO_PROXY`). Returns `false` for IP literals (which need no local DNS
+/// lookup) and when the URL bypasses the proxy.
+pub fn routes_domain_through_outbound_proxy(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if !matches!(parsed.host(), Some(Host::Domain(_))) {
+        return false;
+    }
+    !matches!(ProxyConfig::of_process().proxy_for(&parsed), Ok(None))
+}
+
+/// Executes an HTTP request to a fixed provider host through the configured
+/// outbound proxy without resolving the hostname in local DNS (the proxy looks
+/// the name up itself, #21680).
+///
+/// The URL's scheme, hostname rules, and any IP literal are still checked
+/// against `policy`, and the call refuses to send if no outbound proxy applies
+/// to the URL so callers cannot accidentally bypass DNS-pinned SSRF checks.
+pub async fn send_through_outbound_proxy(
+    policy: &SsrfPolicy,
+    retry: &RetryConfig,
+    method: Method,
+    raw_url: &str,
+    headers: HeaderMap,
+    body: Option<Bytes>,
+) -> Result<BoundedResponse, HttpClientError> {
+    let validated_url = policy.validate_url(raw_url)?;
+    let proxy = ProxyConfig::of_process()
+        .proxy_for(&validated_url)
+        .map_err(|problem| HttpClientError::Transport(problem.to_string()))?;
+    let Some(proxy) = proxy else {
+        return Err(HttpClientError::Transport(
+            "No outbound proxy is configured for this host.".to_string(),
+        ));
+    };
+
+    let client = client_through(
+        trusting_process_roots(
+            Client::builder()
+                .redirect(redirect::Policy::none())
+                .timeout(retry.request_timeout),
+        ),
+        proxy,
+    )
+    .build()
+    .map_err(|error| HttpClientError::Transport(unanswered_reason(&error, &[]).to_string()))?;
+
+    let attempts = retry.max_attempts.max(1);
+    let mut attempt = 0u32;
+    loop {
+        let attempt_started = Instant::now();
+        let mut req = client
+            .request(method.clone(), validated_url.clone())
+            .headers(headers.clone());
+        if let Some(ref payload) = body {
+            req = req.body(payload.clone());
+        }
+        let resp = match req.send().outside().await {
+            Ok(resp) => {
+                crate::metrics::record_request(
+                    method.as_str(),
+                    raw_url,
+                    resp.status().as_u16(),
+                    attempt_started.elapsed(),
+                );
+                resp
+            }
+            Err(error) => {
+                crate::metrics::record_request(
+                    method.as_str(),
+                    raw_url,
+                    0,
+                    attempt_started.elapsed(),
+                );
+                return Err(HttpClientError::Transport(
+                    unanswered_through_proxy(&error, &validated_url).to_string(),
+                ));
+            }
+        };
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+
+        if validated_url.scheme() == "http" && status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+            return Err(HttpClientError::Transport(proxy_wants_a_login(
+                &validated_url,
+            )));
+        }
+
+        if is_retryable_status(status) && attempt + 1 < attempts {
+            let delay = resp_headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| parse_retry_after(s, Utc::now(), retry.max_delay))
+                .unwrap_or_else(|| backoff_delay(retry.base_delay, retry.max_delay, attempt));
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+            continue;
+        }
+
+        let bytes = read_answer(resp, retry.max_response_bytes)
+            .await
+            .map_err(HttpClientError::from)?;
+        return Ok(BoundedResponse {
+            status,
+            headers: resp_headers,
+            body: bytes,
+        });
+    }
+}
+
+fn unanswered_through_proxy(error: &reqwest::Error, url: &Url) -> Unanswered {
+    if let Some(failure) = causes(error).find_map(Failure::of_a_proxy) {
+        return Unanswered::NotSent(no_tls_with_the_proxy(&failure, url));
+    }
+    if let Some(refused) = refused_tunnel(error) {
+        return Unanswered::NotSent(proxy_opened_no_connection(Some(refused), url));
+    }
+    let is_http = url.scheme() == "http";
+    match unanswered_reason(error, &[]) {
+        Unanswered::Refused(_) => Unanswered::NotSent(proxy_not_reached(url)),
+        Unanswered::Other(_) if is_http && error.is_connect() => {
+            Unanswered::NotSent(proxy_not_reached(url))
+        }
+        Unanswered::Other(words) => {
+            proxy_refused(&words, url).map_or(Unanswered::Other(words), Unanswered::NotSent)
+        }
+        reason => reason,
+    }
 }
 
 /// `builder`, its client going through `proxy` and nowhere else.

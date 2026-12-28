@@ -34,6 +34,7 @@ use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::chat_members::{ChatMember, ChatRefusal, TRY_AGAIN_MESSAGE};
 use ou_notifications::chat_record_moves::RecordMoved;
 use ou_notifications::connect_requests::WorkspacePendingAction;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::installation_brand;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
@@ -54,7 +55,7 @@ use crate::connect_callback::{
     started_by_may_manage, unusable_link, Refusal,
 };
 use crate::dashboards_integrations::{
-    dashboard_pg_service, decrypt_platform_secret, json_error_response, pinned_json_call,
+    dashboard_pg_service, decrypt_platform_secret, fixed_provider_json_call, json_error_response,
     platform_origin,
 };
 use crate::oauth_state::{
@@ -138,6 +139,7 @@ impl SlackConnectApp {
         Self {
             client_id: read("SLACK_APP_CLIENT_ID"),
             client_secret: read("SLACK_APP_CLIENT_SECRET"),
+            ssrf_policy: webhook_ssrf_policy(env),
             ..Self::default()
         }
     }
@@ -636,7 +638,7 @@ async fn token_request(
         }
         serializer.finish()
     };
-    let (status, answer) = pinned_json_call(
+    let (status, answer) = fixed_provider_json_call(
         &app.ssrf_policy,
         "Slack address",
         Method::POST,

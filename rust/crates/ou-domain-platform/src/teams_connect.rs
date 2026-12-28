@@ -27,6 +27,7 @@ use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::chat_answers::ChatAnswer;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_notifications::voice_sms::provider_error_text;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
@@ -43,7 +44,9 @@ use crate::connect_callback::{
     provider_refusal, refused, save_person_link, secrets_of, started_by_is_member,
     started_by_may_manage, unusable_link, Refusal,
 };
-use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
+use crate::dashboards_integrations::{
+    fixed_provider_json_call, json_error_response, platform_origin,
+};
 use crate::oauth_state::{
     self, ConnectCallbackError, ConnectProvider, ConnectRequestOutcome, ConnectStartPage,
     WorkspaceConnectRequestTeamsPlace, WorkspaceOAuthFlow, WorkspaceOAuthStateRecord,
@@ -139,6 +142,7 @@ impl TeamsConnectApp {
             MicrosoftTeamsCloud::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
         Self {
             credentials: TeamsAppCredentials::from_settings(|name| env.get_non_empty(name)),
+            ssrf_policy: webhook_ssrf_policy(env),
             app_version: env
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
@@ -510,7 +514,7 @@ async fn token_request(
         serializer.finish()
     };
     let url = format!("{}/oauth2/v2.0/token", app.authority_url(tenant)?);
-    match pinned_json_call(
+    match fixed_provider_json_call(
         &app.ssrf_policy,
         "Microsoft address",
         Method::POST,
@@ -540,7 +544,7 @@ async fn graph_read(
     token: &str,
     what: &str,
 ) -> Result<Value, Refusal> {
-    match pinned_json_call(
+    match fixed_provider_json_call(
         &app.ssrf_policy,
         "Microsoft address",
         Method::GET,
