@@ -641,8 +641,18 @@ test.describe("before the first paint", () => {
     // Tailwind and the app's bundle are held back by the fixture's server.
     await request.get("/hold");
     await page.goto(address, { waitUntil: "commit" });
+    /*
+     * Wait for both the inline theme script (sets data-theme) and the
+     * inline <head> <style> block (sets the dark canvas before Tailwind
+     * arrives). With waitUntil: "commit", polling only data-theme can
+     * resolve while the HTML parser is still paused on /public-dashboard/env.js
+     * before <style> has been parsed.
+     */
     await page.waitForFunction((): boolean => {
-      return Boolean(document.documentElement.getAttribute("data-theme"));
+      return (
+        Boolean(document.documentElement.getAttribute("data-theme")) &&
+        document.styleSheets.length > 0
+      );
     });
   };
 
