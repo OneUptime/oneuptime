@@ -125,7 +125,9 @@ pub use production_verify::{
 pub use record_attachments::{
     RecordAttachment, RecordAttachmentLeftOut, RecordAttachmentLeftOutReason, RecordAttachments,
 };
-pub use record_events::PgWorkflowTriggerEmitter;
+pub use record_events::{
+    PgWorkflowTriggerEmitter, MAX_RECORD_TRIGGER_CHAIN_DEPTH, MAX_RECORD_TRIGGER_SELF_DEPTH,
+};
 pub use redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,

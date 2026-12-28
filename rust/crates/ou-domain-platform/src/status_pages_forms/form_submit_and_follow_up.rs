@@ -111,6 +111,7 @@ async fn emit_structured_form_submission_effects(
             is_part_of_create: true,
             heard_only_where_watched: false,
             updated_custom_fields: None,
+            trigger_chain: Vec::new(),
         })
         .await;
     }

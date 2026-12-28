@@ -40,7 +40,7 @@ use crate::redaction::DEFAULT_MAX_WORKFLOW_LOG_CHARS;
 use crate::run_memory::OF_ALL_RUNS;
 use crate::template::{OAuth2TokenRefresher, MAX_SETTINGS_MB};
 use crate::types::{
-    ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowStatus,
+    ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowLogRecord, WorkflowStatus,
     DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, LONGEST_WORKFLOW_TIMEOUT_MS,
     WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
@@ -407,6 +407,12 @@ impl WorkflowEngine {
         let run_only_component_id = log
             .as_ref()
             .and_then(|log| log.step_trace.single_step_component_id.clone());
+        let record_trigger_chain = log
+            .as_ref()
+            .and_then(|log| log.resume_data.as_ref())
+            .and_then(|data| ResumeState::try_from(data.clone()).ok())
+            .map(|state| state.record_trigger_chain)
+            .unwrap_or_default();
         let status = match record.status {
             ApprovalStatus::Dismissed => "dismissed",
             _ => "approved",
@@ -420,6 +426,7 @@ impl WorkflowEngine {
                     is_test_run,
                     is_dry_run: false,
                     call_chain: Vec::new(),
+                    record_trigger_chain,
                     run_only_component_id,
                     pinned_step_outputs: BTreeMap::new(),
                     resume_state: None,

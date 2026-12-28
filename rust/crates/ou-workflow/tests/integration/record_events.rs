@@ -41,6 +41,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 mod changes;
+mod trigger_cycles;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -678,6 +679,7 @@ fn created(table: &str, id: Uuid, project: &str) -> WorkflowTriggerEvent {
         is_part_of_create: false,
         heard_only_where_watched: false,
         updated_custom_fields: None,
+        trigger_chain: Vec::new(),
     }
 }
 
@@ -1082,6 +1084,7 @@ fn label_run(workflow_id: &str) -> RunRequest {
     RunRequest {
         workflow_id: workflow_id.to_string(),
         return_values: row(json!({ "data": { "_id": Uuid::new_v4().to_string() } })),
+        record_trigger_chain: Vec::new(),
     }
 }
 
@@ -1251,6 +1254,7 @@ async fn a_run_too_large_to_keep_cannot_be_run_again() -> TestResult {
     let run = RunRequest {
         workflow_id: workflow.clone(),
         return_values: row(json!({ "data": { "note": large } })),
+        record_trigger_chain: Vec::new(),
     };
     let values = Value::Object(run.return_values.clone());
     app.runs.add_workflow_to_queue(run).await?;
@@ -1953,6 +1957,7 @@ async fn updates_report_only_changed_columns_m2m_custom_fields_and_event_flags()
         is_part_of_create: true,
         heard_only_where_watched: false,
         updated_custom_fields: None,
+        trigger_chain: Vec::new(),
     };
     app.emitter.start_runs(&part_event).await?;
     let logs = run_logs(pool, &project).await?;

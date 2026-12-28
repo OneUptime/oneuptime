@@ -262,6 +262,7 @@ pub(super) async fn handle_public_webhook_trigger(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         },
         None,
     )
@@ -553,6 +554,7 @@ pub(super) async fn handle_huntress_webhook(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         },
         None,
     )

@@ -159,7 +159,8 @@ impl PgService {
             &row.id.to_string(),
             project,
             lists.collect(),
-        );
+        )
+        .with_trigger_chain(spec.props.effective_workflow_trigger_chain());
         event.is_part_of_create = is_record_being_created(table.table_name, &event.record_id);
         event.heard_only_where_watched = heard_only_where_watched;
         let update = AwaitedUpdate {
@@ -216,7 +217,8 @@ impl PgService {
                 &id.to_string(),
                 Self::event_tenant_id(table, row, props),
                 row.clone(),
-            );
+            )
+            .with_trigger_chain(props.effective_workflow_trigger_chain());
             if emitter.is_awaited(&event).await {
                 awaited.insert(*id, WorkflowChange::new(event));
             }

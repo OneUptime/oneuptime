@@ -322,10 +322,10 @@ pub(super) async fn delete(
     } else {
         Page::FIRST
     };
-    let deleted = store
-        .delete_many(table.name(), principal, &query, page.skip, page.limit)
-        .await
-        .map_err(store_failed)?;
+    let (deleted, left_undone) =
+        heard(store.delete_many(table.name(), principal, &query, page.skip, page.limit)).await;
+    logs.extend(left_undone);
+    let deleted = deleted.map_err(store_failed)?;
     logs.push(format!(
         "Deleted {deleted} {}(s).",
         table.singular_or("record")

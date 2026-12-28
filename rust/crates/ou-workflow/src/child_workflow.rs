@@ -145,6 +145,8 @@ pub(crate) struct EngineChildInvoker {
     pub(crate) caller_run_as: WorkflowRunAs,
     /// The workflows that led to the calling run, the calling one last.
     pub(crate) call_chain: Vec<String>,
+    /// The record-trigger workflow chain carried into the child run (#21709).
+    pub(crate) record_trigger_chain: Vec<String>,
     pub(crate) store: Arc<dyn WorkflowStore>,
     pub(crate) queue: Arc<dyn WorkflowQueue>,
 }
@@ -218,6 +220,7 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
                 is_test_run: false,
                 is_dry_run: false,
                 call_chain: self.call_chain.clone(),
+                record_trigger_chain: self.record_trigger_chain.clone(),
                 run_only_component_id: None,
                 pinned_step_outputs: BTreeMap::new(),
                 resume_state: None,
@@ -471,6 +474,7 @@ mod tests {
             call_chain: chain.iter().map(|id| id.to_string()).collect(),
             store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
             queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+            record_trigger_chain: Vec::new(),
         };
 
         let deep: Vec<String> = (0..MAX_WORKFLOW_CALL_DEPTH)
@@ -602,6 +606,7 @@ mod tests {
             call_chain: chain,
             store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
             queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+            record_trigger_chain: Vec::new(),
         };
 
         for (chain, target) in [
@@ -643,6 +648,7 @@ mod tests {
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         };
         let parent_def = workflow(hex_parent, "project", "Parent", WorkflowRunAs::Default);
         let upper_def = workflow(

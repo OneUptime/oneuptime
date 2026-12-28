@@ -214,6 +214,9 @@ pub struct RunRequest {
     pub workflow_id: String,
     /// What the trigger hands the run (`returnValues`).
     pub return_values: Map<String, Value>,
+    /// Workflow IDs that led to this run through record triggers (oldest first), used to stop
+    /// recursive record-write loops (#21709).
+    pub record_trigger_chain: Vec<String>,
 }
 
 /// What became of a run the queue was asked for.
@@ -527,7 +530,7 @@ pub fn workflow_run_job(
     workflow_log_id: &str,
     due_at: DateTime<Utc>,
 ) -> EnqueueJob {
-    let data = json!({
+    let mut data = json!({
         "data": run.return_values,
         "workflowLogId": workflow_log_id,
         "workflowId": run.workflow_id,
@@ -535,6 +538,14 @@ pub fn workflow_run_job(
         "runOnlyComponentId": null,
         "isResume": false,
     });
+    if !run.record_trigger_chain.is_empty() {
+        if let Some(map) = data.as_object_mut() {
+            map.insert(
+                "recordTriggerChain".to_string(),
+                json!(run.record_trigger_chain),
+            );
+        }
+    }
     let queue = QueueName::Workflow;
     let mut job = EnqueueJob::new(
         queue.as_str(),

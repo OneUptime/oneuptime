@@ -65,6 +65,7 @@ async fn a_changes_job_starts_the_workflows_that_wait_for_it(
         is_part_of_create: false,
         heard_only_where_watched: true,
         updated_custom_fields: None,
+        trigger_chain: Vec::new(),
     });
     let held = change.job().payload["data"].clone();
     let follow_ups = QueueName::RecordCreatedFollowUp;

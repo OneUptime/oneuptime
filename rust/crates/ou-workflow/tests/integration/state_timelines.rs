@@ -273,6 +273,7 @@ impl Project {
                 caller_run_as: None,
                 timeout_ms: None,
                 fail_on_unresolved_references: false,
+                record_trigger_chain: Vec::new(),
             })
             .await?;
         assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);

@@ -62,6 +62,14 @@ const PUBLIC_NOTE_TABLES: [&str; 3] = [
 /// The most workflows one event starts (`LIMIT_MAX`).
 const MAX_LISTENING_WORKFLOWS: i64 = 10_000;
 
+/// Maximum number of times the same workflow may appear in a record-triggered workflow chain
+/// before a recursive trigger is stopped (#21709).
+pub const MAX_RECORD_TRIGGER_SELF_DEPTH: usize = 5;
+
+/// Maximum total hops in a record-triggered workflow chain before further record triggers are
+/// stopped (#21709).
+pub const MAX_RECORD_TRIGGER_CHAIN_DEPTH: usize = 20;
+
 /// How long it is waited, each time, before the job of a write that the database did not take is
 /// queued again.
 const QUEUED_AGAIN_AFTER: [Duration; 5] = [
@@ -173,6 +181,17 @@ impl PgWorkflowTriggerEmitter {
         let data = request_data(table, event);
         let mut runs = Vec::with_capacity(workflows.len());
         for workflow in workflows {
+            if let Some(reason) = record_trigger_loop_refusal(&workflow.id, event) {
+                tracing::warn!(
+                    workflow_id = %workflow.id,
+                    table = %event.table_name,
+                    trigger = %event.trigger,
+                    chain_depth = event.trigger_chain.len(),
+                    "{reason}"
+                );
+                ou_db_pg::left_undone::tell(&reason);
+                continue;
+            }
             let mut return_values = Map::new();
             return_values.insert("data".into(), data.clone());
             if is_create_or_update(&workflow.trigger_id) {
@@ -185,6 +204,7 @@ impl PgWorkflowTriggerEmitter {
             let run = RunRequest {
                 workflow_id: workflow.id,
                 return_values,
+                record_trigger_chain: event.trigger_chain.clone(),
             };
             let workflow_id = run.workflow_id.clone();
             let run_id = run_id_of(&[&event.trigger, &workflow_id, &change.id]);
@@ -396,6 +416,34 @@ impl PgWorkflowTriggerEmitter {
             })
             .collect())
     }
+}
+
+/// Returns why `workflow_id` must not be started on `event` when the write came from a
+/// record-triggered chain that has looped too many times (#21709).
+fn record_trigger_loop_refusal(workflow_id: &str, event: &WorkflowTriggerEvent) -> Option<String> {
+    if event.trigger_chain.is_empty() {
+        return None;
+    }
+    let same_workflow_count = event
+        .trigger_chain
+        .iter()
+        .filter(|id| id.eq_ignore_ascii_case(workflow_id))
+        .count();
+    if same_workflow_count >= MAX_RECORD_TRIGGER_SELF_DEPTH {
+        return Some(format!(
+            "Stopped starting workflow {workflow_id} on {} ({}) because it has already run {same_workflow_count} times in this record-trigger chain (limit {MAX_RECORD_TRIGGER_SELF_DEPTH}).",
+            event.table_name, event.trigger,
+        ));
+    }
+    if event.trigger_chain.len() >= MAX_RECORD_TRIGGER_CHAIN_DEPTH {
+        return Some(format!(
+            "Stopped starting workflow {workflow_id} on {} ({}) because the record-trigger chain reached depth {} (limit {MAX_RECORD_TRIGGER_CHAIN_DEPTH}).",
+            event.table_name,
+            event.trigger,
+            event.trigger_chain.len(),
+        ));
+    }
+    None
 }
 
 /// What the event hands each run as its `data` (`{ _id, miscData }`): an update's `miscData` says

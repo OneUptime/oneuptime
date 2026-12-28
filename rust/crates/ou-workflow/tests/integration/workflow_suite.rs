@@ -446,6 +446,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(cyclic_log.workflow_status, WorkflowStatus::Error);
@@ -476,6 +477,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await;
     assert!(err_disabled.is_err());
@@ -495,6 +497,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(ok_test_run.workflow_status, WorkflowStatus::Success);
@@ -546,6 +549,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(dry_log.workflow_status, WorkflowStatus::Success);
@@ -597,6 +601,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     // Unrelated branch drained to completion AND overall run marked Error!
@@ -664,6 +669,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(suspended.workflow_status, WorkflowStatus::Waiting);
@@ -797,6 +803,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(appr_wait.workflow_status, WorkflowStatus::Waiting);
@@ -967,6 +974,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(parent_log.workflow_status, WorkflowStatus::Success);
@@ -995,6 +1003,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await;
     assert!(depth_err.is_err());
@@ -1039,6 +1048,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert!(!custom_log.logs.contains("PROJECT_WIDE_SECRET"));
@@ -1517,6 +1527,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(
@@ -1592,6 +1603,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(priv_run.workflow_status, WorkflowStatus::Error);

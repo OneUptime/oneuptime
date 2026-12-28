@@ -680,6 +680,7 @@ pub(super) async fn emit_subscriber_hooks(
             is_part_of_create: false,
             heard_only_where_watched: false,
             updated_custom_fields: None,
+            trigger_chain: Vec::new(),
         })
         .await;
     }

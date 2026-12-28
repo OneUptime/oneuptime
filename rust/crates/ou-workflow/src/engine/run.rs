@@ -18,6 +18,7 @@ use crate::engine::{
     WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use crate::principal::{RunAsGrant, RunPrincipal};
+use crate::record_events::MAX_RECORD_TRIGGER_CHAIN_DEPTH;
 use crate::record_fields::RecordFields;
 use crate::redaction::{
     get_secret_workflow_variable_values, redact_sensitive_fields, texts_to_hide, SensitiveValues,
@@ -493,6 +494,11 @@ impl<'a> WorkflowRunState<'a> {
     /// Gets the run ready for its first step: as what it acts, what this server knows of its
     /// steps, and where it starts.
     async fn prepare(&mut self) -> Result<RunSteps<'a>, WorkflowError> {
+        if self.req.record_trigger_chain.is_empty() {
+            if let Some(resume) = &self.resume {
+                self.req.record_trigger_chain = resume.record_trigger_chain.clone();
+            }
+        }
         if !self.is_resume {
             if self.req.is_dry_run {
                 self.say(DRY_RUN_STARTED_LINE);
@@ -609,6 +615,17 @@ impl<'a> WorkflowRunState<'a> {
         Ok(())
     }
 
+    /// The record-trigger workflow chain carried by writes and child calls from this run: the
+    /// incoming chain plus this workflow's id, bounded so malformed payloads cannot grow unbounded.
+    fn next_record_trigger_chain(&self) -> Vec<String> {
+        let mut chain = self.req.record_trigger_chain.clone();
+        if chain.len() > MAX_RECORD_TRIGGER_CHAIN_DEPTH {
+            chain.truncate(MAX_RECORD_TRIGGER_CHAIN_DEPTH);
+        }
+        chain.push(self.workflow.id.to_ascii_lowercase());
+        chain
+    }
+
     /// What starts the workflow a Run Workflow step names, with what the run of `principal`
     /// acts as.
     fn build_child_invoker(&self, principal: &RunPrincipal) -> Arc<dyn ChildWorkflowInvoker> {
@@ -620,6 +637,7 @@ impl<'a> WorkflowRunState<'a> {
                 .map(RunAsGrant::runs_as)
                 .unwrap_or_default(),
             call_chain: next_call_chain,
+            record_trigger_chain: self.next_record_trigger_chain(),
             store: Arc::clone(&self.engine.store),
             queue: Arc::clone(&self.engine.queue),
         })
@@ -668,6 +686,7 @@ impl<'a> WorkflowRunState<'a> {
             grant: Some(resolved_grant),
             plan,
             is_subscription_unpaid,
+            record_trigger_chain: self.next_record_trigger_chain(),
         })
     }
 
@@ -1100,6 +1119,7 @@ impl<'a> WorkflowRunState<'a> {
             executed_components: self.executed_components.iter().cloned().collect(),
             component_return_values: self.storage.components.clone(),
             unhandled_step_failures: self.unhandled_step_failures.clone(),
+            record_trigger_chain: self.req.record_trigger_chain.clone(),
         };
         let resume_data = resume_state.to_bounded_json(self.engine.config.max_resume_data_bytes)?;
 
@@ -1124,6 +1144,7 @@ impl<'a> WorkflowRunState<'a> {
                     is_test_run: self.req.is_test_run,
                     is_dry_run: self.req.is_dry_run,
                     call_chain: self.req.call_chain.clone(),
+                    record_trigger_chain: self.req.record_trigger_chain.clone(),
                     run_only_component_id: self.req.run_only_component_id.clone(),
                     pinned_step_outputs: BTreeMap::new(),
                     resume_state: None,
