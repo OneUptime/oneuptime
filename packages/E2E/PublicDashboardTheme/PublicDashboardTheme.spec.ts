@@ -647,13 +647,22 @@ test.describe("before the first paint", () => {
      * arrives). With waitUntil: "commit", polling only data-theme can
      * resolve while the HTML parser is still paused on /public-dashboard/env.js
      * before <style> has been parsed.
+     *
+     * Poll on a timer rather than Playwright's default "raf": once the parser
+     * reaches the held <script src=".../tailwind-3.4.5.js"> in <head>,
+     * Chromium keeps the document render-blocked and never fires
+     * requestAnimationFrame until /release.
      */
-    await page.waitForFunction((): boolean => {
-      return (
-        Boolean(document.documentElement.getAttribute("data-theme")) &&
-        document.styleSheets.length > 0
-      );
-    });
+    await page.waitForFunction(
+      (): boolean => {
+        return (
+          Boolean(document.documentElement.getAttribute("data-theme")) &&
+          document.styleSheets.length > 0
+        );
+      },
+      undefined,
+      { polling: 25 },
+    );
   };
 
   const isAppRunning: (page: Page) => Promise<boolean> = async (
@@ -1096,9 +1105,16 @@ test.describe("the password prompt", () => {
     await page.goto(`${pathOf("darkPassword")}/master-password`, {
       waitUntil: "commit",
     });
-    await page.waitForFunction((): boolean => {
-      return Boolean(document.documentElement.getAttribute("data-theme"));
-    });
+    await page.waitForFunction(
+      (): boolean => {
+        return (
+          Boolean(document.documentElement.getAttribute("data-theme")) &&
+          document.styleSheets.length > 0
+        );
+      },
+      undefined,
+      { polling: 25 },
+    );
     expect((await drawnPage(page)).dataTheme).toBe("dark");
     await request.get("/release");
 

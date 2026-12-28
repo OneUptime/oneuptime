@@ -140,10 +140,17 @@ test.describe("a status page in Arabic", () => {
 
     try {
       await page.goto(`${PAGE}?theme=Light&lang=ar`, { waitUntil: "commit" });
-      // The template's head has run as far as its theme.
-      await page.waitForFunction((): boolean => {
-        return Boolean(document.documentElement.getAttribute("data-theme"));
-      });
+      /*
+       * The template's head has run as far as its theme. Poll on a timer
+       * rather than "raf": the held <head> script blocks animation frames.
+       */
+      await page.waitForFunction(
+        (): boolean => {
+          return Boolean(document.documentElement.getAttribute("data-theme"));
+        },
+        undefined,
+        { polling: 25 },
+      );
 
       // Tailwind has not run, and the app has not started.
       expect(
