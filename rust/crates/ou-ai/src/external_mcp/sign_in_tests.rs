@@ -69,10 +69,6 @@ async fn token_endpoint(
 #[tokio::test]
 async fn external_mcp_sign_in_covers_all_auth_modes_oauth_fallback_caching_and_errors() -> TestResult
 {
-    // Pure helpers
-    assert_eq!(js_number_of("  "), 0.0);
-    assert_eq!(js_number_of(" 3600 "), 3600.0);
-    assert!(js_number_of("abc").is_nan());
     let key1 = token_cache_key("srv-1", None);
     assert!(key1.starts_with("srv-1:"));
 

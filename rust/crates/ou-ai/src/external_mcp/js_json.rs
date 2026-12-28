@@ -5,8 +5,7 @@
 //! object built in that order, a field of an object, and a parsed value as a stored one.
 
 pub(crate) use ou_kubectl_policy::js_json::{
-    encode_uri_component, js_number_text, js_slice, js_string, json_stringify, parse, utf16_len,
-    JsJson,
+    js_slice, js_string, json_stringify, parse, utf16_len, JsJson,
 };
 
 /// The index an array-index key stands for: a canonical decimal below 2^32 - 1, which

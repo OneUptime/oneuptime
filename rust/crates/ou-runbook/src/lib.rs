@@ -27,7 +27,7 @@ pub mod js_step_sandbox;
 pub mod kubectl_step;
 mod kubernetes_action;
 mod linked_records;
-mod mcp_http;
+pub mod mcp_http;
 mod mcp_proxy;
 mod mcp_stdio;
 pub mod pg_store;

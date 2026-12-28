@@ -1,186 +1,375 @@
-//! HTTP and SSE session client for MCP proxy connections.
+//! Unified MCP HTTP + SSE protocol client (Node's `McpClient`), shared between the server
+//! (`ou-ai`) and the Runner (`ou-runbook`).
 
-use super::oauth::SignIn;
-use super::*;
+use std::fmt;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
-/// Node's `McpClient`, supporting Streamable HTTP and legacy HTTP+SSE
-/// (protocol 2024-11-05), for one call.
-struct Client<'a> {
-    url: &'a url::Url,
-    egress: Egress<'a>,
-    headers: Vec<(String, String)>,
-    sign_in: Option<SignIn<'a>>,
-    user_agent: String,
-    secrets: &'a mut Vec<String>,
-    max_bytes: usize,
-    timeout: Duration,
-    next_id: u64,
-    session_id: Option<String>,
-    handshake: Option<Handshake>,
-    sse_session: Option<SseSession>,
-    /// Whether the sign-in is asking its token URL for a token, which the
-    /// session's and the call's deadlines let run to its own end.
-    signing_in: Arc<AtomicBool>,
+use async_trait::async_trait;
+use serde::{Serialize, Serializer};
+
+use super::egress::{Answer, McpEgress};
+use super::error::{FailureKind, McpError, JSON_RPC_METHOD_NOT_FOUND};
+use super::sse::{SseEvent, SseParser, SseReader, SseSession};
+use super::{
+    field, read_messages, read_text, timed_out, ACCEPT, CLIENT_PROTOCOL_VERSION, CLIENT_REDACTED,
+    CLOSE_TIMEOUT, MAX_ANSWER_DEPTH, MAX_ERROR_EXCERPT_CHARS, MAX_SMALL_ANSWER_BYTES,
+    MAX_SSE_STREAM_BYTES,
+};
+use crate::js_json::{self, js_slice, utf16_len, JsJson};
+use crate::kubectl_policy::js_trim;
+
+/// How an HTTP MCP session reaches the server (`ExternalMcpServerTransport`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpTransport {
+    /// Streamable HTTP.
+    StreamableHttp,
+    /// Legacy HTTP+SSE (protocol 2024-11-05).
+    Sse,
 }
 
-/// Runs `request` against the HTTP MCP server `target` (Streamable HTTP with
-/// fallback to legacy HTTP+SSE), signing in with `credentials`, within
-/// `timeout_ms`; the operation's result, or why there is none. The values
-/// the sign-in adds (an access token) are added to `secrets`.
-pub(crate) async fn run(
-    request: &ProxyRequest,
-    target: &HttpTarget,
-    credentials: &Credentials,
-    secrets: &mut Vec<String>,
-    timeout_ms: u64,
-    context: &ProxyContext<'_>,
-) -> Result<(JsJson, &'static str), McpError> {
-    let mut client = Client {
-        url: &target.url,
-        egress: Egress::new(target, context),
-        headers: credentials.headers.clone(),
-        sign_in: credentials.oauth.as_ref().map(|oauth| SignIn {
-            oauth,
-            cache_key: format!(
-                "runner-mcp-proxy:{}:{}:{}",
-                request.server_id, oauth.token_url, oauth.client_id
-            ),
-        }),
-        user_agent: request
-            .user_agent
-            .clone()
-            .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string()),
-        secrets,
-        max_bytes: request.max_response_bytes,
-        timeout: Duration::from_millis(timeout_ms),
-        next_id: 1,
-        session_id: None,
-        handshake: None,
-        sse_session: None,
-        signing_in: Arc::default(),
-    };
-    let outcome = client.operate(request).await;
-    client.close().await;
-    outcome
-}
-
-impl Client<'_> {
-    /// The operation the call asks for, on a session started for it.
-    async fn operate(
-        &mut self,
-        request: &ProxyRequest,
-    ) -> Result<(JsJson, &'static str), McpError> {
-        let handshake = self.connect(request).await?;
-        let transport = handshake.transport.as_str();
-        let value = match request.operation {
-            Operation::Initialize => Ok(handshake.to_json()),
-            Operation::Ping => {
-                self.request(request, "ping", JsJson::Object(Vec::new()))
-                    .await?;
-                Ok(JsJson::Object(Vec::new()))
-            }
-            Operation::ListTools => {
-                let empty =
-                    || JsJson::Object(vec![("tools".to_string(), JsJson::Array(Vec::new()))]);
-                if !handshake.offers_tools {
-                    return Ok((empty(), transport));
-                }
-                let params = request
-                    .cursor()
-                    .map(|cursor| vec![("cursor".to_string(), JsJson::String(cursor))])
-                    .unwrap_or_default();
-                let result = self
-                    .request(request, "tools/list", JsJson::Object(params))
-                    .await?;
-                let tools = match field(&result, "tools") {
-                    Some(JsJson::Array(tools)) => tools
-                        .iter()
-                        .filter(|tool| matches!(tool, JsJson::Object(_)))
-                        .cloned()
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                let mut page = vec![("tools".to_string(), JsJson::Array(tools))];
-                if let Some(cursor) = read_text(field(&result, "nextCursor")) {
-                    page.push(("nextCursor".to_string(), JsJson::String(cursor)));
-                }
-                mcp_proxy::kept_answer(JsJson::Object(page))
-            }
-            Operation::CallTool => {
-                let result = self
-                    .request(request, "tools/call", request.call_params())
-                    .await?;
-                match result {
-                    JsJson::Object(_) => mcp_proxy::kept_answer(result),
-                    _ => Ok(JsJson::Object(Vec::new())),
-                }
-            }
-        }?;
-        let final_transport = self
-            .handshake
-            .as_ref()
-            .map(|h| h.transport.as_str())
-            .unwrap_or(transport);
-        Ok((value, final_transport))
+impl McpTransport {
+    /// The transport's name, as persisted and reported in envelopes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StreamableHttp => "StreamableHttp",
+            Self::Sse => "Sse",
+        }
     }
 
-    /// The next JSON-RPC id.
+    /// Its title, as a person reads it (`EXTERNAL_MCP_SERVER_TRANSPORT_TITLES`).
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::StreamableHttp => "Streamable HTTP",
+            Self::Sse => "SSE",
+        }
+    }
+}
+
+impl Serialize for McpTransport {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Who OneUptime says it is to the MCP server (`McpClientInfo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpClientInfo {
+    /// Client name (e.g. `oneuptime-ai`).
+    pub name: String,
+    /// Client version.
+    pub version: String,
+    /// Optional client display title.
+    pub title: Option<String>,
+}
+
+impl McpClientInfo {
+    /// The `clientInfo` of an `initialize` request.
+    pub fn to_json(&self) -> JsJson {
+        let mut info = vec![
+            ("name".to_string(), JsJson::String(self.name.clone())),
+            ("version".to_string(), JsJson::String(self.version.clone())),
+        ];
+        if let Some(title) = self.title.as_ref().filter(|title| !title.is_empty()) {
+            info.push(("title".to_string(), JsJson::String(title.clone())));
+        }
+        JsJson::Object(info)
+    }
+}
+
+/// What the MCP server returned from `initialize` (`McpServerHandshake`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpHandshake {
+    /// Which HTTP transport the session negotiated.
+    pub transport: McpTransport,
+    /// The MCP protocol revision the server speaks.
+    pub protocol_version: String,
+    /// Whether the server advertised tools capability.
+    pub offers_tools: bool,
+    /// Server name.
+    pub server_name: Option<String>,
+    /// Server title.
+    pub server_title: Option<String>,
+    /// Server version.
+    pub server_version: Option<String>,
+    /// Server instructions.
+    pub instructions: Option<String>,
+}
+
+impl McpHandshake {
+    /// Node's `handshakeToJson`.
+    pub fn to_json(&self) -> JsJson {
+        let mut server_info = Vec::new();
+        for (key, value) in [
+            ("name", &self.server_name),
+            ("title", &self.server_title),
+            ("version", &self.server_version),
+        ] {
+            if let Some(value) = value {
+                server_info.push((key.to_string(), JsJson::String(value.clone())));
+            }
+        }
+        let capabilities = match self.offers_tools {
+            true => vec![("tools".to_string(), JsJson::Object(Vec::new()))],
+            false => Vec::new(),
+        };
+        let mut handshake = vec![
+            (
+                "protocolVersion".to_string(),
+                JsJson::String(self.protocol_version.clone()),
+            ),
+            ("serverInfo".to_string(), JsJson::Object(server_info)),
+            ("capabilities".to_string(), JsJson::Object(capabilities)),
+        ];
+        if let Some(instructions) = &self.instructions {
+            handshake.push((
+                "instructions".to_string(),
+                JsJson::String(instructions.clone()),
+            ));
+        }
+        JsJson::Object(handshake)
+    }
+}
+
+/// Authentication provider supplying request headers and secret values to redact for
+/// [`McpHttpClient`].
+#[async_trait]
+pub trait McpSignIn: Send + Sync {
+    /// Whether acquiring headers contacts an OAuth token endpoint (which keeps its own timeout).
+    fn asks_for_token(&self) -> bool;
+
+    /// Returns headers added for authentication before `User-Agent` and request-specific headers.
+    async fn headers(&self, egress: &McpEgress) -> Result<Vec<(String, String)>, McpError>;
+
+    /// Returns secret values that must be redacted from client-reported error messages.
+    fn secret_values(&self) -> Vec<String>;
+}
+
+/// `McpClient.redact`: each secret of at least four UTF-16 characters replaced in order, then cut
+/// to `max_chars`.
+pub fn redact_with(text: &str, secrets: &[String], max_chars: usize) -> String {
+    let redacted = secrets
+        .iter()
+        .filter(|secret| utf16_len(secret) >= 4)
+        .fold(text.to_string(), |text, secret| {
+            text.replace(secret.as_str(), CLIENT_REDACTED)
+        });
+    match utf16_len(&redacted) > max_chars {
+        true => format!("{}…", js_slice(&redacted, max_chars.saturating_sub(1))),
+        false => redacted,
+    }
+}
+
+/// `buildHeaders` as Node sends them: the sign-in's headers, the `User-Agent`, then the
+/// request's own — one header of a name replacing the last in place, and of headers whose names
+/// differ only in ASCII case, the last one wins.
+pub fn merge_headers(
+    sign_in: Vec<(String, String)>,
+    user_agent: &str,
+    own: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut object: Vec<(String, String)> = Vec::new();
+    for (name, value) in sign_in
+        .into_iter()
+        .chain([("User-Agent".to_string(), user_agent.to_string())])
+        .chain(own)
+    {
+        match object.iter_mut().find(|(known, _)| *known == name) {
+            Some(entry) => entry.1 = value,
+            None => object.push((name, value)),
+        }
+    }
+    let mut sent: Vec<(String, String)> = Vec::new();
+    for (name, value) in object {
+        match sent
+            .iter_mut()
+            .find(|(known, _)| known.eq_ignore_ascii_case(&name))
+        {
+            Some(entry) => *entry = (name, value),
+            None => sent.push((name, value)),
+        }
+    }
+    sent
+}
+
+/// Node's `readHandshake`: parses an `initialize` result into an [`McpHandshake`].
+pub fn read_handshake(
+    result: Option<JsJson>,
+    transport: McpTransport,
+) -> Result<McpHandshake, McpError> {
+    let result = result.unwrap_or(JsJson::Null);
+    let Some(JsJson::String(protocol_version)) = field(&result, "protocolVersion") else {
+        return Err(McpError::new(
+            FailureKind::NotAnMcpServer,
+            "The server answered the InitializeRequest without a protocol version, so it is not an MCP server OneUptime can use.",
+        ));
+    };
+    let server_info = field(&result, "serverInfo")
+        .cloned()
+        .unwrap_or(JsJson::Null);
+    let offers_tools = match field(&result, "capabilities") {
+        Some(capabilities @ JsJson::Object(_)) => {
+            matches!(field(capabilities, "tools"), Some(JsJson::Object(_)))
+        }
+        _ => true,
+    };
+    let text = |value: Option<&JsJson>, max: usize| {
+        read_text(value).map(|text| js_slice(&text, max).to_string())
+    };
+    Ok(McpHandshake {
+        transport,
+        protocol_version: js_slice(protocol_version, 40).to_string(),
+        offers_tools,
+        server_name: text(field(&server_info, "name"), 200),
+        server_title: text(field(&server_info, "title"), 200),
+        server_version: text(field(&server_info, "version"), 60),
+        instructions: text(field(&result, "instructions"), 4000),
+    })
+}
+
+/// Settings used to construct [`McpHttpClient`].
+pub struct McpHttpClientSettings<'a> {
+    /// Target MCP endpoint URL.
+    pub url: String,
+    /// Guarded egress transport.
+    pub egress: McpEgress,
+    /// Authentication provider.
+    pub sign_in: &'a dyn McpSignIn,
+    /// `User-Agent` header value.
+    pub user_agent: String,
+    /// `initialize` JSON-RPC `params` payload.
+    pub initialize_params: JsJson,
+    /// Timeout for establishing/re-establishing a session.
+    pub connect_timeout: Duration,
+    /// Maximum response size in bytes.
+    pub max_bytes: usize,
+}
+
+impl fmt::Debug for McpHttpClientSettings<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpHttpClientSettings")
+            .field("url", &self.url)
+            .field("egress", &self.egress)
+            .field("user_agent", &self.user_agent)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Shared MCP HTTP+SSE protocol client (Node's `McpClient`).
+pub struct McpHttpClient<'a> {
+    url: String,
+    egress: McpEgress,
+    sign_in: &'a dyn McpSignIn,
+    user_agent: String,
+    initialize_params: JsJson,
+    connect_timeout: Duration,
+    max_bytes: usize,
+    next_id: u64,
+    session_id: Option<String>,
+    handshake: Option<McpHandshake>,
+    sse_session: Option<SseSession>,
+    /// Whether sign-in is currently contacting an OAuth token URL (which keeps its own deadline).
+    signing_in: Arc<AtomicBool>,
+    is_closed: bool,
+}
+
+impl fmt::Debug for McpHttpClient<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpHttpClient")
+            .field("url", &self.url)
+            .field("egress", &self.egress)
+            .field("user_agent", &self.user_agent)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("max_bytes", &self.max_bytes)
+            .field("next_id", &self.next_id)
+            .field("has_session_id", &self.session_id.is_some())
+            .field("handshake", &self.handshake)
+            .field("has_sse_session", &self.sse_session.is_some())
+            .field("is_closed", &self.is_closed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> McpHttpClient<'a> {
+    /// Builds a new unconnected MCP HTTP client.
+    pub fn new(settings: McpHttpClientSettings<'a>) -> Self {
+        let McpHttpClientSettings {
+            url,
+            egress,
+            sign_in,
+            user_agent,
+            initialize_params,
+            connect_timeout,
+            max_bytes,
+        } = settings;
+        Self {
+            url,
+            egress,
+            sign_in,
+            user_agent,
+            initialize_params,
+            connect_timeout,
+            max_bytes,
+            next_id: 1,
+            session_id: None,
+            handshake: None,
+            sse_session: None,
+            signing_in: Arc::default(),
+            is_closed: false,
+        }
+    }
+
+    /// Returns the active handshake, if connected.
+    pub fn handshake(&self) -> Option<&McpHandshake> {
+        self.handshake.as_ref()
+    }
+
     fn take_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
     }
 
-    /// `redact`: `text` with each secret of at least four characters
-    /// replaced, cut to `max_chars`.
+    /// Redacts all secrets from `text` and truncates to `max_chars`.
     fn redact(&self, text: &str, max_chars: usize) -> String {
-        let redacted = self
-            .secrets
-            .iter()
-            .filter(|secret| utf16_len(secret) >= 4)
-            .fold(text.to_string(), |text, secret| {
-                text.replace(secret.as_str(), CLIENT_REDACTED)
-            });
-        match utf16_len(&redacted) > max_chars {
-            true => format!("{}…", js_slice(&redacted, max_chars - 1)),
-            false => redacted,
-        }
+        redact_with(text, &self.sign_in.secret_values(), max_chars)
     }
 
-    /// `describeFailure` of a failure the client reports: its message
-    /// redacted.
     fn described(&self, mut error: McpError) -> McpError {
         error.message = self.redact(&error.message, 1000);
         error
     }
 
-    /// `buildHeaders`: the sign-in's headers, the User-Agent, then `own`.
-    async fn headers(
-        &mut self,
-        own: Vec<(&str, String)>,
-    ) -> Result<Vec<(String, String)>, McpError> {
-        let mut headers = self.headers.clone();
-        if let Some(sign_in) = &self.sign_in {
-            let token = {
-                let _asking = SigningIn::start(&self.signing_in);
-                sign_in.access_token(&self.egress, self.timeout).await?
-            };
-            if !self.secrets.contains(&token) {
-                self.secrets.push(token.clone());
-            }
-            // The token's header replaces one of the same name.
-            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Authorization"));
-            headers.push(("Authorization".to_string(), format!("Bearer {token}")));
-        }
-        headers.push(("User-Agent".to_string(), self.user_agent.clone()));
-        headers.extend(
-            own.into_iter()
-                .map(|(name, value)| (name.to_string(), value)),
-        );
-        Ok(headers)
+    fn closed() -> McpError {
+        McpError::new(
+            FailureKind::Other,
+            "The connection to the MCP server was closed.",
+        )
     }
 
-    /// The session's headers (`getSessionHeaders`).
+    /// `buildHeaders`: merges sign-in headers, `User-Agent`, and request headers case-insensitively.
+    pub(crate) async fn headers(
+        &self,
+        own: Vec<(&str, String)>,
+    ) -> Result<Vec<(String, String)>, McpError> {
+        let sign_in = {
+            let _asking = SigningIn::start(&self.signing_in, self.sign_in.asks_for_token());
+            self.sign_in.headers(&self.egress).await?
+        };
+        Ok(merge_headers(
+            sign_in,
+            &self.user_agent,
+            own.into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+        ))
+    }
+
     fn session_headers(&self, protocol_version: &str) -> Vec<(&'static str, String)> {
         let mut headers = vec![("MCP-Protocol-Version", protocol_version.to_string())];
         if let Some(session) = &self.session_id {
@@ -189,12 +378,11 @@ impl Client<'_> {
         headers
     }
 
-    /// Sends a POST of `body` with `own` headers, to be answered in JSON or
-    /// an event stream.
     async fn post(
-        &mut self,
+        &self,
         own: Vec<(&'static str, String)>,
         body: &JsJson,
+        max_bytes: usize,
     ) -> Result<Answer, McpError> {
         let mut headers = vec![
             ("Content-Type", "application/json".to_string()),
@@ -205,31 +393,34 @@ impl Client<'_> {
         self.egress
             .send(
                 reqwest::Method::POST,
-                self.url,
+                &self.url,
                 &headers,
                 Some(js_json::json_stringify(body)),
-                self.max_bytes,
+                max_bytes,
             )
             .await
     }
 
-    /// Node's `connect`: starts a Streamable HTTP session (falling back to
-    /// HTTP+SSE on 4xx) within the call's timeout.
-    async fn connect(&mut self, request: &ProxyRequest) -> Result<Handshake, McpError> {
+    /// Node's `connect`: returns the active session's handshake, starting a Streamable HTTP
+    /// session (with automatic fallback to legacy HTTP+SSE on 4xx) when not yet connected.
+    pub async fn connect(&mut self) -> Result<McpHandshake, McpError> {
+        if self.is_closed {
+            return Err(Self::closed());
+        }
+        if let Some(handshake) = &self.handshake {
+            return Ok(handshake.clone());
+        }
         self.session_id = None;
         self.close_sse_session();
-        let id = self.take_id();
-        let deadline = tokio::time::Instant::now() + self.timeout;
+        let deadline = tokio::time::Instant::now() + self.connect_timeout;
         let signing_in = Arc::clone(&self.signing_in);
-        let started = until(deadline, &signing_in, self.start_session(request, id)).await;
+        let started = until(deadline, &signing_in, self.start_session()).await;
         let handshake = match started {
-            Some(started) => match started {
-                Ok(handshake) => handshake,
-                Err(error) => {
-                    self.close_sse_session();
-                    return Err(self.described(error));
-                }
-            },
+            Some(Ok(handshake)) => handshake,
+            Some(Err(error)) => {
+                self.close_sse_session();
+                return Err(self.described(error));
+            }
             None => {
                 self.close_sse_session();
                 return Err(timed_out());
@@ -239,50 +430,28 @@ impl Client<'_> {
         Ok(handshake)
     }
 
-    /// Node's `startSession`: tries `startStreamableHttpSession`, and falls
-    /// back to `startSseSession` when POST initialize is refused with a 4xx
-    /// (other than 401/403).
-    async fn start_session(
-        &mut self,
-        request: &ProxyRequest,
-        id: u64,
-    ) -> Result<Handshake, McpError> {
-        let body = JsJson::Object(vec![
-            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-            ("id".to_string(), JsJson::Number(id as f64)),
-            (
-                "method".to_string(),
-                JsJson::String("initialize".to_string()),
-            ),
-            ("params".to_string(), request.initialize_params()),
-        ]);
-        let mut answer = self.post(Vec::new(), &body).await?;
+    async fn start_session(&mut self) -> Result<McpHandshake, McpError> {
+        let id = self.take_id();
+        let body = request_message(id, "initialize", &self.initialize_params);
+        let mut answer = self.post(Vec::new(), &body, self.max_bytes).await?;
         match answer.status {
             401 | 403 => return Err(self.sign_in_refusal(answer).await),
             400..=499 => {
                 let status = answer.status;
                 drop(answer);
-                return self.start_sse_session(request, status).await;
+                return self.start_sse_session(status).await;
             }
             200..=299 => {}
             _ => return Err(self.http_failure(answer).await),
         }
         let session_id = read_text(Some(&JsJson::String(answer.header("mcp-session-id"))));
         let message = self.read_answer(&mut answer, id, true).await?;
-        let handshake = read_handshake(
-            self.read_result(&message)?,
-            SessionTransport::StreamableHttp,
-        )?;
+        let handshake = read_handshake(self.read_result(&message)?, McpTransport::StreamableHttp)?;
         self.session_id = session_id;
-        let notification = JsJson::Object(vec![
-            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-            (
-                "method".to_string(),
-                JsJson::String("notifications/initialized".to_string()),
-            ),
-        ]);
         let own = self.session_headers(&handshake.protocol_version);
-        let answer = self.post(own, &notification).await?;
+        let answer = self
+            .post(own, &initialized_notification(), self.max_bytes)
+            .await?;
         match answer.status {
             401 | 403 => Err(self.sign_in_refusal(answer).await),
             200..=299 => Ok(handshake),
@@ -290,15 +459,7 @@ impl Client<'_> {
         }
     }
 
-    /// Node's `startSseSession`: opens a `GET` `text/event-stream` on
-    /// `self.url`, reads the `endpoint` event (enforcing same-origin), sends
-    /// `initialize` and `notifications/initialized` over the SSE session, and
-    /// keeps the GET stream open for subsequent requests.
-    async fn start_sse_session(
-        &mut self,
-        request: &ProxyRequest,
-        post_status: u16,
-    ) -> Result<Handshake, McpError> {
+    async fn start_sse_session(&mut self, post_status: u16) -> Result<McpHandshake, McpError> {
         self.close_sse_session();
         let headers = self
             .headers(vec![("Accept", "text/event-stream".to_string())])
@@ -307,7 +468,7 @@ impl Client<'_> {
             .egress
             .send(
                 reqwest::Method::GET,
-                self.url,
+                &self.url,
                 &headers,
                 None,
                 MAX_SSE_STREAM_BYTES,
@@ -331,60 +492,50 @@ impl Client<'_> {
             )
             .with_status(answer.status));
         }
-
         let mut reader = SseReader::spawn(answer, self.max_bytes);
-        let endpoint_raw = loop {
+        let endpoint = loop {
             match reader.rx.recv().await {
                 Some(SseEvent::Endpoint(data)) => break data,
                 Some(SseEvent::Messages(_)) => continue,
-                Some(SseEvent::Closed(err)) => return Err(err),
+                Some(SseEvent::Closed(error)) => return Err(error),
                 None => {
                     return Err(McpError::new(
                         FailureKind::Unreachable,
                         "The server closed its event stream.",
-                    ));
+                    ))
                 }
             }
         };
-        let endpoint = self.resolve_sse_endpoint(&endpoint_raw)?;
+        let endpoint = self.resolve_sse_endpoint(&endpoint)?;
         self.sse_session = Some(SseSession { endpoint, reader });
-
-        let outcome: Result<Handshake, McpError> = async {
-            let init_id = self.take_id();
+        let init_params = self.initialize_params.clone();
+        let started: Result<McpHandshake, McpError> = async {
+            let id = self.take_id();
             let message = self
-                .request_over_sse(init_id, "initialize", &request.initialize_params())
+                .request_over_sse(id, "initialize", &init_params)
                 .await?;
-            let handshake = read_handshake(self.read_result(&message)?, SessionTransport::Sse)?;
-            let notification = JsJson::Object(vec![
-                ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-                (
-                    "method".to_string(),
-                    JsJson::String("notifications/initialized".to_string()),
-                ),
-            ]);
-            self.post_sse_message(&notification, self.max_bytes).await?;
+            let handshake = read_handshake(self.read_result(&message)?, McpTransport::Sse)?;
+            self.post_sse_message(&initialized_notification(), self.max_bytes)
+                .await?;
             Ok(handshake)
         }
         .await;
-
-        if outcome.is_err() {
+        if started.is_err() {
             self.close_sse_session();
         }
-        outcome
+        started
     }
 
-    /// Node's `resolveSseEndpoint`: resolves the SSE `endpoint` event data
-    /// against `self.url` and enforces same-origin so auth headers are never
-    /// sent to a different host, scheme, or port.
     fn resolve_sse_endpoint(&self, data: &str) -> Result<url::Url, McpError> {
-        let trimmed = js_trim(data);
-        let endpoint = self.url.join(trimmed).map_err(|_| {
+        let not_a_url = || {
             McpError::new(
                 FailureKind::NotAnMcpServer,
                 "The server's event stream gave an address for its messages that is not a URL.",
             )
-        })?;
-        if !endpoint.origin().is_tuple() || endpoint.origin() != self.url.origin() {
+        };
+        let base = url::Url::parse(&self.url).map_err(|_| not_a_url())?;
+        let endpoint = base.join(js_trim(data)).map_err(|_| not_a_url())?;
+        if !endpoint.origin().is_tuple() || endpoint.origin() != base.origin() {
             return Err(McpError::new(
                 FailureKind::NotAnMcpServer,
                 "The server asked OneUptime to send its messages to another host. OneUptime only sends them to the host of the URL you gave.",
@@ -393,14 +544,11 @@ impl Client<'_> {
         Ok(endpoint)
     }
 
-    /// Drops any open HTTP+SSE session, aborting its background reader task.
     fn close_sse_session(&mut self) {
         self.sse_session = None;
     }
 
-    /// Node's `postSseMessage`: sends a JSON-RPC message to the validated SSE
-    /// POST endpoint with auth headers and `Content-Type: application/json`.
-    async fn post_sse_message(&mut self, body: &JsJson, max_bytes: usize) -> Result<(), McpError> {
+    async fn post_sse_message(&self, body: &JsJson, max_bytes: usize) -> Result<(), McpError> {
         let endpoint = self
             .sse_session
             .as_ref()
@@ -418,7 +566,7 @@ impl Client<'_> {
             .egress
             .send(
                 reqwest::Method::POST,
-                &endpoint,
+                endpoint.as_str(),
                 &headers,
                 Some(js_json::json_stringify(body)),
                 max_bytes,
@@ -431,29 +579,21 @@ impl Client<'_> {
         }
     }
 
-    /// Node's `requestOverSse`: POSTs a JSON-RPC request to the SSE endpoint
-    /// and waits for the correlated JSON-RPC response on the open SSE stream,
-    /// answering any server-initiated requests along the way.
     async fn request_over_sse(
         &mut self,
         id: u64,
         method: &str,
         params: &JsJson,
     ) -> Result<JsJson, McpError> {
-        let body = JsJson::Object(vec![
-            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-            ("id".to_string(), JsJson::Number(id as f64)),
-            ("method".to_string(), JsJson::String(method.to_string())),
-            ("params".to_string(), params.clone()),
-        ]);
-        self.post_sse_message(&body, self.max_bytes).await?;
+        self.post_sse_message(&request_message(id, method, params), self.max_bytes)
+            .await?;
         let expected = id.to_string();
         loop {
-            let next_event = match self.sse_session.as_mut() {
+            let next = match self.sse_session.as_mut() {
                 Some(session) => session.reader.rx.recv().await,
                 None => None,
             };
-            match next_event {
+            match next {
                 Some(SseEvent::Endpoint(_)) => continue,
                 Some(SseEvent::Messages(messages)) => {
                     for message in messages {
@@ -464,10 +604,10 @@ impl Client<'_> {
                         }
                     }
                 }
-                Some(SseEvent::Closed(err)) => {
+                Some(SseEvent::Closed(error)) => {
                     self.close_sse_session();
                     self.handshake = None;
-                    return Err(err);
+                    return Err(error);
                 }
                 None => {
                     self.close_sse_session();
@@ -481,9 +621,7 @@ impl Client<'_> {
         }
     }
 
-    /// Replies to a server-initiated JSON-RPC request over the SSE POST
-    /// endpoint within [`CLOSE_TIMEOUT`].
-    async fn reply_sse(&mut self, message: &JsJson) {
+    async fn reply_sse(&self, message: &JsJson) {
         let Some(reply) = build_reply_message(message) else {
             return;
         };
@@ -494,26 +632,29 @@ impl Client<'_> {
         .await;
     }
 
-    /// Node's `request`: `method` with `params` on the session, started
-    /// again once if the server ended it.
-    async fn request(
+    /// Node's `request`: sends `method` with `params` on the active session, reconnecting once
+    /// if the server ended the Streamable HTTP session with HTTP 404.
+    pub async fn request(
         &mut self,
-        request: &ProxyRequest,
         method: &str,
         params: JsJson,
+        timeout: Duration,
     ) -> Result<JsJson, McpError> {
-        match self.request_once(method, &params).await {
+        self.connect().await?;
+        match self.request_once(method, &params, timeout).await {
             Err(Failure::SessionEnded) => {}
             Err(Failure::Mcp(error)) => return Err(error),
             Ok(result) => return Ok(result),
         }
         self.handshake = None;
-        self.connect(request).await?;
-        match self.request_once(method, &params).await {
+        self.session_id = None;
+        self.connect().await?;
+        match self.request_once(method, &params, timeout).await {
             Ok(result) => Ok(result),
             Err(Failure::Mcp(error)) => Err(error),
             Err(Failure::SessionEnded) => {
                 self.handshake = None;
+                self.session_id = None;
                 Err(McpError::new(
                     FailureKind::ServerError,
                     "The server ended the session again as soon as it was started (HTTP 404).",
@@ -523,10 +664,14 @@ impl Client<'_> {
         }
     }
 
-    /// Node's `requestOnce`, within the call's timeout.
-    async fn request_once(&mut self, method: &str, params: &JsJson) -> Result<JsJson, Failure> {
+    async fn request_once(
+        &mut self,
+        method: &str,
+        params: &JsJson,
+        timeout: Duration,
+    ) -> Result<JsJson, Failure> {
         let id = self.take_id();
-        let deadline = tokio::time::Instant::now() + self.timeout;
+        let deadline = tokio::time::Instant::now() + timeout;
         let signing_in = Arc::clone(&self.signing_in);
         match until(deadline, &signing_in, self.exchange(id, method, params)).await {
             Some(Err(Failure::Mcp(error))) => Err(Failure::Mcp(self.described(error))),
@@ -535,7 +680,6 @@ impl Client<'_> {
         }
     }
 
-    /// One request and its answer.
     async fn exchange(
         &mut self,
         id: u64,
@@ -544,24 +688,20 @@ impl Client<'_> {
     ) -> Result<JsJson, Failure> {
         if matches!(
             self.handshake.as_ref().map(|h| h.transport),
-            Some(SessionTransport::Sse)
+            Some(McpTransport::Sse)
         ) {
             let message = self.request_over_sse(id, method, params).await?;
             return Ok(self.read_result(&message)?.unwrap_or(JsJson::Null));
         }
-        let body = JsJson::Object(vec![
-            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-            ("id".to_string(), JsJson::Number(id as f64)),
-            ("method".to_string(), JsJson::String(method.to_string())),
-            ("params".to_string(), params.clone()),
-        ]);
         let protocol_version = self
             .handshake
             .as_ref()
             .map(|handshake| handshake.protocol_version.clone())
             .unwrap_or_default();
         let own = self.session_headers(&protocol_version);
-        let mut answer = self.post(own, &body).await?;
+        let mut answer = self
+            .post(own, &request_message(id, method, params), self.max_bytes)
+            .await?;
         if answer.status == 404 && self.session_id.is_some() {
             return Err(Failure::SessionEnded);
         }
@@ -574,9 +714,8 @@ impl Client<'_> {
         Ok(self.read_result(&message)?.unwrap_or(JsJson::Null))
     }
 
-    /// Node's `readStreamableAnswer`: the server's answer to request `id`.
     async fn read_answer(
-        &mut self,
+        &self,
         answer: &mut Answer,
         id: u64,
         is_initialize: bool,
@@ -631,28 +770,21 @@ impl Client<'_> {
         ))
     }
 
-    /// Node's `replyStreamable`: a server's own request answered, `ping`
-    /// with an empty result and anything else as a method not found. A
-    /// notification is not answered, nor is the reply's fate awaited longer
-    /// than closing a session is.
-    async fn reply(&mut self, message: &JsJson) {
+    async fn reply(&self, message: &JsJson) {
         let Some(reply) = build_reply_message(message) else {
             return;
         };
-        let own = match self
-            .handshake
-            .as_ref()
-            .map(|handshake| handshake.protocol_version.clone())
-        {
-            Some(version) => self.session_headers(&version),
+        let own = match self.handshake.as_ref() {
+            Some(handshake) => self.session_headers(&handshake.protocol_version),
             None => Vec::new(),
         };
-        let max_bytes = std::mem::replace(&mut self.max_bytes, MAX_SMALL_ANSWER_BYTES);
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.post(own, &reply)).await;
-        self.max_bytes = max_bytes;
+        let _ = tokio::time::timeout(
+            CLOSE_TIMEOUT,
+            self.post(own, &reply, MAX_SMALL_ANSWER_BYTES),
+        )
+        .await;
     }
 
-    /// Node's `readResult`: the message's result, or the server's error.
     fn read_result(&self, message: &JsJson) -> Result<Option<JsJson>, McpError> {
         let Some(error @ JsJson::Object(_)) = field(message, "error") else {
             return Ok(field(message, "result").cloned());
@@ -677,8 +809,6 @@ impl Client<'_> {
         })
     }
 
-    /// Node's `readErrorExcerpt`: what an error answer says, its JSON-RPC
-    /// error's message when it has one.
     async fn error_excerpt(&self, mut answer: Answer) -> String {
         let mut body = Vec::new();
         while utf16_len(&String::from_utf8_lossy(&body)) < MAX_ERROR_EXCERPT_CHARS {
@@ -689,10 +819,11 @@ impl Client<'_> {
         }
         let text = String::from_utf8_lossy(&body);
         let trimmed = js_trim(&text);
-        let parsed = js_json::parse(trimmed, mcp_proxy::MAX_ANSWER_DEPTH);
+        let parsed = js_json::parse(trimmed, MAX_ANSWER_DEPTH);
         let message = parsed
             .as_ref()
             .and_then(|parsed| field(parsed, "error"))
+            .filter(|error| matches!(error, JsJson::Object(_)))
             .and_then(|error| read_text(field(error, "message")));
         self.redact(
             message.as_deref().unwrap_or(trimmed),
@@ -700,7 +831,6 @@ impl Client<'_> {
         )
     }
 
-    /// Node's `describeSignInRefusal`.
     async fn sign_in_refusal(&self, answer: Answer) -> McpError {
         let status = answer.status;
         let asks_for_oauth = answer
@@ -723,7 +853,6 @@ impl Client<'_> {
         .with_status(status)
     }
 
-    /// Node's `describeHttpFailure`.
     async fn http_failure(&self, answer: Answer) -> McpError {
         let status = answer.status;
         let excerpt = self.error_excerpt(answer).await;
@@ -742,16 +871,20 @@ impl Client<'_> {
         .with_status(status)
     }
 
-    /// Node's `close`: closes any open SSE stream, and ends a Streamable HTTP
-    /// session with a DELETE whose answer is not waited for longer than
-    /// [`CLOSE_TIMEOUT`].
-    async fn close(&mut self) {
+    /// Node's `close`: closes any open SSE stream and ends a Streamable HTTP session with a
+    /// DELETE whose answer is not waited for longer than [`CLOSE_TIMEOUT`].
+    pub async fn close(&mut self) {
+        if self.is_closed {
+            return;
+        }
+        self.is_closed = true;
+        let handshake = self.handshake.take();
         self.close_sse_session();
-        let (Some(handshake), Some(session)) = (self.handshake.take(), self.session_id.take())
-        else {
+        let session = self.session_id.take();
+        let (Some(handshake), Some(session)) = (handshake, session) else {
             return;
         };
-        if handshake.transport != SessionTransport::StreamableHttp {
+        if handshake.transport != McpTransport::StreamableHttp {
             return;
         }
         let ending = async {
@@ -764,7 +897,7 @@ impl Client<'_> {
             self.egress
                 .send(
                     reqwest::Method::DELETE,
-                    self.url,
+                    &self.url,
                     &headers,
                     None,
                     MAX_SMALL_ANSWER_BYTES,
@@ -775,108 +908,172 @@ impl Client<'_> {
     }
 }
 
+/// Builds the JSON-RPC `initialize` `params` payload for `client_info`.
+pub fn build_initialize_params(client_info: &McpClientInfo) -> JsJson {
+    JsJson::Object(vec![
+        (
+            "protocolVersion".to_string(),
+            JsJson::String(CLIENT_PROTOCOL_VERSION.to_string()),
+        ),
+        ("capabilities".to_string(), JsJson::Object(Vec::new())),
+        ("clientInfo".to_string(), client_info.to_json()),
+    ])
+}
+
+fn id_key(id: Option<&JsJson>) -> String {
+    match id {
+        Some(id @ (JsJson::Number(_) | JsJson::String(_))) => js_json::js_string(id),
+        _ => String::new(),
+    }
+}
+
+fn is_server_request(message: &JsJson) -> bool {
+    matches!(field(message, "method"), Some(JsJson::String(_)))
+}
+
+enum Failure {
+    SessionEnded,
+    Mcp(McpError),
+}
+
+impl From<McpError> for Failure {
+    fn from(error: McpError) -> Self {
+        Self::Mcp(error)
+    }
+}
+
+fn request_message(id: u64, method: &str, params: &JsJson) -> JsJson {
+    JsJson::Object(vec![
+        ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+        ("id".to_string(), JsJson::Number(id as f64)),
+        ("method".to_string(), JsJson::String(method.to_string())),
+        ("params".to_string(), params.clone()),
+    ])
+}
+
+fn initialized_notification() -> JsJson {
+    JsJson::Object(vec![
+        ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+        (
+            "method".to_string(),
+            JsJson::String("notifications/initialized".to_string()),
+        ),
+    ])
+}
+
+fn build_reply_message(message: &JsJson) -> Option<JsJson> {
+    let id = field(message, "id").filter(|id| **id != JsJson::Null)?;
+    let outcome = match field(message, "method") {
+        Some(JsJson::String(method)) if method == "ping" => {
+            ("result".to_string(), JsJson::Object(Vec::new()))
+        }
+        _ => (
+            "error".to_string(),
+            JsJson::Object(vec![
+                (
+                    "code".to_string(),
+                    JsJson::Number(JSON_RPC_METHOD_NOT_FOUND),
+                ),
+                (
+                    "message".to_string(),
+                    JsJson::String("Method not found".to_string()),
+                ),
+            ]),
+        ),
+    };
+    Some(JsJson::Object(vec![
+        ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+        ("id".to_string(), id.clone()),
+        outcome,
+    ]))
+}
+
+struct SigningIn<'a>(&'a AtomicBool, bool);
+
+impl<'a> SigningIn<'a> {
+    fn start(flag: &'a AtomicBool, asks: bool) -> Self {
+        if asks {
+            flag.store(true, Ordering::SeqCst);
+        }
+        Self(flag, asks)
+    }
+}
+
+impl Drop for SigningIn<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn until<T>(
+    deadline: tokio::time::Instant,
+    signing_in: &AtomicBool,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut passed = std::pin::pin!(tokio::time::sleep_until(deadline));
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(done) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(done));
+        }
+        if passed.as_mut().poll(cx).is_pending() || signing_in.load(Ordering::SeqCst) {
+            return Poll::Pending;
+        }
+        Poll::Ready(None)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::post;
-    use axum::Router;
-    use std::collections::BTreeMap;
-    use std::path::Path;
-    use tokio::net::TcpListener;
 
-    #[tokio::test]
-    async fn oauth_bearer_header_replaces_authorization_headers_case_insensitively(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let app = Router::new().route(
-            "/token",
-            post(|| async { r#"{"access_token":"oauth-token-direct-123","expires_in":300}"# }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+    struct NoopSignIn;
 
-        let base_env = BTreeMap::new();
-        let allowlist: Vec<AllowlistEntry> = ["127.0.0.1"]
-            .into_iter()
-            .filter_map(AllowlistEntry::parse)
-            .collect();
-        let trust_roots = TrustRoots::of_process();
-        let context = ProxyContext {
-            base_env: &base_env,
-            own_credentials: &[],
-            stdio_allowlist: &[],
-            temp_dir: Path::new("/tmp"),
-            egress_allowlist: &allowlist,
-            trust_roots: &trust_roots,
-        };
-        let target_url = url::Url::parse(&format!("http://127.0.0.1:{port}/mcp"))?;
-        let token_url = url::Url::parse(&format!("http://127.0.0.1:{port}/token"))?;
-        let target = HttpTarget {
-            url: target_url.clone(),
-            allow_private_network: true,
-        };
-        let oauth = OAuthClient {
-            token_url,
-            client_id: "cid".to_string(),
-            client_secret: "csecret".to_string(),
-            scope: None,
-            audience: None,
-        };
-        let mut secrets = Vec::new();
-        let mut client = Client {
-            url: &target_url,
-            egress: Egress::new(&target, &context),
-            headers: vec![
-                ("authorization".to_string(), "Bearer old-lower".to_string()),
-                ("AuThOrIzAtIoN".to_string(), "Bearer old-mixed".to_string()),
-                ("AUTHORIZATION".to_string(), "Bearer old-upper".to_string()),
-                ("X-Trace-Id".to_string(), "trace-42".to_string()),
-            ],
-            sign_in: Some(SignIn {
-                oauth: &oauth,
-                cache_key: format!("client-headers-test-{}", uuid::Uuid::new_v4()),
-            }),
-            user_agent: "Test-UA/1.0".to_string(),
-            secrets: &mut secrets,
-            max_bytes: 64 * 1024,
-            timeout: Duration::from_secs(5),
-            next_id: 1,
-            session_id: None,
-            handshake: None,
-            sse_session: None,
-            signing_in: Arc::default(),
-        };
+    #[async_trait]
+    impl McpSignIn for NoopSignIn {
+        fn asks_for_token(&self) -> bool {
+            false
+        }
 
-        let built = client
-            .headers(vec![("Accept", "application/json".to_string())])
-            .await
-            .map_err(|err| err.message)?;
-        drop(client);
-        server.abort();
+        async fn headers(&self, _egress: &McpEgress) -> Result<Vec<(String, String)>, McpError> {
+            Ok(Vec::new())
+        }
 
-        let auth_headers: Vec<&(String, String)> = built
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-            .collect();
+        fn secret_values(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn shared_client_helpers_handle_invalid_messages_flags_and_sse_endpoints() {
         assert_eq!(
-            auth_headers,
-            vec![&(
-                "Authorization".to_string(),
-                "Bearer oauth-token-direct-123".to_string()
-            )]
+            read_handshake(None, McpTransport::StreamableHttp)
+                .err()
+                .map(|e| e.kind),
+            Some(FailureKind::NotAnMcpServer)
         );
-        assert!(built
-            .iter()
-            .any(|(name, value)| name == "X-Trace-Id" && value == "trace-42"));
-        assert!(built
-            .iter()
-            .any(|(name, value)| name == "User-Agent" && value == "Test-UA/1.0"));
-        assert!(built
-            .iter()
-            .any(|(name, value)| name == "Accept" && value == "application/json"));
-        assert!(secrets.iter().any(|s| s == "oauth-token-direct-123"));
-        Ok(())
+        assert!(read_messages("{").is_err());
+        assert!(build_reply_message(&JsJson::Object(Vec::new())).is_none());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let _guard = SigningIn::start(&flag, true);
+            assert!(flag.load(Ordering::SeqCst));
+        }
+        assert!(!flag.load(Ordering::SeqCst));
+
+        let sign_in = NoopSignIn;
+        let client = McpHttpClient::new(McpHttpClientSettings {
+            url: "not a url".to_string(),
+            egress: McpEgress::default(),
+            sign_in: &sign_in,
+            user_agent: "Test/1.0".to_string(),
+            initialize_params: JsJson::Object(Vec::new()),
+            connect_timeout: Duration::from_secs(1),
+            max_bytes: 1024,
+        });
+        assert!(client.resolve_sse_endpoint("/msg").is_err());
     }
 }

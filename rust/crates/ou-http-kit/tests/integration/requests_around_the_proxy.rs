@@ -30,11 +30,7 @@ const AROUND: [&str; 6] = [
 ];
 
 /// The files that do so, and why.
-const ALLOWED: [(&str, &str); 16] = [
-    (
-        "crates/ou-ai/src/external_mcp/egress.rs",
-        "asks the rule itself, and sends directly where there is no proxy for the server",
-    ),
+const ALLOWED: [(&str, &str); 15] = [
     (
         "crates/ou-ai/src/toolbox/backends.rs",
         "OneUptime's own ClickHouse",
@@ -80,7 +76,7 @@ const ALLOWED: [(&str, &str); 16] = [
         "asks the rule itself, and dials the proxy or the cluster",
     ),
     (
-        "crates/ou-runbook/src/mcp_http/mod.rs",
+        "crates/ou-runbook/src/mcp_http/egress.rs",
         "asks the rule itself, and sends directly where there is no proxy for the server",
     ),
     (

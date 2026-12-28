@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::external_mcp::error::FailureKind;
 use crate::external_mcp::settings::ExternalMcpServerAuthType;
 use crate::external_mcp::sign_in::SignInSettings;
 
@@ -545,22 +546,13 @@ async fn covers_legacy_sse_fallback_oauth_refusal_http_errors_and_timeouts() -> 
     let err_to = c_slow.connect().await.err().ok_or("expected timeout")?;
     assert_eq!(err_to.kind, FailureKind::TimedOut);
 
-    // 6. Helper edge cases: read_handshake without protocolVersion, read_messages invalid JSON,
-    //    SigningIn flag + until() waiting while signing_in is true.
+    // 6. Helper edge cases: read_handshake without protocolVersion.
     assert_eq!(
         read_handshake(None, McpTransport::StreamableHttp)
             .err()
             .map(|e| e.kind),
         Some(FailureKind::NotAnMcpServer)
     );
-    assert!(read_messages("{").is_err());
-    assert!(build_reply_message(&JsJson::Object(Vec::new())).is_none());
-    let flag = Arc::new(AtomicBool::new(false));
-    {
-        let _guard = SigningIn::start(&flag, true);
-        assert!(flag.load(Ordering::SeqCst));
-    }
-    assert!(!flag.load(Ordering::SeqCst));
 
     // 7. Legacy SSE: server-initiated ping handled by reply_sse then stream closes -> Unreachable;
     //    POST message 500 -> ServerError!
@@ -583,10 +575,6 @@ async fn covers_legacy_sse_fallback_oauth_refusal_http_errors_and_timeouts() -> 
         .err()
         .ok_or("expected post err")?;
     assert_eq!(err_post.kind, FailureKind::ServerError);
-
-    // 8. resolve_sse_endpoint invalid URL
-    let c_bad_ep = DirectClient::new(client_settings("not a url".to_string(), &egress, &sign_in));
-    assert!(c_bad_ep.resolve_sse_endpoint("/msg").is_err());
 
     Ok(())
 }

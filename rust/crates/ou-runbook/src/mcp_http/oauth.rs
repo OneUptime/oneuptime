@@ -1,6 +1,59 @@
-//! OAuth2 client-credentials token caching and authentication for MCP HTTP servers.
+//! OAuth2 client-credentials token caching and authentication for MCP HTTP servers, shared
+//! between the server (`ou-ai`) and the Runner (`ou-runbook`).
 
-use super::*;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use parking_lot::Mutex;
+
+use super::egress::McpEgress;
+use super::error::{FailureKind, McpError};
+use super::{field, read_text, timed_out};
+use crate::js_json::{self, encode_uri_component, js_slice, JsJson};
+use crate::kubectl_policy::js_trim;
+
+/// How long before its expiry a cached token is replaced (`TOKEN_REFRESH_MARGIN_MS`).
+const TOKEN_REFRESH_MARGIN: Duration = Duration::from_secs(60);
+/// How long a token that names no lifetime is kept (`DEFAULT_TOKEN_LIFETIME_MS`).
+const DEFAULT_TOKEN_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// The longest a token is kept, in seconds (`MAX_TOKEN_LIFETIME_MS`).
+const MAX_TOKEN_LIFETIME_SECS: f64 = 24.0 * 60.0 * 60.0;
+/// How much of a token answer is read (`MAX_TOKEN_RESPONSE_BYTES`).
+const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+/// How many tokens are held before they are all forgotten (`MAX_CACHED_TOKENS`).
+const MAX_CACHED_TOKENS: usize = 500;
+/// How deep a token answer is parsed.
+const MAX_TOKEN_ANSWER_DEPTH: usize = 64;
+
+/// OAuth2 client-credentials settings (`McpOAuthClientCredentials`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthClient {
+    /// The token endpoint URL.
+    pub token_url: String,
+    /// OAuth client ID.
+    pub client_id: String,
+    /// OAuth client secret.
+    pub client_secret: String,
+    /// Optional OAuth scope.
+    pub scope: Option<String>,
+    /// Optional OAuth audience.
+    pub audience: Option<String>,
+}
+
+impl fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthClient")
+            .field("token_url", &self.token_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("scope", &self.scope)
+            .field("audience", &self.audience)
+            .finish()
+    }
+}
 
 /// How a client authenticates to the token URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,7 +64,7 @@ enum ClientAuth {
     Post,
 }
 
-/// A token the Runner holds, and until when.
+/// A cached OAuth access token and its expiry instant.
 #[derive(Clone)]
 struct CachedToken {
     access_token: String,
@@ -19,8 +72,8 @@ struct CachedToken {
 }
 
 /// The cached OAuth access token is a secret and never printed in `{:?}` output.
-impl std::fmt::Debug for CachedToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CachedToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CachedToken")
             .field("access_token_set", &!self.access_token.is_empty())
             .field("expires_at", &self.expires_at)
@@ -28,51 +81,74 @@ impl std::fmt::Debug for CachedToken {
     }
 }
 
-/// The tokens the Runner holds, by server and client, and how each token
-/// URL took a client's credentials; kept for as long as the Runner runs,
-/// as Node keeps them.
+/// Process-wide cache of OAuth access tokens by server/settings key.
 fn token_cache() -> &'static Mutex<HashMap<String, CachedToken>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedToken>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
+/// Process-wide cache of which client-auth method each token URL accepted last.
 fn client_auth_cache() -> &'static Mutex<HashMap<String, ClientAuth>> {
     static CACHE: OnceLock<Mutex<HashMap<String, ClientAuth>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
-/// Why a token request failed: the token URL refused the client's way of
-/// authenticating (the other is tried), or anything else.
+/// Why a token request failed: the token URL refused the client's way of authenticating (the
+/// other is tried), or anything else.
 enum TokenFailure {
     ClientAuthRefused(McpError),
     Other(McpError),
 }
 
-/// Node's `McpSignIn` for OAuth client credentials.
-pub(super) struct SignIn<'a> {
-    pub(super) oauth: &'a OAuthClient,
-    pub(super) cache_key: String,
+/// Node's `McpSignIn` OAuth client-credentials token fetcher and cache handle.
+#[derive(Debug, Clone)]
+pub struct OAuthTokenClient {
+    oauth: OAuthClient,
+    cache_key: String,
 }
 
-impl SignIn<'_> {
-    /// Node's `getAccessToken`: a held token not about to expire, or a new
-    /// one, asked for the way this token URL last took, else Basic first.
-    pub(super) async fn access_token(
+impl OAuthTokenClient {
+    /// Creates an OAuth token fetcher keyed by `cache_key`.
+    pub fn new(oauth: OAuthClient, cache_key: String) -> Self {
+        Self { oauth, cache_key }
+    }
+
+    /// Drops the cached access token so the next request asks the token URL again.
+    pub fn forget_access_token(&self) {
+        token_cache().lock().remove(&self.cache_key);
+    }
+
+    /// Node's `getAccessToken`: returns a cached token not about to expire, or requests a new one
+    /// using the method this token URL accepted last (defaulting to HTTP Basic, falling back to
+    /// form body POST).
+    pub async fn access_token(
         &self,
-        egress: &Egress<'_>,
+        egress: &McpEgress,
         timeout: Duration,
     ) -> Result<String, McpError> {
-        let cached = token_cache().lock().get(&self.cache_key).cloned();
-        if let Some(token) =
-            cached.filter(|token| token.expires_at > Instant::now() + TOKEN_REFRESH_MARGIN)
+        if self.oauth.token_url.is_empty()
+            || self.oauth.client_id.is_empty()
+            || self.oauth.client_secret.is_empty()
         {
+            return Err(McpError::new(
+                FailureKind::TokenRequestFailed,
+                "OAuth client credentials need a token URL, a client ID and a client secret.",
+            ));
+        }
+        let cached = token_cache().lock().get(&self.cache_key).cloned();
+        if let Some(token) = cached.filter(|token| {
+            token
+                .expires_at
+                .checked_sub(TOKEN_REFRESH_MARGIN)
+                .is_some_and(|refresh_at| refresh_at > Instant::now())
+        }) {
             return Ok(token.access_token);
         }
-        let known = client_auth_cache()
+        let first = client_auth_cache()
             .lock()
             .get(self.oauth.token_url.as_str())
-            .copied();
-        let first = known.unwrap_or(ClientAuth::Basic);
+            .copied()
+            .unwrap_or(ClientAuth::Basic);
         let token = match self.request_token(first, egress, timeout).await {
             Ok(token) => token,
             Err(TokenFailure::Other(error)) => return Err(error),
@@ -86,14 +162,15 @@ impl SignIn<'_> {
                 )?;
                 client_auth_cache()
                     .lock()
-                    .insert(self.oauth.token_url.to_string(), second);
+                    .insert(self.oauth.token_url.clone(), second);
                 token
             }
         };
         let mut cache = token_cache().lock();
         // A full cache starts again empty, as Node's does.
-        let full = cache.len() >= MAX_CACHED_TOKENS;
-        cache.retain(|_, _| !full);
+        if cache.len() >= MAX_CACHED_TOKENS {
+            cache.clear();
+        }
         cache.insert(self.cache_key.clone(), token.clone());
         Ok(token.access_token)
     }
@@ -102,10 +179,10 @@ impl SignIn<'_> {
     async fn request_token(
         &self,
         method: ClientAuth,
-        egress: &Egress<'_>,
+        egress: &McpEgress,
         timeout: Duration,
     ) -> Result<CachedToken, TokenFailure> {
-        let oauth = self.oauth;
+        let oauth = &self.oauth;
         let (headers, form) = token_request(oauth, method);
         let unreached = |error: McpError| {
             let kind = match error.kind {
@@ -117,7 +194,7 @@ impl SignIn<'_> {
                 format!("The token URL could not be reached: {}", error.message),
             ))
         };
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now() + timeout.max(Duration::from_millis(1));
         let sent = egress.send(
             reqwest::Method::POST,
             &oauth.token_url,
@@ -130,7 +207,16 @@ impl SignIn<'_> {
             Err(_) => return Err(unreached(timed_out())),
         };
         let body = match tokio::time::timeout_at(deadline, answer.text()).await {
-            Ok(body) => body.map_err(unreached)?,
+            Ok(Ok(body)) => body,
+            // Only the transport's own refusal (an answer too large) is quoted; a socket that
+            // failed mid-body reports the token URL as unreachable.
+            Ok(Err(error)) if error.kind == FailureKind::TooLarge => return Err(unreached(error)),
+            Ok(Err(_)) => {
+                return Err(TokenFailure::Other(McpError::new(
+                    FailureKind::TokenRequestFailed,
+                    "The token URL could not be reached.",
+                )))
+            }
             Err(_) => {
                 return Err(TokenFailure::Other(McpError::new(
                     FailureKind::TimedOut,
@@ -138,7 +224,10 @@ impl SignIn<'_> {
                 )))
             }
         };
-        let json = js_json::parse(&body, mcp_proxy::MAX_ANSWER_DEPTH).unwrap_or(JsJson::Null);
+        let json = match js_json::parse(&body, MAX_TOKEN_ANSWER_DEPTH) {
+            Some(object @ JsJson::Object(_)) => object,
+            _ => JsJson::Object(Vec::new()),
+        };
         let status = answer.status;
         if !(200..300).contains(&status) {
             let code = match field(&json, "error") {
@@ -200,7 +289,7 @@ fn token_request(oauth: &OAuthClient, method: ClientAuth) -> (Vec<(String, Strin
     let mut form = url::form_urlencoded::Serializer::new(String::new());
     form.append_pair("grant_type", "client_credentials");
     for (name, value) in [("scope", &oauth.scope), ("audience", &oauth.audience)] {
-        if let Some(value) = value {
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
             form.append_pair(name, value);
         }
     }
@@ -229,8 +318,8 @@ fn token_request(oauth: &OAuthClient, method: ClientAuth) -> (Vec<(String, Strin
     (headers, form.finish())
 }
 
-/// `Number(text)` of a decimal number written as text: blank is 0, and
-/// anything that is not a decimal number is NaN.
+/// `Number(text)` of a decimal number written as text: blank is 0, and anything that is not a
+/// decimal number is NaN.
 fn js_number_of(text: &str) -> f64 {
     let trimmed = js_trim(text);
     if trimmed.is_empty() {
@@ -261,5 +350,8 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("access_token_set: true"), "{rendered}");
+        assert_eq!(js_number_of("  "), 0.0);
+        assert_eq!(js_number_of(" 3600 "), 3600.0);
+        assert!(js_number_of("abc").is_nan());
     }
 }

@@ -46,7 +46,7 @@ const SET_UP_APART: [&str; 3] = [
 /// requests and routes the rest by the rule), and the one that asks for this installation's own
 /// address, which goes directly.
 const PROXY_SET_APART: [&str; 3] = [
-    "crates/ou-ai/src/external_mcp/egress.rs",
+    "crates/ou-runbook/src/mcp_http/egress.rs",
     "crates/ou-ops/src/doctor/kubernetes/findings.rs",
     "crates/ou-ops/src/http.rs",
 ];
