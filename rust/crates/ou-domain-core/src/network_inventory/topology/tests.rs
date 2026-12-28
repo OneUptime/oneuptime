@@ -6,9 +6,17 @@ use super::graph::{build, Device, Endpoint, Sources, MAX_ENDPOINT_NODES};
 use super::identity::{cisco_phone_mac, meraki_name};
 use super::link_rules::{resolve, LabelledDevice, Rule, LISTED_SITES};
 use super::roles::{role_given_or_seen, role_of_device, role_of_endpoint, Signals};
+use super::{every_device, every_device_paged, read_endpoints, read_endpoints_capped};
+use crate::network_inventory::reads::ProjectReads;
+use crate::state::InMemoryCoreStore;
+use crate::{CoreDomainConfig, CoreDomainState};
 use chrono::{DateTime, Utc};
+use ou_base_api::InMemoryAuthResolver;
+use ou_db_pg::InteractionProps;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -255,5 +263,122 @@ fn a_name_in_hex_is_the_name_it_stands_for() -> TestResult {
         let map = map_of(neighbor, json!([]))?;
         assert_eq!(map["nodes"][1]["id"], json!(id), "{map}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn topology_rule_has_labels_every_device_paging_and_truncated_endpoint_lookups_pg(
+) -> TestResult {
+    assert!(!Rule::default().has_labels());
+    assert!(!Rule {
+        child_label_ids: vec!["c".to_string()],
+        ..Rule::default()
+    }
+    .has_labels());
+    assert!(Rule {
+        child_label_ids: vec!["c".to_string()],
+        parent_label_ids: vec!["p".to_string()],
+        ..Rule::default()
+    }
+    .has_labels());
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pid = Uuid::new_v4();
+    let site_id = Uuid::new_v4();
+    let sfx = pid.simple().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'TopoPg', $2, 1)"#,
+    )
+    .bind(pid)
+    .bind(format!("tp-{sfx}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version")
+           VALUES ($1, $2, 'Branch', $3, 1)"#,
+    )
+    .bind(site_id)
+    .bind(pid)
+    .bind(format!("bs-{sfx}"))
+    .execute(&pool)
+    .await?;
+
+    let mut device_ids = Vec::new();
+    for idx in 0..5usize {
+        let did = Uuid::new_v4();
+        device_ids.push(did);
+        let site = if idx < 3 { Some(site_id) } else { None };
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "siteId", "name", "slug", "hostname", "isArchived", "version")
+               VALUES ($1, $2, $3, $4, $5, $6, FALSE, 1)"#,
+        )
+        .bind(did)
+        .bind(pid)
+        .bind(site)
+        .bind(format!("sw-{idx}"))
+        .bind(format!("sw-{idx}-{sfx}"))
+        .bind(format!("10.20.0.{}", idx + 1))
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed 3 endpoints attached to device 0: two low MACs, plus a high MAC & IPv4 that would be cut off at limit=2
+    let attach = device_ids[0];
+    for (mac, ip) in [
+        ("00:00:00:00:00:01", "10.20.9.1"),
+        ("00:00:00:00:00:02", "10.20.9.2"),
+        ("ff:ff:ff:ff:ff:aa", "10.20.0.2"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "NetworkEndpoint"
+               ("_id", "projectId", "attachedNetworkDeviceId", "macAddress", "ipAddress", "lastSeenAt", "version")
+               VALUES ($1, $2, $3, $4, $5, NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(attach)
+        .bind(mac)
+        .bind(ip)
+        .execute(&pool)
+        .await?;
+    }
+
+    let state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        Arc::new(InMemoryAuthResolver::new("topo-test")),
+        Arc::new(InMemoryCoreStore::new()),
+    );
+    let mut root = InteractionProps::root();
+    root.tenant_id = Some(pid.to_string());
+    let reads = ProjectReads::of_caller(&state, &pool, &pid.to_string(), &root).await?;
+
+    // every_device (full) + every_device_paged (truncated + site filter)
+    let (all_devs, all_more) = every_device(&reads, None).await?;
+    assert_eq!(all_devs.len(), 5);
+    assert!(!all_more);
+    let (site_devs, site_more) = every_device(&reads, Some(&site_id.to_string())).await?;
+    assert_eq!(site_devs.len(), 3);
+    assert!(!site_more);
+    let (paged_devs, has_more) = every_device_paged(&reads, None, 2, 4).await?;
+    assert_eq!(paged_devs.len(), 4);
+    assert!(has_more);
+
+    // read_endpoints (uncapped) + read_endpoints_capped (truncated extra lookup by MAC and IPv4)
+    let dev_id_strs = vec![attach.to_string()];
+    let mut row_mac = Map::new();
+    row_mac.insert("macAddress".to_string(), json!("FF:FF:FF:FF:FF:AA"));
+    row_mac.insert("hostname".to_string(), json!("10.20.0.2"));
+    let (full_eps, full_trunc) = read_endpoints(&reads, &dev_id_strs, &[row_mac.clone()]).await?;
+    assert_eq!(full_eps.len(), 3);
+    assert!(!full_trunc);
+    let (capped_eps, capped_trunc) =
+        read_endpoints_capped(&reads, &dev_id_strs, &[row_mac], 2).await?;
+    assert!(capped_trunc);
+    assert_eq!(capped_eps.len(), 3);
+    assert!(capped_eps
+        .iter()
+        .any(|ep| ep.mac_address == "ff:ff:ff:ff:ff:aa"));
     Ok(())
 }

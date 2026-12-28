@@ -1337,11 +1337,27 @@ mod tests {
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use async_trait::async_trait;
     use chrono::Duration;
-    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use ou_db_pg::{AuditEmitter, PgServiceConfig, SqlxPgExecutor};
+    use parking_lot::Mutex;
     use std::sync::Arc;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Default)]
+    struct TimelineAuditCapture {
+        updates: Mutex<Vec<AuditUpdate>>,
+    }
+
+    #[async_trait]
+    impl AuditEmitter for TimelineAuditCapture {
+        async fn emit_audit(&self, _event: AuditEvent) {}
+
+        async fn record_update(&self, update: AuditUpdate) {
+            self.updates.lock().push(update);
+        }
+    }
 
     #[tokio::test]
     async fn coverage_push_site_rollup_alerts_maintenance_and_ancestors_pg() -> TestResult {
@@ -1452,9 +1468,13 @@ mod coverage_push_tests {
         .execute(&pool)
         .await?;
 
+        let audit = Arc::new(TimelineAuditCapture::default());
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig {
+                audit_emitter: Some(audit.clone()),
+                ..PgServiceConfig::default()
+            },
         );
         let writer = SiteRollupWriter {
             service: &service,
@@ -1535,6 +1555,17 @@ mod coverage_push_tests {
         let share = device_health_share(&mb_states, 0);
         assert_eq!(share.reporting_device_count, 3);
         assert_eq!(share.non_operational_device_count, 1);
+
+        // tell_of_timeline recorded endsAt audit updates when earlier timeline rows closed
+        let closed_timelines = audit.updates.lock();
+        assert!(
+            closed_timelines
+                .iter()
+                .any(|u| u.event.table_name == "NetworkSiteStatusTimeline"
+                    && u.before.get("endsAt") == Some(&Value::Null)
+                    && u.after.get("endsAt").and_then(Value::as_str).is_some()),
+            "expected NetworkSiteStatusTimeline endsAt audit update"
+        );
 
         Ok(())
     }

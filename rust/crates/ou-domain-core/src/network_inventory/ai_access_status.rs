@@ -32,20 +32,6 @@ pub(super) struct ProjectAiGates {
     pub(super) auto_remediate_alerts: bool,
 }
 
-impl Default for ProjectAiGates {
-    fn default() -> Self {
-        Self {
-            is_ai_enabled: true,
-            has_llm_provider: true,
-            ai_balance_blocker: None,
-            auto_investigate_incidents: false,
-            auto_investigate_alerts: false,
-            auto_remediate_incidents: false,
-            auto_remediate_alerts: false,
-        }
-    }
-}
-
 /// Active Kubernetes AI access target resolved by liveness (`resolveKubernetesAiAccessTarget`).
 #[derive(Debug, Clone)]
 pub(super) enum K8sResolvedTarget {
@@ -1383,4 +1369,116 @@ pub(super) async fn build_resource_ai_access_status_mem(
         "isRemediationReady": false,
         "automaticRemediation": { "incidents": false, "alerts": false },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_k8s_target_access_reports_legacy_runner_and_deleted_bound_runner_gaps() {
+        let runner_id = Uuid::new_v4();
+        let last_alive = Utc::now();
+        let runner = K8sRunnerInfo {
+            id: runner_id,
+            name: "legacy-runner-1".to_string(),
+            is_online: false,
+            last_alive: Some(last_alive),
+            can_run_ai: false,
+            posture: Some(json!({ "allowWrites": false })),
+            is_legacy_for_cluster: true,
+        };
+        let target = K8sResolvedTarget::LegacyRunner {
+            id: runner_id,
+            name: "legacy-runner-1".to_string(),
+            is_online: false,
+        };
+        let eval = evaluate_k8s_target_access(
+            &target,
+            None,
+            Some(&runner),
+            false,
+            Some("prod-cluster"),
+            "RequireApproval",
+            "18.7.6",
+        );
+        assert_eq!(eval.access_method, "in_cluster");
+        assert_eq!(eval.runner_summary["kind"], json!("runner"));
+        assert_eq!(eval.runner_summary["isOnline"], json!(false));
+        assert_eq!(eval.runner_summary["canRunAiCommands"], json!(false));
+        let codes: Vec<&str> = eval
+            .gaps
+            .iter()
+            .filter_map(|g| g.get("code").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            codes,
+            vec![
+                "runner_offline",
+                "runner_ai_commands_disabled",
+                "remediation_write_access_missing",
+            ]
+        );
+        assert!(eval
+            .transport_gap
+            .as_ref()
+            .is_some_and(|(title, _)| title.contains("offline")));
+
+        // Online legacy runner that still lacks can_run_ai sets transport_gap to ai_commands_disabled
+        let online_target = K8sResolvedTarget::LegacyRunner {
+            id: runner_id,
+            name: "legacy-runner-1".to_string(),
+            is_online: true,
+        };
+        let eval_online = evaluate_k8s_target_access(
+            &online_target,
+            None,
+            Some(&K8sRunnerInfo {
+                is_online: true,
+                ..runner
+            }),
+            false,
+            Some("prod-cluster"),
+            "Disabled",
+            "18.7.6",
+        );
+        let online_codes: Vec<&str> = eval_online
+            .gaps
+            .iter()
+            .filter_map(|g| g.get("code").and_then(Value::as_str))
+            .collect();
+        assert_eq!(online_codes, vec!["runner_ai_commands_disabled"]);
+        assert!(eval_online
+            .transport_gap
+            .as_ref()
+            .is_some_and(|(title, _)| title.contains("does not accept AI commands")));
+
+        // None target when bound runner was just deleted -> runner_missing
+        let gone_eval = evaluate_k8s_target_access(
+            &K8sResolvedTarget::None,
+            None,
+            None,
+            true,
+            Some("prod-cluster"),
+            "Disabled",
+            "18.7.6",
+        );
+        assert_eq!(gone_eval.access_method, "none");
+        assert_eq!(gone_eval.gaps[0]["code"], json!("runner_missing"));
+
+        // None target with no bound runner -> ai_agent_not_connected
+        let missing_eval = evaluate_k8s_target_access(
+            &K8sResolvedTarget::None,
+            None,
+            None,
+            false,
+            Some("prod-cluster"),
+            "Disabled",
+            "18.7.6",
+        );
+        assert_eq!(
+            missing_eval.gaps[0]["code"],
+            json!("ai_agent_not_connected")
+        );
+    }
 }

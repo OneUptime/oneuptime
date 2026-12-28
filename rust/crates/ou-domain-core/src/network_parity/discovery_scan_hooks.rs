@@ -1538,6 +1538,7 @@ impl ModelHooks for NetworkDiscoveryScanWakeProbeHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_address_scope::{AmbiguousAddress, WhySeen};
 
     fn at(time: &str) -> DateTime<Utc> {
         time.parse().unwrap_or_default()
@@ -1598,5 +1599,168 @@ mod tests {
     fn a_refused_interval_is_told_the_least_one() {
         let least = format!(" {MINIMUM_RESCAN_INTERVAL_IN_MINUTES} minutes");
         assert!(RESCAN_INTERVAL_ERROR.contains(&least));
+    }
+
+    #[test]
+    fn snmp_port_and_v3_configs_validation_enforces_all_rules() {
+        assert!(validate_snmp_port(None, "SNMP config 1").is_ok());
+        assert!(validate_snmp_port(Some(&Value::Null), "SNMP config 1").is_ok());
+        assert!(validate_snmp_port(Some(&json!("   ")), "SNMP config 1").is_ok());
+        assert!(validate_snmp_port(Some(&json!(161)), "SNMP config 1").is_ok());
+        assert!(validate_snmp_port(Some(&json!("161")), "SNMP config 1").is_ok());
+        assert!(validate_snmp_port(Some(&json!("abc")), "SNMP config 1")
+            .err()
+            .is_some_and(|e| e.to_string().contains("whole number")));
+        assert!(validate_snmp_port(Some(&json!("161.5")), "SNMP config 1")
+            .err()
+            .is_some_and(|e| e.to_string().contains("whole number")));
+        assert!(validate_snmp_port(Some(&json!(0)), "SNMP config 1")
+            .err()
+            .is_some_and(|e| e.to_string().contains("between 1 and 65535")));
+        assert!(validate_snmp_port(Some(&json!(65536)), "SNMP config 1")
+            .err()
+            .is_some_and(|e| e.to_string().contains("between 1 and 65535")));
+
+        assert!(validate_snmp_configs_list(&json!({"not": "list"})).is_err());
+        assert!(validate_snmp_configs_list(&json!([])).is_err());
+        assert!(validate_snmp_configs_list(&json!([42])).is_err());
+        assert!(validate_snmp_configs_list(&json!([{"name": 123}])).is_err());
+        assert!(validate_snmp_configs_list(&json!([{"name": "x".repeat(200)}])).is_err());
+        assert!(validate_snmp_configs_list(&json!([{"id": "x".repeat(400)}])).is_err());
+
+        // SNMP v3 validation branches
+        assert!(validate_snmp_configs_list(&json!([{ "snmpVersion": "3" }]))
+            .err()
+            .is_some_and(|e| e.to_string().contains("needs a username")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "auth-priv"
+        }]))
+        .err()
+        .is_some_and(|e| e
+            .to_string()
+            .contains("not a recognized SNMP v3 security level")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "authNoPriv",
+            "snmpV3AuthProtocol": "BLAKE2"
+        }]))
+        .err()
+        .is_some_and(|e| e
+            .to_string()
+            .contains("not a recognized SNMP v3 authentication protocol")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "authPriv",
+            "snmpV3AuthProtocol": "SHA256",
+            "snmpV3PrivProtocol": "CHACHA"
+        }]))
+        .err()
+        .is_some_and(|e| e
+            .to_string()
+            .contains("not a recognized SNMP v3 privacy protocol")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "authNoPriv"
+        }]))
+        .err()
+        .is_some_and(|e| e.to_string().contains("needs an authentication key")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "authPriv",
+            "snmpV3AuthKey": "auth-secret"
+        }]))
+        .err()
+        .is_some_and(|e| e.to_string().contains("needs a privacy key")));
+        assert!(validate_snmp_configs_list(&json!([{
+            "id": "cfg-1",
+            "snmpVersion": "v3",
+            "snmpV3Username": "netops",
+            "snmpV3SecurityLevel": "authPriv",
+            "snmpV3AuthProtocol": "SHA256",
+            "snmpV3AuthKey": "auth-secret",
+            "snmpV3PrivProtocol": "AES",
+            "snmpV3PrivKey": "priv-secret"
+        }]))
+        .is_ok());
+        assert!(validate_snmp_configs_list(&json!([
+            { "id": "dup", "snmpVersion": "2c" },
+            { "id": "dup", "snmpVersion": "2c" }
+        ]))
+        .err()
+        .is_some_and(|e| e.to_string().contains("Two SNMP configs share the id")));
+    }
+
+    #[test]
+    fn normalize_sweep_value_and_host_registration_handle_arrays_and_shared_addresses() {
+        assert_eq!(normalize_sweep_value(Some(&json!([]))), "");
+        let a = normalize_sweep_value(Some(&json!([
+            { "id": "id-a", "name": "Old Label", "snmpVersion": "2c", "snmpCommunityString": "public", "snmpPort": 161 }
+        ])));
+        let b = normalize_sweep_value(Some(&json!([
+            { "id": "id-b", "name": "Renamed Label", "snmpVersion": "2c", "snmpCommunityString": "public", "snmpPort": 161 }
+        ])));
+        assert_eq!(a, b);
+        assert!(!a.contains("Old Label"));
+
+        let dev_a = DeviceAt {
+            id: Uuid::new_v4(),
+            site_id: None,
+            probe_id: None,
+        };
+        let dev_b = DeviceAt {
+            id: Uuid::new_v4(),
+            site_id: None,
+            probe_id: None,
+        };
+        let mut host = json!({
+            "ipAddress": "10.0.0.1",
+            "isAlreadyRegistered": true,
+            "registeredDeviceId": "stale"
+        });
+        // Device at shared address (>= 2) sets sharedAddress.seenReason
+        apply_registration_to_host(
+            &mut host,
+            Some(&(SeenAt::Device(dev_a, WhySeen::PolledByTheProbes), 2)),
+        );
+        assert_eq!(host["isAlreadyRegistered"], json!(true));
+        assert_eq!(host["registeredDeviceId"], json!(dev_a.id.to_string()));
+        assert_eq!(host["sharedAddress"]["deviceCount"], json!(2));
+        assert_eq!(
+            host["sharedAddress"]["seenReason"],
+            json!("PolledByTheProbes")
+        );
+
+        // Ambiguous address sets ambiguousReason & ambiguousDeviceIds without registeredDeviceId
+        apply_registration_to_host(
+            &mut host,
+            Some(&(
+                SeenAt::Ambiguous(vec![dev_a, dev_b], AmbiguousAddress::PollSeveral),
+                2,
+            )),
+        );
+        assert_eq!(host["isAlreadyRegistered"], json!(true));
+        assert!(host.get("registeredDeviceId").is_none());
+        assert_eq!(
+            host["sharedAddress"]["ambiguousReason"],
+            json!("PollSeveral")
+        );
+        assert_eq!(
+            host["sharedAddress"]["ambiguousDeviceIds"],
+            json!([dev_a.id.to_string(), dev_b.id.to_string()])
+        );
+
+        // None clears stale registration fields
+        apply_registration_to_host(&mut host, None);
+        assert_eq!(host["isAlreadyRegistered"], json!(false));
+        assert!(host.get("sharedAddress").is_none());
+
+        let hook = NetworkDiscoveryScanWakeProbeHooks::new(None);
+        assert!(format!("{hook:?}").contains("has_cache: false"));
     }
 }

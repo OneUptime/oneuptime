@@ -371,6 +371,15 @@ async fn read_endpoints(
     devices: &[String],
     rows: &[PgRow],
 ) -> Result<(Vec<Endpoint>, bool), DomainError> {
+    read_endpoints_capped(reads, devices, rows, MAX_ENDPOINTS).await
+}
+
+async fn read_endpoints_capped(
+    reads: &ProjectReads,
+    devices: &[String],
+    rows: &[PgRow],
+    max_endpoints: u32,
+) -> Result<(Vec<Endpoint>, bool), DomainError> {
     if devices.is_empty() {
         return Ok((Vec::new(), false));
     }
@@ -387,11 +396,11 @@ async fn read_endpoints(
     };
     let first = Rows {
         sort: json!({ "macAddress": "ASC" }),
-        limit: MAX_ENDPOINTS,
+        limit: max_endpoints,
         ..on_their_ports(None)
     };
     let mut found = reads.rows("NetworkEndpoint", first).await?;
-    let is_truncated = found.len() >= MAX_ENDPOINTS as usize;
+    let is_truncated = found.len() >= max_endpoints as usize;
     if is_truncated {
         let column = |name: &'static str| {
             rows.iter()
@@ -562,6 +571,15 @@ async fn every_device(
     reads: &ProjectReads,
     site: Option<&str>,
 ) -> Result<(Vec<LabelledDevice>, bool), DomainError> {
+    every_device_paged(reads, site, LIMIT_PER_PROJECT, MAX_RULE_DEVICES).await
+}
+
+async fn every_device_paged(
+    reads: &ProjectReads,
+    site: Option<&str>,
+    page_size: u32,
+    max_devices: usize,
+) -> Result<(Vec<LabelledDevice>, bool), DomainError> {
     let page = |skip: usize, limit: u32| {
         let select = json!({
             "_id": true,
@@ -578,13 +596,11 @@ async fn every_device(
     };
     let mut devices = Vec::new();
     let mut read = 0;
-    while read < MAX_RULE_DEVICES {
-        let rows = reads
-            .rows("NetworkDevice", page(read, LIMIT_PER_PROJECT))
-            .await?;
+    while read < max_devices {
+        let rows = reads.rows("NetworkDevice", page(read, page_size)).await?;
         read += rows.len();
         devices.extend(rows.iter().filter_map(labelled));
-        if rows.len() < LIMIT_PER_PROJECT as usize {
+        if rows.len() < page_size as usize {
             return Ok((devices, false));
         }
     }

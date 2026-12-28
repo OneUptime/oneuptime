@@ -2063,6 +2063,15 @@ mod coverage_push_tests {
         );
         assert_eq!(DeviceAddStatus::parse("bogus"), None);
 
+        assert!(matches!(
+            Stop::from(AskRefusal::NotAuthorized("nope".to_string())),
+            Stop::Refusal(ref m) if m == "nope"
+        ));
+        assert!(matches!(
+            Stop::from(sqlx::Error::RowNotFound),
+            Stop::Other(_)
+        ));
+
         // Overflow failure reasons (>5 reasons, >3 names per reason)
         let mut reasons = Vec::new();
         for i in 0..7 {

@@ -840,8 +840,9 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // Seed Namespace, ConfigMap (non-pod kind), Deployment, Pod, and flagged PVC owned by Pod
-        for (kind, ns, name, phase, severity, owners, spec) in [
+        // Seed Namespace, ConfigMap (non-pod kind), Deployment, Pod, and flagged PVCs
+        // (status.phase = "Lost" triggers assess_volume_claim so add_claim_pods runs!).
+        for (kind, ns, name, phase, severity, owners, spec, status) in [
             (
                 "Namespace",
                 "",
@@ -850,43 +851,65 @@ mod tests {
                 "healthy",
                 None,
                 None,
+                None,
             ),
-            ("ConfigMap", "apps", "app-cfg", None, "healthy", None, None),
-            ("Deployment", "apps", "web", None, "healthy", None, None),
+            (
+                "ConfigMap",
+                "apps",
+                "app-cfg",
+                None,
+                "healthy",
+                None,
+                None,
+                None,
+            ),
+            (
+                "Deployment",
+                "apps",
+                "web",
+                None,
+                "healthy",
+                None,
+                None,
+                None,
+            ),
             (
                 "Pod",
                 "apps",
                 "web-0",
-                Some("CrashLoopBackOff"),
+                Some("Running"),
                 "critical",
                 Some(json!({"items": [{"kind": "Deployment", "name": "web"}]})),
-                Some(json!({"volumes": [{"persistentVolumeClaim": {"claimName": "data-vol"}}]})),
+                Some(json!({"volumes": [{"type": "persistentVolumeClaim", "source": "data-vol"}]})),
+                Some(json!({"phase": "Running"})),
             ),
             (
                 "PersistentVolumeClaim",
                 "apps",
                 "ephemeral-vol",
-                Some("Pending"),
-                "warning",
+                Some("Lost"),
+                "critical",
                 Some(json!({"items": [{"kind": "Pod", "name": "web-0"}]})),
                 None,
+                Some(json!({"phase": "Lost"})),
             ),
             (
                 "PersistentVolumeClaim",
                 "apps",
                 "data-vol",
-                Some("Pending"),
-                "warning",
+                Some("Lost"),
+                "critical",
                 None,
                 None,
+                Some(json!({"phase": "Lost"})),
             ),
         ] {
             sqlx::query(
                 r#"INSERT INTO "KubernetesResource" (
                        "_id", "projectId", "kubernetesClusterId", "kind", "namespaceKey", "name",
-                       "phase", "healthSeverity", "ownerReferences", "spec", "lastSeenAt",
+                       "phase", "healthSeverity", "ownerReferences", "spec", "status", "lastSeenAt",
                        "createdAt", "updatedAt", "version"
-                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW(), 1)"#,
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW(), 1)"#,
             )
             .bind(Uuid::new_v4())
             .bind(pid)
@@ -898,6 +921,7 @@ mod tests {
             .bind(severity)
             .bind(owners)
             .bind(spec)
+            .bind(status)
             .bind(now)
             .execute(&pool)
             .await?;
@@ -905,7 +929,17 @@ mod tests {
 
         // 1. needs_attention covers PVC owner Pod lookup & volume-mount Pod lookup
         let attn = needs_attention(&pool, pid, cid, now).await?;
-        assert!(attn.get("findings").and_then(Value::as_array).is_some());
+        let findings = attn
+            .get("findings")
+            .and_then(Value::as_array)
+            .ok_or("missing findings")?;
+        for claim in ["ephemeral-vol", "data-vol"] {
+            let found = findings
+                .iter()
+                .find(|f| f["kind"] == "PersistentVolumeClaim" && f["name"] == claim)
+                .ok_or("expected PVC finding")?;
+            assert_eq!(found["pod"], json!("web-0"), "{found}");
+        }
 
         // 2. part() for missing object -> null part
         let missing = part(&pool, pid, cid, "Pod", "none", Some("apps")).await?;

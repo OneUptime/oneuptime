@@ -906,3 +906,53 @@ async fn of_two_monitors_of_a_device_a_move_takes_the_first_and_names_it() -> Te
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn exclusion_rule_reports_zero_monitors_and_non_editor_cannot_move_rule_monitors(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let exclusion_rule = acme.rule("Skip Lab", "10.0.9.0/24", None).await?;
+
+    // Exclusion rule has no template, so auto-import-monitors returns count=0 & isMoveRunning=false.
+    let uri = format!("/api/monitor-template-change/auto-import-rule/{exclusion_rule}/monitors");
+    let (status, answer) = acme.scene.ask(&acme.owner, Method::GET, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["count"], json!(0));
+    assert_eq!(answer["isMoveRunning"], json!(false));
+
+    // A non-root caller who can edit templates and monitors, and read rules, but cannot edit
+    // the auto-import rule is refused when starting a move of that rule's monitors.
+    let mut limited_teams = Vec::new();
+    for perm in [
+        "ReadProjectMonitor",
+        "EditProjectMonitor",
+        "ReadMonitorTemplate",
+        "EditMonitorTemplate",
+        "ReadNetworkDeviceAutoImportRule",
+    ] {
+        limited_teams.push(acme.scene.team(perm).await?);
+    }
+    let (limited, _) = acme.scene.person(false, &limited_teams).await?;
+    let (status, answer) = acme
+        .scene
+        .ask(
+            &limited,
+            Method::POST,
+            "/api/monitor-template-change/start",
+            Some(json!({
+                "monitorTemplateId": acme.camera_health,
+                "autoImportRuleId": acme.cameras,
+                "settings": { "kind": "link", "applyTemplateSettings": true },
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(
+        answer
+            .to_string()
+            .contains("may not edit auto import rules"),
+        "{answer}"
+    );
+    Ok(())
+}
