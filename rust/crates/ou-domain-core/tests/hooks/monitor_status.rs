@@ -651,3 +651,161 @@ async fn a_monitor_a_workflow_moves_is_audited_with_what_it_ran_as() -> Res<()> 
     );
     Ok(())
 }
+
+/// Regression test for #21669: creating an event at the exact `startsAt` of an existing event
+/// replaces the zero-length row cleanly, and refuses when it matches the strictly preceding status.
+#[tokio::test]
+async fn same_starts_at_create_replaces_zero_length_row_cleanly() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().trunc_subsecs(3);
+    let t1 = now - ChronoDuration::hours(2);
+    let t2 = now - ChronoDuration::hours(1);
+
+    let (status, _) = seeded.change_status(seeded.operational, Some(t1)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = seeded.change_status(seeded.offline, Some(t2)).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Creating a different status at exact `t2` replaces the Offline row at `t2` with no `[t2, t2]` row.
+    let (status, replaced) = seeded.change_status(seeded.degraded, Some(t2)).await?;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    let spans: Vec<Span> = seeded
+        .events()
+        .await?
+        .into_iter()
+        .map(|e| (e.monitor_status_id, e.starts_at, e.ends_at))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (seeded.operational, Some(t1), Some(t2)),
+            (seeded.degraded, Some(t2), None),
+        ]
+    );
+    assert_eq!(seeded.current_status().await?, seeded.degraded);
+
+    // Replacing at exact `t2` with `operational` (same as strictly-before row at `t1`) is refused.
+    let (status, refused) = seeded.change_status(seeded.operational, Some(t2)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&refused),
+        MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE
+    );
+    Ok(())
+}
+
+/// Regression test for #21669: deleting a zero-length event sharing `startsAt` with an open
+/// event never closes the open event and keeps `Monitor.currentMonitorStatusId` in sync.
+#[tokio::test]
+async fn deleting_zero_length_event_sharing_starts_at_keeps_open_event_open() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let mut hooks = PgHookRegistry::new();
+    ou_domain_core::hooks::register_model_hooks(&mut hooks)?;
+    register(&mut hooks)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(seeded.api.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let now = Utc::now().trunc_subsecs(3);
+    let t1 = now - ChronoDuration::hours(2);
+    let t2 = now - ChronoDuration::hours(1);
+
+    // Seed legacy degenerate data: Operational [t1, t2], zero-length Offline [t2, t2], open Degraded [t2, NULL].
+    let _up = seeded.event(seeded.operational, t1, Some(t2)).await?;
+    let zero_len = seeded.event(seeded.offline, t2, Some(t2)).await?;
+    let open_id = seeded.event(seeded.degraded, t2, None).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "currentMonitorStatusId" = $2 WHERE "_id" = $1"#)
+        .bind(seeded.monitor)
+        .bind(seeded.degraded)
+        .execute(&seeded.api.pool)
+        .await?;
+
+    let timeline = find_table("MonitorStatusTimeline").ok_or("no timeline table")?;
+    let del = ou_db_pg::DeleteBy::by_id(zero_len, InteractionProps::root());
+    service.delete_by(timeline, del).await?;
+
+    let surviving = seeded.events().await?;
+    let open = surviving
+        .iter()
+        .find(|e| e.id == open_id)
+        .ok_or("open event must survive")?;
+    assert_eq!(
+        open.ends_at, None,
+        "surviving open event must stay open (endsAt = NULL)"
+    );
+    assert_eq!(seeded.current_status().await?, seeded.degraded);
+    Ok(())
+}
+
+/// Regression test for #21669: updating `MonitorStatusTimeline.monitorStatusId` syncs
+/// `Monitor.currentMonitorStatusId` for open events and refuses adjacent duplicate statuses.
+#[tokio::test]
+async fn updating_timeline_status_syncs_monitor_and_refuses_adjacent_duplicates() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().trunc_subsecs(3);
+    let t1 = now - ChronoDuration::hours(3);
+    let t2 = now - ChronoDuration::hours(2);
+    let t3 = now - ChronoDuration::hours(1);
+
+    let (status, first) = seeded.change_status(seeded.operational, Some(t1)).await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, second) = seeded.change_status(seeded.offline, Some(t2)).await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second_id = id_of(&second);
+
+    // Updating the open event to match the preceding status is refused.
+    let (status, refused) = seeded
+        .api
+        .update(
+            "monitor-status-timeline",
+            &second_id,
+            json!({ "monitorStatusId": seeded.operational.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        message_of(&refused),
+        MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE
+    );
+    assert_eq!(seeded.current_status().await?, seeded.offline);
+
+    // Updating the open event to Degraded succeeds and updates Monitor.currentMonitorStatusId.
+    let (status, updated) = seeded
+        .api
+        .update(
+            "monitor-status-timeline",
+            &second_id,
+            json!({ "monitorStatusId": seeded.degraded.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(seeded.current_status().await?, seeded.degraded);
+
+    // Add a third event Offline at t3; updating middle event to match next (Offline) is refused.
+    let (status, third) = seeded.change_status(seeded.offline, Some(t3)).await?;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    let (status, refused_next) = seeded
+        .api
+        .update(
+            "monitor-status-timeline",
+            &second_id,
+            json!({ "monitorStatusId": seeded.offline.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused_next}");
+    assert_eq!(
+        message_of(&refused_next),
+        MONITOR_STATUS_SAME_AS_NEXT_ERROR_MESSAGE
+    );
+    assert_eq!(seeded.current_status().await?, seeded.offline);
+    Ok(())
+}

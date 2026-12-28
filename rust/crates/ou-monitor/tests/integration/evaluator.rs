@@ -335,16 +335,13 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     let again = evaluator.evaluate_probe_response(&no_criteria, now).await?;
     assert_eq!(again.status_changed_to, None);
 
-    // A check for a step the monitor no longer has is judged against its
-    // first step (`findStepToJudge`).
+    // A check for a step the monitor no longer has is ignored rather than
+    // evaluated against the monitor's first step (#21668).
     let mut stale = check(&row, monitor_id, probe, &offline["probeResponse"]);
     stale["monitorStepId"] = json!(Uuid::new_v4().to_string());
     let evaluation = evaluator.evaluate_probe_response(&stale, now).await?;
-    assert_eq!(
-        evaluation.criteria_met_id.as_deref(),
-        offline["criteriaMetId"].as_str()
-    );
-    assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(evaluation.status_changed_to, None);
     assert_eq!(evaluation.monitor_id, monitor_id.to_string());
     assert_eq!(evaluation.project_id, PROJECT);
 
@@ -1645,5 +1642,249 @@ async fn when_a_step_was_checked_and_how_long_it_took_stand_beside_the_check() -
             "cart": { "monitoredAt": at, "responseTimeInMs": null },
         })
     );
+    Ok(())
+}
+
+/// Regression test for #21658: when one assigned probe is active and another is disconnected
+/// or disabled, an offline report from the inactive probe must go through probe agreement and
+/// never flip the monitor's status alone.
+#[tokio::test]
+async fn one_active_probe_blocks_disconnected_or_disabled_probe_from_flipping_status() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let row = node_monitor("website-default")?;
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    let online = node_verdict("online200", "Check if Website monitor is online")?;
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let active_probe = seed_probe(&pool, monitor_id, true).await?;
+    let disconnected_probe = seed_probe(&pool, monitor_id, true).await?;
+    let disabled_probe = seed_probe(&pool, monitor_id, false).await?;
+
+    sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'connected' WHERE "_id" = $1"#)
+        .bind(active_probe)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'disconnected' WHERE "_id" = $1"#)
+        .bind(disconnected_probe)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'connected' WHERE "_id" = $1"#)
+        .bind(disabled_probe)
+        .execute(&pool)
+        .await?;
+
+    let (store, state) = domain();
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+
+    // 1. Disconnected probe reports offline while the active probe has no result yet -> pending.
+    let disc_offline = check(
+        &row,
+        monitor_id,
+        disconnected_probe,
+        &offline["probeResponse"],
+    );
+    let eval = evaluator
+        .evaluate_probe_response(&disc_offline, now)
+        .await?;
+    assert_eq!(eval.status_changed_to, None);
+
+    // 2. Disabled probe reports offline while the active probe has no result yet -> pending.
+    let dis_offline = check(&row, monitor_id, disabled_probe, &offline["probeResponse"]);
+    let eval = evaluator.evaluate_probe_response(&dis_offline, now).await?;
+    assert_eq!(eval.status_changed_to, None);
+
+    // 3. Active probe reports online; disconnected probe reporting offline still cannot flip.
+    let active_online = check(&row, monitor_id, active_probe, &online["probeResponse"]);
+    let _ = evaluator
+        .evaluate_probe_response(&active_online, now + chrono::Duration::seconds(10))
+        .await?;
+    let eval = evaluator
+        .evaluate_probe_response(&disc_offline, now + chrono::Duration::seconds(20))
+        .await?;
+    assert_eq!(eval.status_changed_to, None);
+
+    // 4. Active probe itself reporting offline flips immediately.
+    let active_offline = check(&row, monitor_id, active_probe, &offline["probeResponse"]);
+    let eval = evaluator
+        .evaluate_probe_response(&active_offline, now + chrono::Duration::seconds(30))
+        .await?;
+    assert_eq!(eval.status_changed_to.as_deref(), Some(OFFLINE));
+    Ok(())
+}
+
+/// Regression test for #21660: NUL bytes in probe responses or root causes are stripped
+/// before PostgreSQL writes `MonitorStatusTimeline.statusChangeLog` and `rootCause`.
+#[tokio::test]
+async fn nul_bytes_in_probe_response_do_not_fail_pg_status_change() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let row = node_monitor("website-default")?;
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "keepResponseContent" = TRUE WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+    let probe = seed_probe(&pool, monitor_id, true).await?;
+
+    let locks: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(64));
+    let pg_store = Arc::new(ou_domain_core::PgCoreStore::new(pool.clone()));
+    let resolver = Arc::new(InMemoryAuthResolver::new("nul-byte-test-secret"));
+    let mut state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, pg_store);
+    state.monitor_locks = locks;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(Arc::new(state))));
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 28, 12, 5, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+
+    let mut payload = check(&row, monitor_id, probe, &offline["probeResponse"]);
+    payload["responseBody"] = json!("prefix\0suffix");
+    payload["failureCause"] = json!("bad\0gateway");
+    payload["responseHeaders"] = json!({ "x-raw\0hdr": "val\0ue" });
+
+    let eval = evaluator.evaluate_probe_response(&payload, now).await?;
+    assert_eq!(eval.status_changed_to.as_deref(), Some(OFFLINE));
+
+    let (log, cause): (Option<Value>, Option<String>) = sqlx::query_as(
+        r#"SELECT "statusChangeLog", "rootCause" FROM "MonitorStatusTimeline"
+           WHERE "monitorId" = $1 ORDER BY "startsAt" DESC LIMIT 1"#,
+    )
+    .bind(monitor_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(log.is_some());
+    let log_text = serde_json::to_string(&log)?;
+    assert!(!log_text.contains("\\u0000"), "{log_text}");
+    assert!(
+        log_text.contains("prefix") && log_text.contains("suffix"),
+        "{log_text}"
+    );
+    let cause_text = cause.unwrap_or_default();
+    assert!(!cause_text.contains('\0'), "{cause_text}");
+    assert!(
+        cause_text.contains("bad") && cause_text.contains("gateway"),
+        "{cause_text}"
+    );
+    Ok(())
+}
+
+/// Regression test for #21668: stale results targeting a changed destination or removed step
+/// are dropped before updating `MonitorProbe.lastMonitoringLog` or monitor status, while a
+/// check with no `monitorStepId` still evaluates against the first step.
+#[tokio::test]
+async fn changed_destination_and_removed_step_results_are_ignored() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let mut row = node_monitor("website-default")?;
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    row["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"]["monitorDestination"] =
+        json!({ "_type": "URL", "value": "https://new.example.com/health" });
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let probe = seed_probe(&pool, monitor_id, true).await?;
+
+    let (store, state) = domain();
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 28, 12, 10, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+
+    // 1. Stale result for the old URL must not flip status or touch lastMonitoringLog.
+    let mut old_dest = check(&row, monitor_id, probe, &offline["probeResponse"]);
+    old_dest["monitorDestination"] =
+        json!({ "_type": "URL", "value": "https://old.example.com/health" });
+    let eval = evaluator.evaluate_probe_response(&old_dest, now).await?;
+    assert_eq!(eval.status_changed_to, None);
+    let last_log: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1"#,
+    )
+    .bind(monitor_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        last_log.is_none(),
+        "stale destination must not overwrite lastMonitoringLog"
+    );
+
+    // 1b. Stale result for a removed monitorStepId must not flip status or touch lastMonitoringLog.
+    let mut removed_step = check(&row, monitor_id, probe, &offline["probeResponse"]);
+    removed_step["monitorStepId"] = json!(Uuid::new_v4().to_string());
+    let eval = evaluator
+        .evaluate_probe_response(&removed_step, now)
+        .await?;
+    assert_eq!(eval.status_changed_to, None);
+    let last_log: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1"#,
+    )
+    .bind(monitor_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        last_log.is_none(),
+        "removed step must not overwrite lastMonitoringLog"
+    );
+
+    // 2. Secret-templated destination rejects old host and accepts current host.
+    let mut secret_row = row.clone();
+    secret_row["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"]
+        ["monitorDestination"] = json!({
+        "_type": "URL",
+        "value": "https://new.example.com/v1?token={{monitorSecrets.API_TOKEN}}"
+    });
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .bind(&secret_row["monitorSteps"])
+        .execute(&pool)
+        .await?;
+    let mut stale_secret = check(&secret_row, monitor_id, probe, &offline["probeResponse"]);
+    stale_secret["monitorDestination"] =
+        json!({ "_type": "URL", "value": "https://old.example.com/v1?token=s3cr3t" });
+    let eval = evaluator
+        .evaluate_probe_response(&stale_secret, now)
+        .await?;
+    assert_eq!(eval.status_changed_to, None);
+
+    let mut fresh_secret = check(&secret_row, monitor_id, probe, &offline["probeResponse"]);
+    fresh_secret["monitorDestination"] =
+        json!({ "_type": "URL", "value": "https://new.example.com/v1?token=s3cr3t" });
+    let eval = evaluator
+        .evaluate_probe_response(&fresh_secret, now)
+        .await?;
+    assert_eq!(eval.status_changed_to.as_deref(), Some(OFFLINE));
+
+    // 3. Check without `monitorStepId` still falls back to the first step.
+    let monitor_no_step = seed_monitor(&pool, &row, "Website").await?;
+    store
+        .upsert_monitor(monitor_record(monitor_no_step))
+        .await?;
+    let probe_no_step = seed_probe(&pool, monitor_no_step, true).await?;
+    let mut missing_step = check(
+        &row,
+        monitor_no_step,
+        probe_no_step,
+        &offline["probeResponse"],
+    );
+    if let Some(obj) = missing_step.as_object_mut() {
+        obj.remove("monitorStepId");
+    }
+    let eval = evaluator
+        .evaluate_probe_response(&missing_step, now)
+        .await?;
+    assert_eq!(eval.status_changed_to.as_deref(), Some(OFFLINE));
     Ok(())
 }

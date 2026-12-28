@@ -7,6 +7,7 @@ use super::*;
 use crate::evaluation_events::{status_changed, RecordEvent, ResolvedBy, StatusChangedBy};
 use crate::records::{steps_of_row, OpenRecord, SeriesToOpen};
 use ou_telemetry::resource_attributes::resource_attributes;
+use ou_wire::storable_text;
 
 /// What a check does to its monitor's status.
 #[derive(Debug, Default)]
@@ -1051,7 +1052,7 @@ impl PgMonitorEvaluator {
                 monitor_status_id: status.id.to_string(),
                 is_operational: status.is_operational,
                 starts_at: judged.now,
-                root_cause: root_cause.to_string(),
+                root_cause: storable_text(root_cause).into_owned(),
                 is_owner_notified: false,
                 status_change_log: Some(kept_check),
             })

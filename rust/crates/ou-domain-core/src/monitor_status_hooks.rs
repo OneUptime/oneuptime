@@ -37,7 +37,7 @@ use ou_cache::{DistributedLock, RenewableLockGuard, RenewableLockOptions};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, FailedStatement, HookContext, HookRegistryError,
+    CarryForward, CreateBy, DbError, DeleteBy, FailedStatement, HookContext, HookRegistryError,
     InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
 use ou_jobs::PgJobQueue;
@@ -49,7 +49,7 @@ use ou_model_hooks::{feed, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::monitor_status_follow_up;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -99,13 +99,23 @@ impl std::fmt::Debug for MonitorStatusChangeHooks {
     }
 }
 
-/// What a status event's create carries from before its write to after: its neighbours, the
-/// monitor's lock, and whether it marks only monitoring turned off or back on.
+/// What a status event's create carries from before its write to after: its neighbours, an
+/// optional zero-length row at the exact same `startsAt` being replaced, the monitor's lock,
+/// and whether it marks only monitoring turned off or back on.
 struct StatusEventCreate {
     before: Option<PgRow>,
+    replaced_before: Option<PgRow>,
     after: Option<PgRow>,
     lock: RenewableLockGuard,
     marks_the_switch_only: bool,
+}
+
+/// What a status event's update carries from before its write to after: the monitor locks,
+/// the status written, and the open events whose monitors' `currentMonitorStatusId` must follow.
+struct StatusEventUpdate {
+    locks: Vec<RenewableLockGuard>,
+    new_status_id: String,
+    open_rows: Vec<(Uuid, Uuid)>,
 }
 
 fn refuse<T>(message: impl Into<String>) -> Result<T, DbError> {
@@ -185,35 +195,131 @@ fn marked(create_by: &CreateBy) -> Option<(bool, Option<String>)> {
     Some((is_off, paused_by))
 }
 
+/// Maximum candidate rows fetched to tie-break timeline events that share an identical `startsAt`.
+const NEIGHBOUR_TIE_BREAK_LIMIT: u32 = 50;
+
+fn timeline_neighbour_select() -> Map<String, Value> {
+    object([
+        ("_id", json!(true)),
+        ("projectId", json!(true)),
+        ("monitorId", json!(true)),
+        ("monitorStatusId", json!(true)),
+        ("startsAt", json!(true)),
+        ("endsAt", json!(true)),
+        ("createdAt", json!(true)),
+        ("isMonitoringOff", json!(true)),
+        ("pausedBy", json!(true)),
+    ])
+}
+
+/// Deterministic ordering key for two timeline events sharing the same `startsAt`:
+/// open rows (`endsAt IS NULL`) follow closed rows, then later `createdAt`, then higher `_id`.
+fn same_start_rank(row: &PgRow) -> (bool, i64, String) {
+    let is_open = !is_set(row.get("endsAt"));
+    let created_ms = moment_of(row.get("createdAt"))
+        .map(|at| at.timestamp_millis())
+        .unwrap_or(i64::MIN);
+    let id = row
+        .get("_id")
+        .and_then(relation_id::read)
+        .unwrap_or_default();
+    (is_open, created_ms, id)
+}
+
+/// Picks the deterministic first row from `rows` (already ordered by `startsAt` in `direction`),
+/// tie-breaking rows that share the leading `startsAt` by `(endsAt IS NULL, createdAt, _id)`.
+fn pick_tie_broken_neighbour(rows: Vec<PgRow>, direction: &str) -> Option<PgRow> {
+    let mut iter = rows.into_iter();
+    let first = iter.next()?;
+    let leading_start = moment_of(first.get("startsAt"));
+    let mut best = first;
+    for row in iter {
+        if moment_of(row.get("startsAt")) != leading_start {
+            break;
+        }
+        let better = if direction.eq_ignore_ascii_case("DESC") {
+            same_start_rank(&row) > same_start_rank(&best)
+        } else {
+            same_start_rank(&row) < same_start_rank(&best)
+        };
+        if better {
+            best = row;
+        }
+    }
+    Some(best)
+}
+
 /// The one status event `query` finds first in `direction` of when they start, read as
-/// OneUptime.
+/// OneUptime, with deterministic tie-breaking when multiple rows share `startsAt`.
 async fn neighbour(
     service: &PgService,
     query: Map<String, Value>,
     direction: &str,
 ) -> Result<Option<PgRow>, DbError> {
-    let select = object([
-        ("_id", json!(true)),
-        ("projectId", json!(true)),
-        ("monitorStatusId", json!(true)),
-        ("startsAt", json!(true)),
-        ("endsAt", json!(true)),
-        ("isMonitoringOff", json!(true)),
-        ("pausedBy", json!(true)),
+    let found = service
+        .find_by(
+            table(TIMELINE)?,
+            query,
+            Some(&timeline_neighbour_select()),
+            Some(&object([("startsAt", json!(direction))])),
+            0,
+            NEIGHBOUR_TIE_BREAK_LIMIT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(pick_tie_broken_neighbour(found.rows, direction))
+}
+
+/// Finds the immediate preceding or following neighbour of `row` (excluding `row`'s own `_id`),
+/// breaking ties at identical `startsAt` by `(endsAt IS NULL, createdAt, _id)`.
+async fn neighbour_for_update(
+    service: &PgService,
+    monitor_id: &str,
+    row: &PgRow,
+    row_id: Uuid,
+    starts_at: &Value,
+    preceding: bool,
+) -> Result<Option<PgRow>, DbError> {
+    let (operator, direction) = if preceding {
+        ("LessThanOrEqual", "DESC")
+    } else {
+        ("GreaterThanOrEqual", "ASC")
+    };
+    let query = object([
+        ("monitorId", json!(monitor_id)),
+        ("_id", json!({ "_type": "NotEqual", "value": row_id })),
+        ("startsAt", json!({ "_type": operator, "value": starts_at })),
     ]);
     let found = service
         .find_by(
             table(TIMELINE)?,
             query,
-            Some(&select),
+            Some(&timeline_neighbour_select()),
             Some(&object([("startsAt", json!(direction))])),
             0,
-            1,
-            &InteractionProps::root(),
+            NEIGHBOUR_TIE_BREAK_LIMIT,
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
-    Ok(found.rows.into_iter().next())
+    let target_start = moment_of(Some(starts_at));
+    let target_rank = same_start_rank(row);
+    let eligible: Vec<PgRow> = found
+        .rows
+        .into_iter()
+        .filter(|candidate| {
+            if moment_of(candidate.get("startsAt")) != target_start {
+                return true;
+            }
+            if preceding {
+                same_start_rank(candidate) < target_rank
+            } else {
+                same_start_rank(candidate) > target_rank
+            }
+        })
+        .collect();
+    Ok(pick_tie_broken_neighbour(eligible, direction))
 }
 
 /// Whether the monitor's monitoring is turned off now (`MonitoringOff.isOff`).
@@ -268,7 +374,7 @@ impl MonitorStatusChangeHooks {
         create_by: &mut CreateBy,
         monitor_id: &str,
         status_id: &str,
-    ) -> Result<(Option<PgRow>, Option<PgRow>, bool), DbError> {
+    ) -> Result<(Option<PgRow>, Option<PgRow>, Option<PgRow>, bool), DbError> {
         let props = create_by.props.clone();
         let mark = marked(create_by);
         let data = &mut create_by.data;
@@ -318,7 +424,7 @@ impl MonitorStatusChangeHooks {
                 ),
             ])
         };
-        let before = neighbour(ctx.service, starting("LessThanOrEqual"), "DESC").await?;
+        let mut before = neighbour(ctx.service, starting("LessThanOrEqual"), "DESC").await?;
         let after = neighbour(ctx.service, starting("GreaterThan"), "ASC").await?;
 
         // The monitor's first status tells nobody.
@@ -355,17 +461,40 @@ impl MonitorStatusChangeHooks {
             is_monitoring_off(event) == is_off && paused_by(event) == paused.as_deref()
         };
         let mut marks_the_switch_only = false;
-        if let Some(before) = before.as_ref().filter(|before| says_the_same(before)) {
-            if counts_the_same(before) {
-                // Two writers racing for one monitor end here, not in two open events.
-                tracing::warn!(
-                    %monitor_id,
-                    "MonitorStatusTimeline: rejecting duplicate status {status_id} for monitor {monitor_id}. The preceding status is already this status."
-                );
-                return refuse(MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE);
+        let mut replaced_before = None;
+        if let Some(prev) = before.as_ref() {
+            if says_the_same(prev) {
+                if counts_the_same(prev) {
+                    // Two writers racing for one monitor end here, not in two open events.
+                    tracing::warn!(
+                        %monitor_id,
+                        "MonitorStatusTimeline: rejecting duplicate status {status_id} for monitor {monitor_id}. The preceding status is already this status."
+                    );
+                    return refuse(MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE);
+                }
+                marks_the_switch_only = true;
+                data.insert("isOwnerNotified".to_string(), json!(true));
+            } else if counts_the_same(prev)
+                && moment_of(prev.get("startsAt")).is_some()
+                && moment_of(prev.get("startsAt")) == moment_of(Some(&starts_at))
+            {
+                // Creating a different status at the exact same `startsAt` replaces the
+                // zero-length row instead of leaving a degenerate `[t, t]` row behind.
+                let strictly_before = neighbour(ctx.service, starting("LessThan"), "DESC").await?;
+                if let Some(earlier) = strictly_before
+                    .as_ref()
+                    .filter(|earlier| says_the_same(earlier) && counts_the_same(earlier))
+                {
+                    let _ = earlier;
+                    tracing::warn!(
+                        %monitor_id,
+                        "MonitorStatusTimeline: rejecting status {status_id} at identical startsAt for monitor {monitor_id}; it matches the preceding status."
+                    );
+                    return refuse(MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE);
+                }
+                replaced_before = before;
+                before = strictly_before;
             }
-            marks_the_switch_only = true;
-            data.insert("isOwnerNotified".to_string(), json!(true));
         }
         if let Some(after) = &after {
             if is_set(after.get("startsAt")) {
@@ -380,7 +509,7 @@ impl MonitorStatusChangeHooks {
         if is_set(data.get("endsAt")) {
             data.insert("isOwnerNotified".to_string(), json!(true));
         }
-        Ok((before, after, marks_the_switch_only))
+        Ok((before, replaced_before, after, marks_the_switch_only))
     }
 }
 
@@ -451,15 +580,18 @@ impl ModelHooks for MonitorStatusChangeHooks {
         };
         let lock = self.lock_monitor(&monitor_id).await?;
         match self.fit(ctx, &mut create_by, &monitor_id, &status_id).await {
-            Ok((before, after, marks_the_switch_only)) => Ok(OnCreate::with_carry_forward(
-                create_by,
-                CarryForward::new(StatusEventCreate {
-                    before,
-                    after,
-                    lock,
-                    marks_the_switch_only,
-                }),
-            )),
+            Ok((before, replaced_before, after, marks_the_switch_only)) => {
+                Ok(OnCreate::with_carry_forward(
+                    create_by,
+                    CarryForward::new(StatusEventCreate {
+                        before,
+                        replaced_before,
+                        after,
+                        lock,
+                        marks_the_switch_only,
+                    }),
+                ))
+            }
             Err(error) => {
                 give_back(lock).await;
                 Err(error)
@@ -513,6 +645,173 @@ impl ModelHooks for MonitorStatusChangeHooks {
             give_back(carried.lock).await;
         }
     }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let Some(new_status_id) =
+            relation_id::read_consistent(&update_by.data, &STATUS_KEYS, "Monitor Status")?
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(
+                ctx.table,
+                &mut update_by,
+                &timeline_neighbour_select(),
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let monitor_ids: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| row.get("monitorId").and_then(relation_id::read))
+            .collect();
+        let mut locks = Vec::with_capacity(monitor_ids.len());
+        for monitor_id in &monitor_ids {
+            match self.lock_monitor(monitor_id).await {
+                Ok(lock) => locks.push(lock),
+                Err(error) => {
+                    give_back_all(locks).await;
+                    return Err(error);
+                }
+            }
+        }
+
+        match validate_status_event_updates(ctx.service, &rows, &new_status_id).await {
+            Ok(open_rows) => Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(StatusEventUpdate {
+                    locks,
+                    new_status_id,
+                    open_rows,
+                }),
+            )),
+            Err(error) => {
+                give_back_all(locks).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carried) = on_update.carry_forward.take::<StatusEventUpdate>() else {
+            return Ok(());
+        };
+        let mut moved_monitors = Vec::new();
+        let mut write_result = Ok(());
+        if let Ok(monitor_table) = table("Monitor") {
+            for (row_id, monitor_id) in &carried.open_rows {
+                if !updated_ids.contains(row_id) {
+                    continue;
+                }
+                let mut upd = UpdateBy::new(
+                    object([("_id", json!(monitor_id.to_string()))]),
+                    object([("currentMonitorStatusId", json!(carried.new_status_id))]),
+                    InteractionProps::root_no_hooks(),
+                );
+                upd.limit = 1;
+                if let Err(error) = ctx.service.update_by(monitor_table, upd).await {
+                    write_result = Err(error);
+                    break;
+                }
+                moved_monitors.push(*monitor_id);
+            }
+        }
+        give_back_all(carried.locks).await;
+        write_result?;
+        if let (Some(pool), false) = (ctx.service.primary_pool(), moved_monitors.is_empty()) {
+            follow_monitor_status(pool, &moved_monitors).await;
+        }
+        Ok(())
+    }
+
+    async fn on_update_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
+    ) {
+        if let Some(carried) =
+            on_update.and_then(|update| update.carry_forward.take::<StatusEventUpdate>())
+        {
+            give_back_all(carried.locks).await;
+        }
+    }
+}
+
+/// Releases every lock in `locks`.
+async fn give_back_all(locks: Vec<RenewableLockGuard>) {
+    for lock in locks {
+        give_back(lock).await;
+    }
+}
+
+/// Validates that updating `rows` to `new_status_id` does not create adjacent identical
+/// status events (with the same `isMonitoringOff` / `pausedBy`), and returns `(row_id, monitor_id)`
+/// for every updated open event (`endsAt IS NULL`).
+async fn validate_status_event_updates(
+    service: &PgService,
+    rows: &[PgRow],
+    new_status_id: &str,
+) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+    let updated_row_ids: HashSet<Uuid> = rows.iter().filter_map(|r| id_in(r, "_id")).collect();
+    let effective_status = |event: &PgRow| -> Option<String> {
+        if id_in(event, "_id").is_some_and(|id| updated_row_ids.contains(&id)) {
+            return Some(new_status_id.to_string());
+        }
+        event.get("monitorStatusId").and_then(relation_id::read)
+    };
+
+    let mut open_rows = Vec::new();
+    for row in rows {
+        let (Some(row_id), Some(monitor_uuid)) = (id_in(row, "_id"), id_in(row, "monitorId"))
+        else {
+            continue;
+        };
+        let monitor_id = monitor_uuid.to_string();
+        let row_off = is_monitoring_off(row);
+        let row_paused = paused_by(row);
+        let counts_the_same =
+            |event: &PgRow| is_monitoring_off(event) == row_off && paused_by(event) == row_paused;
+
+        if let Some(starts_at) = row.get("startsAt").filter(|at| !at.is_null()) {
+            let before =
+                neighbour_for_update(service, &monitor_id, row, row_id, starts_at, true).await?;
+            if let Some(before) = before.as_ref().filter(|b| counts_the_same(b)) {
+                if effective_status(before)
+                    .is_some_and(|id| id.trim().eq_ignore_ascii_case(new_status_id))
+                {
+                    return refuse(MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE);
+                }
+            }
+            let after =
+                neighbour_for_update(service, &monitor_id, row, row_id, starts_at, false).await?;
+            if let Some(after) = after.as_ref().filter(|a| counts_the_same(a)) {
+                if effective_status(after)
+                    .is_some_and(|id| id.trim().eq_ignore_ascii_case(new_status_id))
+                {
+                    return refuse(MONITOR_STATUS_SAME_AS_NEXT_ERROR_MESSAGE);
+                }
+            }
+        }
+
+        if !is_set(row.get("endsAt")) {
+            open_rows.push((row_id, monitor_uuid));
+        }
+    }
+    Ok(open_rows)
 }
 
 /// Gives a monitor's lock back; one that cannot be runs out on its own.
@@ -532,22 +831,32 @@ async fn write_around(
     create_by: &CreateBy,
 ) -> Result<(), DbError> {
     let root = InteractionProps::root();
+    if let Some(replaced) = &carried.replaced_before {
+        if let Some(replaced_id) = id_in(replaced, "_id") {
+            let mut del = DeleteBy::new(
+                object([("_id", json!(replaced_id.to_string()))]),
+                InteractionProps::root_no_hooks(),
+            );
+            del.limit = 1;
+            ctx.service.delete_by(table(TIMELINE)?, del).await?;
+        }
+    }
     if let Some(before) = &carried.before {
         let starts_at = created.get("startsAt").cloned().unwrap_or(Value::Null);
         end_the_event_before(ctx.service, before, &starts_at).await?;
-        if let (Some(after), false) = (&carried.after, is_current) {
-            let ends_at = created.get("endsAt").cloned().unwrap_or(Value::Null);
-            if moment_of(after.get("startsAt")) != moment_of(Some(&ends_at)) {
-                let by_id = object([("_id", after.get("_id").cloned().unwrap_or(Value::Null))]);
-                ctx.service
-                    .update_one_by(
-                        table(TIMELINE)?,
-                        by_id,
-                        object([("startsAt", ends_at)]),
-                        &root,
-                    )
-                    .await?;
-            }
+    }
+    if let (Some(after), false) = (&carried.after, is_current) {
+        let ends_at = created.get("endsAt").cloned().unwrap_or(Value::Null);
+        if moment_of(after.get("startsAt")) != moment_of(Some(&ends_at)) {
+            let by_id = object([("_id", after.get("_id").cloned().unwrap_or(Value::Null))]);
+            ctx.service
+                .update_one_by(
+                    table(TIMELINE)?,
+                    by_id,
+                    object([("startsAt", ends_at)]),
+                    &root,
+                )
+                .await?;
         }
     }
     if is_current {

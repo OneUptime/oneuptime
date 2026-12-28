@@ -454,8 +454,9 @@ impl CheckedMonitor {
 }
 
 /// The step a check is judged against (`findStepToJudge`): the one it was
-/// made for, by its id as written, or the monitor's first step when it was
-/// made for none or for a step the monitor no longer has.
+/// made for, by its id as written, or `None` when the check names a step the
+/// monitor no longer has. Falls back to the monitor's first step only when the
+/// check carries no step id at all.
 pub fn find_step_to_judge<'a>(
     steps: &'a Value,
     reported_step_id: Option<&str>,
@@ -467,12 +468,154 @@ pub fn find_step_to_judge<'a>(
         .flatten()
         .filter_map(|step| step.get("value").and_then(Value::as_object))
         .collect();
-    let reported = reported_step_id.filter(|id| !id.is_empty()).and_then(|id| {
-        steps
+    if let Some(id) = reported_step_id.filter(|id| !id.is_empty()) {
+        return steps
             .iter()
             .find(|step| stored_id(step.get("id")).as_deref() == Some(id))
-    });
-    reported.or(steps.first()).copied()
+            .copied();
+    }
+    steps.first().copied()
+}
+
+/// Extracts a destination text from a `monitorDestination` JSON value (plain string or
+/// typed `{ _type, value }` wrapper).
+fn destination_text(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+/// Extracts a TCP/UDP port from a `monitorDestinationPort` JSON value (integer, numeric string,
+/// or typed `{ _type: "Port", value }` wrapper).
+fn destination_port(value: Option<&Value>) -> Option<u16> {
+    let inner = match value? {
+        Value::Object(obj) => obj.get("value")?,
+        other => other,
+    };
+    match inner {
+        Value::Number(n) => n.as_u64().and_then(|p| u16::try_from(p).ok()),
+        Value::String(s) => s.trim().parse::<u16>().ok(),
+        _ => None,
+    }
+    .filter(|p| *p > 0)
+}
+
+/// Strips IPv6 brackets and extracts `(host, embedded_port)` from a Port/NTP destination.
+fn split_host_and_port(destination: &str) -> (String, Option<u16>) {
+    let dest = destination.trim();
+    if dest.contains("://") {
+        if let Ok(parsed) = url::Url::parse(dest) {
+            let host = parsed
+                .host_str()
+                .unwrap_or_default()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string();
+            return (host, parsed.port());
+        }
+    }
+    if let Some((bracketed, rest)) = dest.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (bracketed.to_string(), port);
+    }
+    if dest.parse::<std::net::IpAddr>().is_ok() {
+        return (dest.to_string(), None);
+    }
+    if let Some((host, port)) = dest.rsplit_once(':') {
+        if !host.contains(':') {
+            if let Ok(port) = port.parse::<u16>() {
+                return (host.to_string(), Some(port));
+            }
+        }
+    }
+    (dest.to_string(), None)
+}
+
+/// Matches a destination containing `{{monitorSecrets.*}}` placeholders against a concrete
+/// destination by checking that all literal segments appear in order (anchoring prefix/suffix).
+fn matches_secret_template(template: &str, reported: &str) -> bool {
+    let mut literals = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{monitorSecrets.") {
+        literals.push(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            return template.eq_ignore_ascii_case(reported);
+        };
+        rest = &after_open[end + 2..];
+    }
+    literals.push(rest);
+    let Some((first, tail)) = literals.split_first() else {
+        return true;
+    };
+    let Some(mut cursor) = reported.strip_prefix(first) else {
+        return false;
+    };
+    if let Some((last, middle)) = tail.split_last() {
+        for segment in middle {
+            if segment.is_empty() {
+                continue;
+            }
+            let Some(pos) = cursor.find(segment) else {
+                return false;
+            };
+            cursor = &cursor[pos + segment.len()..];
+        }
+        return cursor.ends_with(last);
+    }
+    cursor.is_empty()
+}
+
+/// Whether an incoming probe result's destination still matches the step's current
+/// `monitorDestination` (and `monitorDestinationPort` when both are set). Returns `true`
+/// when either side has no destination so monitor types without a step destination or test
+/// fixtures without an echoed destination are evaluated as usual.
+pub(crate) fn check_matches_step_destination(
+    monitor_type: &str,
+    step: &Map<String, Value>,
+    response: &Value,
+) -> bool {
+    let Some(configured) = configured_destination_of_step(step) else {
+        return true;
+    };
+    let Some(reported) = destination_text(response.get("monitorDestination")) else {
+        return true;
+    };
+    if configured.contains("{{monitorSecrets.") {
+        return matches_secret_template(&configured, &reported);
+    }
+    if matches!(monitor_type, "Port" | "NTP") {
+        let (step_host, embedded_port) = split_host_and_port(&configured);
+        let (reported_host, _) = split_host_and_port(&reported);
+        if !step_host.eq_ignore_ascii_case(&reported_host) {
+            return false;
+        }
+        let step_port =
+            embedded_port.or_else(|| destination_port(step.get("monitorDestinationPort")));
+        let reported_port = destination_port(response.get("monitorDestinationPort"));
+        if let (Some(expected), Some(actual)) = (step_port, reported_port) {
+            if expected != actual {
+                return false;
+            }
+        }
+        return true;
+    }
+    if configured == reported {
+        return true;
+    }
+    if let (Ok(expected_url), Ok(actual_url)) =
+        (url::Url::parse(&configured), url::Url::parse(&reported))
+    {
+        return expected_url == actual_url;
+    }
+    configured.eq_ignore_ascii_case(&reported)
 }
 
 /// `check` with the `values` of secrets hidden, the destination it echoes its step's as

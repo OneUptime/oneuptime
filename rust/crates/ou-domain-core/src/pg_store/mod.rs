@@ -332,6 +332,14 @@ fn failed(err: sqlx::Error) -> DomainError {
     }
     match PostgresErrorTranslator::translate_sqlx(&err, None) {
         DbError::Database(_) => {
+            if err
+                .as_database_error()
+                .and_then(|e| e.code())
+                .is_some_and(|code| code.starts_with("22"))
+            {
+                tracing::warn!(error = %err, "ou-domain-core rejected unwriteable data exception.");
+                return DomainError::BadData(err.to_string());
+            }
             tracing::warn!(error = %err, "ou-domain-core could not read or write its database.");
             DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
         }
@@ -450,6 +458,13 @@ mod tests {
             .err()
             .ok_or("expected 22P02")?;
         assert!(matches!(failed(bad_uuid), DomainError::BadData(_)));
+
+        let bad_nul_jsonb = sqlx::query(r#"SELECT '{"a":"\u0000"}'::jsonb"#)
+            .execute(&pool)
+            .await
+            .err()
+            .ok_or("expected 22P05")?;
+        assert!(matches!(failed(bad_nul_jsonb), DomainError::BadData(_)));
 
         let nn_err = sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")

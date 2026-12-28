@@ -192,18 +192,25 @@ pub(super) fn row_uuid_str(row: &PgRow, key: &str) -> Option<String> {
     }
 }
 
-pub(super) fn row_timestamp_ms(row: &PgRow, key: &str) -> Option<i64> {
-    match row.get(key) {
-        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s.trim())
+/// Maximum candidate rows fetched to tie-break timeline events sharing an identical `startsAt`.
+const TIMELINE_TIE_BREAK_LIMIT: u32 = 50;
+
+pub(super) fn value_timestamp_ms(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
             .ok()
             .map(|dt| dt.timestamp_millis()),
-        Some(Value::Object(obj)) => obj
+        Value::Object(obj) => obj
             .get("value")
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
             .map(|dt| dt.timestamp_millis()),
         _ => None,
     }
+}
+
+pub(super) fn row_timestamp_ms(row: &PgRow, key: &str) -> Option<i64> {
+    value_timestamp_ms(row.get(key)?)
 }
 
 pub(super) fn timeline_event_select() -> Map<String, Value> {
@@ -214,7 +221,40 @@ pub(super) fn timeline_event_select() -> Map<String, Value> {
     sel.insert("projectId".to_string(), Value::Bool(true));
     sel.insert("startsAt".to_string(), Value::Bool(true));
     sel.insert("endsAt".to_string(), Value::Bool(true));
+    sel.insert("createdAt".to_string(), Value::Bool(true));
     sel
+}
+
+/// Deterministic ordering key for two timeline events sharing the same `startsAt`:
+/// open rows (`endsAt IS NULL`) follow closed rows, then later `createdAt`, then higher `_id`.
+fn same_start_rank(row: &PgRow) -> (bool, i64, String) {
+    let is_open = row.get("endsAt").is_none_or(Value::is_null);
+    let created_ms = row_timestamp_ms(row, "createdAt").unwrap_or(i64::MIN);
+    let id = row_uuid_str(row, "_id").unwrap_or_default();
+    (is_open, created_ms, id)
+}
+
+/// Picks the deterministic first row from `rows` (ordered by `startsAt` in `order`),
+/// tie-breaking rows that share the leading `startsAt`.
+fn pick_tie_broken_event(rows: Vec<PgRow>, order: &str) -> Option<PgRow> {
+    let mut iter = rows.into_iter();
+    let first = iter.next()?;
+    let leading_start = row_timestamp_ms(&first, "startsAt");
+    let mut best = first;
+    for row in iter {
+        if row_timestamp_ms(&row, "startsAt") != leading_start {
+            break;
+        }
+        let better = if order.eq_ignore_ascii_case("DESC") {
+            same_start_rank(&row) > same_start_rank(&best)
+        } else {
+            same_start_rank(&row) < same_start_rank(&best)
+        };
+        if better {
+            best = row;
+        }
+    }
+    Some(best)
 }
 
 /// `MonitorStatusTimeline` hooks implementing Node's `MonitorStatusTimelineService`
@@ -225,7 +265,7 @@ pub struct MonitorStatusTimelineHooks;
 impl MonitorStatusTimelineHooks {
     /// The first event of the monitor but `event`, by when they start: the earliest (`"ASC"`) or
     /// the latest (`"DESC"`) of those whose start is as `starts` asks, an operator of the query
-    /// and a time, or of all.
+    /// and a time, or of all, with deterministic tie-breaking on identical `startsAt`.
     async fn other_event(
         ctx: HookContext<'_>,
         monitor_id: &str,
@@ -255,12 +295,12 @@ impl MonitorStatusTimelineHooks {
                 Some(&timeline_event_select()),
                 Some(&sort),
                 0,
-                1,
+                TIMELINE_TIE_BREAK_LIMIT,
                 &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?;
-        Ok(found.rows.into_iter().next())
+        Ok(pick_tie_broken_event(found.rows, order))
     }
 }
 
@@ -322,14 +362,25 @@ impl ModelHooks for MonitorStatusTimelineHooks {
         }
 
         let (previous_id, next_ends_at) = if let Some(before) = before {
-            let runs_on_until = match &after {
-                Some(after) => after.get("startsAt"),
-                None => target.get("endsAt"),
+            let candidate = match &after {
+                Some(after) => after.get("startsAt").filter(|at| !at.is_null()).cloned(),
+                None => target.get("endsAt").filter(|at| !at.is_null()).cloned(),
             };
-            (
-                row_uuid_str(&before, "_id"),
-                runs_on_until.filter(|at| !at.is_null()).cloned(),
-            )
+            // Never shorten a surviving predecessor: an already-open predecessor (`endsAt IS NULL`)
+            // stays open, and a finite `endsAt` later than `candidate` is preserved.
+            let next_ends_at = match (before.get("endsAt").filter(|at| !at.is_null()), candidate) {
+                (None, _) | (Some(_), None) => None,
+                (Some(existing), Some(cand)) => {
+                    let existing_ms = value_timestamp_ms(existing);
+                    let cand_ms = value_timestamp_ms(&cand);
+                    if existing_ms.zip(cand_ms).is_some_and(|(e, c)| e > c) {
+                        Some(existing.clone())
+                    } else {
+                        Some(cand)
+                    }
+                }
+            };
+            (row_uuid_str(&before, "_id"), next_ends_at)
         } else {
             let after_starts = after
                 .as_ref()
@@ -382,7 +433,8 @@ impl ModelHooks for MonitorStatusTimelineHooks {
             ctx.service.update_by(ctx.table, upd).await?;
         }
 
-        // 2. Refresh Monitor.currentMonitorStatusId from the surviving latest timeline row.
+        // 2. Refresh Monitor.currentMonitorStatusId from the surviving latest timeline row
+        // (with deterministic tie-breaking when rows share `startsAt`).
         let mut m_query = Map::new();
         m_query.insert(
             "monitorId".to_string(),
@@ -390,7 +442,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
         );
         let mut sort = Map::new();
         sort.insert("startsAt".to_string(), Value::String("DESC".to_string()));
-        let latest = ctx
+        let latest_rows = ctx
             .service
             .find_by(
                 ctx.table,
@@ -398,15 +450,16 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                 Some(&timeline_event_select()),
                 Some(&sort),
                 0,
-                1,
+                TIMELINE_TIE_BREAK_LIMIT,
                 &InteractionProps::root_no_hooks(),
                 false,
             )
             .await?
             .rows;
+        let latest = pick_tie_broken_event(latest_rows, "DESC");
 
         if let Some(surviving_status_id) = latest
-            .first()
+            .as_ref()
             .and_then(|r| row_uuid_str(r, "monitorStatusId"))
         {
             if let Some(monitor_table) = find_table("Monitor") {
