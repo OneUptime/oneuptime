@@ -824,3 +824,177 @@ async fn resolve_for_run_loads_team_and_api_key_custom_roles_live_pg() -> TestRe
 
     Ok(())
 }
+
+#[tokio::test]
+async fn api_key_is_refused_on_member_workflow_routes_and_keeps_user_id_separate() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let enabled_wf = server.workflow("Enabled workflow", "Default", None).await?;
+    let disabled_wf = server
+        .workflow("Disabled workflow", "Default", None)
+        .await?;
+    sqlx::query(r#"UPDATE "Workflow" SET "isEnabled" = false WHERE "_id" = $1::uuid"#)
+        .bind(&disabled_wf)
+        .execute(&server.pool)
+        .await?;
+    let earlier_log = server.earlier_run(&enabled_wf).await?;
+
+    let project_key_secret = Uuid::new_v4();
+    let project_key_id = Uuid::new_v4().to_string();
+    server.resolver.add_project_api_key(
+        project_key_secret,
+        &server.project,
+        &project_key_id,
+        "Workflow Automation Key",
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("WorkflowMember"),
+                UserPermission::allow("WorkflowAdmin"),
+                UserPermission::allow("ReadWorkflow"),
+                UserPermission::allow("ReadWorkflowLog"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    let master_key_secret = Uuid::new_v4();
+    server
+        .resolver
+        .set_master_api_key(master_key_secret, Some(Uuid::new_v4().to_string()));
+
+    let post_with_key = |path: String, key: Uuid, body: Value| {
+        let app = server.app.clone();
+        let project = server.project.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .header("content-type", "application/json")
+                .header("tenantid", project.as_str())
+                .header("apikey", key.to_string())
+                .body(Body::from(body.to_string()))?;
+            let response = app.oneshot(request).await?;
+            let status = response.status();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            Ok::<_, Box<dyn std::error::Error>>((
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            ))
+        }
+    };
+
+    let not_authorized = "You are not authorized to access this project's data.";
+    for key in [project_key_secret, master_key_secret] {
+        for (path, body) in [
+            (
+                format!("/workflow/manual/run/{enabled_wf}"),
+                json!({ "data": {} }),
+            ),
+            (
+                format!("/workflow/manual/run/{disabled_wf}"),
+                json!({ "data": {} }),
+            ),
+            (
+                format!("/workflow/manual/run-again/{earlier_log}"),
+                json!({}),
+            ),
+            (
+                format!("/workflow/run-step/{enabled_wf}"),
+                json!({ "componentId": "n-trigger" }),
+            ),
+            (
+                format!("/workflow/step-samples/{enabled_wf}"),
+                json!({ "componentIds": [] }),
+            ),
+            (
+                format!("/workflow/run-records/{enabled_wf}"),
+                json!({ "search": "" }),
+            ),
+        ] {
+            let (status, resp) = post_with_key(path.clone(), key, body).await?;
+            assert_eq!(
+                (status, resp["message"].clone()),
+                (StatusCode::UNPROCESSABLE_ENTITY, json!(not_authorized)),
+                "API key must be refused on signed-in member route {path}: {resp}"
+            );
+        }
+    }
+
+    // No new WorkflowLog rows were created by the refused API key requests.
+    assert_eq!(server.runs_of(&enabled_wf).await?, 1);
+    assert_eq!(server.runs_of(&disabled_wf).await?, 0);
+
+    // MCP/programmatic start_run_by_hand still accepts an API key for enabled workflows without
+    // writing the API key ID into startedByUserId, and refuses disabled workflows.
+    let mut api_props = InteractionProps::for_api_key(
+        &server.project,
+        &project_key_id,
+        Some("Workflow Automation Key"),
+    );
+    api_props.user_tenant_access_permission.insert(
+        server.project.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("WorkflowMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let disabled_err = start_run_by_hand(
+        server.store.as_ref(),
+        server.queue.as_ref(),
+        &api_props,
+        RunByHandAsk {
+            workflow_id: disabled_wf.clone(),
+            data: json!({}),
+            is_dry_run: false,
+            fail_on_unresolved_references: false,
+        },
+    )
+    .await;
+    assert!(
+        disabled_err.is_err(),
+        "API key must not start a disabled workflow through start_run_by_hand"
+    );
+    assert_eq!(server.runs_of(&disabled_wf).await?, 0);
+
+    start_run_by_hand(
+        server.store.as_ref(),
+        server.queue.as_ref(),
+        &api_props,
+        RunByHandAsk {
+            workflow_id: enabled_wf.clone(),
+            data: json!({}),
+            is_dry_run: false,
+            fail_on_unresolved_references: false,
+        },
+    )
+    .await?;
+    let key_run_starters: Vec<(Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT "startedByUserId"::text, COALESCE("isTestRun", false)
+           FROM "WorkflowLog"
+           WHERE "workflowId" = $1::uuid AND "_id" <> $2::uuid"#,
+    )
+    .bind(&enabled_wf)
+    .bind(&earlier_log)
+    .fetch_all(&server.pool)
+    .await?;
+    assert_eq!(key_run_starters, vec![(None, false)]);
+
+    // A signed-in user with WorkflowAdmin still starts both enabled and disabled workflows
+    // (the disabled one as a test run) with their own user ID in startedByUserId.
+    let user_cookie = server.signed_in(vec![UserPermission::allow("WorkflowAdmin")])?;
+    let (status, _) = server.run(&disabled_wf, &user_cookie).await?;
+    assert_eq!(status, StatusCode::OK);
+    let user_run: (Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "startedByUserId"::text, COALESCE("isTestRun", false)
+           FROM "WorkflowLog"
+           WHERE "workflowId" = $1::uuid"#,
+    )
+    .bind(&disabled_wf)
+    .fetch_one(&server.pool)
+    .await?;
+    assert!(user_run.0.is_some());
+    assert_ne!(user_run.0.as_deref(), Some(project_key_id.as_str()));
+    assert!(user_run.1);
+    Ok(())
+}

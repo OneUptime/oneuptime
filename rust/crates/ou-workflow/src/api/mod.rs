@@ -96,8 +96,11 @@ const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its t
 /// `UserMiddleware` reads from a session and its permissions.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedMember {
-    /// Authenticated user ID.
-    pub user_id: String,
+    /// Authenticated signed-in user ID (`None` for non-user credentials such as API keys;
+    /// never populated with an API key ID).
+    pub user_id: Option<String>,
+    /// Authenticated API key ID, kept separate from [`Self::user_id`].
+    pub api_key_id: Option<String>,
     /// The project the member belongs to: the one tenant its permissions name.
     pub project_id: String,
     /// Whether the member may run a whole workflow by hand (`WORKFLOW_RUN_PERMISSIONS`): who
@@ -495,23 +498,28 @@ fn assert_may_read_runs(props: &InteractionProps) -> Result<(), DbError> {
 fn member_from_interaction_props(props: &InteractionProps) -> Option<AuthenticatedMember> {
     if props.user_type == UserType::Public
         && props.user_id.is_none()
+        && props.api_key_id.is_none()
         && !props.is_master_admin
         && !props.is_root
     {
         return None;
     }
 
+    let is_api_key = props.user_type == UserType::Api
+        || props.api_key_id.is_some()
+        || props.api_key_name.is_some();
     let user_id = props
         .user_id
         .clone()
-        .or_else(|| props.api_key_id.clone())
-        .unwrap_or_else(|| "api".to_owned());
+        .filter(|id| !is_api_key && !id.trim().is_empty());
+    let api_key_id = props.api_key_id.clone().filter(|id| !id.trim().is_empty());
     let project_id = props.normalized_tenant_id().unwrap_or_default();
 
     let can_write = !props.is_read_only_credential;
     if props.is_root || props.is_master_admin {
         return Some(AuthenticatedMember {
             user_id,
+            api_key_id,
             project_id,
             can_run_workflows: can_write,
             can_edit_workflows: can_write,
@@ -524,6 +532,7 @@ fn member_from_interaction_props(props: &InteractionProps) -> Option<Authenticat
     let runs = [edits.as_slice(), WORKFLOW_RUN_ONLY_PERMISSIONS].concat();
     Some(AuthenticatedMember {
         user_id,
+        api_key_id,
         project_id,
         can_run_workflows: can_write && holds_any_of(&held, &runs),
         can_edit_workflows: can_write && holds_any_of(&held, &edits),
@@ -598,8 +607,9 @@ fn auth_input(
     }
 }
 
-/// `CommonAPI.assertAuthenticatedProjectMember`: the member, in the project the request
-/// names.
+/// `CommonAPI.assertAuthenticatedProjectMember`: a signed-in user belonging to the project
+/// the request names. API keys are authenticated credentials rather than signed-in people,
+/// so they receive 422 (`NOT_AUTHORIZED_FOR_PROJECT_MESSAGE`), matching Node.
 fn assert_project_member(
     request: &MemberRequest,
     raw_query: Option<&str>,
@@ -617,7 +627,16 @@ fn assert_project_member(
             PROJECT_ID_REQUIRED_MESSAGE,
         ));
     };
-    if !same_project_id(&project_id, &member.project_id) {
+    let is_signed_in_user = member
+        .user_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+        && member.api_key_id.is_none();
+    let has_tenant_access = request.props.as_ref().is_none_or(|props| {
+        props.user_type != UserType::Api && props.tenant_access(&project_id).is_some()
+    });
+    if !is_signed_in_user || !has_tenant_access || !same_project_id(&project_id, &member.project_id)
+    {
         return Err(not_authorized_for_project());
     }
     Ok(member)
@@ -944,6 +963,51 @@ mod tests {
         assert!(
             !text.contains("secret sql constraint details"),
             "leaked db details: {text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn member_from_interaction_props_keeps_user_id_and_api_key_id_apart(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project = Uuid::new_v4().to_string();
+        let key_id = Uuid::new_v4().to_string();
+        let mut api_props = InteractionProps::for_api_key(&project, &key_id, Some("Runner Key"));
+        api_props.user_tenant_access_permission.insert(
+            project.clone(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission::allow("WorkflowAdmin")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let member = member_from_interaction_props(&api_props)
+            .ok_or("API key principal should resolve for MCP/shared checks")?;
+        assert_eq!(member.user_id, None);
+        assert_eq!(member.api_key_id.as_deref(), Some(key_id.as_str()));
+        assert!(member.can_run_workflows);
+        assert!(member.can_edit_workflows);
+
+        let disabled_wf = WorkflowDefinition {
+            id: Uuid::new_v4().to_string(),
+            project_id: project,
+            name: "Disabled".to_string(),
+            is_enabled: false,
+            is_archived: false,
+            trigger_id: Some("manual".to_string()),
+            trigger_arguments: Map::new(),
+            webhook_secret_key: None,
+            webhook_signing_secret: None,
+            incoming_email_secret_key: None,
+            run_as: crate::types::WorkflowRunAs::Default,
+            graph: crate::types::WorkflowGraph {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            },
+        };
+        let err = member_run(disabled_wf, member, JsObject::new().into());
+        assert!(
+            err.is_err(),
+            "member_run must refuse disabled workflow without a user_id"
         );
         Ok(())
     }

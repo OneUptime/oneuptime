@@ -273,7 +273,8 @@ async fn http_manual_run_enqueues_and_executes_on_real_worker_runtime_with_node_
     state.register_member_token(
         "tok-member-1",
         AuthenticatedMember {
-            user_id: Uuid::new_v4().to_string(),
+            user_id: Some(Uuid::new_v4().to_string()),
+            api_key_id: None,
             project_id: project_id.clone(),
             can_run_workflows: true,
             can_edit_workflows: true,
