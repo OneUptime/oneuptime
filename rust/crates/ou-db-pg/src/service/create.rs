@@ -519,7 +519,7 @@ impl PgService {
                 )
             })
             .collect();
-        self.protect_write_columns(table, &mut stored_row, false)?;
+        self.protect_write_columns(table, &mut stored_row, false, props.is_root)?;
         normalize_bytea_for_wire(table, &mut stored_row);
         if self.executor.enforces_required_fields() {
             check_required_fields(table, &mut stored_row, &props)?;
@@ -695,7 +695,7 @@ impl PgService {
             stamp_creator(table, data, &root);
             let mut row = data.clone();
             store_typed_values(table, &mut row, false)?;
-            self.protect_write_columns(table, &mut row, false)?;
+            self.protect_write_columns(table, &mut row, false, true)?;
             normalize_bytea_for_wire(table, &mut row);
             if self.executor.enforces_required_fields() {
                 check_required_fields(table, &mut row, &root)?;
