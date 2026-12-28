@@ -5,9 +5,9 @@
 //! `EnterpriseLicenseAccessLink`, and `User`.
 
 use crate::license::{
-    compute_effective_user_count, sanitize_master_admin_emails, sanitize_user_email_hashes,
-    sha256_hex, EffectiveLicenseUsageInput, LicenseInputs, LicenseUserCountSource,
-    ReportedInstanceUsage, MAX_INSTANCES_PER_LICENSE, TOO_MANY_INSTANCES,
+    compute_effective_user_count, is_license_live, sanitize_master_admin_emails,
+    sanitize_user_email_hashes, sha256_hex, EffectiveLicenseUsageInput, LicenseInputs,
+    LicenseUserCountSource, ReportedInstanceUsage, MAX_INSTANCES_PER_LICENSE, TOO_MANY_INSTANCES,
 };
 use crate::license_hooks::parse_license_contacts;
 use crate::pg_billing::BillingMailer;
@@ -66,6 +66,94 @@ pub const DELIVERY_NO_RECIPIENTS: &str = "NoRecipients";
 
 /// Lifetime of a customer license page access link in days (`ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS`).
 pub const LICENSE_PAGE_LINK_VALID_FOR_DAYS: i64 = 14;
+
+/// Maximum character length of `EnterpriseLicenseInstance` short-text columns
+/// (`instanceId`, `host`, `oneuptimeVersion`, matching `ColumnLength.ShortText`).
+const MAX_SHORT_TEXT_CHARS: usize = 100;
+
+/// Trims and caps a short-text string to [`MAX_SHORT_TEXT_CHARS`] Unicode scalar values.
+fn cap_short_text(value: &str) -> String {
+    value.trim().chars().take(MAX_SHORT_TEXT_CHARS).collect()
+}
+
+/// Trims and caps an optional short-text value, returning `None` when absent or blank
+/// (`EnterpriseLicenseAPI.parseShortText`).
+pub(in crate::pg_license) fn parse_short_text(value: Option<&str>) -> Option<String> {
+    let capped = cap_short_text(value?);
+    (!capped.is_empty()).then_some(capped)
+}
+
+fn is_valid_semver_identifiers(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn parse_version_part(part: &str) -> Option<u64> {
+    if part.is_empty() || part.len() > 10 || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+/// Canonicalizes a reported OneUptime version string (`VersionUtil.canonicalize`):
+/// trims, caps to 100 chars, strips one optional leading `v`/`V`, validates
+/// `major.minor.patch[-prerelease][+build]`, drops build metadata, and returns
+/// `None` for non-semver values such as `"unknown"`.
+pub(in crate::pg_license) fn canonicalize_version(raw: &str) -> Option<String> {
+    let trimmed = cap_short_text(raw);
+    let rest = trimmed.strip_prefix(['v', 'V']).unwrap_or(&trimmed);
+    let (before_build, build) = match rest.split_once('+') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (rest, None),
+    };
+    if build.is_some_and(|b| !is_valid_semver_identifiers(b)) {
+        return None;
+    }
+    let (core, prerelease) = match before_build.split_once('-') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (before_build, None),
+    };
+    if prerelease.is_some_and(|p| !is_valid_semver_identifiers(p)) {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let major = parse_version_part(parts.next()?)?;
+    let minor = parse_version_part(parts.next()?)?;
+    let patch = parse_version_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(match prerelease {
+        Some(pre) => format!("{major}.{minor}.{patch}-{pre}"),
+        None => format!("{major}.{minor}.{patch}"),
+    })
+}
+
+/// Outcome of a serialized `/enterprise-license/validate` check and instance registration.
+pub(in crate::pg_license) enum ValidateLicenseOutcome {
+    InvalidKey,
+    Expired,
+    TooManyInstances(&'static str),
+    Valid {
+        license: Box<PgEnterpriseLicense>,
+        instances: Vec<PgLicenseInstance>,
+        calculated_at: DateTime<Utc>,
+    },
+}
+
+/// Outcome of a serialized `/enterprise-license/report-user-count` update and reconciliation.
+pub(in crate::pg_license) enum ReportLicenseUsageOutcome {
+    InvalidKey,
+    TooManyInstances(&'static str),
+    Recorded {
+        license: Box<PgEnterpriseLicense>,
+        aggregated: u64,
+        instances: Vec<PgLicenseInstance>,
+        reported_at: DateTime<Utc>,
+    },
+}
 
 /// Parses an Ed25519 PKCS#8 private key from multi-line PEM, single-line PEM with
 /// literal `\n` escapes, base64-encoded PEM, or raw base64 DER
@@ -968,135 +1056,111 @@ impl PgLicenseStore {
         &self,
         license_id: Uuid,
     ) -> Result<Vec<PgLicenseInstance>, sqlx::Error> {
-        let rows: Vec<LicenseInstanceRow> = sqlx::query_as(
-            r#"SELECT _id, "instanceId", "createdAt", "userCount", "userEmailHashes",
-                      "masterAdminEmails", "lastReportedAt", host, "oneuptimeVersion"
-               FROM "EnterpriseLicenseInstance"
-               WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(license_id)
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(
-                |(
-                    id,
-                    instance_id,
-                    created_at,
-                    user_count,
-                    hashes_json,
-                    admins_json,
-                    last_reported_at,
-                    host,
-                    version,
-                )| {
-                    let hashes = hashes_json
-                        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .collect();
-                    let master_admin_emails = admins_json
-                        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-                        .unwrap_or_default();
-                    PgLicenseInstance {
-                        id,
-                        instance_id,
-                        created_at,
-                        user_count: user_count.and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
-                        user_email_hashes: hashes,
-                        master_admin_emails,
-                        last_reported_at,
-                        host,
-                        oneuptime_version: version,
-                    }
-                },
-            )
-            .collect())
+        list_instances_with(&self.pool, license_id).await
     }
 
-    /// Upserts an `"EnterpriseLicenseInstance"` row, enforcing `MAX_INSTANCES_PER_LICENSE`.
+    /// Upserts an `"EnterpriseLicenseInstance"` row, serialized per `license_id` and
+    /// enforcing `MAX_INSTANCES_PER_LICENSE`.
     pub async fn upsert_instance(
         &self,
         input: &UpsertLicenseInstance<'_>,
     ) -> Result<Result<(), &'static str>, sqlx::Error> {
-        let existing_id: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "EnterpriseLicenseInstance"
-               WHERE "enterpriseLicenseId" = $1 AND "instanceId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(input.license_id)
-        .bind(input.instance_id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        let _ = lock_license_by_id_in_tx(&mut tx, input.license_id).await?;
+        let outcome = upsert_instance_in_tx(&mut tx, input).await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
 
-        let user_count_i32 = input
-            .user_count
-            .map(|c| i32::try_from(c).unwrap_or(i32::MAX));
-        let hashes_json = input
-            .user_email_hashes
-            .map(|v| serde_json::json!(sanitize_user_email_hashes(v)));
-        let admins_json = input
-            .master_admin_emails
-            .map(|v| serde_json::json!(sanitize_master_admin_emails(v)));
-
-        if let Some(row_id) = existing_id {
-            sqlx::query(
-                r#"UPDATE "EnterpriseLicenseInstance"
-                   SET host = COALESCE($2, host),
-                       "oneuptimeVersion" = COALESCE($3, "oneuptimeVersion"),
-                       "userCount" = COALESCE($4, "userCount"),
-                       "userEmailHashes" = COALESCE($5, "userEmailHashes"),
-                       "masterAdminEmails" = COALESCE($6, "masterAdminEmails"),
-                       "lastReportedAt" = COALESCE($7, "lastReportedAt"),
-                       "updatedAt" = NOW()
-                   WHERE _id = $1"#,
-            )
-            .bind(row_id)
-            .bind(input.host)
-            .bind(input.version)
-            .bind(user_count_i32)
-            .bind(hashes_json)
-            .bind(admins_json)
-            .bind(input.last_reported_at)
-            .execute(&self.pool)
-            .await?;
-            return Ok(Ok(()));
+    /// Serializes `/enterprise-license/validate` per license row (`FOR UPDATE`),
+    /// registering the validating installation and reading the consistent instance list.
+    pub(in crate::pg_license) async fn validate_license_and_upsert_instance(
+        &self,
+        license_key: &str,
+        instance_id: Option<&str>,
+        host: Option<&str>,
+        version: Option<&str>,
+    ) -> Result<ValidateLicenseOutcome, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(rec) = lock_license_by_key_in_tx(&mut tx, license_key).await? else {
+            return Ok(ValidateLicenseOutcome::InvalidKey);
+        };
+        let now = Utc::now();
+        if !is_license_live(rec.expires_at, now) {
+            return Ok(ValidateLicenseOutcome::Expired);
         }
-
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "EnterpriseLicenseInstance"
-               WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(input.license_id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_INSTANCES_PER_LICENSE {
-            return Ok(Err(TOO_MANY_INSTANCES));
+        if let Some(inst_id) = instance_id {
+            let upsert = UpsertLicenseInstance {
+                license_id: rec.id,
+                instance_id: inst_id,
+                host,
+                version,
+                user_count: None,
+                user_email_hashes: None,
+                master_admin_emails: None,
+                last_reported_at: None,
+            };
+            if let Err(msg) = upsert_instance_in_tx(&mut tx, &upsert).await? {
+                return Ok(ValidateLicenseOutcome::TooManyInstances(msg));
+            }
         }
+        let instances = list_instances_with(&mut *tx, rec.id).await?;
+        tx.commit().await?;
+        Ok(ValidateLicenseOutcome::Valid {
+            license: Box::new(rec),
+            instances,
+            calculated_at: now,
+        })
+    }
 
-        sqlx::query(
-            r#"INSERT INTO "EnterpriseLicenseInstance"
-               (_id, version, "enterpriseLicenseId", "instanceId", host,
-                "userCount", "userEmailHashes", "lastReportedAt",
-                "masterAdminEmails", "oneuptimeVersion", "createdByActorType")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(input.license_id)
-        .bind(input.instance_id)
-        .bind(input.host)
-        .bind(user_count_i32)
-        .bind(hashes_json)
-        .bind(input.last_reported_at)
-        .bind(admins_json)
-        .bind(input.version)
-        .execute(&self.pool)
-        .await?;
-        Ok(Ok(()))
+    /// Serializes `/enterprise-license/report-user-count` per license row (`FOR UPDATE`),
+    /// recording either an installation report or a legacy heartbeat and reconciling
+    /// `"EnterpriseLicense"."currentUserCount"` in the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::pg_license) async fn report_license_usage(
+        &self,
+        license_key: &str,
+        instance_id: Option<&str>,
+        host: Option<&str>,
+        version: Option<&str>,
+        user_count: u64,
+        user_email_hashes: &[String],
+        master_admin_emails: &[String],
+    ) -> Result<ReportLicenseUsageOutcome, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let Some(mut rec) = lock_license_by_key_in_tx(&mut tx, license_key).await? else {
+            return Ok(ReportLicenseUsageOutcome::InvalidKey);
+        };
+        let now = Utc::now();
+        if let Some(inst_id) = instance_id {
+            let upsert = UpsertLicenseInstance {
+                license_id: rec.id,
+                instance_id: inst_id,
+                host,
+                version,
+                user_count: Some(user_count),
+                user_email_hashes: Some(user_email_hashes),
+                master_admin_emails: Some(master_admin_emails),
+                last_reported_at: Some(now),
+            };
+            if let Err(msg) = upsert_instance_in_tx(&mut tx, &upsert).await? {
+                return Ok(ReportLicenseUsageOutcome::TooManyInstances(msg));
+            }
+        } else {
+            record_legacy_user_count_with(&mut *tx, rec.id, user_count, now).await?;
+            rec.legacy_user_count = Some(user_count);
+            rec.legacy_user_count_updated_at = Some(now);
+        }
+        let instances = list_instances_with(&mut *tx, rec.id).await?;
+        let aggregated =
+            reconcile_license_usage_in_tx(&mut tx, &rec, &instances, now, true).await?;
+        tx.commit().await?;
+        Ok(ReportLicenseUsageOutcome::Recorded {
+            license: Box::new(rec),
+            aggregated,
+            instances,
+            reported_at: now,
+        })
     }
 
     /// Records a legacy (no `instanceId`) user count heartbeat on `"EnterpriseLicense"`.
@@ -1106,19 +1170,7 @@ impl PgLicenseStore {
         user_count: u64,
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"UPDATE "EnterpriseLicense"
-               SET "legacyUserCount" = $2,
-                   "legacyUserCountUpdatedAt" = $3,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(license_id)
-        .bind(i32::try_from(user_count).unwrap_or(i32::MAX))
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        record_legacy_user_count_with(&self.pool, license_id, user_count, now).await
     }
 
     /// Recomputes and updates `"EnterpriseLicense"."currentUserCount"` using Node's
@@ -1142,54 +1194,15 @@ impl PgLicenseStore {
         now: DateTime<Utc>,
         stamp_updated_at: bool,
     ) -> Result<u64, sqlx::Error> {
-        let Some(rec) = self.find_license_by_id(license_id).await? else {
+        let mut tx = self.pool.begin().await?;
+        let Some(rec) = lock_license_by_id_in_tx(&mut tx, license_id).await? else {
             return Ok(0);
         };
-        let instances = self.list_instances(license_id).await?;
-        let usage_records = instances_to_usage_records(&instances);
-        let (effective_count, source) = compute_effective_user_count(&EffectiveLicenseUsageInput {
-            instances: &usage_records,
-            stored_user_count: rec.current_user_count,
-            stored_user_count_updated_at: rec.user_count_updated_at,
-            stored_user_count_source: LicenseUserCountSource::parse(
-                rec.user_count_source.as_deref(),
-            ),
-            legacy_user_count: rec.legacy_user_count,
-            legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
-            now,
-        });
-        let count_i32 = effective_count.map(|c| i32::try_from(c).unwrap_or(i32::MAX));
-        let source_str = source.map(LicenseUserCountSource::as_str);
-        if stamp_updated_at {
-            sqlx::query(
-                r#"UPDATE "EnterpriseLicense"
-                   SET "currentUserCount" = $2,
-                       "userCountUpdatedAt" = $3,
-                       "userCountSource" = $4,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(license_id)
-            .bind(count_i32)
-            .bind(now)
-            .bind(source_str)
-            .execute(&self.pool)
-            .await?;
-        } else {
-            sqlx::query(
-                r#"UPDATE "EnterpriseLicense"
-                   SET "currentUserCount" = $2,
-                       "userCountSource" = $3,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(license_id)
-            .bind(count_i32)
-            .bind(source_str)
-            .execute(&self.pool)
-            .await?;
-        }
-        Ok(effective_count.unwrap_or(0))
+        let instances = list_instances_with(&mut *tx, license_id).await?;
+        let effective =
+            reconcile_license_usage_in_tx(&mut tx, &rec, &instances, now, stamp_updated_at).await?;
+        tx.commit().await?;
+        Ok(effective)
     }
 
     /// Adds what was done with a license to its history (`"EnterpriseLicenseActivity"`): for which
@@ -1408,6 +1421,263 @@ impl PgLicenseStore {
         .await?;
         Ok(res.rows_affected())
     }
+}
+
+async fn lock_license_by_id_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    license_id: Uuid,
+) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
+    let row: Option<EnterpriseLicenseRow> = sqlx::query_as(
+        r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
+                  "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                  "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                  "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
+           FROM "EnterpriseLicense"
+           WHERE _id = $1 AND "deletedAt" IS NULL
+           FOR UPDATE"#,
+    )
+    .bind(license_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(row_to_license))
+}
+
+async fn lock_license_by_key_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    license_key: &str,
+) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
+    let row: Option<EnterpriseLicenseRow> = sqlx::query_as(
+        r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
+                  "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                  "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                  "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
+           FROM "EnterpriseLicense"
+           WHERE "licenseKey" = $1 AND "deletedAt" IS NULL
+           LIMIT 1
+           FOR UPDATE"#,
+    )
+    .bind(license_key)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(row_to_license))
+}
+
+async fn list_instances_with<'e, E>(
+    executor: E,
+    license_id: Uuid,
+) -> Result<Vec<PgLicenseInstance>, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let rows: Vec<LicenseInstanceRow> = sqlx::query_as(
+        r#"SELECT _id, "instanceId", "createdAt", "userCount", "userEmailHashes",
+                  "masterAdminEmails", "lastReportedAt", host, "oneuptimeVersion"
+           FROM "EnterpriseLicenseInstance"
+           WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(license_id)
+    .fetch_all(executor)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                instance_id,
+                created_at,
+                user_count,
+                hashes_json,
+                admins_json,
+                last_reported_at,
+                host,
+                version,
+            )| {
+                let hashes = hashes_json
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let master_admin_emails = admins_json
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                    .unwrap_or_default();
+                PgLicenseInstance {
+                    id,
+                    instance_id,
+                    created_at,
+                    user_count: user_count.and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
+                    user_email_hashes: hashes,
+                    master_admin_emails,
+                    last_reported_at,
+                    host,
+                    oneuptime_version: version,
+                }
+            },
+        )
+        .collect())
+}
+
+async fn upsert_instance_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    input: &UpsertLicenseInstance<'_>,
+) -> Result<Result<(), &'static str>, sqlx::Error> {
+    let instance_id = cap_short_text(input.instance_id);
+    let host = parse_short_text(input.host);
+    let update_version = input.version.is_some();
+    let version = input.version.and_then(canonicalize_version);
+
+    let existing_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT _id FROM "EnterpriseLicenseInstance"
+           WHERE "enterpriseLicenseId" = $1 AND "instanceId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(input.license_id)
+    .bind(&instance_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let user_count_i32 = input
+        .user_count
+        .map(|c| i32::try_from(c).unwrap_or(i32::MAX));
+    let hashes_json = input
+        .user_email_hashes
+        .map(|v| serde_json::json!(sanitize_user_email_hashes(v)));
+    let admins_json = input
+        .master_admin_emails
+        .map(|v| serde_json::json!(sanitize_master_admin_emails(v)));
+
+    if let Some(row_id) = existing_id {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicenseInstance"
+               SET host = COALESCE($2, host),
+                   "oneuptimeVersion" = CASE WHEN $8 THEN $3 ELSE "oneuptimeVersion" END,
+                   "userCount" = COALESCE($4, "userCount"),
+                   "userEmailHashes" = COALESCE($5, "userEmailHashes"),
+                   "masterAdminEmails" = COALESCE($6, "masterAdminEmails"),
+                   "lastReportedAt" = COALESCE($7, "lastReportedAt"),
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(row_id)
+        .bind(&host)
+        .bind(&version)
+        .bind(user_count_i32)
+        .bind(hashes_json)
+        .bind(admins_json)
+        .bind(input.last_reported_at)
+        .bind(update_version)
+        .execute(&mut **tx)
+        .await?;
+        return Ok(Ok(()));
+    }
+
+    let count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EnterpriseLicenseInstance"
+           WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(input.license_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_INSTANCES_PER_LICENSE {
+        return Ok(Err(TOO_MANY_INSTANCES));
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicenseInstance"
+           (_id, version, "enterpriseLicenseId", "instanceId", host,
+            "userCount", "userEmailHashes", "lastReportedAt",
+            "masterAdminEmails", "oneuptimeVersion", "createdByActorType")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(input.license_id)
+    .bind(&instance_id)
+    .bind(&host)
+    .bind(user_count_i32)
+    .bind(hashes_json)
+    .bind(input.last_reported_at)
+    .bind(admins_json)
+    .bind(&version)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Ok(()))
+}
+
+async fn record_legacy_user_count_with<'e, E>(
+    executor: E,
+    license_id: Uuid,
+    user_count: u64,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    sqlx::query(
+        r#"UPDATE "EnterpriseLicense"
+           SET "legacyUserCount" = $2,
+               "legacyUserCountUpdatedAt" = $3,
+               "updatedAt" = NOW()
+           WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(license_id)
+    .bind(i32::try_from(user_count).unwrap_or(i32::MAX))
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+async fn reconcile_license_usage_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    rec: &PgEnterpriseLicense,
+    instances: &[PgLicenseInstance],
+    now: DateTime<Utc>,
+    stamp_updated_at: bool,
+) -> Result<u64, sqlx::Error> {
+    let usage_records = instances_to_usage_records(instances);
+    let (effective_count, source) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+        instances: &usage_records,
+        stored_user_count: rec.current_user_count,
+        stored_user_count_updated_at: rec.user_count_updated_at,
+        stored_user_count_source: LicenseUserCountSource::parse(rec.user_count_source.as_deref()),
+        legacy_user_count: rec.legacy_user_count,
+        legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
+        now,
+    });
+    let count_i32 = effective_count.map(|c| i32::try_from(c).unwrap_or(i32::MAX));
+    let source_str = source.map(LicenseUserCountSource::as_str);
+    if stamp_updated_at {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicense"
+               SET "currentUserCount" = $2,
+                   "userCountUpdatedAt" = $3,
+                   "userCountSource" = $4,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rec.id)
+        .bind(count_i32)
+        .bind(now)
+        .bind(source_str)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicense"
+               SET "currentUserCount" = $2,
+                   "userCountSource" = $3,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(rec.id)
+        .bind(count_i32)
+        .bind(source_str)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(effective_count.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -1796,5 +2066,54 @@ mod tests {
         assert_eq!(legacy_active["currentUserCount"], 3);
         assert!(legacy_active["nextInstanceStatusChangeAt"].is_string());
         Ok(())
+    }
+
+    #[test]
+    fn short_text_and_version_parsers_match_node_contract() {
+        assert_eq!(parse_short_text(None), None);
+        assert_eq!(parse_short_text(Some("   \t\n  ")), None);
+        assert_eq!(
+            parse_short_text(Some("  acme.test  ")).as_deref(),
+            Some("acme.test")
+        );
+        let wide = format!("  {}  ", "é".repeat(120));
+        let capped = parse_short_text(Some(&wide)).unwrap_or_default();
+        assert_eq!(capped.chars().count(), MAX_SHORT_TEXT_CHARS);
+        assert!(capped.chars().all(|c| c == 'é'));
+
+        assert_eq!(canonicalize_version("18.7.0").as_deref(), Some("18.7.0"));
+        assert_eq!(
+            canonicalize_version("  v18.7.0  ").as_deref(),
+            Some("18.7.0")
+        );
+        assert_eq!(canonicalize_version("V01.02.03").as_deref(), Some("1.2.3"));
+        assert_eq!(
+            canonicalize_version("v18.8.0-rc.1+sha.deadbeef").as_deref(),
+            Some("18.8.0-rc.1")
+        );
+        assert_eq!(
+            canonicalize_version("18.8.0+build.42").as_deref(),
+            Some("18.8.0")
+        );
+        for invalid in [
+            "",
+            "   ",
+            "unknown",
+            "vv1.2.3",
+            "1.2",
+            "1.2.3.4",
+            "12345678901.0.0",
+            "1.2.3-",
+            "1.2.3-rc..1",
+            "1.2.3+",
+            "1.2.3+bad+meta",
+            "1.2.3-bad_char",
+        ] {
+            assert_eq!(
+                canonicalize_version(invalid),
+                None,
+                "expected None for {invalid:?}"
+            );
+        }
     }
 }

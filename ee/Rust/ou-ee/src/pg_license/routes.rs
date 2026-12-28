@@ -638,7 +638,6 @@ async fn pg_validate_license_key(
     if !state.is_billing_enabled {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let now = Utc::now();
     if let Some(refusal) = license_server_rate_refusal(
         &state.rate_limiter,
         LicenseServerRateLimitBucket::Validate,
@@ -650,51 +649,37 @@ async fn pg_validate_license_key(
     {
         return Ok(refusal);
     }
-    if body.license_key.trim().is_empty() {
+    let key = body.license_key.trim();
+    if key.is_empty() {
         return Ok(thrown(StatusCode::BAD_REQUEST, "License key is required"));
     }
-    let Some(rec) = state
+    let cleaned_instance_id = parse_short_text(body.instance_id.as_deref());
+    let (rec, instances, now) = match state
         .store
-        .find_license_by_key(body.license_key.trim())
+        .validate_license_and_upsert_instance(
+            key,
+            cleaned_instance_id.as_deref(),
+            body.host.as_deref(),
+            body.version.as_deref(),
+        )
         .await
         .map_err(pg_error_response)?
-    else {
-        return Ok(thrown(StatusCode::BAD_REQUEST, "License key is invalid"));
-    };
-    if !is_license_live(rec.expires_at, now) {
-        return Ok(thrown(StatusCode::BAD_REQUEST, "License key has expired"));
-    }
-    let cleaned_instance_id = body
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    if let Some(ref inst_id) = cleaned_instance_id {
-        let upsert = UpsertLicenseInstance {
-            license_id: rec.id,
-            instance_id: inst_id,
-            host: body.host.as_deref(),
-            version: body.version.as_deref(),
-            user_count: None,
-            user_email_hashes: None,
-            master_admin_emails: None,
-            last_reported_at: None,
-        };
-        if let Err(msg) = state
-            .store
-            .upsert_instance(&upsert)
-            .await
-            .map_err(pg_error_response)?
-        {
+    {
+        ValidateLicenseOutcome::InvalidKey => {
+            return Ok(thrown(StatusCode::BAD_REQUEST, "License key is invalid"));
+        }
+        ValidateLicenseOutcome::Expired => {
+            return Ok(thrown(StatusCode::BAD_REQUEST, "License key has expired"));
+        }
+        ValidateLicenseOutcome::TooManyInstances(msg) => {
             return Ok(thrown(StatusCode::BAD_REQUEST, msg));
         }
-    }
-    let instances = state
-        .store
-        .list_instances(rec.id)
-        .await
-        .map_err(pg_error_response)?;
+        ValidateLicenseOutcome::Valid {
+            license,
+            instances,
+            calculated_at,
+        } => (*license, instances, calculated_at),
+    };
     let usage_records = instances_to_usage_records(&instances);
     let (current_user_count, _) = compute_effective_user_count(&EffectiveLicenseUsageInput {
         instances: &usage_records,
@@ -772,7 +757,6 @@ async fn pg_report_license_user_count(
     if !state.is_billing_enabled {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let now = Utc::now();
     if let Some(refusal) = license_server_rate_refusal(
         &state.rate_limiter,
         LicenseServerRateLimitBucket::ReportUserCount,
@@ -788,56 +772,34 @@ async fn pg_report_license_user_count(
     if key.is_empty() {
         return Ok(thrown(StatusCode::BAD_REQUEST, "License key is required"));
     }
-    let Some(rec) = state
+    let cleaned_instance_id = parse_short_text(body.instance_id.as_deref());
+    let (rec, aggregated, instances, now) = match state
         .store
-        .find_license_by_key(key)
+        .report_license_usage(
+            key,
+            cleaned_instance_id.as_deref(),
+            body.host.as_deref(),
+            body.version.as_deref(),
+            body.user_count,
+            &body.user_email_hashes,
+            &body.master_admin_emails,
+        )
         .await
         .map_err(pg_error_response)?
-    else {
-        return Ok(thrown(StatusCode::BAD_REQUEST, "License key is invalid"));
-    };
-    let cleaned_instance_id = body
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    if let Some(ref inst_id) = cleaned_instance_id {
-        let upsert = UpsertLicenseInstance {
-            license_id: rec.id,
-            instance_id: inst_id,
-            host: body.host.as_deref(),
-            version: body.version.as_deref(),
-            user_count: Some(body.user_count),
-            user_email_hashes: Some(&body.user_email_hashes),
-            master_admin_emails: Some(&body.master_admin_emails),
-            last_reported_at: Some(now),
-        };
-        if let Err(msg) = state
-            .store
-            .upsert_instance(&upsert)
-            .await
-            .map_err(pg_error_response)?
-        {
+    {
+        ReportLicenseUsageOutcome::InvalidKey => {
+            return Ok(thrown(StatusCode::BAD_REQUEST, "License key is invalid"));
+        }
+        ReportLicenseUsageOutcome::TooManyInstances(msg) => {
             return Ok(thrown(StatusCode::BAD_REQUEST, msg));
         }
-    } else {
-        state
-            .store
-            .record_legacy_user_count(rec.id, body.user_count, now)
-            .await
-            .map_err(pg_error_response)?;
-    }
-    let aggregated = state
-        .store
-        .reconcile_license_usage_with_mode(rec.id, now, true)
-        .await
-        .map_err(pg_error_response)?;
-    let instances = state
-        .store
-        .list_instances(rec.id)
-        .await
-        .map_err(pg_error_response)?;
+        ReportLicenseUsageOutcome::Recorded {
+            license,
+            aggregated,
+            instances,
+            reported_at,
+        } => (*license, aggregated, instances, reported_at),
+    };
     // Online tokens are never bound to a single installation (`LicenseSigner.signOnlineToken`);
     // binding them would let any online key holder mint unlimited offline air-gap tokens.
     let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, None, now);
