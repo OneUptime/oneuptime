@@ -9,21 +9,11 @@
 
 use super::action_tools::format_db_error;
 use super::*;
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use crate::viewer::is_rbac_refusal;
+use ou_db_pg::{InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
-
-pub(super) fn is_rbac_refusal(err: &DbError) -> bool {
-    matches!(
-        err,
-        DbError::NotAuthorized(_)
-            | DbError::Forbidden(_)
-            | DbError::NotAuthenticated(_)
-            | DbError::PaymentRequired(_)
-            | DbError::SsoRequired(_)
-    )
-}
 
 pub(super) fn pg_select_cols(cols: &[&str]) -> Map<String, Value> {
     cols.iter()

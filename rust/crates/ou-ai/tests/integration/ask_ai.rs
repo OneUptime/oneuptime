@@ -26,6 +26,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, OBSERVABILITY_CHAT_FEATURE, STOPPED_BY_USER_TEXT};
+use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::{CALL_MCP_TOOL, LIST_MCP_TOOLS};
@@ -33,13 +34,14 @@ use ou_ai::incidents_tool_reads::{
     install_incidents_tool_reader, IncidentsToolRead, IncidentsToolReader,
 };
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::ssrf::AllowlistEntry;
 use ou_testkit::tool_schemas::lists_without_items;
@@ -3771,5 +3773,197 @@ async fn a_members_trace_tools_leave_out_the_company_ai_tools_chats() -> TestRes
     }
     let chat = told_for(&f.llm, "call-get_trace");
     assert!(chat.contains("refund"), "{chat}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn billing_plan_unpaid_provider_switch_and_concurrent_race_on_send() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool, true).await?;
+    let asker = seed_user(&pool).await?;
+    let provider_a = seed_provider(&pool, Some(project), false).await?;
+    let provider_b = seed_provider(&pool, Some(project), false).await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(["ask", "ai", "bill"].join("-")));
+    resolver.set_user_tenant_permissions(
+        asker.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+
+    // Two initial permits let runs 1 and 2 finish, then hold run 3 in-flight so the concurrent
+    // send-message call hits busy_runs / cancel_raced_run deterministically.
+    let gate = Arc::new(tokio::sync::Semaphore::new(2));
+    let llm = Arc::new(ScriptedProjectLlm::gated(
+        vec![
+            Reply::Answer("First answer."),
+            Reply::Answer("Second answer on provider B."),
+            Reply::Answer("Third answer."),
+            Reply::Answer("Fourth answer."),
+        ],
+        Arc::clone(&gate),
+    ));
+    let tools = Arc::new(RecordingTools::default());
+    let static_provider = Arc::new(StaticProvider::default());
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let pipelines = PgAiPipelinesStore::with_service(pool.clone(), service);
+    let billing_store = Arc::new(InMemoryAiStore::new());
+    let live_billing = AiBilling::new(
+        Arc::clone(&billing_store) as Arc<dyn ou_ai::store::ProjectAiStore>,
+        RechargeGuard::without_valkey(),
+        true,
+        None,
+    );
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let state = Arc::new(
+        AiState::with_pipeline_store(
+            static_provider_config(),
+            billing,
+            Arc::clone(&static_provider) as Arc<dyn LlmCompletionBackend>,
+            Arc::new(pipelines) as Arc<dyn AiPipelineStore>,
+        )
+        .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
+        .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
+        .with_observability_executor(Arc::clone(&tools) as Arc<dyn ObservabilityToolExecutor>)
+        .with_live_billing(
+            live_billing,
+            Arc::clone(&billing_store) as Arc<dyn ou_ai::store::ProjectAiStore>,
+        ),
+    );
+    let app = build_app_pipelines_router(Arc::clone(&state));
+    let token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: asker.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+
+    let send = |body: Value| {
+        let app = app.clone();
+        let token = token.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/api/ai-chat/send-message")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("tenantid", project.to_string())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&body)?))?;
+            let response = app.oneshot(request).await?;
+            let status = response.status();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Ok::<_, Failure>((status, parsed))
+        }
+    };
+
+    // 1. Free plan refused when billing is enabled.
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, body) = send(the_question("Hello?")).await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert_eq!(
+        body["error"],
+        json!("Please upgrade your plan to Growth to use AI chat.")
+    );
+
+    // 2. Unpaid Growth subscription refused when billing is enabled.
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    let (status, body) = send(the_question("Hello?")).await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert_eq!(
+        body["error"],
+        json!("Your subscription is unpaid. Please update your payment method to use AI chat.")
+    );
+
+    // 3. Paid Growth plan succeeds with provider A, then switching to provider B updates AIConversation.
+    resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, first) = send(json!({
+        "content": "First question",
+        "llmProviderId": provider_a.to_string(),
+        "language": "en",
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let conversation_id = Uuid::parse_str(first["conversationId"].as_str().ok_or("no conv")?)?;
+    let run_1 = Uuid::parse_str(first["aiRunId"].as_str().ok_or("no run")?)?;
+    for _ in 0..400 {
+        let st: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_1)
+            .fetch_one(&pool)
+            .await?;
+        if st == "Completed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let (status, second) = send(json!({
+        "content": "Switch provider now",
+        "conversationId": conversation_id.to_string(),
+        "llmProviderId": provider_b.to_string(),
+        "language": "en",
+    }))
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let saved_provider: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "llmProviderId" FROM "AIConversation" WHERE "_id" = $1"#)
+            .bind(conversation_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(saved_provider, Some(provider_b));
+    let run_2 = Uuid::parse_str(second["aiRunId"].as_str().ok_or("no run 2")?)?;
+    for _ in 0..400 {
+        let st: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_2)
+            .fetch_one(&pool)
+            .await?;
+        if st == "Completed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 4. Two concurrent send-message requests on the same conversation: at most one wins, the
+    //    other is rejected either at busy_runs or via cancel_raced_run while the first is gated.
+    let req_body = json!({
+        "content": "Concurrent race",
+        "conversationId": conversation_id.to_string(),
+        "language": "en",
+    });
+    let (r1, r2) = tokio::join!(send(req_body.clone()), send(req_body));
+    let (s1, b1) = r1?;
+    let (s2, b2) = r2?;
+    gate.add_permits(2);
+    assert!(
+        (s1 == StatusCode::OK && s2 == StatusCode::BAD_REQUEST)
+            || (s2 == StatusCode::OK && s1 == StatusCode::BAD_REQUEST),
+        "expected one 200 and one 400: ({s1}, {b1}) vs ({s2}, {b2})"
+    );
     Ok(())
 }

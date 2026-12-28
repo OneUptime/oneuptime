@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService, RbacEngine, ReadAudience};
+use ou_db_pg::{find_table, InteractionProps, PgService, RbacEngine, ReadAudience};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -32,6 +32,7 @@ use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 use crate::toolbox::{
     ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
 };
+use crate::viewer::is_rbac_refusal;
 
 /// What the viewer is told when what the tool read cannot be held to what they may read.
 pub(crate) const EVIDENCE_NOT_LOADED_MESSAGE: &str = "This evidence could not be loaded.";
@@ -800,7 +801,7 @@ async fn readable(
             .await
         {
             Ok(found) => kept.extend(found.rows.iter().filter_map(|row| row_uuid(row.get("_id")))),
-            Err(error) if is_refusal(&error) => return Ok(HashSet::new()),
+            Err(error) if is_rbac_refusal(&error) => return Ok(HashSet::new()),
             Err(error) => {
                 tracing::warn!(%error, table, "the records a viewer may read were not read");
                 return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
@@ -808,18 +809,6 @@ async fn readable(
         }
     }
     Ok(kept)
-}
-
-/// Whether the model service refused the read itself: the viewer may not read the table.
-fn is_refusal(error: &DbError) -> bool {
-    matches!(
-        error,
-        DbError::NotAuthorized(_)
-            | DbError::Forbidden(_)
-            | DbError::NotAuthenticated(_)
-            | DbError::PaymentRequired(_)
-            | DbError::SsoRequired(_)
-    )
 }
 
 #[cfg(test)]

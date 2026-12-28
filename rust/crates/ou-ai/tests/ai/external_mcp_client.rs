@@ -119,6 +119,7 @@ struct FakeState {
     stream: Mutex<Option<mpsc::UnboundedSender<String>>>,
     sessions: AtomicUsize,
     ended: AtomicBool,
+    closed: AtomicBool,
 }
 
 /// A fake MCP server on 127.0.0.1.
@@ -128,9 +129,16 @@ pub(crate) struct FakeMcp {
     /// Its token URL.
     pub(crate) token_url: String,
     state: Arc<FakeState>,
+    server: tokio::task::JoinHandle<()>,
 }
 
 impl FakeMcp {
+    pub(crate) async fn stop(self) {
+        self.state.closed.store(true, Ordering::SeqCst);
+        self.server.abort();
+        let _ = self.server.await;
+    }
+
     pub(crate) fn seen(&self) -> Vec<Seen> {
         self.state.seen.lock().clone()
     }
@@ -171,19 +179,21 @@ async fn fake_mcp_with(
         stream: Mutex::new(None),
         sessions: AtomicUsize::new(0),
         ended: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
     });
     let handler_state = Arc::clone(&state);
     let app = Router::new().fallback(move |request: Request| {
         let state = Arc::clone(&handler_state);
         async move { handle(&state, request).await }
     });
-    tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
     Ok(FakeMcp {
         url: format!("http://127.0.0.1:{port}/mcp"),
         token_url: format!("http://127.0.0.1:{port}/token"),
         state,
+        server,
     })
 }
 
@@ -265,6 +275,9 @@ fn rpc_answer(request: &Value) -> Value {
 }
 
 async fn handle(state: &FakeState, request: Request) -> Response {
+    if state.closed.load(Ordering::SeqCst) {
+        return answer(503, &[], "Server unavailable.");
+    }
     let method = request.method().as_str().to_string();
     let path = request
         .uri()

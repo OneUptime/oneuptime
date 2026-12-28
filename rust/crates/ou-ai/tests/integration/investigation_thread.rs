@@ -13,6 +13,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, INVESTIGATION_THREAD_FEATURE, STOPPED_BY_USER_TEXT};
+use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::store::{
@@ -22,7 +23,7 @@ use ou_ai::store::{
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{
-    DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    DbError, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
@@ -951,5 +952,273 @@ async fn a_responder_asks_about_a_cluster_that_has_only_a_runner_in_it() -> Test
     let told = asked[1].messages.last().map(|message| &message.content);
     assert!(told.is_some_and(|told| told.contains(PODS)), "{told:?}");
     assert_eq!(sent_to(&f.pool).await?, [(Some(runner), None)]);
+    Ok(())
+}
+
+/// Alert threads load their alert's number, severity, state, monitor, and labels via PostgreSQL,
+/// and enforce plan & unpaid-subscription gates when billing is enabled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alert_thread_loads_alert_details_and_enforces_billing_gates() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
+    let project = seed_project(&pool, "AlertsShop", "Alerts go to on-call.").await?;
+    let priya_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", version, email, slug, name) VALUES ($1, 1, $2, $2, 'Priya')"#,
+    )
+    .bind(priya_id)
+    .bind(format!("alert-thread-{priya_id}@example.test"))
+    .execute(&pool)
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new(
+        ["alert", "thread", "jwt"].join("-"),
+    ));
+    resolver.set_user_tenant_permissions(
+        priya_id.to_string(),
+        project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+
+    let alert_state: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertState" (version, "projectId", name, color, "order", "isCreatedState")
+           VALUES (1, $1, 'Triggered', '#ef4444', 1, TRUE) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let alert_severity = one(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Critical', $2, '#ef4444', 1) RETURNING "_id""#,
+        project,
+        "critical",
+    )
+    .await?;
+    let monitor_status = one(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES (1, $1, 'Operational', $2, '#22c55e', TRUE, 1) RETURNING "_id""#,
+        project,
+        "operational",
+    )
+    .await?;
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'Checkout API', 'checkout-api', 'API', $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(monitor_status)
+    .fetch_one(&pool)
+    .await?;
+    let label = one(
+        &pool,
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color)
+           VALUES (1, $1, 'payments', $2, '#000000') RETURNING "_id""#,
+        project,
+        "payments",
+    )
+    .await?;
+    let alert: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+               (version, "projectId", title, description, "currentAlertStateId", "alertSeverityId",
+                "monitorId", "alertNumber", "alertNumberWithPrefix")
+           VALUES (1, $1, 'High error rate', '5xx over 5%', $2, $3, $4, 7, 'ALT-7')
+           RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(alert_state)
+    .bind(alert_severity)
+    .bind(monitor)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "AlertLabel" ("alertId", "labelId") VALUES ($1, $2)"#)
+        .bind(alert)
+        .bind(label)
+        .execute(&pool)
+        .await?;
+
+    let llm = Arc::new(ScriptedProjectLlm {
+        seen: Mutex::default(),
+        answers: Mutex::new(vec![Some("Checkout API alert ALT-7 looks elevated.")].into()),
+        gate: None,
+    });
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let providers = Arc::new(InMemoryAiStore::new());
+    providers.put_provider(LlmProviderRecord {
+        id: Uuid::new_v4(),
+        project_id: None,
+        name: Some("Global provider".to_string()),
+        llm_type: Some("OpenAI".to_string()),
+        api_key: Some("sk-global".to_string()),
+        model_name: Some("gpt-5.1".to_string()),
+        is_global_llm: true,
+        ..LlmProviderRecord::default()
+    });
+    let billing_store = Arc::new(InMemoryAiStore::new());
+    let live_billing = AiBilling::new(
+        Arc::clone(&billing_store) as Arc<dyn ou_ai::store::ProjectAiStore>,
+        RechargeGuard::without_valkey(),
+        true,
+        None,
+    );
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let state = AiState::with_pipeline_store(
+        LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: None,
+            base_url: None,
+            model_name: None,
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        },
+        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
+        Arc::new(Unasked),
+        Arc::new(PgAiPipelinesStore::with_service(pool.clone(), service))
+            as Arc<dyn AiPipelineStore>,
+    )
+    .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
+    .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
+    .with_llm_provider_store(providers as Arc<dyn LlmProviderStore>)
+    .with_live_billing(
+        live_billing,
+        Arc::clone(&billing_store) as Arc<dyn ou_ai::store::ProjectAiStore>,
+    );
+    let f = Fixture {
+        pool,
+        app: build_app_pipelines_router(Arc::new(state)),
+        resolver,
+        llm,
+        project,
+        priya: Person {
+            id: priya_id,
+            project,
+        },
+        sam: Person {
+            id: priya_id,
+            project,
+        },
+        outsider: Person {
+            id: priya_id,
+            project,
+        },
+        incident: alert,
+    };
+
+    // 1. Free plan refused when billing is enabled.
+    f.resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, reply) = f
+        .post(
+            f.priya,
+            SEND,
+            json!({ "subjectType": "alert", "subjectId": alert.to_string(), "content": "Why?" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{reply}");
+    assert_eq!(
+        reply["message"],
+        json!("Please upgrade your plan to Growth to talk to OneUptime AI.")
+    );
+
+    // 2. Unpaid Growth subscription refused when billing is enabled.
+    f.resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: true,
+        requires_sso: false,
+    });
+    let (status, reply) = f
+        .post(
+            f.priya,
+            SEND,
+            json!({ "subjectType": "alert", "subjectId": alert.to_string(), "content": "Why?" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{reply}");
+    assert_eq!(
+        reply["message"],
+        json!("Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.")
+    );
+
+    // 3. Paid Growth plan loads Alert details (number, severity, state, monitor, label) from PG.
+    f.resolver.add_project(ProjectAuthState {
+        project_id: project.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, sent) = f
+        .post(
+            f.priya,
+            SEND,
+            json!({
+                "subjectType": "alert",
+                "subjectId": alert.to_string(),
+                "content": "What triggered this alert?",
+                "permissionMode": "ReadOnly",
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+
+    let mut view = Value::Null;
+    for _ in 0..400 {
+        let (st, seen) = f
+            .post(
+                f.priya,
+                VIEW,
+                json!({ "subjectType": "alert", "subjectId": alert.to_string() }),
+            )
+            .await?;
+        assert_eq!(st, StatusCode::OK, "{seen}");
+        view = seen;
+        if view["isBusy"] == json!(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        view["messages"][1]["contentInMarkdown"],
+        json!("Checkout API alert ALT-7 looks elevated."),
+        "{view}"
+    );
+    let system_prompt = f
+        .llm
+        .seen
+        .lock()
+        .iter()
+        .find(|call| call.feature == INVESTIGATION_THREAD_FEATURE)
+        .and_then(|call| call.messages.first())
+        .map(|msg| msg.content.clone())
+        .unwrap_or_default();
+    for expected in [
+        "Alert ALT-7",
+        "High error rate",
+        "Critical",
+        "Triggered",
+        "Checkout API",
+        "payments",
+    ] {
+        assert!(
+            system_prompt.contains(expected),
+            "missing {expected} in {system_prompt}"
+        );
+    }
     Ok(())
 }

@@ -658,3 +658,51 @@ async fn a_change_is_approved_on_its_card_and_made_on_top_of_a_later_save() -> T
     assert_eq!(settings(&graph, "note")["value"], "Done");
     Ok(())
 }
+
+/// When `query_workflows` fails (for example, the caller has no ReadWorkflow permission),
+/// `run_workflow_read` surfaces the error back to the model cleanly without crashing the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_read_error_is_reported_back_to_the_model() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = server(
+        pool,
+        vec![READ_STEPS, Reply::Answer("I could not read that workflow.")],
+        true,
+    )
+    .await?;
+    let no_workflows = seed_user(&f.pool).await?;
+    f.resolver.set_user_tenant_permissions(
+        no_workflows.to_string(),
+        f.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block("ReadWorkflow"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let (status, reply) = f
+        .post_as(
+            no_workflows,
+            f.project,
+            "send-message",
+            json!({
+                "content": "Inspect Tell Slack workflow steps",
+                "permissionMode": "ReadOnly",
+                "language": "en"
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = Uuid::parse_str(reply["aiRunId"].as_str().ok_or("no run")?)?;
+    assert_eq!(f.finished(run).await?, "Completed");
+    let told = told_for(&f.llm, "call-query_workflows");
+    assert!(
+        told.contains("Error executing query_workflows:")
+            || told.contains("does not have permission"),
+        "{told}"
+    );
+    Ok(())
+}
