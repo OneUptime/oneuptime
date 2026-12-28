@@ -108,6 +108,9 @@ pub struct ServerEmailSettings {
     pub smtp_auth_type: Option<String>,
     pub smtp_host: Option<String>,
     pub smtp_port: Option<u16>,
+    /// Out-of-range `smtpPort` saved in `GlobalConfig` (outside `0..=65535`), kept so email logs
+    /// can name the invalid port instead of saying the server has no email set up (#21688).
+    pub invalid_smtp_port: Option<i64>,
     pub smtp_username: Option<String>,
     pub smtp_password: Option<String>,
     pub smtp_from_email: Option<String>,
@@ -157,6 +160,7 @@ impl fmt::Debug for ServerEmailSettings {
             .field("smtp_auth_type", &self.smtp_auth_type)
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
+            .field("invalid_smtp_port", &self.invalid_smtp_port)
             .field("smtp_username", &self.smtp_username)
             .field("smtp_password", &secret(&self.smtp_password))
             .field("smtp_from_email", &self.smtp_from_email)
@@ -205,16 +209,26 @@ impl ServerEmailSettings {
     /// or what its type cannot be, is `None`.
     pub fn from_saved_row(row: &Map<String, Value>) -> Self {
         let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_string);
+        let raw_port = row.get("smtpPort").and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        });
+        let (smtp_port, invalid_smtp_port) = match raw_port {
+            Some(port) => match u16::try_from(port) {
+                Ok(valid) => (Some(valid), None),
+                Err(_) => (None, Some(port)),
+            },
+            None => (None, None),
+        };
         Self {
             email_server_type: text("emailServerType"),
             is_smtp_secure: row.get("isSMTPSecure").and_then(Value::as_bool),
             smtp_transport_type: text("smtpTransportType"),
             smtp_auth_type: text("smtpAuthType"),
             smtp_host: text("smtpHost"),
-            smtp_port: row
-                .get("smtpPort")
-                .and_then(Value::as_u64)
-                .and_then(|port| u16::try_from(port).ok()),
+            smtp_port,
+            invalid_smtp_port,
             smtp_username: text("smtpUsername"),
             smtp_password: text("smtpPassword"),
             smtp_from_email: text("smtpFromEmail"),

@@ -791,6 +791,48 @@ fn global_config_gateway_telegram_budget_and_retention_validators_cover_edges() 
     assert!(session_length_setting_problem("unknownColumn", Some(&json!(10))).is_none());
 }
 
+#[test]
+fn global_config_smtp_port_validation_rejects_out_of_range_and_non_integers() {
+    for bad in [
+        json!(70000),
+        json!(65536),
+        json!(-1),
+        json!(587.5),
+        json!(999_999_999_999_999i64),
+        json!("70000"),
+        json!("-1"),
+        json!("abc"),
+        json!({ "_type": "Port", "value": 70000 }),
+        json!({ "_type": "Port", "value": -1 }),
+        json!(true),
+    ] {
+        let mut row = map_of(json!({ "smtpPort": bad }));
+        assert!(
+            matches!(
+                validate_smtp_port(&mut row),
+                Err(DbError::BadData(ref msg)) if msg == "Port is not in valid format."
+            ),
+            "out-of-range smtpPort must be rejected with Port is not in valid format.: {row:?}"
+        );
+    }
+
+    for (raw, expected) in [
+        (json!(0), json!(0)),
+        (json!(25), json!(25)),
+        (json!(587), json!(587)),
+        (json!(65535), json!(65535)),
+        (json!("587"), json!(587)),
+        (json!({ "_type": "Port", "value": 465 }), json!(465)),
+        (json!(null), json!(null)),
+        (json!(""), json!(null)),
+        (json!("   "), json!(null)),
+    ] {
+        let mut row = map_of(json!({ "smtpPort": raw }));
+        assert!(validate_smtp_port(&mut row).is_ok(), "failed for {raw:?}");
+        assert_eq!(row.get("smtpPort"), Some(&expected));
+    }
+}
+
 #[derive(Debug, Default)]
 struct RecordingReadinessInvalidator {
     calls: Mutex<Vec<Option<String>>>,
