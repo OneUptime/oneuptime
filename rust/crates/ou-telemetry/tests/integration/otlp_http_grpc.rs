@@ -2804,3 +2804,285 @@ async fn a4_t4_03_llm_enrichment_runs_before_trace_drop_filters_and_recomputes_p
     assert!(preview.contains("[REDACTED]"), "{preview}");
     Ok(())
 }
+
+/// `#21756`: a service named only by `x-oneuptime-service-name` or by its Docker container name
+/// gets its `serviceEntityKey` and `entityKeys` entry on logs, traces, and metrics (not for a
+/// host-only resource).
+#[tokio::test]
+async fn header_and_container_named_services_receive_service_entity_keys() -> TestResult {
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+
+    // 1. Logs named only via `x-oneuptime-service-name` header (plus host.name).
+    let header_log_req = OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "host.name".into(),
+                    value: AnyValue::String("node-1".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    body: Some(AnyValue::String("from header svc".into())),
+                    severity_text: "INFO".into(),
+                    severity_number: 9,
+                    ..Default::default()
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("x-oneuptime-service-name", "header-svc")
+                .body(Body::from(encode_logs_protobuf(&header_log_req)))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 2. Metrics named only via Docker `container.name` (no service.name, no header).
+    let container_metric_req = OtlpMetricsRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: Some(OtlpResource {
+                attributes: vec![
+                    KeyValue {
+                        key: "container.runtime".into(),
+                        value: AnyValue::String("docker".into()),
+                    },
+                    KeyValue {
+                        key: "container.name".into(),
+                        value: AnyValue::String("worker-container".into()),
+                    },
+                ],
+                dropped_attributes_count: 0,
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![OtlpMetric {
+                    name: "container.jobs".into(),
+                    data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                        time_unix_nano: 1_798_452_000_000_000_000,
+                        value: Some(NumberValue::Int(7)),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/metrics")
+                .header("content-type", "application/x-protobuf")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(encode_metrics_protobuf(&container_metric_req)))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3. Host-only resource (no service.name, no header, no container.name) must NOT get a
+    //    serviceEntityKey.
+    let host_only_req = OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "host.name".into(),
+                    value: AnyValue::String("host-only-box".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    body: Some(AnyValue::String("from host only".into())),
+                    severity_text: "INFO".into(),
+                    severity_number: 9,
+                    ..Default::default()
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    };
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header("content-type", "application/x-protobuf")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(encode_logs_protobuf(&host_only_req)))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    h.wal.flush_all_to_wal().await?;
+    let wal = LocalDiskWal::open(WalConfig::new(h.dir.path().join("wal")))?;
+    let mut header_log: Option<serde_json::Value> = None;
+    let mut host_log: Option<serde_json::Value> = None;
+    let mut container_metric: Option<serde_json::Value> = None;
+    for rec in wal.read_pending().await? {
+        for line in std::str::from_utf8(&rec.payload)?.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let row: serde_json::Value = serde_json::from_str(line)?;
+            if rec.table == "LogItemV3" && row["body"] == "from header svc" {
+                header_log = Some(row);
+            } else if rec.table == "LogItemV3" && row["body"] == "from host only" {
+                host_log = Some(row);
+            } else if rec.table == "MetricItemV3" && row["name"] == "container.jobs" {
+                container_metric = Some(row);
+            }
+        }
+    }
+
+    let expected_header_key = ou_db_ch::key_for_service("proj-1", "header-svc", None);
+    let header_log = header_log.ok_or("missing header_log")?;
+    assert_eq!(header_log["serviceEntityKey"], expected_header_key);
+    assert!(header_log["entityKeys"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|k| k == &expected_header_key)));
+
+    let expected_container_key = ou_db_ch::key_for_service("proj-1", "worker-container", None);
+    let container_metric = container_metric.ok_or("missing container_metric")?;
+    assert_eq!(container_metric["serviceEntityKey"], expected_container_key);
+    assert!(container_metric["entityKeys"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|k| k == &expected_container_key)));
+
+    let host_log = host_log.ok_or("missing host_log")?;
+    assert_eq!(host_log["serviceEntityKey"], "");
+    Ok(())
+}
+
+/// `#21761`: OTLP profile samples carrying multiple event values (e.g. off-CPU waits)
+/// store the sum of all non-negative values rather than `values[0]` alone, for both
+/// JSON and protobuf payloads.
+#[tokio::test]
+async fn profile_sample_sums_multiple_values_for_json_and_protobuf() -> TestResult {
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+
+    let json_payload = serde_json::json!({
+        "dictionary": {
+            "stringTable": ["", "off_cpu", "nanoseconds", "main", "lock.Wait", "disk.Read"],
+            "functionTable": [
+                {},
+                { "nameStrindex": 3 },
+                { "nameStrindex": 4 },
+                { "nameStrindex": 5 }
+            ],
+            "locationTable": [
+                {},
+                { "line": [{ "functionIndex": 1 }] },
+                { "line": [{ "functionIndex": 2 }] },
+                { "line": [{ "functionIndex": 3 }] }
+            ],
+            "stackTable": [
+                {},
+                { "locationIndices": [1, 2] },
+                { "locationIndices": [1, 3] }
+            ]
+        },
+        "resourceProfiles": [{
+            "resource": {
+                "attributes": [{ "key": "service.name", "value": { "stringValue": "prof-svc" } }]
+            },
+            "scopeProfiles": [{
+                "profiles": [{
+                    "profileId": "0102030405060708090a0b0c0d0e0f10",
+                    "timeUnixNano": "1798452000000000000",
+                    "durationNano": "5000000000",
+                    "sampleType": { "typeStrindex": 1, "unitStrindex": 2 },
+                    "samples": [
+                        {
+                            "stackIndex": 1,
+                            "values": ["5000000", "100000000", "200000000"],
+                            "timestampsUnixNano": ["1798452000000000000", "1798452001000000000", "1798452002000000000"]
+                        },
+                        {
+                            "stackIndex": 2,
+                            "values": ["50000000"],
+                            "timestampsUnixNano": ["1798452003000000000"]
+                        }
+                    ]
+                }]
+            }]
+        }]
+    });
+
+    // 1. JSON payload
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/profiles")
+                .header("content-type", "application/json")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(serde_json::to_vec(&json_payload)?))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 2. Protobuf payload (decoded from the same JSON then re-encoded as protobuf)
+    let mut decoded =
+        ou_telemetry::otlp_codec::decode_profiles_json(&serde_json::to_vec(&json_payload)?)?;
+    decoded.resource_profiles[0].scope_profiles[0].profiles[0].profile_id = "aa".repeat(16);
+    let proto_bytes = ou_telemetry::otlp_codec::encode_profiles_protobuf(&decoded);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/profiles")
+                .header("content-type", "application/x-protobuf")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(proto_bytes))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    h.wal.flush_all_to_wal().await?;
+    let wal = LocalDiskWal::open(WalConfig::new(h.dir.path().join("wal")))?;
+    let mut values_by_profile: std::collections::BTreeMap<String, Vec<u64>> =
+        std::collections::BTreeMap::new();
+    for rec in wal.read_pending().await? {
+        if rec.table == "ProfileSampleItemV3" {
+            for line in std::str::from_utf8(&rec.payload)?.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let row: serde_json::Value = serde_json::from_str(line)?;
+                let pid = row["profileId"].as_str().unwrap_or_default().to_string();
+                let val = row["value"].as_u64().unwrap_or(0);
+                values_by_profile.entry(pid).or_default().push(val);
+            }
+        }
+    }
+    assert_eq!(values_by_profile.len(), 2, "{values_by_profile:?}");
+    for (pid, mut vals) in values_by_profile {
+        vals.sort_unstable();
+        assert_eq!(
+            vals,
+            vec![50_000_000, 305_000_000],
+            "profile {pid} must sum multi-value samples"
+        );
+    }
+    Ok(())
+}

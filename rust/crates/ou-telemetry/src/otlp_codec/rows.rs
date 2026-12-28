@@ -1718,8 +1718,13 @@ pub fn profile_to_rows(
             .copied()
             .filter(|&t| t > 0)
             .unwrap_or(start_nano);
-        let value = if let Some(&v) = sample.values.first() {
-            v.max(0) as u64
+        // An OTLP v1development sample may carry multiple values (one per event/timestamp
+        // for the same stack, e.g. off-CPU waits). Sum all non-negative values (#21761).
+        let value = if !sample.values.is_empty() {
+            sample
+                .values
+                .iter()
+                .fold(0u64, |acc, &v| acc.saturating_add(v.max(0) as u64))
         } else {
             sample.timestamps_unix_nano.len().max(1) as u64
         };

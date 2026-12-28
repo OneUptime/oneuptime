@@ -98,21 +98,70 @@ pub async fn index_metric_name_service_name_map(
     }
 
     let changed = should_index(valkey, &misses).await;
+    let active: Vec<&Candidate<'_>> = misses
+        .iter()
+        .zip(changed)
+        .filter_map(|(candidate, is_changed)| is_changed.then_some(candidate))
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+
+    let names: Vec<&str> = active.iter().map(|c| c.metric.name.as_str()).collect();
+    let existing = find_metric_types_batch(pool, project_id, &names).await.ok();
+
     let mut failed: Vec<String> = Vec::new();
-    for (candidate, changed) in misses.iter().zip(changed) {
-        if !changed {
-            continue;
-        }
-        let reconciled = reconcile(pool, service, valkey, project_id, candidate.metric).await;
-        if let Err(err) = reconciled {
-            FENCE_MEMO.lock().delete(&candidate.fence_key);
-            failed.push(candidate.fence_key.clone());
-            tracing::warn!(
-                "TelemetryUtil.indexMetricNameServiceNameMap: failed to reconcile metric \"{}\": {err}",
-                candidate.metric.name
-            );
+    let mut pending_attachments: Vec<(usize, String, Vec<String>)> = Vec::new();
+    for (idx, candidate) in active.iter().enumerate() {
+        let stored = match &existing {
+            Some(map) => map.get(&candidate.metric.name).cloned(),
+            None => match find_metric_type(pool, project_id, &candidate.metric.name).await {
+                Ok(found) => found,
+                Err(err) => {
+                    record_reconcile_failure(candidate, &CatalogError::Database(err), &mut failed);
+                    continue;
+                }
+            },
+        };
+        match stored {
+            Some(stored) => {
+                if let Err(err) = update_existing_scalars(pool, candidate.metric, &stored).await {
+                    record_reconcile_failure(candidate, &err, &mut failed);
+                    continue;
+                }
+                if !candidate.metric.service_ids.is_empty() {
+                    pending_attachments.push((
+                        idx,
+                        stored.id,
+                        candidate.metric.service_ids.clone(),
+                    ));
+                }
+            }
+            None => {
+                if let Err(err) =
+                    reconcile_missing(pool, service, valkey, project_id, candidate.metric).await
+                {
+                    record_reconcile_failure(candidate, &err, &mut failed);
+                }
+            }
         }
     }
+
+    if !pending_attachments.is_empty() {
+        if let Err(_batch_err) = attach_services_batch(pool, &pending_attachments).await {
+            for (idx, metric_type_id, service_ids) in &pending_attachments {
+                let ids: Vec<&str> = service_ids.iter().map(String::as_str).collect();
+                if let Err(err) = attach_services(pool, metric_type_id, &ids).await {
+                    record_reconcile_failure(
+                        active[*idx],
+                        &CatalogError::Database(err),
+                        &mut failed,
+                    );
+                }
+            }
+        }
+    }
+
     if !failed.is_empty() {
         clear_fences(valkey, &failed).await;
     }
@@ -296,14 +345,28 @@ async fn clear_fences(valkey: Option<&ValkeyCacheBackend>, fence_keys: &[String]
     let _ = pipeline.try_all::<i64>().await;
 }
 
-// The row of a metric, as the reconcile reads it.
+// The row of a metric, as the reconcile reads it (without fetching existing
+// `MetricTypeService` rows, #21759).
+#[derive(Clone)]
 struct StoredMetricType {
     id: String,
     description: Option<String>,
     unit: Option<String>,
     is_monotonic: Option<bool>,
     aggregation_temporality: Option<String>,
-    service_ids: Vec<String>,
+}
+
+fn record_reconcile_failure(
+    candidate: &Candidate<'_>,
+    err: &CatalogError,
+    failed: &mut Vec<String>,
+) {
+    FENCE_MEMO.lock().delete(&candidate.fence_key);
+    failed.push(candidate.fence_key.clone());
+    tracing::warn!(
+        "TelemetryUtil.indexMetricNameServiceNameMap: failed to reconcile metric \"{}\": {err}",
+        candidate.metric.name
+    );
 }
 
 #[derive(Debug)]
@@ -327,16 +390,13 @@ impl From<sqlx::Error> for CatalogError {
     }
 }
 
-async fn reconcile(
+async fn reconcile_missing(
     pool: &PgPool,
     service: &PgService,
     valkey: Option<&ValkeyCacheBackend>,
     project_id: &str,
     metric: &MetricTypeEntry,
 ) -> Result<(), CatalogError> {
-    if let Some(stored) = find_metric_type(pool, project_id, &metric.name).await? {
-        return update_existing(pool, metric, &stored).await;
-    }
     let Err(create_error) = create_metric_type(service, valkey, project_id, metric).await else {
         return Ok(());
     };
@@ -349,7 +409,12 @@ async fn reconcile(
         "TelemetryUtil: create raced for metric \"{}\" (concurrent insert); reconciling against the winning row.",
         metric.name
     );
-    update_existing(pool, metric, &winner).await
+    update_existing_scalars(pool, metric, &winner).await?;
+    if !metric.service_ids.is_empty() {
+        let ids: Vec<&str> = metric.service_ids.iter().map(String::as_str).collect();
+        attach_services(pool, &winner.id, &ids).await?;
+    }
+    Ok(())
 }
 
 type MetricTypeRow = (
@@ -359,6 +424,40 @@ type MetricTypeRow = (
     Option<bool>,
     Option<String>,
 );
+
+type MetricTypeNamedRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<String>,
+);
+
+async fn find_metric_types_batch(
+    pool: &PgPool,
+    project_id: &str,
+    names: &[&str],
+) -> Result<HashMap<String, StoredMetricType>, sqlx::Error> {
+    let rows: Vec<MetricTypeNamedRow> = sqlx::query_as(
+        r#"SELECT "_id"::text, "name", "description", "unit", "isMonotonic", "aggregationTemporality" FROM "MetricType" WHERE "projectId" = $1::uuid AND "name" = ANY($2::text[]) AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(names)
+    .fetch_all(pool)
+    .await?;
+    let mut by_name = HashMap::with_capacity(rows.len());
+    for (id, name, description, unit, is_monotonic, aggregation_temporality) in rows {
+        by_name.entry(name).or_insert(StoredMetricType {
+            id,
+            description,
+            unit,
+            is_monotonic,
+            aggregation_temporality,
+        });
+    }
+    Ok(by_name)
+}
 
 async fn find_metric_type(
     pool: &PgPool,
@@ -376,19 +475,12 @@ async fn find_metric_type(
     let Some((id, description, unit, is_monotonic, aggregation_temporality)) = row else {
         return Ok(None);
     };
-    let service_ids: Vec<String> = sqlx::query_scalar(
-        r#"SELECT j."serviceId"::text FROM "MetricTypeService" j JOIN "Service" s ON s."_id" = j."serviceId" AND s."deletedAt" IS NULL WHERE j."metricTypeId" = $1::uuid"#,
-    )
-    .bind(&id)
-    .fetch_all(pool)
-    .await?;
     Ok(Some(StoredMetricType {
         id,
         description,
         unit,
         is_monotonic,
         aggregation_temporality,
-        service_ids,
     }))
 }
 
@@ -397,9 +489,8 @@ fn non_empty(value: &Option<String>) -> Option<&str> {
 }
 
 // A scalar the batch says and the row does not hold, written in one hook-free
-// UPDATE (`updateColumnsByIdWithoutHooks`); the batch's services the row does
-// not have, added (`attachServices`).
-async fn update_existing(
+// UPDATE (`updateColumnsByIdWithoutHooks`).
+async fn update_existing_scalars(
     pool: &PgPool,
     metric: &MetricTypeEntry,
     stored: &StoredMetricType,
@@ -446,16 +537,47 @@ async fn update_existing(
             .push("::uuid");
         update.build().execute(pool).await?;
     }
+    Ok(())
+}
 
-    let to_attach: Vec<&str> = metric
-        .service_ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !stored.service_ids.iter().any(|held| held == id))
-        .collect();
-    if !to_attach.is_empty() {
-        attach_services(pool, &stored.id, &to_attach).await?;
+// Attaches all (metricTypeId, serviceId) pairs for existing metrics in a batch
+// in one sorted, deduplicated statement without reading previously attached
+// services (#21759).
+async fn attach_services_batch(
+    pool: &PgPool,
+    pending: &[(usize, String, Vec<String>)],
+) -> Result<(), sqlx::Error> {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for (_, metric_type_id, service_ids) in pending {
+        for service_id in service_ids {
+            pairs.push((metric_type_id.as_str(), service_id.as_str()));
+        }
     }
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let metric_type_ids: Vec<&str> = pairs.iter().map(|(m, _)| *m).collect();
+    let service_ids: Vec<&str> = pairs.iter().map(|(_, s)| *s).collect();
+    sqlx::query(
+        r#"INSERT INTO "MetricTypeService" ("metricTypeId", "serviceId")
+           SELECT p.metric_type_id, p.service_id
+           FROM unnest($1::uuid[], $2::uuid[]) AS p(metric_type_id, service_id)
+           WHERE NOT EXISTS (
+               SELECT 1
+               FROM "MetricTypeService" j
+               JOIN "Service" s ON s."_id" = j."serviceId" AND s."deletedAt" IS NULL
+               WHERE j."metricTypeId" = p.metric_type_id
+                 AND j."serviceId" = p.service_id
+           )
+           ORDER BY p.metric_type_id, p.service_id
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(&metric_type_ids)
+    .bind(&service_ids)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -471,7 +593,18 @@ async fn attach_services(
     ids.sort_unstable();
     ids.dedup();
     sqlx::query(
-        r#"INSERT INTO "MetricTypeService" ("metricTypeId", "serviceId") SELECT $1::uuid, unnest($2::uuid[]) ON CONFLICT DO NOTHING"#,
+        r#"INSERT INTO "MetricTypeService" ("metricTypeId", "serviceId")
+           SELECT $1::uuid, p.service_id
+           FROM unnest($2::uuid[]) AS p(service_id)
+           WHERE NOT EXISTS (
+               SELECT 1
+               FROM "MetricTypeService" j
+               JOIN "Service" s ON s."_id" = j."serviceId" AND s."deletedAt" IS NULL
+               WHERE j."metricTypeId" = $1::uuid
+                 AND j."serviceId" = p.service_id
+           )
+           ORDER BY p.service_id
+           ON CONFLICT DO NOTHING"#,
     )
     .bind(metric_type_id)
     .bind(&ids)

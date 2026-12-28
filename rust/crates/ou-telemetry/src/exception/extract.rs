@@ -135,13 +135,8 @@ pub fn extract_exceptions_with_fingerprints_from_span(
     let mut out = Vec::new();
     for (idx, ev) in span.events.iter().enumerate() {
         let Some(obj) = ev.as_object() else { continue };
-        let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if name != "exception" {
-            continue;
-        }
-        // An emitter can declare that this exception is no defect - invalid input it rejected,
-        // a credential it correctly refused - and it files no Issue. Read as the event arrived,
-        // before any rule, as the span's `hasException` is.
+        // Read the event name and error.class as the event arrived, before any trace
+        // scrub rule can rewrite the word "exception" or its attributes (#21755).
         let arrived_event = pre_scrub_events.and_then(|evs| evs.get(idx)).unwrap_or(ev);
         if !is_reported_exception_event(arrived_event) {
             continue;
@@ -998,5 +993,90 @@ mod tests {
         let rendered = format!("{readings:?}");
         assert!(rendered.contains("encryption_secret: \"[REDACTED]\""));
         assert!(!rendered.contains("super-secret-installation-key-21424"));
+    }
+
+    /// `#21755`: a trace scrub rule that rewrites the event name `"exception"` (e.g. a custom
+    /// regex `[A-Za-z0-9]{8,}` on Fields=All) must not prevent exception extraction because
+    /// the event name is checked as the event arrived before scrubbing.
+    #[test]
+    fn exception_is_extracted_even_when_trace_scrub_rule_rewrites_event_name() {
+        let pre_scrub_events = vec![serde_json::json!({
+            "name": "exception",
+            "timeUnixNano": "1798452000000000000",
+            "attributes": {
+                "exception.type": "RangeError",
+                "exception.message": "cart is too big",
+                "exception.stacktrace": "RangeError: cart is too big\n    at checkout.ts:42"
+            }
+        })];
+        let scrubbed_events = vec![serde_json::json!({
+            "name": "[REDACTED]",
+            "timeUnixNano": "1798452000000000000",
+            "attributes": {
+                "exception.type": "[REDACTED]",
+                "exception.message": "cart is too big",
+                "exception.stacktrace": "[REDACTED]: cart is too big\n    at [REDACTED].ts:42"
+            }
+        })];
+        let span = SpanItemV3 {
+            id: "sp-1".to_string(),
+            created_at: "2026-12-28 10:00:00".to_string(),
+            project_id: "proj-1".to_string(),
+            primary_entity_id: "svc-1".to_string(),
+            primary_entity_type: Some("OpenTelemetry".to_string()),
+            start_time: "2026-12-28 10:00:00.000000000".to_string(),
+            end_time: "2026-12-28 10:00:00.100000000".to_string(),
+            start_time_unix_nano: 1_798_452_000_000_000_000,
+            end_time_unix_nano: 1_798_452_000_100_000_000,
+            duration_unix_nano: 100_000_000,
+            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
+            span_id: "0123456789abcdef".to_string(),
+            session_id: String::new(),
+            parent_span_id: None,
+            trace_state: None,
+            attributes: BTreeMap::new(),
+            sent: SentAttributes::default(),
+            entity_keys: Vec::new(),
+            scalar_entity_keys: ScalarEntityKeys::default(),
+            events: scrubbed_events,
+            links: Vec::new(),
+            status_code: Some(2),
+            status_message: None,
+            name: Some("checkout".to_string()),
+            kind: Some("SPAN_KIND_SERVER".to_string()),
+            has_exception: true,
+            is_root_span: true,
+            is_entry_span: true,
+            is_llm_span: false,
+            llm_system: None,
+            llm_operation: None,
+            llm_request_model: None,
+            llm_response_model: None,
+            llm_agent_name: None,
+            llm_tool_name: None,
+            llm_input_tokens: 0,
+            llm_output_tokens: 0,
+            llm_total_tokens: 0,
+            llm_cost: 0.0,
+            llm_conversation_id: String::new(),
+            llm_user_id: None,
+            llm_user_email: None,
+            llm_team: None,
+            llm_call_kind: String::new(),
+            llm_issues: Vec::new(),
+            llm_failed_without_status: false,
+            llm_user_message_preview: String::new(),
+            retention_date: "2027-01-28 10:00:00".to_string(),
+        };
+        let extracted = extract_exceptions_with_fingerprints_from_span(
+            &span,
+            Some(&pre_scrub_events),
+            "test-secret",
+            Utc::now(),
+            30,
+        );
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].0.exception_type.as_deref(), Some("[REDACTED]"));
+        assert_eq!(extracted[0].0.message.as_deref(), Some("cart is too big"));
     }
 }

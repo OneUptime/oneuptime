@@ -1040,17 +1040,74 @@ async fn the_otlp_routes_answer_a_missing_wrong_disabled_expired_and_right_key_a
         )
     );
 
-    // A database that cannot be read: an error nothing explains.
+    // A database that cannot be read: 503 with Retry-After so OTLP/HTTP exporters retry (#21746).
     db.pool.close().await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(logs)
+                .header(HEADER_ONEUPTIME_TOKEN, key_of(20))
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 65_536).await?)?;
     assert_eq!(
-        send(&app, Method::POST, logs, Some(&key_of(20))).await?,
+        (status, retry_after.as_deref(), body),
         (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("5"),
             json!({ "error": UNEXPLAINED_SERVER_ERROR_MESSAGE })
         )
     );
     assert!(keys.pool().is_closed());
     assert!(Arc::strong_count(&keys.clock()) >= 1);
+    Ok(())
+}
+
+/// `#21746`: a key that was read before PostgreSQL went away continues via stale grace
+/// even past the 60s positive TTL, while an unseen key gets 503 with `Retry-After: 5`.
+#[tokio::test]
+async fn active_key_continues_during_postgres_outage_while_unseen_key_returns_503() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let raw_key = key_of(21);
+    let active = Row::of(&raw_key, &node_secret());
+    insert(&db.pool, &db.project_id, &active).await?;
+    let clock = ManualClock::new();
+    let keys = keys_on(&db.pool, &clock, Setup::default());
+
+    // First read (1s TTL) + second read (60s POSITIVE_TTL) populates stale_lookups.
+    assert!(keys.resolve(&raw_key).await?.is_some());
+    clock.advance(Duration::from_secs(2));
+    assert!(keys.resolve(&raw_key).await?.is_some());
+
+    // Advance past the 60s positive TTL and close PostgreSQL (simulating a >60s failover).
+    clock.advance(Duration::from_secs(65));
+    db.pool.close().await;
+
+    // Active key continues seamlessly via stale grace.
+    let stale_policy = keys.resolve(&raw_key).await?;
+    assert_eq!(
+        stale_policy.as_ref().map(|p| p.ingestion_key_id.as_str()),
+        Some(active.id.as_str())
+    );
+
+    // Unseen key cannot be resolved and returns Unavailable (which maps to 503 + Retry-After: 5).
+    assert!(matches!(
+        keys.resolve(&key_of(22)).await,
+        Err(IngestionKeyError::Unavailable(_))
+    ));
     Ok(())
 }
 
