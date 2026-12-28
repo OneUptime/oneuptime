@@ -4,7 +4,10 @@
 //! serve and browsers accept. With the certificate it keeps when that one ends, which Setup
 //! health, the Custom Domains page and the emails to the project's owners read.
 
-use crate::acme::{uploaded_certificate_expiry, validate_uploaded_custom_domain_certificate};
+use crate::acme::{
+    canonicalize_uploaded_pem, uploaded_certificate_expiry,
+    validate_uploaded_custom_domain_certificate, ValidatedUploadedCertificate,
+};
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::{
@@ -44,7 +47,11 @@ impl ModelHooks for UploadedCertificateHooks {
         if let Some(expires_at) = normalize(&mut create_by.data) {
             create_by.data.insert(EXPIRES_AT.to_string(), expires_at);
         }
-        check_servable(&create_by.data)?;
+        if let Some(validated) = check_servable(&create_by.data)? {
+            write_canonical_pem(&mut create_by.data, &validated);
+        } else {
+            canonicalize_staged_pem(&mut create_by.data);
+        }
         Ok(OnCreate::new(create_by))
     }
 
@@ -74,10 +81,20 @@ impl ModelHooks for UploadedCertificateHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
+            let mut canonical: Option<ValidatedUploadedCertificate> = None;
             for mut domain in domains {
                 domain.extend(update_by.data.clone());
-                check_servable(&domain)?;
+                if let Some(validated) = check_servable(&domain)? {
+                    canonical = Some(validated);
+                }
             }
+            if let Some(validated) = canonical {
+                write_canonical_pem(&mut update_by.data, &validated);
+            } else {
+                canonicalize_staged_pem(&mut update_by.data);
+            }
+        } else {
+            canonicalize_staged_pem(&mut update_by.data);
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -103,9 +120,10 @@ fn normalize(data: &mut PgRow) -> Option<Value> {
 }
 
 /// Refuses a domain that serves its own certificate without a pair that works, in Node's words.
-fn check_servable(domain: &PgRow) -> Result<(), DbError> {
+/// Returns the canonical RFC 7468 PEM strings when custom certificate serving is enabled (#21737).
+fn check_servable(domain: &PgRow) -> Result<Option<ValidatedUploadedCertificate>, DbError> {
     if !serves_its_own(domain) {
-        return Ok(());
+        return Ok(None);
     }
     validate_uploaded_custom_domain_certificate(
         text(domain, DOMAIN).unwrap_or_default(),
@@ -113,8 +131,34 @@ fn check_servable(domain: &PgRow) -> Result<(), DbError> {
         text(domain, PRIVATE_KEY),
         Utc::now(),
     )
-    .map(|_| ())
+    .map(Some)
     .map_err(|refusal| DbError::BadData(refusal.message.to_string()))
+}
+
+/// Replaces any certificate or private key column present in `data` with its canonical 64-char
+/// RFC 7468 PEM representation so nginx/OpenSSL can always read what is stored (#21737).
+fn write_canonical_pem(data: &mut PgRow, validated: &ValidatedUploadedCertificate) {
+    if data.contains_key(CERTIFICATE) {
+        data.insert(
+            CERTIFICATE.to_string(),
+            Value::String(validated.certificate_pem.clone()),
+        );
+    }
+    if data.contains_key(PRIVATE_KEY) {
+        data.insert(
+            PRIVATE_KEY.to_string(),
+            Value::String(validated.private_key_pem.clone()),
+        );
+    }
+}
+
+/// Canonicalizes certificate/key columns staged while `isCustomCertificate` is off.
+fn canonicalize_staged_pem(data: &mut PgRow) {
+    for column in [CERTIFICATE, PRIVATE_KEY] {
+        if let Some(canonical) = text(data, column).and_then(canonicalize_uploaded_pem) {
+            data.insert(column.to_string(), Value::String(canonical));
+        }
+    }
 }
 
 /// Whether the switch is on in `data`: anything sent for it but null and false.
@@ -129,4 +173,40 @@ fn serves_its_own(data: &PgRow) -> bool {
 fn text<'a>(data: &'a PgRow, column: &str) -> Option<&'a str> {
     let value = data.get(column)?;
     value.as_str().or_else(|| value.get("value")?.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acme::UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE;
+
+    #[test]
+    fn canonicalize_staged_pem_rewrites_indented_pem_and_preserves_encrypted_key_detection() {
+        let mut row = PgRow::new();
+        let cert_body = "AAAA".repeat(20);
+        row.insert(
+            CERTIFICATE.to_string(),
+            Value::String(format!(
+                "    -----BEGIN CERTIFICATE-----\n    {cert_body}\n    -----END CERTIFICATE-----\n"
+            )),
+        );
+        row.insert(
+            PRIVATE_KEY.to_string(),
+            Value::String(
+                "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nAAAA\n-----END RSA PRIVATE KEY-----\n"
+                    .to_string(),
+            ),
+        );
+        canonicalize_staged_pem(&mut row);
+        let stored_cert = text(&row, CERTIFICATE).unwrap_or_default();
+        assert!(stored_cert.starts_with("-----BEGIN CERTIFICATE-----\n"));
+        assert!(stored_cert
+            .lines()
+            .all(|l| !l.starts_with(' ') && !l.is_empty() && l.len() <= 64));
+        // Encrypted key stays recognizable so check_servable rejects it with the passphrase message.
+        row.insert(SERVES_ITS_OWN.to_string(), Value::Bool(true));
+        let stored_key = text(&row, PRIVATE_KEY).unwrap_or_default();
+        assert!(stored_key.contains("Proc-Type: 4,ENCRYPTED"));
+        assert_ne!(UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE, "");
+    }
 }

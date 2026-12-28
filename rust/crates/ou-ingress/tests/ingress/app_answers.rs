@@ -183,7 +183,8 @@ async fn the_custom_domains_answer_writes_the_files_the_database_copy_writes_fro
         Copied {
             certificates: 8,
             files_written: 16,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         }
     );
 
@@ -256,7 +257,8 @@ async fn the_primary_hosts_answer_writes_the_files_the_database_copy_writes_and_
         Copied {
             certificates: 1,
             files_written: 2,
-            unchanged: false
+            write_failures: 0,
+            unchanged: false,
         }
     );
 

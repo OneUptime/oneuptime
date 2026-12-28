@@ -6,12 +6,15 @@
 //! and the key given to the user nginx's workers run as when this runs as
 //! root.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use parking_lot::Mutex;
 use rustix::io::Errno;
 
@@ -273,4 +276,156 @@ pub fn ensure_private(path: &Path, owner: &dyn KeyOwner) {
         return;
     }
     owner.give(path);
+}
+
+/// Returns whether `pem_text` already satisfies strict OpenSSL/nginx PEM layout:
+/// every `-----BEGIN ...-----` and `-----END ...-----` stands at column 0 on its own line,
+/// body lines are non-empty base64-only lines at most 76 characters wide, and no extra text
+/// sits around markers.
+fn is_strict_openssl_pem(pem_text: &str) -> bool {
+    let mut in_block: Option<&str> = None;
+    let mut blocks = 0usize;
+    let mut body_lines = 0usize;
+
+    for raw_line in pem_text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(expected_label) = in_block {
+            if let Some(rest) = line.strip_prefix("-----END ") {
+                if let Some(label) = rest.strip_suffix("-----") {
+                    if label == expected_label && body_lines > 0 {
+                        in_block = None;
+                        blocks += 1;
+                        body_lines = 0;
+                        continue;
+                    }
+                }
+            }
+            if line.is_empty()
+                || line.len() > 76
+                || !line
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return false;
+            }
+            body_lines += 1;
+        } else if line.is_empty() {
+            continue;
+        } else if let Some(rest) = line.strip_prefix("-----BEGIN ") {
+            let Some(label) = rest.strip_suffix("-----") else {
+                return false;
+            };
+            if label.is_empty() || label != label.trim() {
+                return false;
+            }
+            in_block = Some(label);
+            body_lines = 0;
+        } else {
+            return false;
+        }
+    }
+
+    in_block.is_none() && blocks > 0
+}
+
+/// Re-encodes malformed PEM text (indented lines, single-line spaces, tabs, or blank lines inside
+/// PEM blocks) into canonical 64-character-per-line RFC 7468 PEM so OpenSSL/nginx can load
+/// certificates and keys that were stored before save-time canonicalization (#21737).
+///
+/// Already-canonical PEMs and non-base64 inputs are returned borrowed unchanged.
+pub fn canonicalize_pem_for_nginx(pem_text: &str) -> Cow<'_, str> {
+    if is_strict_openssl_pem(pem_text)
+        || pem_text.contains("Proc-Type:")
+        || pem_text.contains("DEK-Info:")
+    {
+        return Cow::Borrowed(pem_text);
+    }
+
+    let mut canonical = String::new();
+    let mut rest = pem_text;
+    let mut blocks = 0usize;
+
+    while let Some(begin_pos) = rest.find("-----BEGIN ") {
+        let after_begin = &rest[begin_pos + 11..];
+        let Some(label_end) = after_begin.find("-----") else {
+            return Cow::Borrowed(pem_text);
+        };
+        let label = after_begin[..label_end].trim();
+        if label.is_empty() {
+            return Cow::Borrowed(pem_text);
+        }
+        let body_start = &after_begin[label_end + 5..];
+        let end_marker = format!("-----END {label}-----");
+        let Some(end_pos) = body_start.find(&end_marker) else {
+            return Cow::Borrowed(pem_text);
+        };
+        let body = &body_start[..end_pos];
+        let b64: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        let Ok(der) = BASE64_STANDARD.decode(b64.as_bytes()) else {
+            return Cow::Borrowed(pem_text);
+        };
+        if der.is_empty() {
+            return Cow::Borrowed(pem_text);
+        }
+        let encoded = BASE64_STANDARD.encode(&der);
+        canonical.push_str("-----BEGIN ");
+        canonical.push_str(label);
+        canonical.push_str("-----\n");
+        for chunk in encoded.as_bytes().chunks(64) {
+            canonical.push_str(&String::from_utf8_lossy(chunk));
+            canonical.push('\n');
+        }
+        canonical.push_str("-----END ");
+        canonical.push_str(label);
+        canonical.push_str("-----\n");
+        blocks += 1;
+        rest = &body_start[end_pos + end_marker.len()..];
+    }
+
+    if blocks == 0 {
+        Cow::Borrowed(pem_text)
+    } else {
+        Cow::Owned(canonical)
+    }
+}
+
+#[cfg(test)]
+mod pem_tests {
+    use super::*;
+
+    #[test]
+    fn canonicalize_pem_for_nginx_repairs_indented_one_line_blank_and_tabbed_pem() {
+        let der = vec![0x30u8; 96];
+        let b64 = BASE64_STANDARD.encode(&der);
+        let mut expected = String::from("-----BEGIN CERTIFICATE-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            expected.push_str(&String::from_utf8_lossy(chunk));
+            expected.push('\n');
+        }
+        expected.push_str("-----END CERTIFICATE-----\n");
+
+        // Already canonical returns borrowed unchanged.
+        let clean = canonicalize_pem_for_nginx(&expected);
+        assert!(matches!(clean, Cow::Borrowed(_)));
+        assert_eq!(clean.as_ref(), expected);
+
+        // Indented by four spaces (YAML / Helm secret).
+        let indented: String = expected
+            .lines()
+            .map(|line| format!("    {line}\n"))
+            .collect();
+        assert_eq!(canonicalize_pem_for_nginx(&indented).as_ref(), expected);
+
+        // Single line with spaces in place of newlines.
+        let one_line = expected.replace('\n', " ");
+        assert_eq!(canonicalize_pem_for_nginx(&one_line).as_ref(), expected);
+
+        // Blank lines and tabs inside the body.
+        let spaced = expected.replace('\n', "\n\t\n");
+        assert_eq!(canonicalize_pem_for_nginx(&spaced).as_ref(), expected);
+
+        // Non-base64 synthetic stub stays untouched.
+        let stub = "-----BEGIN CERTIFICATE-----\nexample.com 1\n-----END CERTIFICATE-----\n";
+        assert!(matches!(canonicalize_pem_for_nginx(stub), Cow::Borrowed(_)));
+    }
 }
