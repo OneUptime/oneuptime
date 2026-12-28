@@ -127,6 +127,70 @@ describe("the Build workflow runs these checks", () => {
       );
     }
   });
+
+  test("the curl helper writes response headers to a file rather than /dev/stderr and forwards HOST", async () => {
+    const http = require("http");
+    const { spawn } = require("child_process");
+    const source = fs.readFileSync(__filename, "utf8");
+    expect(source).not.toMatch(/"-D",\s*"\/dev\/stderr"/);
+    expect(source).toContain("`Host: ${env().HOST}`");
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-image-curl-"));
+    const headerFile = path.join(dir, "response-headers");
+    let seenHost = "";
+    const server = http.createServer((req, res) => {
+      seenHost = req.headers.host || "";
+      res.writeHead(200, { "X-Check": "ok", "Content-Type": "text/plain" });
+      res.end("hello");
+    });
+
+    try {
+      await new Promise((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const { port } = server.address();
+      fs.writeFileSync(headerFile, "");
+      const result = await new Promise((resolve, reject) => {
+        const child = spawn(
+          "curl",
+          [
+            "-sS",
+            "--max-time",
+            "10",
+            "-H",
+            "Host: app.example.test",
+            "-D",
+            headerFile,
+            "-w",
+            `${STATUS_MARKER}%{http_code}`,
+            `http://127.0.0.1:${port}/status/ready`,
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", (status) => {
+          resolve({ status, stdout, stderr });
+        });
+      });
+      expect(result.status).toBe(0);
+      expect(seenHost).toBe("app.example.test");
+      expect(result.stdout).toBe(`hello${STATUS_MARKER}200`);
+      expect(fs.readFileSync(headerFile, "utf8")).toMatch(/^X-Check: ok/im);
+    } finally {
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 function docker(args, options) {
@@ -216,18 +280,27 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
    * is set).
    */
   function request(method, route, options = {}) {
+    // Linux curl cannot reopen Node's stderr socket through /dev/stderr.
+    const headerFile = path.join(directory, "response-headers");
+    fs.writeFileSync(headerFile, "");
+    const headerEntries = Object.entries(options.headers || {});
+    const hasHostHeader = headerEntries.some(([name]) => {
+      return name.toLowerCase() === "host";
+    });
     const result = spawnSync(
       "curl",
       [
         "-sS",
         "--max-time",
         "60",
+        // The loopback IP routes to a custom status page unless we send the installation host.
+        ...(hasHostHeader ? [] : ["-H", `Host: ${env().HOST}`]),
         "-D",
-        "/dev/stderr",
+        headerFile,
         ...(options.follow ? ["-L"] : []),
         "-X",
         method,
-        ...Object.entries(options.headers || {}).flatMap(([name, value]) => {
+        ...headerEntries.flatMap(([name, value]) => {
           return ["-H", `${name}: ${value}`];
         }),
         ...(options.body === undefined
@@ -245,7 +318,6 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
     const stdout = result.stdout || "";
-    const stderr = result.stderr || "";
     const marker = stdout.lastIndexOf(STATUS_MARKER);
 
     return {
@@ -255,7 +327,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
           : Number(stdout.slice(marker + STATUS_MARKER.length).trim()),
       body: marker === -1 ? stdout : stdout.slice(0, marker),
       // As sent: a cookie's value is case-sensitive.
-      headers: stderr,
+      headers: fs.readFileSync(headerFile, "utf8"),
     };
   }
 
@@ -553,15 +625,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     ).toEqual(["Runtime monitor"]);
   });
 
-  /*
-   * The whole spec is the one the image built (#12497,
-   * Common/Server/Utils/OpenAPISpecPrebuilt.ts), which the App reads with
-   * this deployment's server URL put in, so the App doesn't build it. A
-   * scoped spec is built when it is asked for, in the spec's worker thread
-   * (#12168, OpenAPISpecWorker.cjs), from the JavaScript the build compiled
-   * and with the App's own flags.
-   */
-  test("the API's OpenAPI spec: the whole one the image built, a scoped one built in the spec's worker thread", () => {
+  test("the OpenAPI spec supports conditional requests and filtering by group", () => {
     const whole = request("GET", "/api/openapi/spec");
     expect({
       status: whole.status,
@@ -570,7 +634,13 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     const spec = json(whole.body);
     expect(String(spec.openapi)).toMatch(/^3\./);
     expect(Object.keys(spec.paths || {}).length).toBeGreaterThan(2000);
-    expect(whole.headers).toMatch(/^etag: W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"/im);
+    const etag = whole.headers.match(/^etag: ("[0-9a-f]{16}")\r?$/im)?.[1];
+    expect(etag).toBeDefined();
+    const cached = request("GET", "/api/openapi/spec", {
+      headers: { "If-None-Match": etag },
+    });
+    expect(cached.status).toBe(304);
+    expect(cached.body).toBe("");
 
     const settings = env();
     const serverUrl = `${settings.HTTP_PROTOCOL === "https" ? "https" : "http"}://${settings.HOST}/api`;

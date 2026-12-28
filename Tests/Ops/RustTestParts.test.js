@@ -141,6 +141,42 @@ describe("the parts of Rust Test", () => {
     expect(cratesOf(part)).toEqual(expect.arrayContaining(crates));
   });
 
+  // Without packages/Common installed, ou-realtime's live-update client test
+  // fails under OU_TEST_REQUIRE_SERVICES=1 (#21817).
+  test("install packages/Common wherever a crate's tests run the Dashboard live-update client", () => {
+    const install = job.steps.findIndex((step) => {
+      return (
+        step.uses === "./.github/actions/npm-install" &&
+        step.with &&
+        step.with["working-directory"] === "packages/Common"
+      );
+    });
+    expect(install).toBeGreaterThanOrEqual(0);
+    const [, part] = /^matrix\.part == '([^']+)'$/.exec(job.steps[install].if);
+    expect(install).toBeLessThan(job.steps.indexOf(testStep));
+
+    const found = spawnSync(
+      "git",
+      [
+        "grep",
+        "--files-with-matches",
+        "RealtimeAgainstRustServer.test.ts",
+        "--",
+        "rust",
+      ],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    const crates = found.stdout
+      .trim()
+      .split("\n")
+      .map((file) => {
+        const folder = file.split("/").slice(0, 3).join("/");
+        return /^name = "([^"]+)"/m.exec(read(`${folder}/Cargo.toml`))[1];
+      });
+    expect(crates).toContain("ou-realtime");
+    expect(cratesOf(part)).toEqual(expect.arrayContaining(crates));
+  });
+
   test("hand their coverage to the job that adds it up", () => {
     const kept = job.steps.find((step) => {
       return /^actions\/upload-artifact@/.test(step.uses || "");

@@ -1,20 +1,19 @@
 name: Build
 
-# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+# Supersede in-flight runs for the same PR; let nightly main runs finish.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Pull requests only. Every push to main builds these same images again in
-# test-release.yaml - from the same Dockerfiles, for both architectures and
-# both editions, with the release's own build script - and its e2e jobs check
-# the App's editions on the pushed images. Building them here as well on each
-# push to main cost ~40 runner-minutes (the home image alone ~20) and showed
-# nothing those jobs do not. The Kubernetes cost agent, the log tailer and the
-# SIP Voice Gateway are the exceptions: test-release.yaml does not build them
-# (see their jobs below).
+# Pull requests, plus nightly and manual runs on main. Every push to main
+# builds the release images in test-release.yaml, but only this workflow runs
+# the read-only filesystem / key-file App check, the Runner sandbox check and
+# the Probe check, and pull requests often merge before Build finishes (#21817).
 on:
   pull_request:
+  schedule:
+    - cron: "19 2 * * *"
+  workflow_dispatch:
 
 # Every job checks out and runs `docker build`; none pushes or calls the API.
 permissions:
@@ -78,12 +77,14 @@ jobs:
       # BuildKit then resolves FROM locally and never asks ECR about it.
       - name: Warm base images
         run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Home/Dockerfile
-      
-      # build image for accounts service
+
+      - uses: ./.github/actions/add-swap
+
+      # build image for home service (compiles Rust oneuptime-home, matching docker-build-app's timeout)
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
-          timeout_minutes: 45
+          timeout_minutes: 90
           max_attempts: 3
           command: docker build --no-cache -f ./packages/Home/Dockerfile .
 

@@ -1,8 +1,9 @@
 //! The dashboard's own live-update client against this server: Common's
 //! `Tests/UI/Utils/RealtimeAgainstRustServer.test.ts`, run by jest against a server started here.
 //! A member of a project, signed in, hears an incident made through the database layer over a
-//! WebSocket and over long-polling, and keeps an edit of a postmortem. Skipped where Common's
-//! packages are not installed (`npm ci` in `packages/Common`).
+//! WebSocket and over long-polling, and keeps an edit of a postmortem. Skipped locally where
+//! Common's packages are not installed (`npm ci` in `packages/Common`), and fails when
+//! `OU_TEST_REQUIRE_SERVICES=1` asks for every service.
 
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -15,7 +16,7 @@ use ou_db_pg::{
 };
 use ou_realtime::*;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -51,14 +52,54 @@ async fn make_incident(service: &PgService, project: &str) -> Result<String, Str
         .ok_or_else(|| "the record's id".to_string())
 }
 
+/// Locates `packages/Common`'s jest binary, skipping locally if absent and failing when
+/// `require_services` (`OU_TEST_REQUIRE_SERVICES=1`) demands every dependency be present.
+fn resolve_common_jest(common: &Path, require_services: bool) -> Result<Option<PathBuf>, String> {
+    let jest = common.join("node_modules/.bin/jest");
+    if jest.exists() {
+        return Ok(Some(jest));
+    }
+    if require_services {
+        return Err(format!(
+            "Common's packages are not installed (missing {}); run `npm ci` in packages/Common, or unset {}",
+            jest.display(),
+            ou_testkit::REQUIRE_SERVICES_VAR
+        ));
+    }
+    eprintln!("skipped: Common's packages are not installed (npm ci in packages/Common)");
+    Ok(None)
+}
+
+#[test]
+fn missing_common_packages_fail_when_services_are_required() -> TestResult {
+    let root = std::env::temp_dir().join(format!("ou-realtime-jest-check-{}", Uuid::new_v4()));
+    let bin_dir = root.join("node_modules/.bin");
+    std::fs::create_dir_all(&bin_dir)?;
+
+    let err = resolve_common_jest(&root, true)
+        .err()
+        .ok_or("expected missing jest to fail when services are required")?;
+    assert!(
+        err.contains(ou_testkit::REQUIRE_SERVICES_VAR),
+        "error should name {}: {err}",
+        ou_testkit::REQUIRE_SERVICES_VAR
+    );
+    assert_eq!(resolve_common_jest(&root, false)?, None);
+
+    let fake_jest = bin_dir.join("jest");
+    std::fs::write(&fake_jest, "#!/bin/sh\n")?;
+    assert_eq!(resolve_common_jest(&root, true)?, Some(fake_jest));
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_dashboard_s_own_client_hears_what_is_made_and_keeps_its_edits() -> TestResult {
     let common = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/Common");
-    let jest = common.join("node_modules/.bin/jest");
-    if !jest.exists() {
-        eprintln!("skipped: Common's packages are not installed (npm ci in packages/Common)");
+    let Some(jest) = resolve_common_jest(&common, ou_testkit::services_required())? else {
         return Ok(());
-    }
+    };
 
     // A member of a project, signed in.
     let key =
