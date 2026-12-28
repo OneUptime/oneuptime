@@ -3504,3 +3504,159 @@ const NODE_PROXIED: &[&str] = &[
     "POST http://10.255.255.1/mcp",
     "POST http://10.255.255.1/mcp",
 ];
+
+#[tokio::test]
+async fn custom_headers_are_deduplicated_and_oauth_replaces_authorization_case_insensitively(
+) -> TestResult {
+    struct SeenMcpHeaders {
+        authorization: Vec<String>,
+        x_key: Vec<String>,
+    }
+
+    let seen_mcp_headers: Arc<Mutex<Vec<SeenMcpHeaders>>> = Arc::default();
+    let seen_clone = Arc::clone(&seen_mcp_headers);
+    let app = Router::new().fallback(move |request: Request| {
+        let seen = Arc::clone(&seen_clone);
+        async move {
+            let (parts, body) = request.into_parts();
+            let path = parts.uri.path().to_string();
+            let body = axum::body::to_bytes(body, 1 << 20)
+                .await
+                .unwrap_or_default();
+            let body_text = String::from_utf8_lossy(&body);
+            if path == "/token" {
+                return json_answer(
+                    200,
+                    r#"{"access_token":"oauth-case-tok-999","expires_in":300}"#,
+                );
+            }
+            if path == "/mcp" {
+                let all_of = |name: &str| -> Vec<String> {
+                    parts
+                        .headers
+                        .get_all(name)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .map(str::to_string)
+                        .collect()
+                };
+                seen.lock().push(SeenMcpHeaders {
+                    authorization: all_of("authorization"),
+                    x_key: all_of("x-key"),
+                });
+                let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = parsed.get("id").cloned().unwrap_or(Value::Null);
+                return match method {
+                    "initialize" => json_answer(
+                        200,
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"s","version":"1"},"capabilities":{}}}"#,
+                    ),
+                    "notifications/initialized" => answer(202, &[], Body::empty()),
+                    "ping" => json_answer(200, &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
+                    _ => answer(200, &[], Body::empty()),
+                };
+            }
+            answer(404, &[], Body::empty())
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = TempDir::new()?;
+    let executor = runner(tmp.path(), &[])?;
+    let payload = http_with(json!({
+        "operation": "Ping",
+        "http": {
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+            "allowPrivateNetwork": true,
+        },
+    }));
+
+    // 1. OAuth replaces lowercase and mixed-case custom Authorization headers,
+    //    and case-variant custom headers are deduplicated to a single wire header.
+    let oauth_cred = json!({
+        "credentialType": "McpProxyHeaders",
+        "headers": {
+            "authorization": "Bearer stale-lower-secret",
+            "AuThOrIzAtIoN": "Bearer stale-mixed-secret",
+            "X-Key": "old-key-1111",
+            "x-key": "new-key-2222",
+        },
+        "oauth": {
+            "tokenUrl": format!("http://127.0.0.1:{port}/token"),
+            "clientId": "case-test-client",
+            "clientSecret": "case-test-secret",
+        },
+    });
+    let oauth_result = executor
+        .execute(&job(payload.clone(), Some(oauth_cred)))
+        .await;
+    assert!(
+        oauth_result.success,
+        "oauth ping failed: {:?} {}",
+        oauth_result.error_message, oauth_result.output
+    );
+    let captured_oauth = std::mem::take(&mut *seen_mcp_headers.lock());
+    assert!(
+        captured_oauth.len() >= 2,
+        "expected initialize + ping requests, saw {}",
+        captured_oauth.len()
+    );
+    for seen in &captured_oauth {
+        assert_eq!(
+            seen.authorization,
+            vec!["Bearer oauth-case-tok-999".to_string()],
+            "OAuth must strip all case variants of custom Authorization headers"
+        );
+        assert_eq!(
+            seen.x_key,
+            vec!["new-key-2222".to_string()],
+            "custom headers differing only by ASCII case must be deduplicated"
+        );
+    }
+
+    // 2. Without OAuth, duplicate custom Authorization and X-Key headers
+    //    differing only in ASCII case are deduplicated to one wire header each.
+    let custom_only_cred = json!({
+        "credentialType": "McpProxyHeaders",
+        "headers": {
+            "Authorization": "Bearer stale-title-secret",
+            "authorization": "Bearer winner-lower-secret",
+            "X-Key": "first-key-1111",
+            "x-key": "second-key-2222",
+        },
+    });
+    let custom_result = executor
+        .execute(&job(payload, Some(custom_only_cred)))
+        .await;
+    assert!(
+        custom_result.success,
+        "custom-header ping failed: {:?} {}",
+        custom_result.error_message, custom_result.output
+    );
+    let captured_custom = std::mem::take(&mut *seen_mcp_headers.lock());
+    assert!(
+        captured_custom.len() >= 2,
+        "expected initialize + ping requests, saw {}",
+        captured_custom.len()
+    );
+    for seen in &captured_custom {
+        assert_eq!(
+            seen.authorization,
+            vec!["Bearer winner-lower-secret".to_string()],
+            "duplicate Authorization headers differing only in case must be deduplicated"
+        );
+        assert_eq!(
+            seen.x_key,
+            vec!["second-key-2222".to_string()],
+            "duplicate custom headers differing only in case must be deduplicated"
+        );
+    }
+
+    server.abort();
+    Ok(())
+}
