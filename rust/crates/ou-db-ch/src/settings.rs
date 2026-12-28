@@ -374,16 +374,13 @@ impl QuerySettings {
         }
     }
 
-    /// Preset for `to_count_statement`: `exact = true` uses `throw` + no projection,
-    /// `exact = false` uses `break` + projections enabled.
+    /// Preset for `to_count_statement`: `exact = true` disables projections,
+    /// `exact = false` enables projections. Both use `throw` on timeout so a
+    /// timed-out count never silently returns 0 (#21752).
     pub fn for_count(exact: bool) -> Self {
         Self {
             max_execution_time_secs: Some(INTERACTIVE_MAX_EXECUTION_TIME_SECS),
-            timeout_overflow_mode: Some(if exact {
-                TimeoutOverflowMode::Throw
-            } else {
-                TimeoutOverflowMode::Break
-            }),
+            timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
             optimize_use_projections: Some(!exact),
             ..Self::default()
         }

@@ -1168,6 +1168,32 @@ impl<'a> PromParser<'a> {
     pub(super) fn parse_number_f64(&mut self) -> Result<f64, String> {
         self.skip_ws();
         let start = self.pos;
+        if self.rest().starts_with("0x") || self.rest().starts_with("0X") {
+            self.pos += 2;
+            let hex_start = self.pos;
+            while let Some(ch) = self.rest().chars().next() {
+                if ch.is_ascii_hexdigit() || ch == '_' {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let raw_hex = &self.src[hex_start..self.pos];
+            let cleaned: String = raw_hex.chars().filter(|&c| c != '_').collect();
+            if cleaned.is_empty() {
+                return Err(format!(
+                    "invalid hexadecimal literal {:?}",
+                    &self.src[start..self.pos]
+                ));
+            }
+            let value = u128::from_str_radix(&cleaned, 16).map_err(|_| {
+                format!(
+                    "invalid hexadecimal literal {:?}",
+                    &self.src[start..self.pos]
+                )
+            })?;
+            return Ok(value as f64);
+        }
         while let Some(ch) = self.rest().chars().next() {
             if ch.is_ascii_digit() || matches!(ch, '.' | 'e' | 'E' | '+' | '-') {
                 if matches!(ch, '+' | '-')

@@ -830,9 +830,17 @@ pub(super) fn clamp_usize(val: Option<&Value>, fallback: usize, min: usize, max:
     }
 }
 
-pub(super) fn read_body_date(val: Option<&Value>, fallback: DateTime<Utc>) -> DateTime<Utc> {
-    val.and_then(|v| parse_datetime_value(v).ok())
-        .unwrap_or(fallback)
+pub(super) fn read_body_date(
+    val: Option<&Value>,
+    field: &str,
+    fallback: DateTime<Utc>,
+) -> Result<DateTime<Utc>, AnalyticsApiError> {
+    match val {
+        None | Some(Value::Null) => Ok(fallback),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(fallback),
+        Some(value) => parse_datetime_value(value)
+            .map_err(|_| AnalyticsApiError::BadData(format!("{field} is not a valid date"))),
+    }
 }
 
 pub(super) fn read_service_ids(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
@@ -916,8 +924,8 @@ pub(crate) async fn llm_conversations(
     let empty = Map::new();
     let body = raw_body.as_object().unwrap_or(&empty);
     let now = Utc::now();
-    let end = read_body_date(body.get("endTime"), now);
-    let start = read_body_date(body.get("startTime"), end - Duration::days(7));
+    let end = read_body_date(body.get("endTime"), "endTime", now)?;
+    let start = read_body_date(body.get("startTime"), "startTime", end - Duration::days(7))?;
     if start > end {
         return Err(AnalyticsApiError::BadData(
             "startTime must be before endTime".into(),
@@ -1088,14 +1096,16 @@ pub(crate) async fn llm_conversation(
         .ok_or_else(|| AnalyticsApiError::BadData("This is not a conversation.".into()))?;
 
     let now = Utc::now();
-    let hint_start = body
-        .get("startTime")
-        .filter(|v| v.is_string())
-        .map(|v| read_body_date(Some(v), now));
-    let hint_end = body
-        .get("endTime")
-        .filter(|v| v.is_string())
-        .map(|v| read_body_date(Some(v), now));
+    let hint_start = match body.get("startTime") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => None,
+        Some(v) => Some(read_body_date(Some(v), "startTime", now)?),
+    };
+    let hint_end = match body.get("endTime") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => None,
+        Some(v) => Some(read_body_date(Some(v), "endTime", now)?),
+    };
 
     let pad = Duration::milliseconds(LLM_CONVERSATION_HINT_PADDING_MS);
     let start = match hint_start {
@@ -1340,7 +1350,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn llm_query_handler_parsers_cover_all_variants() {
+    fn llm_query_handler_parsers_cover_all_variants() -> Result<(), AnalyticsApiError> {
         let mut body = Map::new();
         assert!(read_issue_filter(&body).is_none());
         body.insert("issue".into(), json!("any"));
@@ -1365,9 +1375,10 @@ mod tests {
         assert_eq!(clamp_usize(None, 10, 1, 20), 10);
 
         let fallback = Utc::now();
-        assert_eq!(read_body_date(None, fallback), fallback);
-        let parsed = read_body_date(Some(&json!("2026-05-01T00:00:00Z")), fallback);
+        assert_eq!(read_body_date(None, "startTime", fallback)?, fallback);
+        let parsed = read_body_date(Some(&json!("2026-05-01T00:00:00Z")), "startTime", fallback)?;
         assert_ne!(parsed, fallback);
+        assert!(read_body_date(Some(&json!("yesterday")), "startTime", fallback).is_err());
 
         let uid = "11111111-1111-1111-1111-111111111111";
         let svcs: Map<String, Value> = json!({
@@ -1431,5 +1442,6 @@ mod tests {
         for no_question in [context, list.as_str()] {
             assert_eq!(normalize_preview_title(no_question), "");
         }
+        Ok(())
     }
 }

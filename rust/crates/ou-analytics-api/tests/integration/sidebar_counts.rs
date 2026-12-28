@@ -190,9 +190,13 @@ impl Explorer {
                 format!("toStartOfInterval({}, INTERVAL 30 MINUTE)", self.at),
                 json!({ "bucketSizeInMinutes": 30 }),
             ),
-            // Where midnight is half past two of UTC, by its old name.
+            // Where midnight is half past two of UTC, by its old name: answered as the UTC
+            // instant of local midnight (#21760).
             (
-                format!("toStartOfDay({}, 'America/St_Johns')", self.at),
+                format!(
+                    "toTimeZone(toDateTime(toStartOfDay({}, 'America/St_Johns'), 'America/St_Johns'), 'UTC')",
+                    self.at
+                ),
                 json!({ "bucketSizeInMinutes": 1440, "timezone": "Canada/Newfoundland" }),
             ),
         ] {

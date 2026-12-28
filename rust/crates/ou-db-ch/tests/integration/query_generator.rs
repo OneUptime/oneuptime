@@ -64,14 +64,14 @@ fn all_35_schema_ir_tables_compile_find_count_exists_update_delete(
                 .contains("(isNotNull(value) OR isNotNull(count))"));
         }
 
-        // Count (non-exact and exact)
+        // Count (non-exact and exact): both use throw on timeout (#21752)
         let c1 = gen.to_count_statement(&CountRequest {
             query: Map::new(),
             group_by: vec![],
             exact: false,
         })?;
         assert!(c1.statement.sql.contains("SELECT count() AS __count FROM"));
-        assert!(c1.statement.sql.contains("timeout_overflow_mode = 'break'"));
+        assert!(c1.statement.sql.contains("timeout_overflow_mode = 'throw'"));
 
         let c2 = gen.to_count_statement(&CountRequest {
             query: Map::new(),

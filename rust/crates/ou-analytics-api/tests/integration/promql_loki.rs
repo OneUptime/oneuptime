@@ -2435,7 +2435,9 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
                 })]),
             );
         }
-        if req.contains("MetricItemV3") && req.contains("AS histCount") {
+        if req.contains("MetricItemV3")
+            && (req.contains("AS timestampsMs") || req.contains("AS histCount"))
+        {
             if req.contains("empty_metric") {
                 return (200, String::new());
             }
@@ -2526,6 +2528,10 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
         "sgn(req_val)",
         "round(req_val)",
         "round(req_val, 0.5)",
+        "round(req_val, 0)",
+        "0x1f",
+        "0X1F",
+        "req_val > 0x01",
         "clamp(req_val, 0, 5)",
         "clamp(req_val, 10, 5)",
         "clamp_min(req_val, 0)",
@@ -2575,13 +2581,44 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
         assert_eq!(st, StatusCode::OK, "query failed: {q} -> {body}");
     }
 
+    // `#21763`: hexadecimal literals evaluate to their numeric values, and `round(v, 0)`
+    // returns `NaN` (matching Prometheus and Node) instead of 400.
+    let (st_hex, body_hex) = send_json(
+        &router,
+        Method::GET,
+        &format!("/prometheus/api/v1/query?query={}&time={t}", pct("0x1f")),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_hex, StatusCode::OK);
+    let hex_json: Value = serde_json::from_str(&body_hex)?;
+    assert_eq!(hex_json["data"]["result"][1], json!("31"));
+
+    let (st_rnd, body_rnd) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/query?query={}&time={t}",
+            pct("round(req_val, 0)")
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_rnd, StatusCode::OK);
+    let rnd_json: Value = serde_json::from_str(&body_rnd)?;
+    let rnd_val = rnd_json["data"]["result"][0]["value"][1]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(rnd_val, "NaN", "round(v, 0) must yield NaN: {rnd_json}");
+
     // Invalid argument errors in PromQL calls -> 400
     let bad_queries = [
         r#"quantile_over_time("x", req_val[5m])"#,
         "quantile_over_time(0.5, req_val)",
         "predict_linear(req_val, 60)",
         r#"predict_linear(req_val[5m], "x")"#,
-        "round(req_val, 0)",
         r#"clamp(req_val, "a", 5)"#,
         r#"clamp_min(req_val, "a")"#,
         r#"clamp_max(req_val, "a")"#,

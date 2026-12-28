@@ -842,12 +842,8 @@ pub(in crate::telemetry_api) async fn llm_setup_check(
 
     let now = Utc::now();
     let recent_start = now - ChronoDuration::days(LLM_SETUP_CHECK_RECENT_DAYS);
-    let window_start = body
-        .get("startTime")
-        .and_then(|v| parse_datetime_value(v).ok());
-    let window_end = body
-        .get("endTime")
-        .and_then(|v| parse_datetime_value(v).ok());
+    let window_start = parse_opt_body_datetime(&body, &["startTime"])?;
+    let window_end = parse_opt_body_datetime(&body, &["endTime"])?;
     let window = match (window_start, window_end) {
         (Some(ws), Some(we)) if ws <= we => Some((ws, we)),
         _ => None,

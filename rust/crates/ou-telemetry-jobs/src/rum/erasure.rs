@@ -147,10 +147,16 @@ pub struct ErasureRequest {
     pub product_analytics_rows_deleted: i64,
     /// The runs of it that failed.
     pub attempts: i32,
+    /// True when this request was reclaimed after being left `InProgress` by an
+    /// interrupted run, so tombstoned sessions are still deleted (#21758).
+    pub reclaimed_from_in_progress: bool,
 }
 
 impl ErasureRequest {
-    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+    fn from_row(
+        row: &sqlx::postgres::PgRow,
+        reclaimed_from_in_progress: bool,
+    ) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -163,6 +169,7 @@ impl ErasureRequest {
             chunks_deleted: i64::from(row.try_get::<i32, _>("chunksDeleted")?),
             product_analytics_rows_deleted: row.try_get("productAnalyticsRowsDeleted")?,
             attempts: row.try_get("attempts")?,
+            reclaimed_from_in_progress,
         })
     }
 
@@ -495,7 +502,9 @@ impl ErasureStore<'_> {
         request: &ErasureRequest,
     ) -> Result<ResolvedTargets, String> {
         let target = request.target();
-        let is_retry = request.attempts > 0;
+        // A reclaimed `InProgress` request may already have written tombstones before the
+        // previous process stopped, so treat it as a retry to ensure its rows are deleted (#21758).
+        let is_retry = request.attempts > 0 || request.reclaimed_from_in_progress;
         let erased: HashSet<String> = if is_retry {
             HashSet::new()
         } else {
@@ -871,12 +880,15 @@ impl ErasureStore<'_> {
 
         let mut count_filters = delete_filters.clone();
         if let Some(sessions) = &user_session_ids {
-            // Already erased, and counted, by whoever tombstoned them.
-            let already: HashSet<String> = if request.attempts > 0 {
-                erased_this_run.iter().cloned().collect()
-            } else {
-                read_erased_session_ids(self.cache, &request.project_id.to_string()).await?
-            };
+            // Already erased, and counted, by whoever tombstoned them. On retries and
+            // reclaimed `InProgress` runs, recount & delete tombstoned sessions so an
+            // interruption between tombstoning and deleting never leaves rows behind (#21758).
+            let already: HashSet<String> =
+                if request.attempts > 0 || request.reclaimed_from_in_progress {
+                    erased_this_run.iter().cloned().collect()
+                } else {
+                    read_erased_session_ids(self.cache, &request.project_id.to_string()).await?
+                };
             let uncounted: Vec<String> = sessions
                 .iter()
                 .filter(|id| !already.contains(*id))
@@ -1114,7 +1126,8 @@ pub async fn process_pending_erasure_requests(
     .fetch_all(&deps.pool)
     .await
     .map_err(|error| error.to_string())?;
-    // Left InProgress by a run that died: every step converges, so it is run again.
+    // Left InProgress by a run that died: reclaimed as a retry (`reclaimed_from_in_progress = true`)
+    // so sessions tombstoned before the interruption are still deleted before completing (#21758).
     let stale = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT {REQUEST_COLUMNS} FROM "RumSessionErasureRequest" WHERE "status" = 'InProgress' AND "updatedAt" < $2 AND "deletedAt" IS NULL ORDER BY "requestedAt" ASC LIMIT $1"#
     )))
@@ -1132,8 +1145,13 @@ pub async fn process_pending_erasure_requests(
 
     // By project, in order: one project's queue never interleaves another's.
     let mut by_project: Vec<(Uuid, Vec<ErasureRequest>)> = Vec::new();
-    for row in pending.iter().chain(stale.iter()) {
-        let request = ErasureRequest::from_row(row).map_err(|error| error.to_string())?;
+    for (row, is_reclaimed) in pending
+        .iter()
+        .map(|row| (row, false))
+        .chain(stale.iter().map(|row| (row, true)))
+    {
+        let request =
+            ErasureRequest::from_row(row, is_reclaimed).map_err(|error| error.to_string())?;
         match by_project
             .iter_mut()
             .find(|(project_id, _)| *project_id == request.project_id)
@@ -1207,7 +1225,7 @@ mod tests {
     use ou_workers::catalog::find_job_spec;
     use ou_workers::execution::JobDeadline;
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::Mutex as TokioMutex;
@@ -1710,6 +1728,7 @@ mod tests {
             sessions_deleted: 0,
             chunks_deleted: 0,
             product_analytics_rows_deleted: 0,
+            reclaimed_from_in_progress: false,
         };
         assert!(store
             .erase_product_analytics_subject(&bogus_req, &[], None)
@@ -1748,6 +1767,94 @@ mod tests {
         }
         ok_handle.abort();
         fail_handle.abort();
+        Ok(())
+    }
+
+    /// `#21758`: an erasure request interrupted between writing tombstones and issuing
+    /// ClickHouse deletes (left `InProgress` with `attempts = 0`) still deletes the
+    /// tombstoned sessions when reclaimed instead of skipping them and marking `Completed`.
+    #[tokio::test]
+    async fn reclaimed_in_progress_erasure_still_deletes_already_tombstoned_sessions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let cache = each_server_cache().await?.pop().ok_or("no cache")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        let seen_deletes = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen_deletes);
+        let (ch_url, ch_handle) = start_scripted_ch_server(Arc::new(move |req| {
+            if req.contains("AS chunkCount") {
+                (200, "{\"chunkCount\":\"4\"}\n".to_string())
+            } else if req.contains("DELETE") {
+                if let Ok(mut guard) = seen_srv.lock() {
+                    guard.push(req.to_string());
+                }
+                (200, String::new())
+            } else {
+                (200, String::new())
+            }
+        }))
+        .await?;
+        let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+        let deps = ExecutorDeps::new(pool.clone(), service, cache.clone()).with_clickhouse(ch);
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", version, name, slug)
+               VALUES ($1, NOW(), NOW(), 1, 'ErasureReclaim', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("erasure-reclaim-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Pre-write tombstones as if the server crashed right after tombstoning.
+        let sessions = vec!["e2-session-a".to_string(), "e2-session-b".to_string()];
+        write_erasure_tombstones(cache.as_ref(), &project_id.to_string(), &sessions).await?;
+
+        // Insert a stale `InProgress` request with `attempts = 0`.
+        let req_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "RumSessionErasureRequest"
+               ("_id", version, "projectId", "requestType", "targetValue", status, attempts, "requestedAt", "updatedAt")
+               VALUES ($1, 1, $2, 'BySessionId', 'e2-session-a,e2-session-b', 'InProgress', 0, NOW() - INTERVAL '3 hours', NOW() - INTERVAL '3 hours')"#,
+        )
+        .bind(req_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let summary = process_pending_erasure_requests(&deps, Utc::now()).await?;
+        assert_eq!(summary.requests, 1);
+        assert_eq!(summary.completed, 1);
+
+        let (status, sessions_deleted, chunks_deleted): (String, i32, i32) = sqlx::query_as(
+            r#"SELECT status, "sessionsDeleted", "chunksDeleted" FROM "RumSessionErasureRequest" WHERE "_id" = $1"#,
+        )
+        .bind(req_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status, "Completed");
+        assert_eq!(
+            sessions_deleted, 2,
+            "reclaimed request must delete both tombstoned sessions"
+        );
+        assert_eq!(chunks_deleted, 4);
+        let recorded_deletes = seen_deletes
+            .lock()
+            .map_err(|_| "seen_deletes mutex poisoned")?
+            .clone();
+        assert!(
+            !recorded_deletes.is_empty(),
+            "ClickHouse DELETE statements must run for tombstoned sessions on reclaim"
+        );
+
+        let tomb_key = crate::rum::tombstone::erased_sessions_key(&project_id.to_string());
+        cache.delete(&tomb_key).await?;
+        ch_handle.abort();
         Ok(())
     }
 }

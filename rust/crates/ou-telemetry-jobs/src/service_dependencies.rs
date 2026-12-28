@@ -84,12 +84,13 @@ pub struct DependencyWindow {
     pub max_rows: usize,
 }
 
-/// `SERVICE_DEPENDENCY_QUERY_SETTINGS`: a minute, then what was read so far; 2 GB, spilling
+/// `SERVICE_DEPENDENCY_QUERY_SETTINGS`: a minute with `throw` so timeouts fail
+/// explicitly instead of silently returning empty rows (#21752); 2 GB, spilling
 /// to disk past 1 GB; scan memory bounded; the background guardrails.
 fn query_settings() -> String {
     QuerySettings {
         max_execution_time_secs: Some(60),
-        timeout_overflow_mode: Some(TimeoutOverflowMode::Break),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
         max_memory_usage_bytes: 2_000_000_000,
         max_bytes_before_external_group_by: 1_000_000_000,
         max_bytes_before_external_sort: 1_000_000_000,
@@ -2332,5 +2333,21 @@ mod tests {
         let names = service_names(&pool, project_id, &[svc_id]).await?;
         assert_eq!(names, vec![(svc_id.to_string(), "Checkout".to_string())]);
         Ok(())
+    }
+
+    /// `#21752`: service dependency reads run with `timeout_overflow_mode = 'throw'` so a
+    /// timed-out project logs an error and counts as failed instead of silently producing
+    /// empty dependencies.
+    #[test]
+    fn service_dependency_query_settings_throw_on_timeout() {
+        let clause = query_settings();
+        assert!(
+            clause.contains("timeout_overflow_mode = 'throw'"),
+            "{clause}"
+        );
+        assert!(
+            !clause.contains("timeout_overflow_mode = 'break'"),
+            "{clause}"
+        );
     }
 }
