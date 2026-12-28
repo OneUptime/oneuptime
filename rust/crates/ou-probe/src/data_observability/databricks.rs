@@ -9,8 +9,11 @@ use super::*;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use http::Method;
+use ou_data_source_reader::http::{classify_databricks_answer, DataSourceHttpRetry};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
+use ou_security_connectors::transport::{HttpBody, HttpRequest};
+use std::sync::Arc;
 use std::time::Instant;
 
 const FIRST_WAIT_SECS: u64 = 30;
@@ -237,7 +240,7 @@ fn read_databricks_rows(
 struct DatabricksApiClient {
     connection: DatabricksConnection,
     base_url: String,
-    http: GuardedHttpClient,
+    retry: DataSourceHttpRetry,
     oauth_token: Option<(String, i64)>,
     poll_wait: Duration,
     statement_deadline: Duration,
@@ -251,14 +254,21 @@ impl DatabricksApiClient {
         policy: &SsrfPolicy,
         poll_wait: Duration,
     ) -> Self {
+        let transport = Arc::new(GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT));
         Self {
             connection,
             base_url: base_url.trim_end_matches('/').to_string(),
-            http: GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT),
+            retry: DataSourceHttpRetry::new(transport, classify_databricks_answer, "Databricks"),
             oauth_token: None,
             poll_wait,
             statement_deadline: STATEMENT_DEADLINE,
         }
+    }
+
+    #[cfg(test)]
+    fn without_sleep(mut self) -> Self {
+        self.retry = self.retry.without_sleep();
+        self
     }
 
     async fn bearer_token(&mut self) -> Result<String, String> {
@@ -275,20 +285,25 @@ impl DatabricksApiClient {
         let csec = self.connection.client_secret.as_deref().unwrap_or_default();
         let basic = STANDARD.encode(format!("{cid}:{csec}"));
         let url = format!("{}/oidc/v1/token", self.base_url);
-        let headers = vec![
-            ("Authorization".to_string(), format!("Basic {basic}")),
-            (
-                "Content-Type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            ),
-            ("Accept".to_string(), "application/json".to_string()),
-        ];
-        let body = b"grant_type=client_credentials&scope=all-apis".to_vec();
-        let resp = self
-            .http
-            .send(Method::POST, &url, &headers, Some(body), None)
+        let exchange = self
+            .retry
+            .exchange(true, true, move |_attempt| {
+                let url = url.clone();
+                let basic = basic.clone();
+                async move {
+                    let mut req = HttpRequest::new(Method::POST, url, REQUEST_TIMEOUT)
+                        .header("Authorization", format!("Basic {basic}"))
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("Accept", "application/json");
+                    req.body = Some(HttpBody::Text(
+                        "grant_type=client_credentials&scope=all-apis".to_string(),
+                    ));
+                    Ok(req)
+                }
+            })
             .await
-            .map_err(|e| format!("Databricks OAuth2 sign-in failed: {e}"))?;
+            .map_err(|e| format!("Databricks OAuth2 sign-in failed: {}", e.message))?;
+        let resp = exchange.response;
         if resp.status >= 400 {
             return Err(format!(
                 "Databricks OAuth2 sign-in returned HTTP {}: {}",
@@ -323,12 +338,34 @@ impl DatabricksApiClient {
     ) -> Result<Map<String, Value>, String> {
         let token = self.bearer_token().await?;
         let url = format!("{}{path}", self.base_url);
-        let headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
-        let resp = self
-            .http
-            .send_json(method, &url, &headers, body, None)
+        let payload = body.map(Value::to_string);
+        let is_safe_to_repeat = method == Method::GET;
+        let exchange = self
+            .retry
+            .exchange(is_safe_to_repeat, true, move |_attempt| {
+                let method = method.clone();
+                let url = url.clone();
+                let token = token.clone();
+                let payload = payload.clone();
+                async move {
+                    let mut req = HttpRequest::new(method, url, REQUEST_TIMEOUT)
+                        .header("Accept", "application/json")
+                        .header("Authorization", format!("Bearer {token}"));
+                    if let Some(json_text) = payload {
+                        req = req.header("Content-Type", "application/json");
+                        req.body = Some(HttpBody::Text(json_text));
+                    }
+                    Ok(req)
+                }
+            })
             .await
-            .map_err(|e| format!("Databricks could not be reached while {operation}: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Databricks could not be reached while {operation}: {}",
+                    e.message
+                )
+            })?;
+        let resp = exchange.response;
         if (300..400).contains(&resp.status) {
             return Err(format!(
                 "Databricks returned HTTP {} redirect while {operation}; redirects are not followed.",
@@ -583,6 +620,10 @@ async fn collect_databricks_at(
     } = *ctx;
     let catalog_name = connection.catalog.clone();
     let mut api = DatabricksApiClient::new(connection, base_url, trusted_cas, policy, poll_wait);
+    #[cfg(test)]
+    if poll_wait.is_zero() {
+        api = api.without_sleep();
+    }
     let collected_at = Utc::now();
     let mut warnings = Vec::new();
     let mut tables = Vec::new();
@@ -845,7 +886,8 @@ mod tests {
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
             Duration::ZERO,
-        );
+        )
+        .without_sleep();
 
         let err_json = client
             .send_api(Method::GET, "/json-err", None, "listing schemas")
@@ -955,7 +997,8 @@ mod tests {
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
             Duration::ZERO,
-        );
+        )
+        .without_sleep();
 
         let rows = client
             .query_sql("SELECT CHUNKED", &["p1".to_string()], "chunked query")
@@ -981,6 +1024,148 @@ mod tests {
             .ok_or("expected timeout error")?;
         assert!(timeout_err.contains("did not finish in time"));
         assert_eq!(cancels.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_transient_oauth_get_and_undone_statement_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_bg = Arc::clone(&token_hits);
+        let stmt_undone_hits = Arc::new(AtomicUsize::new(0));
+        let stmt_undone_bg = Arc::clone(&stmt_undone_hits);
+        let stmt_bare_503_hits = Arc::new(AtomicUsize::new(0));
+        let stmt_bare_503_bg = Arc::clone(&stmt_bare_503_hits);
+        let stmt_quota_429_hits = Arc::new(AtomicUsize::new(0));
+        let stmt_quota_429_bg = Arc::clone(&stmt_quota_429_hits);
+
+        let app = Router::new()
+            .route(
+                "/oidc/v1/token",
+                post(move || {
+                    let hits = Arc::clone(&token_hits_bg);
+                    async move {
+                        if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({ "error_code": "TEMPORARILY_UNAVAILABLE" })),
+                            )
+                                .into_response()
+                        } else {
+                            Json(json!({ "access_token": "m2m-tok", "expires_in": 3600 }))
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/2.0/sql/statements",
+                post(move |Json(body): Json<Value>| {
+                    let undone = Arc::clone(&stmt_undone_bg);
+                    let bare = Arc::clone(&stmt_bare_503_bg);
+                    let quota = Arc::clone(&stmt_quota_429_bg);
+                    async move {
+                        let sql = body
+                            .get("statement")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if sql.contains("UNDONE") {
+                            match undone.fetch_add(1, Ordering::SeqCst) {
+                                0 => (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(json!({
+                                        "error_code": "TEMPORARILY_UNAVAILABLE",
+                                        "message": "starting warehouse",
+                                        "details": [{
+                                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                            "retry_delay": "2s"
+                                        }]
+                                    })),
+                                )
+                                    .into_response(),
+                                1 => (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    Json(json!({
+                                        "error_code": "RESOURCE_EXHAUSTED",
+                                        "message": "rate limit",
+                                        "details": [{
+                                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                            "retry_delay": "1s"
+                                        }]
+                                    })),
+                                )
+                                    .into_response(),
+                                _ => Json(json!({
+                                    "statement_id": "stmt-ok",
+                                    "status": { "state": "SUCCEEDED" },
+                                    "manifest": { "schema": { "columns": [{ "name": "v" }] } },
+                                    "result": { "data_array": [["42"]] }
+                                }))
+                                .into_response(),
+                            }
+                        } else if sql.contains("BARE_503") {
+                            bare.fetch_add(1, Ordering::SeqCst);
+                            (StatusCode::SERVICE_UNAVAILABLE, "gateway 503").into_response()
+                        } else {
+                            quota.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                Json(json!({
+                                    "error_code": "RESOURCE_EXHAUSTED",
+                                    "message": "hard quota exceeded"
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+
+        let addr = serve(app).await?;
+        let conn = DatabricksConnection {
+            host: "adb-123.azuredatabricks.net".to_string(),
+            token: None,
+            client_id: Some("cid".to_string()),
+            client_secret: Some("csec".to_string()),
+            catalog: "main".to_string(),
+            warehouse_id: Some("wh1".to_string()),
+        };
+        let mut client = DatabricksApiClient::new(
+            conn,
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        // OAuth2 retries 503 once; POST /statements retries TEMPORARILY_UNAVAILABLE + 429 w/ RetryInfo.
+        let rows = client
+            .query_sql("SELECT UNDONE", &[], "running retry test")
+            .await
+            .map_err(|e| format!("expected retries to succeed: {e}"))?;
+        assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(stmt_undone_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("v"), Some(&json!("42")));
+
+        // Bare 503 without error_code may have accepted the statement -> NOT retried for POST.
+        let bare_err = client
+            .query_sql("SELECT BARE_503", &[], "testing bare 503")
+            .await
+            .err()
+            .ok_or("expected bare 503 error")?;
+        assert!(bare_err.contains("HTTP 503"));
+        assert_eq!(stmt_bare_503_hits.load(Ordering::SeqCst), 1);
+
+        // 429 RESOURCE_EXHAUSTED with no RetryInfo/Retry-After -> NOT retried.
+        let quota_err = client
+            .query_sql("SELECT QUOTA_429", &[], "testing hard 429")
+            .await
+            .err()
+            .ok_or("expected 429 error")?;
+        assert!(quota_err.contains("HTTP 429"));
+        assert_eq!(stmt_quota_429_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

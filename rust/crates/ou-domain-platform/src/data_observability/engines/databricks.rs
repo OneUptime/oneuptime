@@ -3,10 +3,11 @@
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::CheckLimits;
+pub use crate::data_observability::engines::http::classify_databricks_answer;
 use crate::data_observability::engines::http::{
     busy_of_exchange, failed_answer_error, is_request_id, read_body_text, read_error_code,
-    retry_after_ms, unreached_error, DataSourceBusy, DataSourceHttpRetry, EngineError,
-    FailedAnswer, HttpRetryVerdict,
+    rpc_error_detail as error_detail, unreached_error, DataSourceBusy, DataSourceHttpRetry,
+    EngineError, FailedAnswer,
 };
 use crate::data_observability::engines::{
     json_map_to_row, read_count_json, read_lineage_row, read_lookback, stringify_json, CatalogRead,
@@ -23,7 +24,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::Method;
 use ou_database_agent::rows::Row;
-use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -253,57 +254,6 @@ pub fn read_databricks_rows(
         rows.push(row);
     }
     rows
-}
-
-fn read_duration_ms(value: Option<&Value>) -> Option<u64> {
-    let text = value?.as_str()?.trim();
-    let secs = text.strip_suffix('s')?.parse::<f64>().ok()?;
-    (secs.is_finite() && secs > 0.0).then_some((secs * 1000.0).round() as u64)
-}
-
-fn error_detail<'a>(body: &'a Map<String, Value>, ty: &str) -> Option<&'a Map<String, Value>> {
-    let suffix = format!(".{ty}");
-    body.get("details")?
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_object)
-        .find(|entry| {
-            entry
-                .get("@type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.trim().ends_with(&suffix))
-        })
-}
-
-/// Classifies a Databricks HTTP answer for retry (`classifyDatabricksAnswer`).
-pub fn classify_databricks_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    let body = serde_json::from_str::<Value>(&response.body_text)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let error_code = body
-        .get("error_code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    let retry_delay_ms =
-        error_detail(&body, "RetryInfo").and_then(|d| read_duration_ms(d.get("retry_delay")));
-
-    if response.status == 503 {
-        return Some(
-            HttpRetryVerdict::unavailable()
-                .with_undone(!error_code.is_empty())
-                .with_wait_in_ms(retry_delay_ms),
-        );
-    }
-    if response.status == 429 {
-        let says_how_long = retry_delay_ms.is_some()
-            || retry_after_ms(response, Utc::now().timestamp_millis()).is_some();
-        if error_code.is_empty() || says_how_long {
-            return Some(HttpRetryVerdict::throttled().with_wait_in_ms(retry_delay_ms));
-        }
-    }
-    None
 }
 
 fn error_of(body: &Map<String, Value>, fallback: &str) -> String {
@@ -1180,6 +1130,7 @@ impl std::fmt::Debug for DatabricksCatalog {
 mod tests {
     use super::*;
     use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use ou_security_connectors::transport::HttpResponse;
     use serde_json::json;
     use std::collections::BTreeMap;
 

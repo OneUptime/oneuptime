@@ -8,8 +8,11 @@ use super::egress::{
 use super::*;
 use async_trait::async_trait;
 use http::Method;
+use ou_data_source_reader::http::{classify_aws_answer, DataSourceHttpRetry};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::{sign_aws_request, AwsSignInput, SsrfPolicy};
+use ou_security_connectors::transport::{HttpBody, HttpRequest};
+use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -229,7 +232,7 @@ struct AthenaApiClient {
     connection: AthenaConnection,
     glue_endpoint: String,
     athena_endpoint: String,
-    http: GuardedHttpClient,
+    retry: DataSourceHttpRetry,
     poll_wait: Duration,
     query_deadline: Duration,
 }
@@ -243,18 +246,25 @@ impl AthenaApiClient {
         policy: &SsrfPolicy,
         poll_wait: Duration,
     ) -> Self {
+        let transport = Arc::new(GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT));
         Self {
             connection,
             glue_endpoint,
             athena_endpoint,
-            http: GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT),
+            retry: DataSourceHttpRetry::new(transport, classify_aws_answer, "Amazon Athena"),
             poll_wait,
             query_deadline: ATHENA_QUERY_DEADLINE,
         }
     }
 
+    #[cfg(test)]
+    fn without_sleep(mut self) -> Self {
+        self.retry = self.retry.without_sleep();
+        self
+    }
+
     async fn aws_rpc(
-        &self,
+        &mut self,
         service: &str,
         endpoint: &str,
         target: &str,
@@ -266,36 +276,67 @@ impl AthenaApiClient {
             Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or_default()),
             None => parsed.host_str().unwrap_or_default().to_string(),
         };
-        let payload_bytes = body.to_string().into_bytes();
-        let extra = vec![
-            ("Content-Type", "application/x-amz-json-1.1"),
-            ("X-Amz-Target", target),
-        ];
-        let signed = sign_aws_request(&AwsSignInput {
-            method: "POST",
-            host: &host,
-            path: parsed.path(),
-            query: &[],
-            region: &self.connection.region,
-            service,
-            access_key_id: &self.connection.access_key_id,
-            secret_access_key: &self.connection.secret_access_key,
-            session_token: self.connection.session_token.as_deref(),
-            headers: &extra,
-            body: &payload_bytes,
-            now: Utc::now(),
-        });
-        let mut headers: Vec<(String, String)> = signed
-            .into_iter()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case("host"))
-            .collect();
-        headers.push(("Accept".to_string(), "application/json".to_string()));
+        let path = parsed.path().to_string();
+        let payload_text = body.to_string();
+        let endpoint_owned = endpoint.to_string();
+        let service_owned = service.to_string();
+        let target_owned = target.to_string();
+        let region = self.connection.region.clone();
+        let access_key_id = self.connection.access_key_id.clone();
+        let secret_access_key = self.connection.secret_access_key.clone();
+        let session_token = self.connection.session_token.clone();
 
-        let resp = self
-            .http
-            .send(Method::POST, endpoint, &headers, Some(payload_bytes), None)
+        let exchange = self
+            .retry
+            .exchange(true, true, move |_attempt| {
+                let host = host.clone();
+                let path = path.clone();
+                let payload_text = payload_text.clone();
+                let endpoint = endpoint_owned.clone();
+                let service = service_owned.clone();
+                let target = target_owned.clone();
+                let region = region.clone();
+                let access_key_id = access_key_id.clone();
+                let secret_access_key = secret_access_key.clone();
+                let session_token = session_token.clone();
+                async move {
+                    let extra = [
+                        ("Content-Type", "application/x-amz-json-1.1"),
+                        ("X-Amz-Target", target.as_str()),
+                    ];
+                    let signed = sign_aws_request(&AwsSignInput {
+                        method: "POST",
+                        host: &host,
+                        path: &path,
+                        query: &[],
+                        region: &region,
+                        service: &service,
+                        access_key_id: &access_key_id,
+                        secret_access_key: &secret_access_key,
+                        session_token: session_token.as_deref(),
+                        headers: &extra,
+                        body: payload_text.as_bytes(),
+                        now: Utc::now(),
+                    });
+                    let mut req = HttpRequest::new(Method::POST, endpoint, REQUEST_TIMEOUT);
+                    for (k, v) in signed {
+                        if !k.eq_ignore_ascii_case("host") {
+                            req = req.header(&k, v);
+                        }
+                    }
+                    req = req.header("Accept", "application/json");
+                    req.body = Some(HttpBody::Text(payload_text));
+                    Ok(req)
+                }
+            })
             .await
-            .map_err(|e| format!("AWS {service} could not be reached while {operation}: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "AWS {service} could not be reached while {operation}: {}",
+                    e.message
+                )
+            })?;
+        let resp = exchange.response;
         if (300..400).contains(&resp.status) {
             return Err(format!(
                 "AWS {service} returned HTTP {} redirect while {operation}; redirects are not followed.",
@@ -324,25 +365,29 @@ impl AthenaApiClient {
         })
     }
 
-    async fn get_database(&self) -> Result<(), String> {
+    async fn get_database(&mut self) -> Result<(), String> {
+        let endpoint = self.glue_endpoint.clone();
+        let req = json!({ "Name": self.connection.database });
         self.aws_rpc(
             "glue",
-            &self.glue_endpoint,
+            &endpoint,
             "AWSGlue.GetDatabase",
-            &json!({ "Name": self.connection.database }),
+            &req,
             "checking Glue database",
         )
         .await
         .map(|_| ())
     }
 
-    async fn get_tables(&self, max_tables: usize) -> Result<Vec<Value>, String> {
+    async fn get_tables(&mut self, max_tables: usize) -> Result<Vec<Value>, String> {
+        let endpoint = self.glue_endpoint.clone();
+        let database = self.connection.database.clone();
         let mut out = Vec::new();
         let mut next_token: Option<String> = None;
         let mut seen_tokens: HashSet<String> = HashSet::new();
         for _ in 0..MAX_TABLE_PAGES {
             let mut req = json!({
-                "DatabaseName": self.connection.database,
+                "DatabaseName": database,
                 "MaxResults": 100
             });
             if let Some(tok) = &next_token {
@@ -351,7 +396,7 @@ impl AthenaApiClient {
             let body = self
                 .aws_rpc(
                     "glue",
-                    &self.glue_endpoint,
+                    &endpoint,
                     "AWSGlue.GetTables",
                     &req,
                     "listing Glue tables",
@@ -380,12 +425,13 @@ impl AthenaApiClient {
     }
 
     async fn query_athena(
-        &self,
+        &mut self,
         sql: &str,
         params: &[String],
         max_bytes_scanned: Option<u64>,
         operation: &str,
     ) -> Result<Vec<Row>, String> {
+        let endpoint = self.athena_endpoint.clone();
         let statement = interpolate_athena_params(sql, params);
         let mut start_req = json!({
             "QueryString": statement,
@@ -402,7 +448,7 @@ impl AthenaApiClient {
         let started_body = self
             .aws_rpc(
                 "athena",
-                &self.athena_endpoint,
+                &endpoint,
                 "AmazonAthena.StartQueryExecution",
                 &start_req,
                 operation,
@@ -420,7 +466,7 @@ impl AthenaApiClient {
             let status_body = self
                 .aws_rpc(
                     "athena",
-                    &self.athena_endpoint,
+                    &endpoint,
                     "AmazonAthena.GetQueryExecution",
                     &json!({ "QueryExecutionId": exec_id }),
                     operation,
@@ -458,7 +504,7 @@ impl AthenaApiClient {
                         let _ = self
                             .aws_rpc(
                                 "athena",
-                                &self.athena_endpoint,
+                                &endpoint,
                                 "AmazonAthena.StopQueryExecution",
                                 &json!({ "QueryExecutionId": exec_id }),
                                 "stopping query",
@@ -488,7 +534,7 @@ impl AthenaApiClient {
             let res = self
                 .aws_rpc(
                     "athena",
-                    &self.athena_endpoint,
+                    &endpoint,
                     "AmazonAthena.GetQueryResults",
                     &req,
                     operation,
@@ -582,6 +628,10 @@ async fn collect_athena_at(
         policy,
         poll_wait,
     );
+    #[cfg(test)]
+    if poll_wait.is_zero() {
+        api = api.without_sleep();
+    }
     api.get_database().await?;
     let collected_at = Utc::now();
     let glue_tables = api.get_tables(work.max_tables).await?;
@@ -798,14 +848,15 @@ mod tests {
 
         let addr = serve(app).await?;
         let endpoint = format!("http://{addr}/");
-        let client = AthenaApiClient::new(
+        let mut client = AthenaApiClient::new(
             test_connection(),
             endpoint.clone(),
             endpoint,
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
             Duration::ZERO,
-        );
+        )
+        .without_sleep();
         let rows = client
             .query_athena(
                 "SELECT value FROM clicks WHERE author = ? AND extra = ?",
@@ -966,14 +1017,15 @@ mod tests {
 
         let addr = serve(app).await?;
         let base = format!("http://{addr}");
-        let client = AthenaApiClient::new(
+        let mut client = AthenaApiClient::new(
             test_connection(),
             base.clone(),
             base.clone(),
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
             Duration::ZERO,
-        );
+        )
+        .without_sleep();
 
         let err_json = client
             .aws_rpc("athena", &format!("{base}/json-err"), "T", &json!({}), "op")
@@ -1004,6 +1056,169 @@ mod tests {
             .err()
             .ok_or("expected non-json")?;
         assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_aws_throttling_and_503_preserving_client_request_token_and_resigning(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let glue_hits = Arc::new(AtomicUsize::new(0));
+        let glue_hits_bg = Arc::clone(&glue_hits);
+        let seen_tokens: Arc<std::sync::Mutex<Vec<(String, String)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_tokens_bg = Arc::clone(&seen_tokens);
+        let denied_hits = Arc::new(AtomicUsize::new(0));
+        let denied_hits_bg = Arc::clone(&denied_hits);
+
+        let app = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap, body_text: String| {
+                let glue_hits = Arc::clone(&glue_hits_bg);
+                let seen_tokens = Arc::clone(&seen_tokens_bg);
+                let denied_hits = Arc::clone(&denied_hits_bg);
+                async move {
+                    let body: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    match target {
+                        "AWSGlue.GetDatabase" => {
+                            if glue_hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                                (
+                                    StatusCode::BAD_REQUEST,
+                                    [("x-amz-retry-after", "100")],
+                                    Json(json!({
+                                        "__type": "ThrottlingException",
+                                        "Message": "Rate exceeded"
+                                    })),
+                                )
+                                    .into_response()
+                            } else {
+                                Json(json!({ "Database": { "Name": "analytics" } })).into_response()
+                            }
+                        }
+                        "AmazonAthena.StartQueryExecution" => {
+                            let sql = body
+                                .get("QueryString")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if sql.contains("DENIED") {
+                                denied_hits.fetch_add(1, Ordering::SeqCst);
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({
+                                        "__type": "AccessDeniedException",
+                                        "Message": "Access denied"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            let tok = body
+                                .get("ClientRequestToken")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_string();
+                            let attempt = {
+                                let mut guard = seen_tokens.lock().ok();
+                                if let Some(ref mut list) = guard {
+                                    list.push((tok, auth));
+                                    list.len()
+                                } else {
+                                    1
+                                }
+                            };
+                            match attempt {
+                                1 => (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(json!({
+                                        "__type": "ServiceUnavailableException",
+                                        "Message": "temporarily unavailable"
+                                    })),
+                                )
+                                    .into_response(),
+                                2 => (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    Json(json!({
+                                        "__type": "TooManyRequestsException",
+                                        "Message": "too many requests"
+                                    })),
+                                )
+                                    .into_response(),
+                                _ => {
+                                    Json(json!({ "QueryExecutionId": "qe-retry" })).into_response()
+                                }
+                            }
+                        }
+                        "AmazonAthena.GetQueryExecution" => Json(json!({
+                            "QueryExecution": { "Status": { "State": "SUCCEEDED" } }
+                        }))
+                        .into_response(),
+                        "AmazonAthena.GetQueryResults" => Json(json!({
+                            "ResultSet": {
+                                "ResultSetMetadata": {
+                                    "ColumnInfo": [{ "Name": "v", "Type": "bigint" }]
+                                },
+                                "Rows": [
+                                    { "Data": [{ "VarCharValue": "v" }] },
+                                    { "Data": [{ "VarCharValue": "7" }] }
+                                ]
+                            }
+                        }))
+                        .into_response(),
+                        other => Json(json!({ "unexpected": other })).into_response(),
+                    }
+                }
+            }),
+        );
+
+        let addr = serve(app).await?;
+        let endpoint = format!("http://{addr}/");
+        let mut client = AthenaApiClient::new(
+            test_connection(),
+            endpoint.clone(),
+            endpoint,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        client
+            .get_database()
+            .await
+            .map_err(|e| format!("expected Glue throttle retry to succeed: {e}"))?;
+        assert_eq!(glue_hits.load(Ordering::SeqCst), 2);
+
+        let rows = client
+            .query_athena("SELECT 7", &[], None, "retry athena")
+            .await
+            .map_err(|e| format!("expected Athena retry to succeed: {e}"))?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("v").as_text().as_deref(), Some("7"));
+
+        let recorded = seen_tokens.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(recorded.len(), 3, "expected 3 tries (503, 429, 200)");
+        assert!(!recorded[0].0.is_empty());
+        assert_eq!(recorded[0].0, recorded[1].0);
+        assert_eq!(recorded[0].0, recorded[2].0);
+        assert!(recorded
+            .iter()
+            .all(|(_, auth)| auth.starts_with("AWS4-HMAC-SHA256")));
+
+        // 400 AccessDeniedException must NOT be retried.
+        let err = client
+            .query_athena("SELECT DENIED", &[], None, "denied athena")
+            .await
+            .err()
+            .ok_or("expected AccessDeniedException error")?;
+        assert!(err.contains("HTTP 400"));
+        assert_eq!(denied_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }
