@@ -700,11 +700,9 @@ impl RbacEngine {
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;
         scope_predicates.extend(record_preds);
         // A filter on a column the caller reads on fewer of the records reaches only those.
-        if op == DatabaseRequestType::Read {
-            for pred in kept_columns::query_narrowing(table, &query, props, &held) {
-                if !scope_predicates.contains(&pred) {
-                    scope_predicates.push(pred);
-                }
+        for pred in kept_columns::query_narrowing(table, &query, props, &held, op) {
+            if !scope_predicates.contains(&pred) {
+                scope_predicates.push(pred);
             }
         }
         // A write needs a read (Node's `ReadPermission.getNarrowingOperations`): an update's or a
