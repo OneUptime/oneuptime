@@ -58,6 +58,10 @@ pub const FIRST_READ_TTL: Duration = SHARED_READ_TTL;
 pub const CURRENT_STATE_FRESH: Duration = Duration::from_secs(5);
 /// How long a key's current state is served while it cannot be read again.
 pub const CURRENT_STATE_STALE_GRACE: Duration = POSITIVE_TTL;
+/// How long a previously-read key policy and project standing continue to be
+/// served while PostgreSQL is unreachable, unless invalidated by a generation
+/// bump or explicit eviction (#21746).
+pub const LOOKUP_STALE_GRACE: Duration = Duration::from_secs(15 * 60);
 /// How often a key's `lastUsedAt` is written, at most, by one process.
 pub const LAST_USED_THROTTLE: Duration = Duration::from_secs(5 * 60);
 /// How long a process goes by what it found of the keys' protection at rest.
@@ -288,6 +292,7 @@ pub struct ProjectAdmission {
     pay_as_you_go: Arc<dyn PayAsYouGo>,
     clock: Arc<dyn CacheClock>,
     blocked: Arc<BlockedProjectCache>,
+    stale_blocked: Arc<BlockedProjectCache>,
 }
 
 impl ProjectAdmission {
@@ -298,21 +303,26 @@ impl ProjectAdmission {
         clock: Arc<dyn CacheClock>,
     ) -> Self {
         let blocked = Arc::new(Mutex::new(TtlCache::new(MAX_CACHED_LOOKUPS)));
+        let stale_blocked = Arc::new(Mutex::new(TtlCache::new(MAX_CACHED_LOOKUPS)));
         let mut live = ADMISSIONS_OF_THIS_PROCESS.lock();
         live.retain(|weak| weak.strong_count() > 0);
         live.push(Arc::downgrade(&blocked));
+        live.push(Arc::downgrade(&stale_blocked));
         drop(live);
         Self {
             pool,
             pay_as_you_go,
             clock,
             blocked,
+            stale_blocked,
         }
     }
 
     /// Evicts any cached blocked/deleted standing for `project_id`.
     pub fn forget_project(&self, project_id: &str) {
-        self.blocked.lock().delete(&project_id.to_ascii_lowercase());
+        let key = project_id.to_ascii_lowercase();
+        self.blocked.lock().delete(&key);
+        self.stale_blocked.lock().delete(&key);
     }
 
     /// `Ok` when `project_id` may send telemetry now.
@@ -326,31 +336,48 @@ impl ProjectAdmission {
     }
 
     /// Whether `project_id` is blocked or no longer present (deleted or invalid); fails closed so
-    /// a missing or soft-deleted project is never admitted.
+    /// a missing or soft-deleted project is never admitted. When PostgreSQL cannot be reached,
+    /// continues with the last-read standing within [`LOOKUP_STALE_GRACE`] (#21746).
     pub async fn is_project_blocked(&self, project_id: &str) -> Result<bool, IngestionKeyError> {
         let key = project_id.to_ascii_lowercase();
-        if let Some(is_blocked) = self.blocked.lock().get(&key, self.clock.now()) {
+        let now = self.clock.now();
+        if let Some(is_blocked) = self.blocked.lock().get(&key, now) {
             return Ok(is_blocked);
         }
         let is_blocked = match Uuid::parse_str(&key) {
             Ok(id) => match sqlx::query_scalar::<_, Option<bool>>(PROJECT_BLOCKED_SQL)
                 .bind(id)
                 .fetch_optional(&self.pool)
-                .await?
+                .await
             {
                 // Only a live, unblocked project row is admitted; blocked, missing, or
                 // soft-deleted projects are refused.
-                Some(Some(true)) | None => true,
-                Some(Some(false) | None) => false,
+                Ok(Some(Some(true)) | None) => true,
+                Ok(Some(Some(false) | None)) => false,
+                Err(err) => {
+                    if let Some(stale) = self.stale_blocked.lock().get(&key, now) {
+                        tracing::warn!(
+                            error = %err,
+                            project_id = %key,
+                            "ProjectAdmission: PostgreSQL unreachable; serving last-read project standing"
+                        );
+                        self.blocked
+                            .lock()
+                            .set(&key, stale, CURRENT_STATE_FRESH, now);
+                        return Ok(stale);
+                    }
+                    return Err(err.into());
+                }
             },
             Err(_) => true,
         };
-        self.blocked.lock().set(
-            &key,
-            is_blocked,
-            BLOCKED_PROJECT_CACHE_TTL,
-            self.clock.now(),
-        );
+        let now = self.clock.now();
+        self.blocked
+            .lock()
+            .set(&key, is_blocked, BLOCKED_PROJECT_CACHE_TTL, now);
+        self.stale_blocked
+            .lock()
+            .set(&key, is_blocked, LOOKUP_STALE_GRACE, now);
         Ok(is_blocked)
     }
 }
@@ -410,6 +437,9 @@ struct KeyRow {
 struct KeyCaches {
     // By the SHA-256 of the presented secret: its key, or `None` for no key.
     lookups: TtlCache<Option<CachedLookup>>,
+    // Last-read key policy kept longer so active keys survive a brief PostgreSQL
+    // outage while their generation stays unchanged (#21746).
+    stale_lookups: TtlCache<CachedLookup>,
     // By the same digest: the id of the key the secret was last found to be.
     key_id_by_secret: TtlCache<String>,
     // By `<key id>|<generation>`.
@@ -471,6 +501,7 @@ impl PgIngestionKeys {
             clock,
             caches: Mutex::new(KeyCaches {
                 lookups: TtlCache::new(MAX_CACHED_LOOKUPS),
+                stale_lookups: TtlCache::new(MAX_CACHED_LOOKUPS),
                 key_id_by_secret: TtlCache::new(MAX_CACHED_LOOKUPS),
                 current: TtlCache::new(MAX_CACHED_LOOKUPS),
                 last_used: TtlCache::new(MAX_LAST_USED_KEYS),
@@ -529,12 +560,35 @@ impl PgIngestionKeys {
                 .set(&cache_key, None, NEGATIVE_TTL, self.clock.now());
             return Ok(None);
         }
-        match self
-            .read_by_secret(&cache_key, secret, known_key_id)
-            .await?
-        {
-            Some(policy) => self.admit(policy).await.map(Some),
-            None => Ok(None),
+        match self.read_by_secret(&cache_key, secret, known_key_id).await {
+            Ok(Some(policy)) => self.admit(policy).await.map(Some),
+            Ok(None) => Ok(None),
+            Err(IngestionKeyError::Unavailable(why)) => {
+                let stale = self
+                    .caches
+                    .lock()
+                    .stale_lookups
+                    .get(&cache_key, self.clock.now());
+                if let Some(stale) = stale {
+                    let key_id = stale.policy.ingestion_key_id.to_ascii_lowercase();
+                    if self.generations.get(&key_id).await == stale.generation {
+                        tracing::warn!(
+                            error = %why,
+                            key_id = %key_id,
+                            "TelemetryIngestionKeyService: PostgreSQL unreachable; continuing with last-read key policy"
+                        );
+                        self.caches.lock().lookups.set(
+                            &cache_key,
+                            Some(stale.clone()),
+                            CURRENT_STATE_FRESH,
+                            self.clock.now(),
+                        );
+                        return self.admit(stale.policy).await.map(Some);
+                    }
+                }
+                Err(IngestionKeyError::Unavailable(why))
+            }
+            Err(err) => Err(err),
         }
     }
 
@@ -639,10 +693,14 @@ impl PgIngestionKeys {
             policy: policy.clone(),
             generation,
         };
-        self.caches
-            .lock()
+        let now = self.clock.now();
+        let mut caches = self.caches.lock();
+        caches
             .lookups
-            .set(cache_key, Some(lookup), ttl, self.clock.now());
+            .set(cache_key, Some(lookup.clone()), ttl, now);
+        caches
+            .stale_lookups
+            .set(cache_key, lookup, LOOKUP_STALE_GRACE, now);
     }
 
     /// The key row holding the presented key (`findOneByPresentedKey`).
@@ -830,7 +888,11 @@ impl PgIngestionKeys {
     /// service does after a key is changed or deleted.
     #[cfg(any(test, feature = "testkit"))]
     pub async fn forget_keys(&self, key_ids: &[String]) {
-        self.caches.lock().lookups.clear();
+        {
+            let mut caches = self.caches.lock();
+            caches.lookups.clear();
+            caches.stale_lookups.clear();
+        }
         self.writes_seen.fetch_add(1, Ordering::SeqCst);
         let keys: Vec<String> = key_ids
             .iter()

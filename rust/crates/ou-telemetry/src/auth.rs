@@ -853,6 +853,10 @@ pub enum RefusalField {
     Error,
 }
 
+/// Seconds senders are asked to wait before retrying when an ingestion key lookup
+/// cannot reach PostgreSQL (`503 Service Unavailable`, #21746).
+pub const KEY_LOOKUP_UNAVAILABLE_RETRY_AFTER_SECONDS: u64 = 5;
+
 /// HTTP refusal produced by any step of the 12-step middleware.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthRefusal {
@@ -901,10 +905,13 @@ impl AuthRefusal {
             }
             KeyLookupOutcome::Unavailable(why) => {
                 ou_runtime::requests::failed_because(&why);
-                Err(Some(Self::thrown(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
-                )))
+                Err(Some(Self {
+                    retry_after_seconds: Some(KEY_LOOKUP_UNAVAILABLE_RETRY_AFTER_SECONDS),
+                    ..Self::thrown(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                    )
+                }))
             }
         }
     }
@@ -1026,8 +1033,10 @@ pub fn format_refusal_response(
     };
     let mut obj = serde_json::Map::new();
     let request_ref = valid_request_id_reference(request_headers);
-    if refusal.status == StatusCode::INTERNAL_SERVER_ERROR
-        && refusal.message == UNEXPLAINED_SERVER_ERROR_MESSAGE
+    if matches!(
+        refusal.status,
+        StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE
+    ) && refusal.message == UNEXPLAINED_SERVER_ERROR_MESSAGE
     {
         if let Some(reference) = request_ref {
             obj.insert(

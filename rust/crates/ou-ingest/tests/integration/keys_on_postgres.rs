@@ -295,6 +295,7 @@ fn routes_and_oidc(
 
 struct Answer {
     status: StatusCode,
+    retry_after: Option<String>,
     body: Value,
 }
 
@@ -314,10 +315,19 @@ async fn send(
     }
     let response = app.clone().oneshot(request.body(body.into())?).await?;
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let bytes = response.into_body().collect().await?.to_bytes();
     let body = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-    Ok(Answer { status, body })
+    Ok(Answer {
+        status,
+        retry_after,
+        body,
+    })
 }
 
 #[tokio::test]
@@ -738,7 +748,7 @@ async fn what_the_key_lookup_throws_is_answered_as_nodes_error_handler_answers_i
         );
     }
 
-    // A database that cannot be read: 500, its cause kept out of the answer.
+    // A database that cannot be read: 503 with Retry-After: 5 so senders retry (#21746).
     let unreadable = routes(store_on(&closed(&db.pool).await, &clock, Setup::default()))?;
     let unexplained = json!({ "error": UNEXPLAINED_SERVER_ERROR_MESSAGE });
     for (method, uri) in [
@@ -751,8 +761,8 @@ async fn what_the_key_lookup_throws_is_answered_as_nodes_error_handler_answers_i
     ] {
         let answer = send(&unreadable, method, &uri, &key, "{}").await?;
         assert_eq!(
-            (answer.status, &answer.body),
-            (StatusCode::INTERNAL_SERVER_ERROR, &unexplained),
+            (answer.status, answer.retry_after.as_deref(), &answer.body),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("5"), &unexplained),
             "{uri}"
         );
     }

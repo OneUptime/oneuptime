@@ -1845,8 +1845,8 @@ async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_referenc
     });
     let app = build_otlp_http_router(service);
 
-    // 1. Valid X-Request-Id -> 500 with "reference": "cafebabe" and support-reference sentence
-    let (st, _, body) = post_logs(
+    // 1. Valid X-Request-Id -> 503 with Retry-After, "reference": "cafebabe" and support-reference sentence (#21746)
+    let (st, retry_after, body) = post_logs(
         &app,
         SERVER_TOKEN,
         &[(
@@ -1856,21 +1856,23 @@ async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_referenc
         logs(&[vec![]]),
     )
     .await?;
-    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry_after.as_deref(), Some("5"));
     assert_eq!(body["reference"], "cafebabe");
     assert_eq!(
         body["error"],
         "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: cafebabe."
     );
 
-    // 2. Absent or malformed X-Request-Id -> no "reference", plain sentence
+    // 2. Absent or malformed X-Request-Id -> 503 with Retry-After, no "reference", plain sentence
     for bad in [None, Some("bad id <>")] {
         let hdrs: Vec<(&str, HeaderValue)> = match bad {
             Some(v) => vec![("x-request-id", HeaderValue::from_str(v)?)],
             None => Vec::new(),
         };
-        let (st, _, body) = post_logs(&app, SERVER_TOKEN, &hdrs, logs(&[vec![]])).await?;
-        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        let (st, retry_after, body) = post_logs(&app, SERVER_TOKEN, &hdrs, logs(&[vec![]])).await?;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry_after.as_deref(), Some("5"));
         assert_eq!(body.get("reference"), None);
         assert_eq!(body["error"], UNEXPLAINED_SERVER_ERROR_MESSAGE);
     }

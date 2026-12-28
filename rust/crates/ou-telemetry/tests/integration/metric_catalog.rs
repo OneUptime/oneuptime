@@ -1191,3 +1191,63 @@ fn a_fence_s_ttl_is_lengthened_by_up_to_a_quarter() {
     }
     assert_eq!(with_jitter(1), 2);
 }
+
+/// `#21759`: indexing a batch of metrics from a new service attaches the new service to all
+/// existing metrics in one batch without reading previously attached `MetricTypeService` rows,
+/// and isolates a bad service ID on one metric so the other metrics still attach cleanly.
+#[tokio::test]
+async fn batch_attaches_new_service_across_many_metrics_with_many_existing_services() -> TestResult
+{
+    let c = ou_testkit::or_skip!(Catalog::start().await?);
+    let existing_services = [
+        c.service("svc-existing-1").await?,
+        c.service("svc-existing-2").await?,
+        c.service("svc-existing-3").await?,
+    ];
+    let mut names = Vec::new();
+    for i in 0..10 {
+        let name = format!("batch.perf.metric.{i}");
+        c.stored(&Stored {
+            services: &existing_services,
+            ..stored(&name)
+        })
+        .await?;
+        names.push(name);
+    }
+
+    let fresh_service = c.service("svc-fresh").await?;
+    let batch: Vec<MetricTypeEntry> = names
+        .iter()
+        .map(|name| MetricTypeEntry {
+            service_ids: vec![fresh_service.clone()],
+            ..incoming(name)
+        })
+        .collect();
+    c.unfenced(&batch).await;
+
+    for name in &names {
+        let attached = c.live_row(name).await?.services;
+        assert_eq!(attached.len(), existing_services.len() + 1, "{name}");
+        assert!(attached.contains(&fresh_service), "{name}: {attached:?}");
+    }
+
+    // One metric with a nonexistent service UUID triggers batch fallback so the remaining
+    // metrics in the same batch still attach their valid new service.
+    let another_service = c.service("svc-another").await?;
+    let missing_service = uuid::Uuid::new_v4().to_string();
+    let mut mixed = vec![MetricTypeEntry {
+        service_ids: vec![missing_service],
+        ..incoming(&names[0])
+    }];
+    mixed.push(MetricTypeEntry {
+        service_ids: vec![another_service.clone()],
+        ..incoming(&names[1])
+    });
+    c.unfenced(&mixed).await;
+    assert!(c
+        .live_row(&names[1])
+        .await?
+        .services
+        .contains(&another_service));
+    Ok(())
+}

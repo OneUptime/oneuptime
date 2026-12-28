@@ -2,8 +2,8 @@
 //! buffer abstractions for `ou-ingest`.
 
 use crate::wire::{
-    ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, note_project,
-    sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal,
+    json_refusal_with_retry_after, note_project, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::extract::{Request, State};
@@ -21,7 +21,8 @@ use ou_telemetry::auth::{
     pinned_key_refusal_message, InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType,
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY,
     HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
-    MISSING_INGESTION_TOKEN_MESSAGE, RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    KEY_LOOKUP_UNAVAILABLE_RETRY_AFTER_SECONDS, MISSING_INGESTION_TOKEN_MESSAGE,
+    RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
 use ou_telemetry::ingest_refusals::{
@@ -532,35 +533,41 @@ impl AuthRefusal {
 
     /// The refusal answering what the key store threw.
     pub fn thrown(err: &IngestionKeyError) -> Self {
-        let (status, message) = match err {
-            IngestionKeyError::ProjectBlocked(message) => (StatusCode::FORBIDDEN, message.as_str()),
+        let (status, message, retry_after_seconds) = match err {
+            IngestionKeyError::ProjectBlocked(message) => {
+                (StatusCode::FORBIDDEN, message.as_str(), None)
+            }
             IngestionKeyError::PaymentRequired(message) => {
-                (StatusCode::PAYMENT_REQUIRED, message.as_str())
+                (StatusCode::PAYMENT_REQUIRED, message.as_str(), None)
             }
             IngestionKeyError::Unavailable(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::SERVICE_UNAVAILABLE,
                 UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                Some(KEY_LOOKUP_UNAVAILABLE_RETRY_AFTER_SECONDS),
             ),
         };
         Self {
             status,
             message: message.to_string(),
             field: RefusalField::Error,
-            retry_after_seconds: None,
+            retry_after_seconds,
             reason: None,
         }
     }
 
     /// The answer Node gives: `{ message }` for the guard's own refusals,
     /// with the `Retry-After` it tells; `{ error }` for what the key lookup
-    /// threw (Node's error handler).
+    /// threw (Node's error handler), with `Retry-After` on 503 (#21746).
     pub fn into_response(self) -> Response {
         match (self.field, self.retry_after_seconds) {
             (RefusalField::Message, Some(seconds)) => {
                 json_error_with_retry_after(self.status, self.message, seconds)
             }
             (RefusalField::Message, None) => json_error(self.status, self.message),
-            (RefusalField::Error, _) => json_refusal(self.status, self.message),
+            (RefusalField::Error, Some(seconds)) => {
+                json_refusal_with_retry_after(self.status, self.message, seconds)
+            }
+            (RefusalField::Error, None) => json_refusal(self.status, self.message),
         }
     }
 }
