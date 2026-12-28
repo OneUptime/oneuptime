@@ -2528,3 +2528,72 @@ async fn a4_t4_08_replay_routes_record_refusal_and_drop_health_counters() -> Tes
         .await?;
     outcome
 }
+
+/// Regression for #21765: project daily and app monthly replay budgets charge the full uploaded
+/// staged frame bytes (envelope line + newline + payload), not payload bytes alone.
+#[tokio::test]
+async fn session_replay_budgets_charge_full_uploaded_frame_including_envelope() -> TestResult {
+    let body_0 = chunk(
+        "shop",
+        "sess-budget-wire",
+        0,
+        json!({
+            "url": "https://shop.example/checkout/step-1",
+            "routes": ["/checkout", "/checkout/step-1"],
+            "traceIds": ["0123456789abcdef0123456789abcdef"]
+        }),
+    );
+    let body_1 = chunk(
+        "shop",
+        "sess-budget-wire",
+        1,
+        json!({
+            "url": "https://shop.example/checkout/step-2",
+            "routes": ["/checkout", "/checkout/step-2"],
+            "traceIds": ["fedcba9876543210fedcba9876543210"]
+        }),
+    );
+    // Each chunk has only 2 bytes of payload (`[]`), while the full frame (envelope + '\n' +
+    // payload) is >200 bytes. Set the daily budget between 1 frame and 2 frames.
+    assert!(body_0.len() > 200 && body_1.len() > 200);
+    let daily_limit = i64::try_from(body_0.len() + 50)?;
+    let mut options = Options::default();
+    options.settings.max_bytes_per_project_per_day = daily_limit;
+    let replay = build(Backend::Memory, options)
+        .await?
+        .ok_or("in-memory replay")?;
+    let shop_id = replay
+        .put_app("shop", &json!({ "sessionReplayMonthlyBudgetInGB": 1 }), 1)
+        .await?;
+    let headers = for_app("shop");
+    let headers = borrowed(&headers);
+
+    let first = send(&replay.app, post(CHUNK, &headers, body_0.clone())?).await?;
+    assert_eq!(first.status, StatusCode::ACCEPTED);
+
+    let now = Utc::now();
+    let daily_key = daily_project_byte_key(&replay.project_id, now);
+    let monthly_key = monthly_application_byte_key(&replay.project_id, &shop_id, now);
+    let daily_used = replay.kept.get(&daily_key).await?;
+    let monthly_used = replay.kept.get(&monthly_key).await?;
+    assert_eq!(
+        daily_used.as_deref(),
+        Some(body_0.len().to_string().as_str()),
+        "daily budget must charge full frame wire bytes (envelope + newline + payload)"
+    );
+    assert_eq!(
+        monthly_used.as_deref(),
+        Some(body_0.len().to_string().as_str()),
+        "monthly budget must charge full frame wire bytes (envelope + newline + payload)"
+    );
+
+    // Second frame pushes total uploaded wire bytes over `daily_limit` (even though payloadBytes
+    // alone is only 4 bytes) and must be refused with budget-exhausted.
+    let second = send(&replay.app, post(CHUNK, &headers, body_1)?).await?;
+    assert_eq!(second.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        second.header("x-oneuptime-replay-reason"),
+        Some("budget-exhausted")
+    );
+    Ok(())
+}

@@ -967,12 +967,12 @@ impl Routes {
 pub fn normalize_trailing_slash(request: &mut Request) {
     let path = request.uri().path();
     let new_path = http::without_trailing_slashes(path);
-    if new_path == path {
+    if new_path.as_ref() == path {
         return;
     }
     let new_paq = match request.uri().query() {
         Some(q) => format!("{new_path}?{q}"),
-        None => new_path.to_string(),
+        None => new_path.into_owned(),
     };
     let Ok(paq) = new_paq.parse::<PathAndQuery>() else {
         return;

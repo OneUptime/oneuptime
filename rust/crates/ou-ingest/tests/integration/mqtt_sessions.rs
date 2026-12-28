@@ -2,9 +2,12 @@
 //! then says of the device.
 
 use crate::logged::Logged;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use futures::{SinkExt as _, StreamExt as _};
 use ou_cache::testing::{each_server_cache, ValkeyAway};
 use ou_cache::{LocalCacheBackend, ServerCache};
+use ou_db_ch::wal::{IngestBuffer, WalRecord};
+use ou_db_ch::ClickHouseError;
 use ou_ingest::auth::{
     InMemoryTelemetryKeyStore, IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy,
     TelemetryState,
@@ -17,6 +20,7 @@ use ou_telemetry::ingestion_keys::PROJECT_BLOCKED_MESSAGE;
 use ou_testkit::FailingListener;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1148,5 +1152,279 @@ async fn a_client_over_websocket_hears_a_name_that_it_offered() -> TestResult {
         let named = &answer.headers()["sec-websocket-protocol"];
         assert_eq!(named, heard, "{offered}");
     }
+    Ok(())
+}
+
+/// An ingest buffer that sleeps `delay_ms` on every WAL append to simulate disk sync + rest,
+/// while counting append calls and storing rows in an inner [`MemoryIngestBuffer`].
+struct SlowIngestBuffer {
+    inner: Arc<MemoryIngestBuffer>,
+    delay_ms: AtomicU64,
+    append_calls: AtomicUsize,
+}
+
+impl SlowIngestBuffer {
+    fn new(delay_ms: u64) -> Self {
+        Self {
+            inner: Arc::new(MemoryIngestBuffer::new()),
+            delay_ms: AtomicU64::new(delay_ms),
+            append_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn set_delay_ms(&self, ms: u64) {
+        self.delay_ms.store(ms, Ordering::SeqCst);
+    }
+
+    fn append_calls(&self) -> usize {
+        self.append_calls.load(Ordering::SeqCst)
+    }
+
+    fn metric_rows_for(&self, device: &str) -> Vec<Value> {
+        let mut rows = self.inner.rows_for_table("MetricItemV3");
+        rows.retain(|row| row["attributes"]["device.id"] == device);
+        rows
+    }
+}
+
+#[async_trait::async_trait]
+impl IngestBuffer for SlowIngestBuffer {
+    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        self.append_calls.fetch_add(1, Ordering::SeqCst);
+        let ms = self.delay_ms.load(Ordering::SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+        self.inner.append(record).await
+    }
+
+    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+        self.inner.read_pending().await
+    }
+
+    fn buffered_bytes(&self) -> u64 {
+        self.inner.buffered_bytes()
+    }
+}
+
+/// Reads complete MQTT packets from `stream` into `buf` until at least one packet is decoded.
+async fn read_next_packet(
+    stream: &mut TcpStream,
+    buf: &mut Vec<u8>,
+) -> TestResult<Option<MqttPacket>> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        match MqttPacket::decode(buf) {
+            Ok((pkt, used)) => {
+                buf.drain(..used);
+                return Ok(Some(pkt));
+            }
+            Err(ou_ingest::secondary::MqttReadError::Incomplete) => {
+                let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk))
+                    .await??;
+                if n == 0 {
+                    return Ok(None);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// Regression for #21748: a busy gateway over one MQTT connection batches writes onto a slow
+/// WAL, answers PINGREQ immediately while writes are in flight, stamps readings at socket-read
+/// time, drains buffered readings when superseded by a reconnect, and still never acknowledges
+/// an unwritten publish (#15722).
+#[tokio::test]
+async fn gateway_publishes_on_one_connection_batch_answer_pings_and_drain_on_reconnect(
+) -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, "proj-1", KEY.1));
+    let slow = Arc::new(SlowIngestBuffer::new(50));
+    let slow_buf: Arc<dyn IngestBuffer> = slow.clone();
+    let broker = Arc::new(MqttBroker::new(keys, slow_buf, 16));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp = listener.local_addr()?;
+    let serving = Arc::clone(&broker);
+    tokio::spawn(async move {
+        let (_running, stopped) = tokio::sync::oneshot::channel();
+        serving.serve_tcp(listener, stopped).await
+    });
+
+    // 1. 80 QoS 1 publishes over one connection against a 50ms/append WAL finish in <2s with far
+    //    fewer than 80 WAL appends (serial writes would take >4s and 80 appends).
+    let mut gw = TcpStream::connect(tcp).await?;
+    let mut gw_buf = Vec::new();
+    gw.write_all(&sign_in_with("gw-batch", KEY, None).encode())
+        .await?;
+    assert_eq!(
+        read_next_packet(&mut gw, &mut gw_buf).await?,
+        Some(ACCEPTED)
+    );
+
+    let started = Instant::now();
+    for idx in 1u16..=80 {
+        let pkt = MqttPacket::Publish {
+            topic: format!("oneuptime/plant/dev-{idx}/metrics/temp"),
+            qos: 1,
+            packet_id: Some(idx),
+            payload: format!("{idx}").into_bytes(),
+        };
+        gw.write_all(&pkt.encode()).await?;
+        if idx % 10 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let mut acked = Vec::with_capacity(80);
+    for _ in 0..80 {
+        match read_next_packet(&mut gw, &mut gw_buf).await? {
+            Some(MqttPacket::PubAck { packet_id }) => acked.push(packet_id),
+            other => return Err(format!("expected PubAck, got {other:?}").into()),
+        }
+    }
+    let elapsed = started.elapsed();
+    let expected_ids: Vec<u16> = (1u16..=80).collect();
+    assert_eq!(acked, expected_ids, "PubAcks must preserve packet order");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "80 batched publishes took {elapsed:?} (serial would take >=4s)"
+    );
+    let batch_appends = slow.append_calls();
+    assert!(
+        batch_appends < 30,
+        "expected batched WAL appends (<30) for 80 publishes, saw {batch_appends}"
+    );
+    for idx in 1u16..=80 {
+        let rows = slow.metric_rows_for(&format!("dev-{idx}"));
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == "temp" && r["value"] == f64::from(idx)),
+            "missing stored reading for dev-{idx}"
+        );
+    }
+
+    // 2. PINGREQ is answered immediately while a 300ms WAL write is in flight, and a reading
+    //    sent during that write is stamped at socket-read time rather than write-completion time.
+    slow.set_delay_ms(300);
+    let first = MqttPacket::Publish {
+        topic: "oneuptime/plant/ping-first/metrics/temp".to_string(),
+        qos: 1,
+        packet_id: Some(201),
+        payload: b"11".to_vec(),
+    };
+    gw.write_all(&first.encode()).await?;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let read_target = Utc::now();
+    let second = MqttPacket::Publish {
+        topic: "oneuptime/plant/ping-second/metrics/temp".to_string(),
+        qos: 1,
+        packet_id: Some(202),
+        payload: b"22".to_vec(),
+    };
+    gw.write_all(&second.encode()).await?;
+    let ping_sent = Instant::now();
+    gw.write_all(&MqttPacket::PingReq.encode()).await?;
+
+    let first_reply = read_next_packet(&mut gw, &mut gw_buf).await?;
+    let ping_rtt = ping_sent.elapsed();
+    assert_eq!(
+        first_reply,
+        Some(MqttPacket::PingResp),
+        "PINGREQ must be answered before the 300ms in-flight WAL write finishes"
+    );
+    assert!(
+        ping_rtt < Duration::from_millis(150),
+        "PINGRESP waited {ping_rtt:?} behind in-flight WAL write"
+    );
+    assert_eq!(
+        read_next_packet(&mut gw, &mut gw_buf).await?,
+        Some(MqttPacket::PubAck { packet_id: 201 })
+    );
+    assert_eq!(
+        read_next_packet(&mut gw, &mut gw_buf).await?,
+        Some(MqttPacket::PubAck { packet_id: 202 })
+    );
+    let second_rows = slow.metric_rows_for("ping-second");
+    let second_time_str = second_rows
+        .iter()
+        .find(|r| r["name"] == "temp")
+        .and_then(|r| r["time"].as_str())
+        .ok_or("missing time on ping-second reading")?;
+    let second_naive = NaiveDateTime::parse_from_str(second_time_str, "%Y-%m-%d %H:%M:%S%.f")?;
+    let second_dt: DateTime<Utc> = second_naive.and_utc();
+    let skew_ms = (second_dt - read_target).num_milliseconds().abs();
+    assert!(
+        skew_ms < 150,
+        "reading timestamp drifted {skew_ms}ms from socket-read time (write delay was 300ms)"
+    );
+
+    // 3. Reconnecting with the same client id drains buffered readings of the older session
+    //    before ending it so no readings are dropped.
+    slow.set_delay_ms(120);
+    let mut old_conn = TcpStream::connect(tcp).await?;
+    let mut old_buf = Vec::new();
+    old_conn
+        .write_all(&sign_in_with("gw-reconnect", KEY, None).encode())
+        .await?;
+    assert_eq!(
+        read_next_packet(&mut old_conn, &mut old_buf).await?,
+        Some(ACCEPTED)
+    );
+    let mut burst = Vec::new();
+    for idx in 1u16..=10 {
+        burst.extend_from_slice(
+            &MqttPacket::Publish {
+                topic: format!("oneuptime/plant/reconn-{idx}/metrics/temp"),
+                qos: 0,
+                packet_id: None,
+                payload: format!("{idx}").into_bytes(),
+            }
+            .encode(),
+        );
+    }
+    old_conn.write_all(&burst).await?;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let mut new_conn = TcpStream::connect(tcp).await?;
+    let mut new_buf = Vec::new();
+    new_conn
+        .write_all(&sign_in_with("gw-reconnect", KEY, None).encode())
+        .await?;
+    assert_eq!(
+        read_next_packet(&mut new_conn, &mut new_buf).await?,
+        Some(ACCEPTED)
+    );
+    for idx in 1u16..=10 {
+        let rows = slow.metric_rows_for(&format!("reconn-{idx}"));
+        assert!(
+            rows.iter()
+                .any(|r| r["name"] == "temp" && r["value"] == f64::from(idx)),
+            "superseded session lost reading reconn-{idx}"
+        );
+    }
+
+    // 4. A failed WAL write still never acknowledges any publish in the batch (#15722).
+    slow.set_delay_ms(0);
+    slow.inner.set_backpressure(Some(503));
+    let mut failing_batch = Vec::new();
+    for pid in 301u16..=303 {
+        failing_batch.extend_from_slice(
+            &MqttPacket::Publish {
+                topic: format!("oneuptime/plant/fail-{pid}/metrics/temp"),
+                qos: 1,
+                packet_id: Some(pid),
+                payload: b"1".to_vec(),
+            }
+            .encode(),
+        );
+    }
+    new_conn.write_all(&failing_batch).await?;
+    assert_eq!(
+        read_next_packet(&mut new_conn, &mut new_buf).await?,
+        None,
+        "failed batched WAL write must close connection without PubAck (#15722)"
+    );
     Ok(())
 }

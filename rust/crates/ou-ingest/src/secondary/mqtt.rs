@@ -1,5 +1,6 @@
 //! Pure-Rust MQTT v3.1.1 broker (TCP and WebSocket).
 
+mod batch;
 mod client_sessions;
 mod last_will;
 mod lines_per_minute;
@@ -9,6 +10,7 @@ mod readings;
 use super::*;
 use crate::auth::TelemetryKeyPolicy;
 use axum::serve::Listener;
+use batch::{BatchWriteResult, QueuedPublish, MAX_PENDING_PUBLISH_BYTES};
 use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
 use last_will::{LastWill, SignIn};
 use lines_per_minute::LinesPerMinute;
@@ -23,6 +25,8 @@ use readings::{read_publish, Device, MAX_PAYLOAD_BYTES};
 use socket2::SockRef;
 use std::fmt::Arguments;
 use std::future::{pending, Future};
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
 use tokio::sync::watch;
 
 // ============================================================================
@@ -752,7 +756,7 @@ impl std::fmt::Debug for MqttBroker {
 
 /// Why a client may not send. MQTT 3.1.1 answers with a number alone, so the log says it.
 #[derive(Debug, thiserror::Error)]
-enum Refusal {
+pub(super) enum Refusal {
     /// What it signed in with is wrong or no longer stands, or its project may not send.
     #[error("{0}")]
     NotAllowed(String),
@@ -986,7 +990,7 @@ impl MqttBroker {
 
     /// Logs `line` about a client that is turned away. Whoever reaches the server can be turned
     /// away, as often as they like, so a minute has only so many of these lines.
-    fn log_turned_away(&self, line: Arguments<'_>) {
+    pub(super) fn log_turned_away(&self, line: Arguments<'_>) {
         const A_MINUTE: u32 = 60;
         match self.turned_away.count_one() {
             1..=A_MINUTE => tracing::warn!("{line}"),
@@ -1094,7 +1098,7 @@ impl MqttBroker {
     /// Checks that the open session can still send, before each PUBLISH as
     /// Node's `handleAuthorizePublish` checks it: the credential or key as it
     /// now stands, then the project's admission.
-    async fn check_session(&self, auth: &MqttSessionAuth) -> Result<(), Refusal> {
+    pub(super) async fn check_session(&self, auth: &MqttSessionAuth) -> Result<(), Refusal> {
         let project_id = match auth {
             MqttSessionAuth::Device {
                 project_id,
@@ -1267,7 +1271,7 @@ trait MqttLink {
 /// A TCP connection, or another stream of bytes.
 struct StreamLink<S> {
     stream: S,
-    chunk: [u8; 4096],
+    chunk: Vec<u8>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> MqttLink for StreamLink<S> {
@@ -1329,6 +1333,54 @@ async fn is_replaced(client: &mut Option<ClientSession>) {
     }
 }
 
+/// Polls `future` once without blocking; returns `Some` only if already ready.
+fn poll_once<F: Future>(future: F) -> Option<F::Output> {
+    let mut cx = Context::from_waker(Waker::noop());
+    match pin!(future).poll(&mut cx) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
+}
+
+/// Actions decoded after queued publishes that must wait for prior writes to complete.
+enum PostBatch {
+    PubRel(u16),
+    Disconnect,
+    Close(Option<MqttPacket>),
+}
+
+/// Polls an optional in-flight publish batch write, staying pending when none is active.
+async fn poll_in_flight(
+    in_flight: &mut Option<Pin<Box<dyn Future<Output = BatchWriteResult> + Send + '_>>>,
+) -> BatchWriteResult {
+    match in_flight.as_mut() {
+        Some(fut) => fut.await,
+        None => pending().await,
+    }
+}
+
+/// Sends `packet` on `link` while respecting timeout and replacement signals.
+/// When replacement fires mid-send, `can_answer` is cleared without marking `replaced`,
+/// so the session loop's `Step::Replaced` branch still runs to drain already-buffered packets.
+async fn send_reply(
+    link: &mut impl MqttLink,
+    packet: &MqttPacket,
+    limit: Option<Duration>,
+    can_answer: &mut bool,
+    replaced: bool,
+    client: &mut Option<ClientSession>,
+) {
+    if !*can_answer || replaced {
+        return;
+    }
+    let sent = tokio::select! {
+        biased;
+        () = is_replaced(client), if !replaced => Some(false),
+        sent = within(limit, link.send(packet)) => sent,
+    };
+    *can_answer = sent.unwrap_or(false);
+}
+
 impl MqttBroker {
     /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection. It is closed at
     /// once when too many clients are signing in.
@@ -1339,7 +1391,7 @@ impl MqttBroker {
         if let Some(place) = self.over_tcp.to_sign_in() {
             let link = StreamLink {
                 stream,
-                chunk: [0; 4096],
+                chunk: vec![0; 16 * 1024],
             };
             self.run_session(link, &self.over_tcp, place, None).await;
         }
@@ -1401,21 +1453,25 @@ impl MqttBroker {
         matches!(error, MqttReadError::OtherVersion(_)).then(|| connack(MQTT_CONNACK_OTHER_VERSION))
     }
 
-    async fn process_session_packet(
+    /// Processes the initial CONNECT handshake (or rejects an out-of-order packet before CONNECT).
+    async fn process_connect_packet(
         &self,
         pkt: MqttPacket,
         places: &Places,
         session: &mut MqttSessionState,
     ) -> (Option<MqttPacket>, bool) {
-        let is_connect = matches!(pkt, MqttPacket::Connect { .. });
-        if is_connect == session.auth.is_some() {
-            let out_of_order = MqttReadError::Malformed(if is_connect {
-                "it sent a second CONNECT"
-            } else {
-                "it sent another packet before its CONNECT"
-            });
+        let MqttPacket::Connect {
+            client_id,
+            username,
+            password,
+            will: w,
+            keep_alive,
+        } = pkt
+        else {
+            let out_of_order =
+                MqttReadError::Malformed("it sent another packet before its CONNECT");
             return (self.refuse_packet(session, out_of_order), true);
-        }
+        };
         let MqttSessionState {
             auth,
             place,
@@ -1423,109 +1479,140 @@ impl MqttBroker {
             name,
             will,
             sign_in,
-            suppress_will,
             keep_alive_secs,
-            qos2_inflight,
             last_heard,
+            ..
         } = session;
-        match pkt {
-            MqttPacket::Connect {
-                client_id,
-                username,
-                password,
-                will: w,
-                keep_alive,
-            } => {
-                *name = for_log(&client_id);
-                let allowed = self
-                    .authenticate_connect(username.as_deref(), password.as_deref())
-                    .await;
-                let ctx = match allowed {
-                    Ok(ctx) => ctx,
-                    Err(refusal) => {
-                        self.log_turned_away(format_args!(
-                            "MQTT: CONNECT rejected for client {name}: {refusal}"
-                        ));
-                        return (Some(connack(refusal.return_code())), true);
-                    }
-                };
-                let replaces = self.has_older_session(&ctx, &client_id);
-                let Some(signed_in) = places.signed_in(replaces) else {
-                    return (Some(connack(MQTT_CONNACK_UNAVAILABLE)), true);
-                };
-                *place = Some(signed_in);
-                // Before the older sessions end, so that none says that the device is gone.
-                *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
-                if !self.replace_older_sessions(&ctx, &client_id, client).await {
-                    return (None, true);
-                }
-                *auth = Some(ctx);
-                *will = w;
-                *keep_alive_secs = keep_alive;
-                (Some(connack(MQTT_CONNACK_ACCEPTED)), false)
+        *name = for_log(&client_id);
+        let allowed = self
+            .authenticate_connect(username.as_deref(), password.as_deref())
+            .await;
+        let ctx = match allowed {
+            Ok(ctx) => ctx,
+            Err(refusal) => {
+                self.log_turned_away(format_args!(
+                    "MQTT: CONNECT rejected for client {name}: {refusal}"
+                ));
+                return (Some(connack(refusal.return_code())), true);
             }
-            MqttPacket::Publish {
-                topic,
-                qos,
-                packet_id,
-                payload,
-            } => {
-                let Some(ctx) = auth.as_ref() else {
-                    return (None, true);
-                };
-                if qos == 2 {
-                    let Some(pid) = packet_id else {
-                        return (None, true);
-                    };
-                    // Exactly-once delivery: ingest only on first receipt of packet_id
-                    if qos2_inflight.insert(pid) {
-                        let outcome = self
-                            .ingest_publish(ctx, name, &topic, &payload, false)
-                            .await;
-                        if outcome != PublishOutcome::Taken {
-                            qos2_inflight.remove(&pid);
-                            return (None, outcome.ends_session(suppress_will));
-                        }
-                    }
-                    return (Some(MqttPacket::PubRec { packet_id: pid }), false);
+        };
+        let replaces = self.has_older_session(&ctx, &client_id);
+        let Some(signed_in) = places.signed_in(replaces) else {
+            return (Some(connack(MQTT_CONNACK_UNAVAILABLE)), true);
+        };
+        *place = Some(signed_in);
+        // Before the older sessions end, so that none says that the device is gone.
+        *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
+        if !self.replace_older_sessions(&ctx, &client_id, client).await {
+            return (None, true);
+        }
+        *auth = Some(ctx);
+        *will = w;
+        *keep_alive_secs = keep_alive;
+        (Some(connack(MQTT_CONNACK_ACCEPTED)), false)
+    }
+
+    /// Decodes all complete authenticated packets currently in `buf`, answering PINGREQ and
+    /// SUBSCRIBE/UNSUBSCRIBE immediately while queuing PUBLISHes with `read_at` for batched writes.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_authenticated_buffer(
+        &self,
+        buf: &mut Vec<u8>,
+        read_at: DateTime<Utc>,
+        session: &mut MqttSessionState,
+        pending_publishes: &mut Vec<QueuedPublish>,
+        pending_bytes: &mut usize,
+        pending_after: &mut Vec<PostBatch>,
+        immediate_replies: &mut Vec<MqttPacket>,
+        has_in_flight: bool,
+        reading_open: &mut bool,
+    ) {
+        loop {
+            let pkt = match MqttPacket::decode(buf) {
+                Ok((pkt, used)) => {
+                    buf.drain(..used);
+                    pkt
                 }
-                let outcome = self
-                    .ingest_publish(ctx, name, &topic, &payload, false)
-                    .await;
-                if outcome != PublishOutcome::Taken {
-                    return (None, outcome.ends_session(suppress_will));
+                Err(MqttReadError::Incomplete) => break,
+                Err(error) => {
+                    *reading_open = false;
+                    pending_after.push(PostBatch::Close(self.refuse_packet(session, error)));
+                    break;
                 }
-                let ack = if qos == 1 {
-                    packet_id.map(|pid| MqttPacket::PubAck { packet_id: pid })
-                } else {
-                    None
-                };
-                (ack, false)
-            }
-            MqttPacket::PubRel { packet_id } => {
-                qos2_inflight.remove(&packet_id);
-                (Some(MqttPacket::PubComp { packet_id }), false)
-            }
-            MqttPacket::Subscribe { packet_id, topics } => (
-                Some(MqttPacket::SubAck {
+            };
+            match pkt {
+                MqttPacket::Connect { .. } => {
+                    *reading_open = false;
+                    let error = MqttReadError::Malformed("it sent a second CONNECT");
+                    pending_after.push(PostBatch::Close(self.refuse_packet(session, error)));
+                    break;
+                }
+                MqttPacket::PingReq => immediate_replies.push(MqttPacket::PingResp),
+                MqttPacket::Subscribe { packet_id, topics } => {
+                    immediate_replies.push(MqttPacket::SubAck {
+                        packet_id,
+                        return_codes: vec![MQTT_SUBACK_FAILURE; topics.len()],
+                    });
+                }
+                // A Mosquitto bridge takes its subscriptions back each time it signs in.
+                MqttPacket::Unsubscribe { packet_id, .. } => {
+                    immediate_replies.push(MqttPacket::UnsubAck { packet_id });
+                }
+                MqttPacket::Publish {
+                    topic,
+                    qos,
                     packet_id,
-                    return_codes: vec![MQTT_SUBACK_FAILURE; topics.len()],
-                }),
-                false,
-            ),
-            // A Mosquitto bridge takes its subscriptions back each time it signs in.
-            MqttPacket::Unsubscribe { packet_id, .. } => {
-                (Some(MqttPacket::UnsubAck { packet_id }), false)
-            }
-            MqttPacket::PingReq => (Some(MqttPacket::PingResp), false),
-            MqttPacket::Disconnect => {
-                if let Some(sign_in) = sign_in {
-                    self.forget_sign_in(sign_in).await;
+                    payload,
+                } => {
+                    let payload_bytes = payload.len();
+                    if qos == 2 {
+                        let Some(pid) = packet_id else {
+                            *reading_open = false;
+                            pending_after.push(PostBatch::Close(None));
+                            break;
+                        };
+                        let newly_inserted = session.qos2_inflight.insert(pid);
+                        *pending_bytes = pending_bytes.saturating_add(payload_bytes);
+                        pending_publishes.push(QueuedPublish {
+                            topic,
+                            payload,
+                            received_at: read_at,
+                            ack: Some(MqttPacket::PubRec { packet_id: pid }),
+                            qos2_new_pid: newly_inserted.then_some(pid),
+                            already_ingested: !newly_inserted,
+                        });
+                    } else {
+                        let ack = if qos == 1 {
+                            packet_id.map(|packet_id| MqttPacket::PubAck { packet_id })
+                        } else {
+                            None
+                        };
+                        *pending_bytes = pending_bytes.saturating_add(payload_bytes);
+                        pending_publishes.push(QueuedPublish {
+                            topic,
+                            payload,
+                            received_at: read_at,
+                            ack,
+                            qos2_new_pid: None,
+                            already_ingested: false,
+                        });
+                    }
                 }
-                *suppress_will = true;
-                (None, true)
+                MqttPacket::PubRel { packet_id } => {
+                    if !has_in_flight && pending_publishes.is_empty() && pending_after.is_empty() {
+                        session.qos2_inflight.remove(&packet_id);
+                        immediate_replies.push(MqttPacket::PubComp { packet_id });
+                    } else {
+                        pending_after.push(PostBatch::PubRel(packet_id));
+                    }
+                }
+                MqttPacket::Disconnect => {
+                    *reading_open = false;
+                    pending_after.push(PostBatch::Disconnect);
+                    break;
+                }
+                _ => {}
             }
-            _ => (None, false),
         }
     }
 
@@ -1533,6 +1620,10 @@ impl MqttBroker {
     /// ends when its connection does, when a newer session of the client replaces it, or when the
     /// client does what the protocol does not allow. One that asked for no keep-alive may be quiet
     /// for `quiet_limit`, or for ever when there is none.
+    ///
+    /// Publishes decoded from the connection are stamped at socket-read time and written together
+    /// in one WAL batch while the socket stays readable so `PINGREQ` is answered without waiting
+    /// and a superseded session finishes writing what it already received before ending.
     async fn run_session(
         &self,
         mut link: impl MqttLink,
@@ -1542,55 +1633,226 @@ impl MqttBroker {
     ) {
         let mut stopping = self.stopping.subscribe();
         let sign_in_by = Instant::now() + self.connect_timeout;
-        let mut buf = Vec::with_capacity(4096);
+        let mut buf = Vec::with_capacity(16 * 1024);
         let mut session = MqttSessionState {
             place: Some(place),
             ..MqttSessionState::default()
         };
         // What was read of a client that can no longer be answered still counts, a DISCONNECT too.
         let mut can_answer = true;
+        let mut reading_open = true;
+        let mut replaced = false;
+        let mut saw_stopping = false;
+        let mut pending_publishes: Vec<QueuedPublish> = Vec::new();
+        let mut pending_bytes: usize = 0;
+        let mut pending_after: Vec<PostBatch> = Vec::new();
+        let mut immediate_replies: Vec<MqttPacket> = Vec::new();
+        let mut in_flight: Option<Pin<Box<dyn Future<Output = BatchWriteResult> + Send + '_>>> =
+            None;
 
         'session: loop {
-            let limit = Self::read_timeout(&session, sign_in_by, quiet_limit);
-            if limit == Some(Duration::ZERO) {
-                break;
-            }
-            let received = tokio::select! {
-                biased;
-                () = is_replaced(&mut session.client) => false,
-                () = turns_true(&mut stopping) => {
-                    session.suppress_will = true;
-                    false
-                }
-                received = within(limit, link.receive(&mut buf)) => received.unwrap_or(false),
-            };
-            if !received {
-                break;
-            }
-            session.last_heard = Utc::now().timestamp_micros();
-            loop {
-                let (reply, should_close) = match MqttPacket::decode(&buf) {
-                    Ok((pkt, used)) => {
-                        buf.drain(..used);
-                        self.process_session_packet(pkt, places, &mut session).await
-                    }
-                    Err(MqttReadError::Incomplete) => break,
-                    Err(error) => (self.refuse_packet(&session, error), true),
-                };
-                if let Some(out) = reply.filter(|_| can_answer) {
-                    let sent = tokio::select! {
-                        biased;
-                        () = is_replaced(&mut session.client) => Some(false),
-                        sent = within(limit, link.send(&out)) => sent,
-                        () = turns_true(&mut stopping) => Some(false),
-                    };
-                    let Some(sent) = sent else {
-                        break 'session;
-                    };
-                    can_answer = sent;
-                }
-                if should_close {
+            if in_flight.is_none() && !pending_publishes.is_empty() {
+                let Some(auth) = session.auth.clone() else {
                     break 'session;
+                };
+                let batch = std::mem::take(&mut pending_publishes);
+                pending_bytes = 0;
+                in_flight = Some(Box::pin(self.ingest_publish_batch(
+                    auth,
+                    session.name.clone(),
+                    batch,
+                )));
+            }
+
+            if in_flight.is_none() && pending_publishes.is_empty() && !pending_after.is_empty() {
+                let limit = Self::read_timeout(&session, sign_in_by, quiet_limit);
+                for action in std::mem::take(&mut pending_after) {
+                    match action {
+                        PostBatch::PubRel(packet_id) => {
+                            session.qos2_inflight.remove(&packet_id);
+                            let reply = MqttPacket::PubComp { packet_id };
+                            send_reply(
+                                &mut link,
+                                &reply,
+                                limit,
+                                &mut can_answer,
+                                replaced,
+                                &mut session.client,
+                            )
+                            .await;
+                        }
+                        PostBatch::Disconnect => {
+                            if let Some(sign_in) = &session.sign_in {
+                                self.forget_sign_in(sign_in).await;
+                            }
+                            session.suppress_will = true;
+                            break 'session;
+                        }
+                        PostBatch::Close(reply) => {
+                            if let Some(pkt) = reply {
+                                send_reply(
+                                    &mut link,
+                                    &pkt,
+                                    limit,
+                                    &mut can_answer,
+                                    replaced,
+                                    &mut session.client,
+                                )
+                                .await;
+                            }
+                            break 'session;
+                        }
+                    }
+                }
+            }
+
+            if !reading_open && in_flight.is_none() && pending_publishes.is_empty() {
+                break 'session;
+            }
+
+            let limit = Self::read_timeout(&session, sign_in_by, quiet_limit);
+            if reading_open && limit == Some(Duration::ZERO) {
+                reading_open = false;
+                can_answer = false;
+                if in_flight.is_none() && pending_publishes.is_empty() {
+                    break 'session;
+                }
+            }
+
+            let can_read_now = reading_open && pending_bytes < MAX_PENDING_PUBLISH_BYTES;
+            enum Step {
+                Replaced,
+                Stopping,
+                BatchDone(BatchWriteResult),
+                Received(Option<bool>),
+            }
+
+            let step = tokio::select! {
+                biased;
+                () = is_replaced(&mut session.client), if !replaced => Step::Replaced,
+                () = turns_true(&mut stopping), if !saw_stopping => Step::Stopping,
+                done = poll_in_flight(&mut in_flight), if in_flight.is_some() => Step::BatchDone(done),
+                received = within(limit, link.receive(&mut buf)), if can_read_now => Step::Received(received),
+            };
+
+            match step {
+                Step::Replaced => {
+                    replaced = true;
+                    reading_open = false;
+                    can_answer = false;
+                    // Drain any packets already buffered on the socket before ending this session
+                    // so readings received ahead of a reconnect are not lost (#21748).
+                    if session.auth.is_some() {
+                        for _ in 0..64 {
+                            if pending_bytes >= MAX_PENDING_PUBLISH_BYTES {
+                                break;
+                            }
+                            match poll_once(link.receive(&mut buf)) {
+                                Some(true) => {}
+                                _ => break,
+                            }
+                        }
+                        let read_at = Utc::now();
+                        if !buf.is_empty() {
+                            session.last_heard = read_at.timestamp_micros();
+                        }
+                        self.decode_authenticated_buffer(
+                            &mut buf,
+                            read_at,
+                            &mut session,
+                            &mut pending_publishes,
+                            &mut pending_bytes,
+                            &mut pending_after,
+                            &mut immediate_replies,
+                            in_flight.is_some(),
+                            &mut reading_open,
+                        );
+                        immediate_replies.clear();
+                    }
+                }
+                Step::Stopping => {
+                    saw_stopping = true;
+                    reading_open = false;
+                    session.suppress_will = true;
+                }
+                Step::BatchDone(result) => {
+                    in_flight = None;
+                    if result.outcome != PublishOutcome::Taken {
+                        for pid in result.qos2_new_pids {
+                            session.qos2_inflight.remove(&pid);
+                        }
+                        let _ = result.outcome.ends_session(&mut session.suppress_will);
+                        break 'session;
+                    }
+                    for ack in result.acks {
+                        send_reply(
+                            &mut link,
+                            &ack,
+                            limit,
+                            &mut can_answer,
+                            replaced,
+                            &mut session.client,
+                        )
+                        .await;
+                    }
+                }
+                Step::Received(Some(true)) => {
+                    let read_at = Utc::now();
+                    session.last_heard = read_at.timestamp_micros();
+                    if session.auth.is_none() {
+                        let (reply, should_close) = match MqttPacket::decode(&buf) {
+                            Ok((pkt, used)) => {
+                                buf.drain(..used);
+                                self.process_connect_packet(pkt, places, &mut session).await
+                            }
+                            Err(MqttReadError::Incomplete) => continue,
+                            Err(error) => (self.refuse_packet(&session, error), true),
+                        };
+                        if let Some(pkt) = reply {
+                            send_reply(
+                                &mut link,
+                                &pkt,
+                                limit,
+                                &mut can_answer,
+                                replaced,
+                                &mut session.client,
+                            )
+                            .await;
+                        }
+                        if should_close {
+                            break 'session;
+                        }
+                    }
+                    if session.auth.is_some() {
+                        self.decode_authenticated_buffer(
+                            &mut buf,
+                            read_at,
+                            &mut session,
+                            &mut pending_publishes,
+                            &mut pending_bytes,
+                            &mut pending_after,
+                            &mut immediate_replies,
+                            in_flight.is_some(),
+                            &mut reading_open,
+                        );
+                        for pkt in immediate_replies.drain(..) {
+                            send_reply(
+                                &mut link,
+                                &pkt,
+                                limit,
+                                &mut can_answer,
+                                replaced,
+                                &mut session.client,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Step::Received(other) => {
+                    reading_open = false;
+                    if other.is_none() {
+                        can_answer = false;
+                    }
                 }
             }
         }
