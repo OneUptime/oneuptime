@@ -28,7 +28,8 @@ use super::records::{
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::aws::{caller_identity, error_code, error_message, sign_in, AwsKeys};
 use crate::cloud_savings::cloud::{
-    answer_to, json_answer, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+    answer_to, format_http_error, json_answer, plain_http_error_detail, scrub, split_list, Answer,
+    CloudError, ConnectionSettings, FailureKind,
 };
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -184,11 +185,11 @@ fn classify(
     } else if !code.is_empty() {
         code.clone()
     } else {
-        body.chars().take(500).collect()
+        plain_http_error_detail(body)
     };
     let mut error = CloudError::from_status(
         scrub(
-            &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
+            &format_http_error(provider_title, step, status, &detail),
             secrets,
         ),
         status,

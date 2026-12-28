@@ -119,6 +119,38 @@ pub fn number_json(number: f64) -> Value {
     }
 }
 
+/// Extracts stated plain-text refusal words from an HTTP error body, omitting raw HTML/XML
+/// markup and raw JSON blobs, collapsing whitespace, and capping length at 500 characters.
+pub(crate) fn plain_http_error_detail(body: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
+}
+
+/// Formats a cloud HTTP error message with an optional extracted plain-text detail, omitting
+/// a trailing colon when the provider returned no plain reason (such as an HTML gateway page).
+pub(crate) fn format_http_error(
+    provider_title: &str,
+    step: &str,
+    status: u16,
+    detail: &str,
+) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        format!("{provider_title} {step} failed with HTTP {status}.")
+    } else {
+        format!("{provider_title} {step} failed with HTTP {status}: {detail}")
+    }
+}
+
 /// A value JavaScript reads as true: not null, false, 0 or "" (Node's `value || ...`).
 pub fn truthy(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| match value {
@@ -1086,5 +1118,28 @@ mod tests {
         assert_eq!(read_setting(&map, "b"), "5");
         assert_eq!(read_setting(&map, "c"), "true");
         assert_eq!(read_setting(&map, "d"), "");
+    }
+
+    #[test]
+    fn plain_http_error_detail_filters_markup_and_raw_json() {
+        assert_eq!(
+            plain_http_error_detail("  Gateway   timeout  "),
+            "Gateway timeout"
+        );
+        assert_eq!(
+            plain_http_error_detail("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"),
+            ""
+        );
+        assert_eq!(plain_http_error_detail(r#"{"code":500,"ok":false}"#), "");
+        assert_eq!(plain_http_error_detail(r#"[{"x":1}]"#), "");
+        assert_eq!(plain_http_error_detail(&"a".repeat(600)).len(), 500);
+        assert_eq!(
+            format_http_error("AWS", "cost read", 502, ""),
+            "AWS cost read failed with HTTP 502."
+        );
+        assert_eq!(
+            format_http_error("AWS", "cost read", 403, "AccessDenied"),
+            "AWS cost read failed with HTTP 403: AccessDenied"
+        );
     }
 }

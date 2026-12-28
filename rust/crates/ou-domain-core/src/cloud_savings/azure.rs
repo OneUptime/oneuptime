@@ -17,9 +17,10 @@
 //! names its subscriptions changes nothing outside them.
 
 use super::cloud::{
-    answer_to, capitalized, final_snapshot_name, js_number, js_string, json_answer, kept_text,
-    number_json, raw_answer_to, scrub, split_list, text_at, Answer, CloudError, ConnectionSettings,
-    Endpoints, FailureKind, RawAnswer, StepOutcome, ACTION_TAG_KEY,
+    answer_to, capitalized, final_snapshot_name, format_http_error, js_number, js_string,
+    json_answer, kept_text, number_json, plain_http_error_detail, raw_answer_to, scrub, split_list,
+    text_at, Answer, CloudError, ConnectionSettings, Endpoints, FailureKind, RawAnswer,
+    StepOutcome, ACTION_TAG_KEY,
 };
 use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{
@@ -309,10 +310,10 @@ pub async fn arm_request(
                     .map(|m| m.trim().to_string())
             })
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| text.chars().take(500).collect());
+            .unwrap_or_else(|| plain_http_error_detail(&text));
         return Err(CloudError::from_status(
             scrub(
-                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &format_http_error(PROVIDER_TITLE, step, status, &detail),
                 &secrets,
             ),
             status,
@@ -1264,13 +1265,13 @@ pub async fn send_azure_http(
         let error = CloudError::from_status(String::new(), status, scrub(&text, &secrets));
         let message = arm_message(&error);
         let detail = if message.is_empty() {
-            text.chars().take(500).collect()
+            plain_http_error_detail(&text)
         } else {
             message
         };
         return Err(explain_expired_secret(CloudError {
             message: scrub(
-                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &format_http_error(PROVIDER_TITLE, step, status, &detail),
                 &secrets,
             ),
             ..error

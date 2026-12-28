@@ -19,7 +19,8 @@ use super::records::{
 use crate::cloud_budgets::costs::is_usd;
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::cloud::{
-    answer_to, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+    answer_to, format_http_error, plain_http_error_detail, scrub, split_list, Answer, CloudError,
+    ConnectionSettings, FailureKind,
 };
 use crate::cloud_savings::clouds::Clouds;
 use crate::live_clients::sign_gcp_service_account_jwt;
@@ -405,7 +406,7 @@ pub(crate) fn classify(mut error: CloudError, api: &str) -> CloudError {
     error
 }
 
-/// Google's own reason in an error answer: `error.message`, else the body.
+/// Google's own reason in an error answer: `error.message`, else plain non-markup text.
 pub(crate) fn google_reason(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
@@ -414,9 +415,10 @@ pub(crate) fn google_reason(body: &str) -> String {
                 .get("error")
                 .and_then(|e| e.get("message"))
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|m| m.trim().to_string())
         })
-        .unwrap_or_else(|| body.chars().take(500).collect())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| plain_http_error_detail(body))
 }
 
 /// One call of a Google API (`request`): every try a request of the read's budget, asked
@@ -465,12 +467,10 @@ pub(crate) async fn request(
             clouds.pause(attempt).await;
             continue;
         }
+        let reason = google_reason(&text);
         let error = CloudError::from_status(
             scrub(
-                &format!(
-                    "{PROVIDER_TITLE} {step} failed with HTTP {status}: {}",
-                    google_reason(&text)
-                ),
+                &format_http_error(PROVIDER_TITLE, step, status, &reason),
                 &[token],
             ),
             status,
@@ -995,6 +995,12 @@ mod tests {
             google_reason(r#"{"error":{"message":"Not found: Table"}}"#),
             "Not found: Table"
         );
+        assert_eq!(
+            google_reason("<html><body>502 Bad Gateway</body></html>"),
+            ""
+        );
+        assert_eq!(google_reason(r#"{"status":500}"#), "");
+        assert_eq!(google_reason("plain gateway error"), "plain gateway error");
     }
 
     #[tokio::test]

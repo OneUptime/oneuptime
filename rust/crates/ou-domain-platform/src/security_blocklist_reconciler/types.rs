@@ -1166,4 +1166,40 @@ mod tests {
             assert_eq!(plan.overflow.len(), 4 - expected.len(), "{limit}");
         }
     }
+
+    #[test]
+    fn crowdstrike_batch_error_words_filters_html_and_raw_json() {
+        assert_eq!(
+            super::super::crowdstrike::crowdstrike_batch_error_words(
+                400,
+                r#"{"errors":[{"message":"duplicate indicator"},{"message":"bad value"}]}"#
+            ),
+            "duplicate indicator; bad value"
+        );
+        assert_eq!(
+            super::super::crowdstrike::crowdstrike_batch_error_words(
+                400,
+                "invalid indicator batch"
+            ),
+            "invalid indicator batch"
+        );
+        assert_eq!(
+            super::super::crowdstrike::crowdstrike_batch_error_words(
+                400,
+                "<!DOCTYPE html><html><body>400</body></html>"
+            ),
+            "CrowdStrike Falcon returned HTTP 400."
+        );
+        assert_eq!(
+            super::super::crowdstrike::crowdstrike_batch_error_words(
+                400,
+                r#"{"meta":{"code":400}}"#
+            ),
+            "CrowdStrike Falcon returned HTTP 400."
+        );
+        assert_eq!(
+            super::super::crowdstrike::crowdstrike_batch_error_words(400, ""),
+            "CrowdStrike Falcon returned HTTP 400."
+        );
+    }
 }

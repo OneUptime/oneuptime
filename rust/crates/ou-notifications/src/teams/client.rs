@@ -1037,11 +1037,48 @@ impl MicrosoftTeamsClient {
             return Err(TeamsError::Api {
                 status_code: status,
                 code: None,
-                message: text,
+                message: teams_webhook_error_words(&text),
             });
         }
         Ok(())
     }
+}
+
+/// Extracts stated plain-text refusal words from a Microsoft Teams incoming webhook error body
+/// (JSON `error.message`, `message`, `error`, or short plain text), omitting raw HTML markup
+/// and unstructured JSON, collapsing whitespace, and capping at 500 characters.
+fn teams_webhook_error_words(body: &str) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) {
+        let nested = map
+            .get("error")
+            .and_then(Value::as_object)
+            .and_then(|err| err.get("message"))
+            .and_then(Value::as_str);
+        let direct = nested
+            .or_else(|| map.get("message").and_then(Value::as_str))
+            .or_else(|| map.get("error").and_then(Value::as_str));
+        if let Some(text) = direct.map(str::trim).filter(|s| !s.is_empty()) {
+            return text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(500)
+                .collect();
+        }
+        return String::new();
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1244,5 +1281,23 @@ mod tests {
 
         srv.abort();
         Ok(())
+    }
+
+    #[test]
+    fn teams_webhook_error_words_filters_html_and_raw_json() {
+        assert_eq!(
+            teams_webhook_error_words(r#"{"error":{"message":"Webhook connector expired."}}"#),
+            "Webhook connector expired."
+        );
+        assert_eq!(
+            teams_webhook_error_words("Invalid webhook payload"),
+            "Invalid webhook payload"
+        );
+        assert_eq!(
+            teams_webhook_error_words("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"),
+            ""
+        );
+        assert_eq!(teams_webhook_error_words(r#"{"status":502}"#), "");
+        assert_eq!(teams_webhook_error_words(&"x".repeat(700)).len(), 500);
     }
 }

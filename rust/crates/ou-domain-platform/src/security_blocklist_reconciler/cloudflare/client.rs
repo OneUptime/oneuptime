@@ -775,7 +775,18 @@ pub(super) fn classify_cf_error(
         .unwrap_or_default();
 
     let joined = if errors.is_empty() {
-        resp.body_text.chars().take(300).collect::<String>()
+        let trimmed = resp.body_text.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+            String::new()
+        } else {
+            trimmed
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(300)
+                .collect::<String>()
+        }
     } else {
         errors
             .iter()
@@ -807,10 +818,13 @@ pub(super) fn classify_cf_error(
         CfErrorKind::Other
     };
 
-    CfApiError {
-        kind,
-        message: format!("{step} failed (HTTP {}): {joined}.", resp.status),
-    }
+    let message = if joined.is_empty() {
+        format!("{step} failed (HTTP {}).", resp.status)
+    } else {
+        format!("{step} failed (HTTP {}): {joined}.", resp.status)
+    };
+
+    CfApiError { kind, message }
 }
 
 #[cfg(test)]
@@ -873,6 +887,29 @@ mod tests {
         assert_eq!(transport.calls.load(Ordering::SeqCst), 3);
         assert_eq!(items.len(), 3);
         Ok(())
+    }
+
+    #[test]
+    fn classify_cf_error_omits_raw_html_and_unstructured_json() {
+        let html_resp = HttpResponse::new(
+            502,
+            "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+            BTreeMap::new(),
+        );
+        let html_err = classify_cf_error("Cloudflare list items", &html_resp, None);
+        assert_eq!(html_err.message, "Cloudflare list items failed (HTTP 502).");
+
+        let json_resp = HttpResponse::new(500, r#"{"success":false}"#, BTreeMap::new());
+        let json_val = serde_json::from_str::<Value>(&json_resp.body_text).ok();
+        let json_err = classify_cf_error("Cloudflare list items", &json_resp, json_val.as_ref());
+        assert_eq!(json_err.message, "Cloudflare list items failed (HTTP 500).");
+
+        let plain_resp = HttpResponse::new(400, "invalid filter", BTreeMap::new());
+        let plain_err = classify_cf_error("Cloudflare list items", &plain_resp, None);
+        assert_eq!(
+            plain_err.message,
+            "Cloudflare list items failed (HTTP 400): invalid filter."
+        );
     }
 
     #[tokio::test]

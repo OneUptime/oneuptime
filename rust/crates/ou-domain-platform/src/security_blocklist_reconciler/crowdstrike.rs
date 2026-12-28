@@ -114,6 +114,37 @@ pub struct CrowdStrikeIocClient {
     access_token: Mutex<Option<String>>,
 }
 
+/// Extracts stated plain-text refusal words from a CrowdStrike batch 400 body (`errors[].message`
+/// or plain non-markup text), omitting raw HTML or unstructured JSON.
+pub(super) fn crowdstrike_batch_error_words(status: u16, body_text: &str) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body_text) {
+        if let Some(arr) = map.get("errors").and_then(Value::as_array) {
+            let messages: Vec<String> = arr
+                .iter()
+                .filter_map(|item| item.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if !messages.is_empty() {
+                return messages.join("; ").chars().take(500).collect();
+            }
+        }
+        return format!("CrowdStrike Falcon returned HTTP {status}.");
+    }
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return format!("CrowdStrike Falcon returned HTTP {status}.");
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
+}
+
 impl std::fmt::Debug for CrowdStrikeIocClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CrowdStrikeIocClient")
@@ -366,12 +397,10 @@ impl CrowdStrikeIocClient {
                 }
             }
             let batch_error = if response.status == 400 && refused.is_empty() {
-                let text = response.body_text.trim();
-                Some(if text.is_empty() {
-                    "(empty body)".to_string()
-                } else {
-                    text.chars().take(500).collect()
-                })
+                Some(crowdstrike_batch_error_words(
+                    response.status,
+                    &response.body_text,
+                ))
             } else {
                 None
             };

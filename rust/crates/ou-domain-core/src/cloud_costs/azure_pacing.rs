@@ -21,7 +21,7 @@
 //! reads.
 
 use super::records::{ReadBudget, ReadError};
-use crate::cloud_savings::cloud::{scrub, CloudError};
+use crate::cloud_savings::cloud::{format_http_error, plain_http_error_detail, scrub, CloudError};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, NaiveDate, Utc};
 use ou_runtime::job_places::WaitsOutside;
@@ -611,7 +611,7 @@ fn jitter_ms(wait_ms: i64) -> i64 {
     (most * fraction).round() as i64
 }
 
-/// Azure's own reason in an error answer: `error.message`, else the body.
+/// Azure's own reason in an error answer: `error.message`, else plain non-markup text.
 fn azure_reason(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
@@ -620,21 +620,17 @@ fn azure_reason(body: &str) -> String {
                 .get("error")
                 .and_then(|error| error.get("message"))
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(|m| m.trim().to_string())
         })
-        .unwrap_or_else(|| body.chars().take(500).collect())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| plain_http_error_detail(body))
 }
 
 /// A Cost Management answer outside 2xx, as the person reads it: its status sorts it.
 fn azure_error(step: &str, status: u16, body: &str, secrets: &[&str]) -> CloudError {
+    let reason = azure_reason(body);
     CloudError::from_status(
-        scrub(
-            &format!(
-                "Azure {step} failed with HTTP {status}: {}",
-                azure_reason(body)
-            ),
-            secrets,
-        ),
+        scrub(&format_http_error("Azure", step, status, &reason), secrets),
         status,
         scrub(body, secrets),
     )
