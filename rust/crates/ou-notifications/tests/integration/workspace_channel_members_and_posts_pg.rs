@@ -1541,3 +1541,164 @@ async fn workspace_posted_messages_delete_and_teams_team_lookup_and_rule_test_pg
     server.abort();
     Ok(())
 }
+
+/// Resolved incidents and resolved alerts must never start new video calls, including when a
+/// queued `RecordVideoCalls` job runs or retries after the record has already resolved (#21284).
+#[tokio::test]
+async fn live_pg_resolved_incident_and_alert_do_not_start_video_calls() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (origin, _mock, server) = start_mock().await?;
+    let (project_id, _user_id) =
+        seed_project_and_user(&pool, "ResolvedCo", "resolved-vc@example.com").await?;
+    seed_workspace_auth(
+        &pool,
+        project_id,
+        "Slack",
+        "T_ACME_RES",
+        "xoxb-res",
+        json!({}),
+    )
+    .await?;
+
+    for event_type in ["Incident", "Alert"] {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceNotificationRule"
+               ("_id", "version", "projectId", "name", "workspaceType", "eventType", "notificationRule")
+               VALUES ($1, 1, $2, $3, 'Slack', $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(format!("Huddle on {event_type}"))
+        .bind(event_type)
+        .bind(json!({
+            "shouldPostToExistingChannel": true,
+            "existingChannelNames": "war-room",
+            "shouldStartVideoCall": true,
+            "videoCallSource": "SlackHuddle",
+            "filters": [],
+            "filterCondition": "All"
+        }))
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed a resolved Incident (isResolvedState = true) and a resolved Alert.
+    let inc_resolved_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isResolvedState")
+           VALUES ($1, 1, $2, 'Resolved', $3, '#00ff00', 3, true)"#,
+    )
+    .bind(inc_resolved_state)
+    .bind(project_id)
+    .bind(format!("st-{}", inc_resolved_state.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .bind(format!("sev-{}", inc_sev.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "incidentNumber", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Already Resolved Incident', $5, 1, $3, $4)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(inc_resolved_state)
+    .bind(inc_sev)
+    .bind(format!("inc-{}", inc_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let alert_resolved_state = Uuid::new_v4();
+    let alert_sev = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isResolvedState")
+           VALUES ($1, 1, $2, 'Resolved', '#00ff00', 3, true)"#,
+    )
+    .bind(alert_resolved_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', $3, '#ff0000', 1)"#,
+    )
+    .bind(alert_sev)
+    .bind(project_id)
+    .bind(format!("asev-{}", alert_sev.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertNumber", "currentAlertStateId", "alertSeverityId")
+           VALUES ($1, 1, $2, 'Already Resolved Alert', 1, $3, $4)"#,
+    )
+    .bind(alert_id)
+    .bind(project_id)
+    .bind(alert_resolved_state)
+    .bind(alert_sev)
+    .execute(&pool)
+    .await?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let messaging = LiveWorkspaceMessaging::new(pool.clone(), service, "https://oneuptime.test")
+        .with_slack_client(SlackClient::new(format!("{origin}/api/"), false))
+        .with_topic_settle_time(Duration::from_millis(10));
+
+    let inc_record = WorkspaceRecord::new(
+        project_id.to_string(),
+        WorkspaceEventType::Incident,
+        inc_id.to_string(),
+    );
+    let alert_record = WorkspaceRecord::new(
+        project_id.to_string(),
+        WorkspaceEventType::Alert,
+        alert_id.to_string(),
+    );
+    messaging.start_video_calls_for_record(&inc_record).await?;
+    messaging
+        .start_video_calls_for_record(&alert_record)
+        .await?;
+
+    let inc_calls: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentVideoCall" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(inc_id)
+    .fetch_one(&pool)
+    .await?;
+    let alert_calls: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AlertVideoCall" WHERE "alertId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .fetch_one(&pool)
+    .await?;
+    let inc_failed: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'VideoCallFailed'"#,
+    )
+    .bind(inc_id)
+    .fetch_one(&pool)
+    .await?;
+    let alert_failed: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AlertFeed" WHERE "alertId" = $1 AND "alertFeedEventType" = 'VideoCallFailed'"#,
+    )
+    .bind(alert_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(inc_calls, 0, "resolved incident must not start video calls");
+    assert_eq!(alert_calls, 0, "resolved alert must not start video calls");
+    assert_eq!(inc_failed, 0, "resolved incident must not log failed calls");
+    assert_eq!(alert_failed, 0, "resolved alert must not log failed calls");
+
+    server.abort();
+    Ok(())
+}

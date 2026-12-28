@@ -1101,6 +1101,7 @@ impl ModelHooks for EpisodeHooks {
                             project_id: proj_uuid,
                             record_id: rec_id,
                             changed: Changed::Details,
+                            state_recorded_by_update: false,
                         };
                         let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
                         page_for_update(feed, &self.run_starter, change, &on_update.update_by)

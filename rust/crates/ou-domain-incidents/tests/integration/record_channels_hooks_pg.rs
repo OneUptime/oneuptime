@@ -3411,3 +3411,180 @@ async fn a_deleted_incident_call_takes_back_what_was_read_in_its_transcript() ->
     assert_eq!(world.sent("chat.delete").len(), 1);
     Ok(())
 }
+
+/// Editing a resolved incident, or resolving an incident in the same update as a field edit,
+/// must not queue `RecordVideoCalls`; editing an open incident still queues it, and moving an
+/// open incident's state alongside a field edit queues `RecordVideoCalls` once via the timeline
+/// hook (#21284, Node #13291).
+#[tokio::test]
+async fn editing_a_resolved_incident_or_resolving_with_edit_does_not_queue_video_calls(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldStartVideoCall": true,
+                "videoCallSource": "SlackHuddle",
+            }),
+        )
+        .await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let acknowledged_state = world
+        .states
+        .iter()
+        .find(|(name, _)| *name == "Acknowledged")
+        .ok_or("missing Acknowledged state")?
+        .1;
+    let resolved_state = world
+        .states
+        .iter()
+        .find(|(name, _)| *name == "Resolved")
+        .ok_or("missing Resolved state")?
+        .1;
+
+    let clear_video_call_jobs = |pool: PgPool, incident: String| async move {
+        sqlx::query(
+            r#"DELETE FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp'
+                 AND "payload"->>'jobName' = 'RecordVideoCalls'
+                 AND "payload"->'data'->>'recordId' ILIKE $1"#,
+        )
+        .bind(&incident)
+        .execute(&pool)
+        .await?;
+        Ok::<(), sqlx::Error>(())
+    };
+    let count_video_call_jobs = |pool: PgPool, incident: String| async move {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*) FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp'
+                 AND "payload"->>'jobName' = 'RecordVideoCalls'
+                 AND "payload"->'data'->>'recordId' ILIKE $1"#,
+        )
+        .bind(&incident)
+        .fetch_one(&pool)
+        .await
+    };
+
+    // 1. Editing a resolved incident's title must not queue RecordVideoCalls.
+    let resolved_incident = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "Outage to resolve",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    world
+        .create(
+            "IncidentStateTimeline",
+            json!({
+                "projectId": world.project,
+                "incidentId": resolved_incident,
+                "incidentStateId": resolved_state,
+            }),
+            json!({}),
+        )
+        .await?;
+    clear_video_call_jobs(world.pool.clone(), resolved_incident.clone()).await?;
+    world
+        .update_as(
+            "Incident",
+            &resolved_incident,
+            json!({ "title": "Postmortem cleanup on resolved incident" }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        count_video_call_jobs(world.pool.clone(), resolved_incident).await?,
+        0,
+        "editing a resolved incident must not queue RecordVideoCalls"
+    );
+
+    // 2. Resolving an open incident in the same update as a title edit must not queue calls.
+    let resolving_incident = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "Outage resolved with edit",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    clear_video_call_jobs(world.pool.clone(), resolving_incident.clone()).await?;
+    world
+        .update_as(
+            "Incident",
+            &resolving_incident,
+            json!({
+                "title": "Resolved alongside title edit",
+                "currentIncidentStateId": resolved_state,
+            }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        count_video_call_jobs(world.pool.clone(), resolving_incident).await?,
+        0,
+        "resolving an incident in the same update as a rule-input edit must not queue RecordVideoCalls"
+    );
+
+    // 3. Editing an open incident without moving its state still queues RecordVideoCalls.
+    let open_incident = world
+        .create(
+            "Incident",
+            json!({
+                "projectId": world.project,
+                "title": "Ongoing outage",
+                "incidentSeverityId": world.severity,
+            }),
+            json!({}),
+        )
+        .await?;
+    clear_video_call_jobs(world.pool.clone(), open_incident.clone()).await?;
+    world
+        .update_as(
+            "Incident",
+            &open_incident,
+            json!({ "title": "Escalated ongoing outage" }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        count_video_call_jobs(world.pool.clone(), open_incident.clone()).await?,
+        1,
+        "editing an open incident should queue RecordVideoCalls"
+    );
+
+    // 4. Moving an open incident to Acknowledged alongside a title edit leaves video calls to
+    // the state timeline hook rather than queuing a duplicate job from RecordChange.
+    clear_video_call_jobs(world.pool.clone(), open_incident.clone()).await?;
+    world
+        .update_as(
+            "Incident",
+            &open_incident,
+            json!({
+                "title": "Acknowledged with edit",
+                "currentIncidentStateId": acknowledged_state,
+            }),
+            bob,
+        )
+        .await?;
+    assert_eq!(
+        count_video_call_jobs(world.pool.clone(), open_incident).await?,
+        1,
+        "moving to an ongoing state with a field edit should queue RecordVideoCalls once"
+    );
+
+    Ok(())
+}

@@ -22,7 +22,7 @@ use crate::state_timeline::{StateMoveState, StateMoveUtil};
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// What a state timeline row says changed an incident's state, when an update wrote it
@@ -198,23 +198,26 @@ impl StateWrittenByUpdate {
     /// its owners to be told, saying why. A record whose latest row holds the state already
     /// records nothing, nor does an update made in no project. The latest row is the one that
     /// starts last: one that was added later can be of an earlier time.
+    ///
+    /// Returns the IDs of records for which a new state timeline row was created.
     pub(super) async fn record_move(
         &self,
         ctx: HookContext<'_>,
         update_by: &UpdateBy,
         updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
+    ) -> Result<HashSet<Uuid>, DbError> {
+        let mut moved = HashSet::new();
         let written = read_consistent(&update_by.data, &self.state_keys, self.state_title)?;
         let (Some(state), Some(project)) = (written, update_by.props.tenant_id.as_deref()) else {
-            return Ok(());
+            return Ok(moved);
         };
         let timelines = table(self.timeline_table)?;
         let mut props = InteractionProps::root();
         if self.names_api_key {
             written_by_api_key(&mut props, &update_by.props);
         }
-        for record in updated_ids {
-            let record = record.to_string();
+        for &record_id in updated_ids {
+            let record = record_id.to_string();
             let query = object([
                 (self.record_column, json!(record)),
                 ("projectId", json!(project)),
@@ -232,8 +235,9 @@ impl StateWrittenByUpdate {
             ctx.service
                 .create(timelines, row, &props, Vec::new())
                 .await?;
+            moved.insert(record_id);
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// The row a state timeline has for a state that an update wrote.
