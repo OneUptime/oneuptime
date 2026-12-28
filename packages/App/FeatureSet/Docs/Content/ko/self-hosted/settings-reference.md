@@ -53,7 +53,7 @@ Admin Dashboard의 **설정** > **구성**에는 각 설정이 OneUptime이 실�
 
 Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분마다 다르게 설정된 설정은 부분별로 표시됩니다.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

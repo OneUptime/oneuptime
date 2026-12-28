@@ -171,10 +171,7 @@ jobs:
       - name: check the Enterprise Edition image
         run: sudo bash ./Scripts/GHA/check_app_image_edition.sh --image oneuptime-app:enterprise --edition enterprise
 
-      # Each edition's image copies /usr/src out of a pruned build
-      # (Scripts/Docker/PruneUnreachablePackages.js), so a package or a file
-      # the App needs and the prune took would fail only when something reads
-      # it. Start the Community image as Docker Compose starts it, with its
+      # Start the Community image as Docker Compose starts it, with its
       # datastores, and have it serve every frontend, the docs, the API
       # reference, an install script and a sign-up
       # (Tests/Ops/AppImageRuntime.test.js).
@@ -285,15 +282,10 @@ jobs:
           image: oneuptime-probe:ci
           name: probe
 
-      # The image is pruned to the packages the probe reaches
-      # (Scripts/Docker/PruneUnreachablePackages.js) and never has the build
-      # toolchain, so a package the walk missed, or a library only the build
-      # stage had, would be gone from it and fail only when the code that
-      # needs it runs. Start the image as Docker Compose runs a probe,
-      # against a stand-in for the OneUptime server, and have it run a
-      # synthetic check in Chromium and in Firefox, a custom-code check, the
-      # SQL Server driver and its monitors' tools
-      # (Tests/Ops/ProbeImageRuntime.test.js).
+      # Start the probe image as Docker Compose runs a probe, against a
+      # stand-in for the OneUptime server, and have it run a synthetic check
+      # in Chromium and in Firefox, a custom-code check, and its monitors'
+      # checks (Tests/Ops/ProbeImageRuntime.test.js).
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -411,12 +403,9 @@ jobs:
           image: oneuptime-runner:ci
           name: runner
 
-      # The image is pruned to the packages the Runner reaches
-      # (Scripts/Docker/PruneUnreachablePackages.js), so a package the walk
-      # missed would be gone from it and fail only when the code that loads
-      # it runs. Start the image as it ships, against a stand-in for the
+      # Start the Runner image as it ships, against a stand-in for the
       # OneUptime server, and have it register and run a JavaScript step (its
-      # isolated-vm sandbox) and a Bash step (Tests/Ops/RunnerImageRuntime.test.js).
+      # QuickJS sandbox) and a Bash step (Tests/Ops/RunnerImageRuntime.test.js).
       - uses: actions/setup-node@v4
         with:
           node-version: 26

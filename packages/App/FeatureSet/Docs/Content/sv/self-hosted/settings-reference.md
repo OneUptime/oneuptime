@@ -53,7 +53,7 @@ I administratörspanelen listar **Inställningar** > **Konfiguration** varje ins
 
 På Kubernetes visas en inställning som är satt olika för olika delar av OneUptime, till exempel en loggnivå bara för workrarna, för varje del.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

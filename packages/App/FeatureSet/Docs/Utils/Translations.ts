@@ -4,7 +4,7 @@ import OneUptimeDate from "Common/Types/Date";
 import fs from "fs";
 
 const REFERENCE_MARKER: string =
-  "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
+  "<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->";
 
 /*
  * Which languages a docs page is really written in.

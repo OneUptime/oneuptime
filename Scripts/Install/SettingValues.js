@@ -7,7 +7,7 @@
  *
  * Each setting's type, default and the values it takes come from
  * SettingRegistry.json, which npm run generate-settings makes from the list
- * of every setting (packages/Common/Server/Config/Settings.ts). A value is
+ * of every setting (Scripts/Settings/Config/Settings/). A value is
  * read as the server's parsers read it (Common/Server/Utils/EnvParse.ts),
  * and as Common/Server/Config/SettingValues.ts reads it for OneUptime
  * Health and Admin Dashboard > Settings > Configuration: the tests run the

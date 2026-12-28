@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import fs from "fs";
 import path from "path";
 
 const BlogRootPath: string = process.env["BLOG_ROOT_PATH"] || "/usr/src/blog";
@@ -32,11 +33,34 @@ const ArchitectureTierAccents: Array<string> = [
 
 const HOME_ROOT: string = __dirname;
 const COMMON_ROOT: string = path.join(HOME_ROOT, "..", "Common");
+/*
+ * The marketing site's Minijinja templates live in rust/crates/ou-home/templates.
+ * In a repository checkout HOME_ROOT is packages/Home (two levels below the root);
+ * in packages/Home/Dockerfile.tpl's build stage HOME_ROOT is /usr/src/app and the
+ * templates are copied to /usr/src/rust/crates/ou-home/templates (one level up).
+ */
+const HOME_TEMPLATES_ROOT: string = (() => {
+  const repoTemplates: string = path.join(
+    HOME_ROOT,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-home",
+    "templates",
+  );
+
+  if (fs.existsSync(repoTemplates)) {
+    return repoTemplates;
+  }
+
+  return path.join(HOME_ROOT, "..", "rust", "crates", "ou-home", "templates");
+})();
 
 // Everything in this package that writes class names.
 export const HomeContentFiles: Array<string> = [
-  // Every page, partial and inline <script>.
-  path.join(HOME_ROOT, "Views", "**", "*.ejs"),
+  // Every page, partial and inline <script> served by oneuptime-home.
+  path.join(HOME_TEMPLATES_ROOT, "**", "*.html.j2"),
   // Client scripts that add and remove classes after the page has loaded.
   path.join(HOME_ROOT, "Static", "js", "**", "*.js"),
 ];

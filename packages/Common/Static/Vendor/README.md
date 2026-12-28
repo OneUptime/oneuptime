@@ -16,8 +16,8 @@ Every service mounts this directory read-only at `/oneuptime-assets` (see
 `packages/Common/Server/Utils/VendorAssets.ts`). Reference the files from a view by that
 absolute path, never by a CDN URL -
 `packages/Common/Tests/Server/Utils/OfflineAssetHygiene.test.ts` fails the build on a CDN
-URL in any `.ejs` under `packages/Common/Server/Views`, `packages/App/FeatureSet/*/{Views,views}`
-or `packages/Home/Views`.
+URL in any template under `packages/Common/Views`, `packages/App/FeatureSet/*/{Views,views}`
+or `rust/crates/ou-home/templates`.
 
 ## Contents
 

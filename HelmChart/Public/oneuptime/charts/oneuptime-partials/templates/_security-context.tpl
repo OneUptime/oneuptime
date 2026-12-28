@@ -58,8 +58,7 @@ capabilities' add and drop are each kept apart.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  nonroot     OneUptime's Rust Home (rust/Dockerfile.oneuptime-home) image:
-              numeric nonroot user, 65532.
+  nonroot     OneUptime's Home image nonroot profile: numeric nonroot user, 65532.
   node        OneUptime's Rust App (rust/Dockerfile.app), Runner
               (rust/Dockerfile.runner) and SIP Voice Gateway
               (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid

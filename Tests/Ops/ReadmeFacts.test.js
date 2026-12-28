@@ -87,7 +87,7 @@ const SVG_FILL = /fill="#([0-9a-fA-F]{6})"/g;
 
 /*
  * The product under the intro: the home page's hero window
- * (packages/Home/Views/Partials/home-mocks/mock-hero.ejs) on the home page's
+ * (rust/crates/ou-home/templates/Partials/home-mocks/mock-hero.html.j2) on the home page's
  * stage, once on GitHub's white page and once on its dark one, so neither
  * theme shows it as a box of the other's colour. Its alt text is translated.
  */
@@ -1008,9 +1008,9 @@ describe("the addresses the README gives", () => {
       expect(targetsOf(readme.text)).toContain(
         `${WEBSITE_ORIGIN}/accounts/register`,
       );
-      expect(read("packages/Home/Views/Partials/home-hero.ejs")).toContain(
-        'href="/accounts/register"',
-      );
+      expect(
+        read("rust/crates/ou-home/templates/Partials/home-hero.html.j2"),
+      ).toContain('href="/accounts/register"');
       expect(read("packages/App/FeatureSet/Accounts/src/App.tsx")).toContain(
         '<Route path="/accounts/register" element={<RegisterPage />} />',
       );
@@ -1142,9 +1142,9 @@ describe("the addresses the README gives", () => {
 
       expect(invites).toHaveLength(1);
       expect(defaultChatOf(read(HELP_AND_SUPPORT))).toBe(invites[0]);
-      expect(slackInvitesOf(read("packages/Home/Views/support.ejs"))).toContain(
-        invites[0],
-      );
+      expect(
+        slackInvitesOf(read("rust/crates/ou-home/templates/support.html.j2")),
+      ).toContain(invites[0]);
     },
   );
 
@@ -1153,7 +1153,7 @@ describe("the addresses the README gives", () => {
     (_language, readme) => {
       expect(targetsOf(readme.text)).toContain("mailto:support@oneuptime.com");
       expect(targetsOf(readme.text)).toContain("mailto:sales@oneuptime.com");
-      expect(read("packages/Home/Views/support.ejs")).toContain(
+      expect(read("rust/crates/ou-home/templates/support.html.j2")).toContain(
         'href="mailto:support@oneuptime.com"',
       );
       expect(read(`${DOCS_CONTENT}/en/self-hosted/enterprise.md`)).toContain(

@@ -53,7 +53,7 @@ En el Admin Dashboard, **Ajustes** > **Configuración** lista cada ajuste con el
 
 En Kubernetes, un ajuste definido de forma distinta para distintas partes de OneUptime, como un nivel de registro solo para los workers, se muestra para cada parte.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

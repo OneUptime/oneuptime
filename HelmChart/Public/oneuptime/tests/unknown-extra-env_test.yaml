@@ -3,7 +3,7 @@
 # names each, with where it is set, and the chart-findings ConfigMap gives
 # them to OneUptime Health. files/setting-names.txt lists every setting
 # OneUptime reads (npm run generate-settings makes it from
-# packages/Common/Server/Config/Settings.ts); a name ending with * there is a
+# Scripts/Settings/Config/Settings/); a name ending with * there is a
 # family of names, and NAME_FILE is read in place of NAME.
 suite: extraEnv names OneUptime does not read
 release:

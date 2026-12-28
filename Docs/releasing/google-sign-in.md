@@ -3,7 +3,7 @@
 This is the runbook for maintainers and AI agents who set up or change the
 Google OAuth client behind **Continue with Google** on the sign-in and sign-up
 pages, or what the code expects of it. Follow the repository's
-[AGENTS.md](../../../../../AGENTS.md) as well.
+[AGENTS.md](../../AGENTS.md) as well.
 
 Continue with Google lets a visitor sign up for, or sign in to, OneUptime with
 their Google account - Gmail or Google Workspace - instead of filling in the
@@ -179,7 +179,7 @@ On test.oneuptime.com first, then on oneuptime.com, in a private window:
 | **Session age claims** on            | Sign In Again never confirms it's someone: Google sends no `auth_time`, so the prompt says Google did not say when they signed in. |
 
 What OneUptime does with the account, and why, is in the code:
-[GoogleSignInClient.ts](GoogleSignInClient.ts) runs the OpenID Connect
+[ou-auth OIDC](../../rust/crates/ou-auth/src/oidc.rs) runs the OpenID Connect
 authorization-code flow with PKCE (`S256`, which Google's discovery document
 advertises) and accepts an ID token only when it is signed with one of Google's
 keys, for this client, from `accounts.google.com`, for this sign-in (the nonce),
@@ -190,11 +190,11 @@ verifies that address only once, so Google does not vouch that its user still
 owns it ([Google's guidance](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)).
 Who the account then signs in - and who is asked for their password instead -
 is every provider sign-in's, shared with Sign in with Microsoft:
-[ProviderSignIn.ts](../../../../App/FeatureSet/Identity/Utils/ProviderSignIn.ts).
+[ou-auth OIDC router](../../rust/crates/ou-auth/src/router/oidc.rs).
 
 ## The button
 
-[GoogleSignInButton.tsx](../../../../App/FeatureSet/Accounts/src/Components/GoogleSignInButton/GoogleSignInButton.tsx)
+[GoogleSignInButton.tsx](../../packages/App/FeatureSet/Accounts/src/Components/GoogleSignInButton/GoogleSignInButton.tsx)
 follows [Google's sign-in branding guidelines](https://developers.google.com/identity/branding-guidelines),
 which Google's reviewers check:
 
@@ -230,7 +230,7 @@ OneUptime sent them there (`auth_time`, #10217). Google takes no
 `prompt=login` and documents no `max_age`, so it cannot be asked to have the
 person sign in again; it is asked to say when they did, with
 `claims={"id_token":{"auth_time":{"essential":true}}}`
-([GoogleSignInClient.ts](GoogleSignInClient.ts)). Google sends `auth_time`
+([ou-auth OIDC](../../rust/crates/ou-auth/src/oidc.rs)). Google sends `auth_time`
 only when **Session age claims** is on: **Google Auth Platform > Settings >
 Advanced settings**, in each project whose client a server uses. Google
 allows it only for an app whose **Audience** is **In production** and whose

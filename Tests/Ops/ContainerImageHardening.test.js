@@ -1519,6 +1519,8 @@ describe("Home", () => {
       "COPY --exclude=Tests ./packages/Common /usr/src/Common";
     const HOME_COPY =
       "COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app";
+    const HOME_TEMPLATES_COPY =
+      "COPY --chown=1000:1000 ./rust/crates/ou-home/templates /usr/src/rust/crates/ou-home/templates";
     const STYLESHEET =
       "RUN --mount=from=blog,source=/usr/src/blog,target=/tmp/blog TAILWIND_BLOG_ROOT=/tmp/blog npm run build:css -- --require-blog";
     const COMPRESS =
@@ -1571,6 +1573,7 @@ describe("Home", () => {
       expect(lines[homeInstall - 2]).toBe("WORKDIR /usr/src/app");
       const commonCopy = indexOf(lines, COMMON_COPY);
       const homeCopy = indexOf(lines, HOME_COPY);
+      const homeTemplatesCopy = indexOf(lines, HOME_TEMPLATES_COPY);
       const stylesheet = indexOf(lines, STYLESHEET);
       const compress = indexOf(lines, COMPRESS);
 
@@ -1578,7 +1581,8 @@ describe("Home", () => {
       // installs nothing again.
       expect(homeInstall).toBeLessThan(commonCopy);
       expect(commonCopy).toBeLessThan(homeCopy);
-      expect(homeCopy).toBeLessThan(stylesheet);
+      expect(homeCopy).toBeLessThan(homeTemplatesCopy);
+      expect(homeTemplatesCopy).toBeLessThan(stylesheet);
       expect(stylesheet).toBeLessThan(compress);
       expect(compress).toBe(lines.length - 1);
     });
@@ -2543,7 +2547,6 @@ describe("the Rust images run as a numeric non-root user", () => {
   const RUST_DOCKERFILES = [
     "rust/Dockerfile.app",
     "rust/Dockerfile.oneuptime-agent",
-    "rust/Dockerfile.oneuptime-home",
     "rust/Dockerfile.probe",
     "rust/Dockerfile.resource-ai-agent",
     "rust/Dockerfile.runner",

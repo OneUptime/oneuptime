@@ -140,6 +140,7 @@ IronBank/**/*.deb
 config.env
 config.env.tmp
 config.env.temp
+*.tmp
 # What npm run doctor -- --fix, npm run update and npm run upgrade-postgres keep of config.env, and a write one did not finish (Scripts/Install/WriteConfig.js).
 config.env.bak-*
 config.env.tmp-*

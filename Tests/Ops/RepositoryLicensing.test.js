@@ -920,8 +920,8 @@ describe("ee/README.md", () => {
     expect(addPublicKey).toBeGreaterThan(generate);
     expect(deploy).toBeGreaterThan(addPublicKey);
     expect(setPrivateKey).toBeGreaterThan(deploy);
-    expect(readme).toContain("GenerateLicenseSigningKey.ts");
-    expect(readme).toContain("refuses any output path inside the repository");
+    expect(readme).toContain("ee/Rust/ou-ee/src/license.rs");
+    expect(readme).toContain("outside the repository");
   });
 
   test("explains the legacy-license sunset and that oneuptime.com runs the Enterprise image", () => {
@@ -933,12 +933,12 @@ describe("ee/README.md", () => {
   test("describes its identity area as SCIM only, with single sign-on in core", () => {
     const identityRow = readme
       .split("\n")
-      .find((line) => line.startsWith("| `Server/Identity/` |"));
+      .find((line) => line.startsWith("| `Rust/ou-ee/src/scim.rs`"));
 
     expect(identityRow).toContain(
       "SCIM provisioning for projects and status pages.",
     );
-    expect(identityRow).toContain("`packages/App/FeatureSet/Identity`");
+    expect(identityRow).toContain("`rust/crates/ou-auth`");
     expect(identityRow).not.toContain("SAML SSO, OIDC and SCIM");
     expect(readme).toContain("`Dashboard/Identity/`");
     expect(readme).not.toContain("Dashboard/SSO/");

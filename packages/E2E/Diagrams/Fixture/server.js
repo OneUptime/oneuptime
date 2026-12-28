@@ -10,7 +10,7 @@
  *               from /docs/static/js) above diagrams written the way the
  *               docs' Markdown renderer writes them.
  *   /blog       a post body under the blog's real scripts and stylesheet,
- *               taken out of Home/Views/Blog/Post.ejs.
+ *               taken out of rust/crates/ou-home/templates/Blog/Post.html.j2.
  *
  * /oneuptime-assets/mermaid/ serves what Common/Scripts/
  * build-mermaid-browser.js writes - run here exactly as the App and Home
@@ -65,7 +65,10 @@ function docsStrings(lang) {
 
 // The docs languages written right to left (Common/Types/Docs/DocsLanguage.ts).
 const RIGHT_TO_LEFT_DOCS_LANGUAGES = ["fa"];
-const blogPost = path.join(repository, "packages/Home/Views/Blog/Post.ejs");
+const blogPost = path.join(
+  repository,
+  "rust/crates/ou-home/templates/Blog/Post.html.j2",
+);
 // The site's scripts a page loads from /js/ - a post's features among them (#12711).
 const homeScriptsDirectory = path.join(repository, "packages/Home/Static/js");
 const BLOG_PAGE_SCRIPT = "/js/blog-post.js";
@@ -420,8 +423,14 @@ function blogScripts() {
       );
     }
 
-    if (found[0].includes("<%")) {
-      throw new Error(`Post.ejs's ${label} ${kind} block now holds EJS tags`);
+    if (
+      found[0].includes("<%") ||
+      found[0].includes("{{") ||
+      found[0].includes("{%")
+    ) {
+      throw new Error(
+        `Post.html.j2's ${label} ${kind} block now holds template tags`,
+      );
     }
 
     return found[0];

@@ -2139,24 +2139,6 @@ What keeps the images free of the rest of what scanners reported, for every
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
-### `PruneUnreachablePackages.test.js`
-
-`Scripts/Docker/PruneUnreachablePackages.js`, which the Runner, Probe and App
-images' build stages run: it walks a program's imports with esbuild,
-from every `--entry`, refuses what it cannot follow in the program's own files
-(a `require()` of a computed name, a worker thread's `new Worker()`, a
-`fork()`) unless the file doing it is an `--entry-loader` whose code is
-another entry, and prunes the package to what the walk reached with `npm prune
---omit=dev --offline`. With `--source` (the Runner and Probe images give
-Common), it also walks the program's compiled JavaScript as `require()`
-loads it, and removes from the folder every module Precompile.js compiled that
-neither walk read: its TypeScript, JavaScript and source map. The suite
-compiles a fixture with Precompile.js's own `compileFiles()` and runs it before
-and after, including a module only its JavaScript requires (a decorated
-property's type). With real esbuild, TypeScript and npm on fixture programs,
-and the real Runner's and App's walks where their packages are installed (a
-developer's checkout; the image build is the check elsewhere).
-
 ### `AppImageRuntime.test.js`
 
 Opt-in (`RUN_APP_IMAGE_RUNTIME_TESTS=1`, `APP_IMAGE_TAG=<tag>`): starts

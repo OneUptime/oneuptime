@@ -96,7 +96,7 @@ tests:
             capabilities:
               drop: ["ALL"]
 
-  - it: runs home as the Rust distroless nonroot user (65532), matching rust/Dockerfile.oneuptime-home
+  - it: runs home as the nonroot user (65532) under the restricted preset
     template: templates/home.yaml
     documentSelector:
       path: kind

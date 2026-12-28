@@ -53,7 +53,7 @@ Nell'Admin Dashboard, **Impostazioni** > **Configurazione** elenca ogni impostaz
 
 Su Kubernetes, un'impostazione impostata in modo diverso per parti diverse di OneUptime, come un livello di log solo per i worker, viene mostrata per ciascuna parte.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

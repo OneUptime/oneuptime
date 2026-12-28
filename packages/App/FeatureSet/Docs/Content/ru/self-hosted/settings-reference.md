@@ -53,7 +53,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 В Kubernetes настройка, заданная по-разному для разных частей OneUptime, например уровень журнала только для воркеров, показывается для каждой части.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

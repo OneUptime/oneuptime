@@ -367,7 +367,7 @@ const CloudSettings: SettingGroupDefinition = {
           "Sell OneUptime on AWS Marketplace, Microsoft Marketplace (Azure) and Google",
           "Cloud Marketplace. A marketplace is offered only when all of its settings",
           "are set. How to set each one up, and the URLs to give each marketplace, is in",
-          "packages/Common/Server/Utils/Marketplace/RELEASING.md.",
+          "Docs/releasing/cloud-marketplace.md.",
           "",
           "AWS Marketplace (SaaS, pay as you go). Fulfillment URL:",
           "https://<HOST>/api/marketplace/aws/register. Events: an EventBridge rule for",

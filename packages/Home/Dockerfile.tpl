@@ -127,6 +127,7 @@ WORKDIR /usr/src/app
 # Copy Home source for build-time Tailwind CSS scanning and static assets.
 # Without its tests, like Common above.
 COPY --chown=1000:1000 --exclude=Tests ./packages/Home /usr/src/app
+COPY --chown=1000:1000 ./rust/crates/ou-home/templates /usr/src/rust/crates/ou-home/templates
 COPY --chown=1000:1000 ./compose.quickstart.yml /usr/src/compose.quickstart.yml
 COPY --chown=1000:1000 ./compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
 # The marketing site's Tailwind CSS (Scripts/BuildTailwindCss.ts): one

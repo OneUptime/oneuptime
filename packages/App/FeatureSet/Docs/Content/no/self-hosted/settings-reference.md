@@ -53,7 +53,7 @@ I Admin Dashboard viser **Innstillinger** > **Konfigurasjon** hver innstilling m
 
 På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUptime, for eksempel et loggnivå bare for workerne, for hver del.
 
-<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
+<!-- Everything below is made by npm run generate-settings from Scripts/Settings/Config/Settings/: change it there. -->
 
 ## Start here
 

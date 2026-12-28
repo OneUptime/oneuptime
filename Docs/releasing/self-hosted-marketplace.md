@@ -5,10 +5,10 @@ OneUptime Enterprise** as a Kubernetes application on **AWS Marketplace**
 (Amazon EKS), **Microsoft Marketplace** (AKS) and **Google Cloud Marketplace**
 (GKE), billed through each marketplace by the user-hour, and who ship new
 versions to those listings. Follow the repository's
-[AGENTS.md](../../../../../AGENTS.md) as well.
+[AGENTS.md](../../AGENTS.md) as well.
 
 OneUptime Cloud's listings (SaaS, billed in usage units) are a different
-product with a different integration: see [RELEASING.md](RELEASING.md). The
+product with a different integration: see [cloud-marketplace.md](cloud-marketplace.md). The
 two share seller accounts, company facts and listing media, nothing else.
 The free Kubernetes agent's Amazon EKS add-on is a third product on AWS, built
 and shipped by the same pipeline: see
@@ -52,7 +52,7 @@ change their wording and steps.
 
 1. **Counting.** Every 15 minutes, and when it starts, the Enterprise
    Edition's job `EnterpriseMarketplace:ReportUsage`
-   ([ee/Server/Marketplace](../../../../../ee/Server/Marketplace)) counts the
+   ([ee/Rust/ou-ee/src/marketplace.rs](../../ee/Rust/ou-ee/src/marketplace.rs)) counts the
    installation's users: everyone with a OneUptime login. Status page
    subscribers and private status page viewers are not users.
 2. **Reporting.** Each clock hour is billed once, at the most users any run
@@ -61,15 +61,15 @@ change their wording and steps.
    again. Each report is claimed in the database before it is sent. Hours in
    which no run happened (the installation was down) are not billed. The
    reporters
-   ([ee/Server/Marketplace/Reporters](../../../../../ee/Server/Marketplace/Reporters))
+   ([ee/Rust/ou-ee/src/marketplace_clients/](../../ee/Rust/ou-ee/src/marketplace_clients))
    share the AWS and Google Cloud clients of OneUptime Cloud's own marketplace
    billing
-   ([ee/Server/CloudMarketplace](../../../../../ee/Server/CloudMarketplace)),
+   ([ee/Rust/ou-ee/src/cloud_marketplace_apis.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_apis.rs)),
    so a change to one is a change to both.
 3. **Licensing.** A report the marketplace accepts is its word that the buyer
    is subscribed: it licenses every Enterprise feature for 72 hours, with no
    seat limit and no license key
-   ([MarketplaceLicense.ts](../../../../../ee/Server/License/MarketplaceLicense.ts)).
+   ([license.rs](../../ee/Rust/ou-ee/src/license.rs)).
    When no report has been accepted for longer than that, the usual 30-day
    grace period runs. An answer that the buyer is **not** subscribed (a
    cancelled or suspended purchase) ends the Enterprise features at once; the
@@ -87,14 +87,14 @@ change their wording and steps.
 
 **What the marketplace license includes:** every Enterprise feature, for every
 user. Terms that only a verified license key carries stay with a key (see
-[ee/README.md](../../../../../ee/README.md)): sell those as a private deal with
+[ee/README.md](../../ee/README.md)): sell those as a private deal with
 a key. A license key and a marketplace subscription can live side by side: the
 installation runs on whichever of the two is better.
 
 ### The settings
 
 The marketplace editions of the chart (built by
-[HelmChart/Marketplace/build.py](../../../../../HelmChart/Marketplace/build.py))
+[HelmChart/Marketplace/build.py](../../HelmChart/Marketplace/build.py))
 set these; nobody types them in by hand. The app and worker pods report; the
 telemetry writers only get `ENTERPRISE_MARKETPLACE`, for the license.
 
@@ -115,7 +115,7 @@ telemetry writers only get `ENTERPRISE_MARKETPLACE`, for the license.
 | `DISABLE_INSTANCE_CHECK_IN`                                 | `instanceCheckIn.disabled`: `true` in every edition (build.py); the marketplace knows its buyers and their release      |
 
 The AWS product code is compiled in (`AWS_SELF_HOSTED_PRODUCT_CODES` in
-[SelfHostedMarketplaceConfig.ts](../../../../../ee/Server/Marketplace/Reporters/SelfHostedMarketplaceConfig.ts)),
+[marketplace.rs](../../ee/Rust/ou-ee/src/marketplace.rs)),
 because AWS asks sellers to keep it out of the buyer's hands.
 
 ## Pricing
@@ -194,17 +194,17 @@ go-ahead in chat for that exact step.
 | Submitting a version, **Review and publish**, **Go live**, **Update visibility**, **Submit for review** | Maintainer, a go-ahead for each exact action                                                                              |
 | Code changes: the AWS product code, `editions.json`, image pins                                         | Agent, through a pull request                                                                                             |
 
-**Company facts** are in [RELEASING.md](RELEASING.md#before-you-start-decisions-and-facts-that-are-the-businesss):
+**Company facts** are in [cloud-marketplace.md](cloud-marketplace.md#before-you-start-decisions-and-facts-that-are-the-businesss):
 HackerBay, Inc., United States; terms, privacy, sub-processors and support
 URLs. The EULA of the self-hosted product is the maintainer's choice: the
 marketplace's standard contract, or OneUptime's terms
 (`https://oneuptime.com/legal/terms`), which the
-[Enterprise license](../../../../../ee/LICENSE) already points to.
+[Enterprise license](../../ee/LICENSE) already points to.
 
 ## The packaging
 
-Everything lives in [HelmChart/Marketplace](../../../../../HelmChart/Marketplace)
-([README](../../../../../HelmChart/Marketplace/README.md)):
+Everything lives in [HelmChart/Marketplace](../../HelmChart/Marketplace)
+([README](../../HelmChart/Marketplace/README.md)):
 
 | File                       | What it is                                                                                                                                                                                                     |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -218,7 +218,7 @@ Everything lives in [HelmChart/Marketplace](../../../../../HelmChart/Marketplace
 | `automation/`              | The release automation the workflow runs (`release_plan.py`, `aws_catalog.py`, `partner_center.py`, `google_cloud_release.py`) and the one-time CI setup (`ci_setup.py`), with their unit tests                |
 | `aws-eks-addon/`           | The Kubernetes agent's EKS add-on: its delivery option, its images and the configuration schema buyers set (see [The Kubernetes agent as an Amazon EKS add-on](#the-kubernetes-agent-as-an-amazon-eks-add-on)) |
 
-The workflow is [`.github/workflows/marketplace-release.yml`](../../../../../.github/workflows/marketplace-release.yml):
+The workflow is [`.github/workflows/marketplace-release.yml`](../../.github/workflows/marketplace-release.yml):
 see [Releasing a version](#releasing-a-version).
 
 Every edition is the public chart with every image (OneUptime's, and the
@@ -249,7 +249,7 @@ needs it. Record each one in [History](#history).
 
 | Value                                            | Where it comes from                                                                                        | Where it goes                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AWS product code                                 | AWS Marketplace Management Portal, when the container product is created                                   | `AWS_SELF_HOSTED_PRODUCT_CODES` in [SelfHostedMarketplaceConfig.ts](../../../../../ee/Server/Marketplace/Reporters/SelfHostedMarketplaceConfig.ts). It is compiled into the image: a OneUptime release made before this change cannot bill AWS, and says "This build of OneUptime has no AWS Marketplace product code" |
+| AWS product code                                 | AWS Marketplace Management Portal, when the container product is created                                   | `AWS_SELF_HOSTED_PRODUCT_CODES` in [marketplace.rs](../../ee/Rust/ou-ee/src/marketplace.rs). It is compiled into the image: a OneUptime release made before this change cannot bill AWS, and says "This build of OneUptime has no AWS Marketplace product code" |
 | AWS registry prefix                              | The portal's repository URIs: `709825985650.dkr.ecr.us-east-1.amazonaws.com/<sellerName>`                  | `editions.json`, `aws.registry`                                                                                                                                                                                                                                                                                        |
 | Azure registry                                   | The Azure Container Registry you create: `<name>.azurecr.io`                                               | `editions.json`, `azure.registry`                                                                                                                                                                                                                                                                                      |
 | Google registry path and Service Control service | The Artifact Registry repository you create; Producer Portal's **Overview** page, **Service name** column  | `editions.json`, `google-cloud.registry` and `google-cloud.serviceName`                                                                                                                                                                                                                                                |
@@ -405,13 +405,13 @@ same test billing account holds OneUptime Cloud's
 test purchase; since 18.0.0 (29 November), with
 [#11472](https://github.com/OneUptime/oneuptime/pull/11472), OneUptime
 Cloud ignores this order, so cancelling it leaves that purchase alone
-([RELEASING.md](RELEASING.md#google-cloud-marketplace), step 9).
+([cloud-marketplace.md](cloud-marketplace.md#google-cloud-marketplace), step 9).
 Google's Marketplace Operations team supports the
 onboarding for 60 days from its reminder of 9 November (until about 8 January
 2027); help after that is not guaranteed. Everything lives in the
 `oneuptime-marketplace` project, never in `oneuptime-k8s`. OneUptime Cloud
 has its own product there, `oneuptime-cloud`, public since 1 December 2026
-([RELEASING.md](RELEASING.md#google-cloud-marketplace)).
+([cloud-marketplace.md](cloud-marketplace.md#google-cloud-marketplace)).
 
 1. **Partner account** (maintainer):
 
@@ -550,7 +550,7 @@ has its own product there, `oneuptime-cloud`, public since 1 December 2026
    **product image** must be a PNG with a transparent background, square or
    horizontal, 130 to 512 px a side, at most 256 kB. The PNGs in
    `packages/Home/Static/img/OneUptimePNG/` all have solid backgrounds, so
-   render `packages/Common/Server/Static/Brand/oneuptime-logo.svg` centered on
+   render `packages/Common/Static/Brand/oneuptime-logo.svg` centered on
    a transparent 512x512 page with Chrome's headless mode
    (`--headless=new --default-background-color=00000000 --window-size=512,512 --screenshot`).
    The maintainer uploaded it on 17 November. The field shows no file after a
@@ -571,7 +571,7 @@ has its own product there, `oneuptime-cloud`, public since 1 December 2026
    scans the images for vulnerabilities, in up to 2 hours. Its review takes
    two weeks or more: submit it as early as you can once the validation
    passes (**Submit**, on the same page; the maintainer's go-ahead), with the
-   [user guide](../../../../../HelmChart/Marketplace/google-cloud/README.md)
+   [user guide](../../HelmChart/Marketplace/google-cloud/README.md)
    in the public repository.
 
    A failed validation's **View details** has Google's report: what the
@@ -746,7 +746,7 @@ has its own product there, `oneuptime-cloud`, public since 1 December 2026
 
      The order, `2bcd6e6e-74e6-4237-afd0-ecb686ff874c`, was cancelled on 1
      December 2026 with the maintainer's go-ahead, the way OneUptime Cloud's
-     was ([RELEASING.md](RELEASING.md#google-cloud-marketplace), step 9):
+     was ([cloud-marketplace.md](cloud-marketplace.md#google-cloud-marketplace), step 9):
      **Marketplace** > **Your orders**, the test billing account
      (`01C9BF-853BB8-B518E5`, "Cloud Billing"), the order's menu > **Cancel
      order**, and its number typed to confirm. It shows **Canceled** at
@@ -879,7 +879,7 @@ Ship the same OneUptime release to all three listings.
 ### With the Marketplace Release workflow
 
 Every Monday at 09:00 UTC, once `MARKETPLACE_RELEASES` is `enabled`,
-[the workflow](../../../../../.github/workflows/marketplace-release.yml) ships
+[the workflow](../../.github/workflows/marketplace-release.yml) ships
 the newest release (the newest `#.#.#` tag, which GitHub cuts only once the
 release's images are all published), doing everything below for each ready
 marketplace:
@@ -1296,7 +1296,7 @@ term and customer); an agent can draft one and stop before sending it.
 ## Listing content (paste-ready)
 
 Trim each field to its marketplace's limit. Logos and screenshots: as in
-[RELEASING.md](RELEASING.md#listing-content-paste-ready) (square PNG logo from
+[cloud-marketplace.md](cloud-marketplace.md#listing-content-paste-ready) (square PNG logo from
 `packages/Home/Static/img/OneUptimePNG/`; 1280x720 PNG screenshots with
 captions, approved by a maintainer).
 
@@ -1473,7 +1473,7 @@ Each OneUptime user (anyone with a login), per hour. Status page subscribers are
 ## The Kubernetes agent as an Amazon EKS add-on
 
 A second, free product on AWS Marketplace, in the same seller account: the
-Kubernetes agent ([HelmChart/Public/kubernetes-agent](../../../../../HelmChart/Public/kubernetes-agent)),
+Kubernetes agent ([HelmChart/Public/kubernetes-agent](../../HelmChart/Public/kubernetes-agent)),
 which buyers add to an EKS cluster from the EKS console's **Get more add-ons**
 next to Datadog's, Dynatrace's and New Relic's. It sends to OneUptime Cloud or
 a self-hosted OneUptime; nothing in it is billed or licensed. Buyers read
@@ -1691,7 +1691,7 @@ cost a review round.
   review requires a user guide
   ([requirements](https://docs.cloud.google.com/marketplace/docs/partners/kubernetes/create-app-package),
   checked on 17 November 2026):
-  [`HelmChart/Marketplace/google-cloud/README.md`](../../../../../HelmChart/Marketplace/google-cloud/README.md),
+  [`HelmChart/Marketplace/google-cloud/README.md`](../../HelmChart/Marketplace/google-cloud/README.md),
   written on 17 November 2026, with every section it asks for and its
   commands checked against the edition built from 15.0.0, but not run on a
   GKE cluster. Its image path,

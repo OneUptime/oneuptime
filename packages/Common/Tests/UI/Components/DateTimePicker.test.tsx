@@ -77,7 +77,7 @@ const APP_SHELL_FILES: ReadonlyArray<string> = [
   "packages/App/FeatureSet/PublicDashboard/views/index.ejs",
   "packages/App/FeatureSet/StatusPage/views/index.ejs",
   "packages/Common/Views/Partials/Head.ejs",
-  "packages/Home/Views/head-basic.ejs",
+  "rust/crates/ou-home/templates/head-basic.html.j2",
   "rust/crates/ou-auth/src/confirmation_page.html",
   "rust/crates/ou-auth/src/message_page.html",
 ];

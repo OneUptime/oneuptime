@@ -78,7 +78,10 @@ const OTHER_FRONT_END_LOCALES: ReadonlyArray<string> = [
   "App/FeatureSet/PublicDashboard/src/Locales/en.json",
   "App/FeatureSet/StatusPage/src/Locales/en.json",
 ];
-const WEBSITE_VIEWS: string = path.join(PACKAGES, "Home/Views");
+const WEBSITE_VIEWS: string = path.join(
+  PACKAGES,
+  "../rust/crates/ou-home/templates",
+);
 
 interface Sighting {
   where: string;
@@ -706,16 +709,17 @@ describe("the docs and the website never use a retired name", () => {
   });
 
   test("no page of the website does", () => {
-    const found: Array<Sighting> = filesUnder(WEBSITE_VIEWS, ".ejs").flatMap(
-      (file: string): Array<Sighting> => {
-        return fs
-          .readFileSync(file, "utf8")
-          .split("\n")
-          .flatMap((line: string, index: number): Array<Sighting> => {
-            return sightings(`${relative(file)}:${index + 1}`, line);
-          });
-      },
-    );
+    const found: Array<Sighting> = filesUnder(
+      WEBSITE_VIEWS,
+      ".html.j2",
+    ).flatMap((file: string): Array<Sighting> => {
+      return fs
+        .readFileSync(file, "utf8")
+        .split("\n")
+        .flatMap((line: string, index: number): Array<Sighting> => {
+          return sightings(`${relative(file)}:${index + 1}`, line);
+        });
+    });
 
     expect(found).toEqual([]);
   });

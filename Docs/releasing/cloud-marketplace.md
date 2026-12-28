@@ -4,7 +4,7 @@ This is the runbook for maintainers and AI agents who list **OneUptime Cloud**
 (`https://oneuptime.com`) on **AWS Marketplace**, **Microsoft Marketplace**
 (Azure) and **Google Cloud Marketplace**, set up the integration each listing
 needs, and keep it running. Follow the repository's
-[AGENTS.md](../../../../../AGENTS.md) as well.
+[AGENTS.md](../../AGENTS.md) as well.
 
 **OneUptime Cloud is listed on Google Cloud Marketplace** (the maintainer's
 decision, 19 November 2026, once Google had approved it; on 11 November the
@@ -17,22 +17,22 @@ Kubernetes app too.
 
 It does not cover self-hosted OneUptime Enterprise, which the same
 marketplaces sell as a Kubernetes application billed per user-hour: see
-[SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md). OneUptime Cloud is also
+[self-hosted-marketplace.md](self-hosted-marketplace.md). OneUptime Cloud is also
 a native integration on the Vercel Marketplace, billed by the same hourly
 usage report and invoiced through Vercel: see
-[VERCEL_RELEASING.md](VERCEL_RELEASING.md). Every setting in this guide is
+[vercel-marketplace.md](vercel-marketplace.md). Every setting in this guide is
 ignored unless billing is enabled (`BILLING_ENABLED=true`, OneUptime Cloud
 only).
 
 The integration's code is OneUptime Cloud's, so it lives in the enterprise
-module: [ee/Server/CloudMarketplace](../../../../../ee/Server/CloudMarketplace)
+module: [ee/Rust/ou-ee/src/cloud_marketplace_apis.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_apis.rs)
 (the routes, the adapters, the purchases, the hourly usage report and the
 jobs; OneUptime Cloud runs the Enterprise image). The Community image has none
 of it. What every edition uses stays next to this guide: the HTTP client
-([MarketplaceHttp.ts](MarketplaceHttp.ts)) and the token verifier
-([RemoteJwtVerifier.ts](RemoteJwtVerifier.ts)) Sign in with Microsoft is built
+([ou-ee marketplace clients](../../ee/Rust/ou-ee/src/marketplace_clients/mod.rs)) and the token verifier
+([ou-auth OIDC](../../rust/crates/ou-auth/src/oidc.rs)) Sign in with Microsoft is built
 on, and Continue with Google too
-([GoogleSignIn/RELEASING.md](../GoogleSignIn/RELEASING.md)).
+([google-sign-in.md](google-sign-in.md)).
 
 Written on **16 October 2026**, together with the integration code, before any
 listing existed. Nothing in this guide had been submitted to any marketplace
@@ -89,7 +89,7 @@ addresses carry the publisher ID Partner Center has for HackerBay,
 | Google Cloud | `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud` (product `oneuptime-cloud`)     | 2026-12-01  |
 
 The website shows them, from
-[packages/Home/Utils/CloudMarketplaces.ts](../../../../Home/Utils/CloudMarketplaces.ts):
+[rust/crates/ou-home/data/home-catalog.json.gz](../../rust/crates/ou-home/data/home-catalog.json.gz):
 the Resellers page's "Buy through your cloud marketplace" section
 (`/resellers#cloud-marketplaces`) and a line under the plans on `/pricing`.
 A listing that is not public there says "Coming soon", and a marketplace that
@@ -120,8 +120,8 @@ on oneuptime.com changes what marketplace customers pay with no marketplace
 change. The fraction of a cent left over each hour is carried to the next
 report, so nothing is rounded away.
 
-The code is [MarketplaceUsageCalculator.ts](../../../../../ee/Server/CloudMarketplace/MarketplaceUsageCalculator.ts) and
-[MarketplaceUsageReporter.ts](../../../../../ee/Server/CloudMarketplace/MarketplaceUsageReporter.ts).
+The code is [cloud_marketplace_usage.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_usage.rs) and
+[marketplace.rs](../../ee/Rust/ou-ee/src/marketplace.rs).
 
 **Enterprise deals** are private offers on the marketplace (AWS, Azure and
 Google Cloud all support them) - usually a discount on the unit price. For a
@@ -134,7 +134,7 @@ and moves the project to the Enterprise plan from the Admin Dashboard.
 AI credits, by hand or by Auto Recharge - are billed through the marketplace
 too, while the purchase is active there: each is recorded as a
 `MarketplaceCharge` and billed with the next hourly usage report, in the same
-usage units ([MarketplaceChargeService](../../Services/MarketplaceChargeService.ts)).
+usage units ([pg_marketplace.rs](../../ee/Rust/ou-ee/src/pg_marketplace.rs)).
 Never as a record of its own: Microsoft Marketplace takes one usage event per
 hour per dimension. A top-up is billed during a plan's trial, and on a purchase
 whose usage is not metered (`isUsageMetered` false), whose hourly report then
@@ -333,7 +333,7 @@ see the hosting rule under
 `https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud`.
 The SaaS product `oneuptime-cloud` ("OneUptime") is in Producer Portal next
 to OneUptime Enterprise's Kubernetes app
-([SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app)),
+([self-hosted-marketplace.md](self-hosted-marketplace.md#google-cloud-marketplace-kubernetes-app)),
 with every step done: its product details were approved on 20 November
 and its pricing on 26 November (both submitted on 19 November with the
 maintainer's go-ahead); production has the settings (step 7); and the
@@ -387,7 +387,7 @@ rules do.
    in on 11 November with that product's listing type. Producer Portal has
    been on since 17 November, with `oneuptime-enterprise`, and has had
    `oneuptime-cloud` next to it since 19 November, with no new partner
-   sign-up. See [SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app)
+   sign-up. See [self-hosted-marketplace.md](self-hosted-marketplace.md#google-cloud-marketplace-kubernetes-app)
    for the details. Google validates every listing on its own (its
    Onboarding Validation Form), the hosting rule included: it approved
    OneUptime Cloud (case 77068529, opened before the decision of 11
@@ -625,7 +625,7 @@ rules do.
     morning by letting everyone consume its service (case 77498377; the
     command and the three settings asked for first, sales lead management,
     the reports and Essential Contacts, are in
-    [SELF_HOSTED_RELEASING.md](SELF_HOSTED_RELEASING.md#google-cloud-marketplace-kubernetes-app),
+    [self-hosted-marketplace.md](self-hosted-marketplace.md#google-cloud-marketplace-kubernetes-app),
     step 10). The same command on this product's service made it public at
     once: an account with no role in the project saw it, with **Subscribe**
     and **Contact Sales**.
@@ -720,7 +720,7 @@ AWS's one-hour window, then cancels.
 
 OneUptime already has a Partner Center account and a Microsoft Entra tenant
 (**HackerBay**, `oneuptimehq.onmicrosoft.com`) for its Microsoft Teams app -
-see [the Microsoft Teams guide](../Workspace/MicrosoftTeams/RELEASING.md) for
+see [the Microsoft Teams guide](microsoft-teams.md) for
 the account and its gotchas. Use the same account.
 
 1. **Marketplace program, payout and tax** (maintainer): in Partner Center,
@@ -747,7 +747,7 @@ the account and its gotchas. Use the same account.
      confirms it's someone who signs in only with Microsoft: it sends them
      with `prompt=login`, and counts the sign-in only when the ID token says
      they signed in after it sent them there
-     ([MicrosoftSignInClient.ts](../MicrosoftSignIn/MicrosoftSignInClient.ts)).
+     ([ou-auth OIDC](../../rust/crates/ou-auth/src/oidc.rs)).
      It sends no `max_age`, which Microsoft does not document and which has
      been reported to make Entra ID answer with an ID token that has already
      expired (#10529).
@@ -843,7 +843,7 @@ Marketplace".
 - **One report per purchase and hour on AWS and Microsoft**: both bill the
   first usage record of a purchase in an hour and refuse any other as a
   duplicate, unbilled. Every report is filed a minute before its period ends
-  (`MarketplaceUsageHour` in [MarketplaceAdapter.ts](../../../../../ee/Server/CloudMarketplace/MarketplaceAdapter.ts)):
+  (`MarketplaceUsageHour` in [cloud_marketplace_adapters.rs](../../ee/Rust/ou-ee/src/cloud_marketplace_adapters.rs)):
   an hourly report in the hour it covers, a final one in the hour it ends in.
   An hourly report that would land in a final report's hour - after a project
   delete that failed, or a purchase linked again within the hour - waits for

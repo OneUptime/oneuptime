@@ -1,6 +1,6 @@
 /*
  * What GET /api/admin/configuration answers (#12880): every setting of the
- * list (packages/Common/Server/Config/Settings.ts) with the value OneUptime
+ * list (Scripts/Settings/Config/Settings/) with the value OneUptime
  * runs with, for Admin Dashboard > Settings > Configuration. A secret is
  * only set, a placeholder or unset: its value is never in the answer.
  */
