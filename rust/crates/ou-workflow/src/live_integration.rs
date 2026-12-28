@@ -1459,7 +1459,7 @@ pub(crate) fn required_str(
 mod tests {
     use super::*;
     use ou_config::DEFAULT_ENCRYPTION_SECRET;
-    use ou_crypto::encrypt;
+    use ou_crypto::encrypt_with_salt;
 
     #[test]
     fn live_integration_backend_wires_default_irc_tls_connector() {
@@ -1476,10 +1476,13 @@ mod tests {
         let previous = "previous-workspace-secret-456";
         let wrong = "unrelated-workspace-secret-789";
 
-        let with_current = encrypt("xoxb-current-token", current);
-        let with_previous = encrypt("xoxb-previous-token", previous);
-        let with_default = encrypt("xoxb-default-token", DEFAULT_ENCRYPTION_SECRET);
-        let with_wrong = encrypt("xoxb-unreachable-token", wrong);
+        let with_current = encrypt_with_salt("xoxb-current-token", current, b"ws-auth1");
+        let with_previous = encrypt_with_salt("xoxb-previous-token", previous, b"ws-auth2");
+        let with_default =
+            encrypt_with_salt("xoxb-default-token", DEFAULT_ENCRYPTION_SECRET, b"ws-auth3");
+        // Deterministic salt: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
+        // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
+        let with_wrong = encrypt_with_salt("xoxb-unreachable-token", wrong, b"ws-auth4");
 
         assert_eq!(
             decrypt_workspace_auth_token(Some(with_current), Some(current), None),

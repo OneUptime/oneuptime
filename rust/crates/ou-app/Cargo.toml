@@ -82,6 +82,7 @@ ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api", features 
 ou-app = { path = ".", features = ["testkit"] }
 ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-blob = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }

@@ -1270,7 +1270,13 @@ async fn pg_workspace_auth_loader_rejects_undecryptable_ciphertext_and_uses_defa
     let pool = &store.pool;
     let project = seed_project(pool).await?;
 
-    let wrong_cipher = ou_crypto::encrypt("xoxb-secret-under-old-key", "old-unrotated-secret");
+    // Deterministic salt: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
+    // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
+    let wrong_cipher = ou_crypto::encrypt_with_salt(
+        "xoxb-secret-under-old-key",
+        "old-unrotated-secret",
+        b"ws-pg-01",
+    );
     sqlx::query(
         r#"INSERT INTO "WorkspaceProjectAuthToken"
            ("_id", "projectId", "workspaceProjectId", "workspaceType", "authToken", "miscData", "version")
