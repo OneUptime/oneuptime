@@ -880,9 +880,21 @@ fn sort_value_sql(
     if rest.is_empty() {
         let mut read = Map::new();
         read.insert(column.to_string(), Value::Bool(true));
-        held.extend(crate::related_columns::filter_conditions(
-            target, &read, props, None,
-        ));
+        if props.is_multi_tenant_request
+            && props.normalized_tenant_id().is_none()
+            && !props.is_root
+            && !props.is_master_admin
+        {
+            if let Some(expr) = multi_tenant_related_sort_condition(
+                table, alias, target, &sub, &read, props, binder,
+            )? {
+                conditions.push(expr);
+            }
+        } else {
+            held.extend(crate::related_columns::filter_conditions(
+                target, &read, props, None,
+            ));
+        }
     }
     for condition in &held {
         conditions.push(condition.compile(&sub, binder)?);
@@ -892,6 +904,68 @@ fn sort_value_sql(
         quote_table_ident(target.table_name)?,
         conditions.join(" AND ")
     ))
+}
+
+/// Evaluates related-column reach per authorized (non-SSO-awaited) project for a multi-tenant
+/// relation `ORDER BY` subquery, scoping each project's reach to rows of that project.
+fn multi_tenant_related_sort_condition(
+    table: &PgTableDescriptor,
+    alias: &str,
+    target: &PgTableDescriptor,
+    sub: &str,
+    read: &Map<String, Value>,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<Option<String>, DbError> {
+    if !crate::related_columns::needs_filter_conditions(target, read, props) {
+        return Ok(None);
+    }
+    let tenant_ref = if let Some(tc) = target.tenant_column {
+        Some((sub, tc))
+    } else {
+        table.tenant_column.map(|tc| (alias, tc))
+    };
+    let Some((tenant_alias, tenant_col)) = tenant_ref else {
+        let preds = crate::related_columns::filter_conditions(target, read, props, None);
+        if preds.is_empty() {
+            return Ok(None);
+        }
+        let mut compiled = Vec::with_capacity(preds.len());
+        for pred in &preds {
+            compiled.push(pred.compile(sub, binder)?);
+        }
+        return Ok(Some(compiled.join(" AND ")));
+    };
+    let quoted_tenant = quote_ident(tenant_col)?;
+    let project_ids: BTreeSet<Uuid> = props
+        .user_tenant_access_permission
+        .iter()
+        .filter(|(_, access)| !access.is_sso_sign_in_awaited)
+        .filter_map(|(id, _)| Uuid::parse_str(id.trim()).ok())
+        .collect();
+    let mut branches = Vec::new();
+    for pid in project_ids {
+        let preds = crate::related_columns::filter_conditions(target, read, props, Some(pid));
+        if preds.contains(&ScopePredicate::False) {
+            continue;
+        }
+        let p_placeholder = binder.push(SqlParam::Uuid(pid));
+        let mut parts = vec![format!(
+            "{tenant_alias}.{quoted_tenant} = {p_placeholder}::uuid"
+        )];
+        for pred in &preds {
+            parts.push(pred.compile(sub, binder)?);
+        }
+        if parts.len() == 1 {
+            branches.push(parts.remove(0));
+        } else {
+            branches.push(format!("({})", parts.join(" AND ")));
+        }
+    }
+    if branches.is_empty() {
+        return Ok(Some("FALSE".to_string()));
+    }
+    Ok(Some(format!("({})", branches.join(" OR "))))
 }
 
 /// Validates and compiles `ORDER BY` clauses:
@@ -1446,7 +1520,7 @@ pub fn compile_m2m_batch_read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::props::UserType;
+    use crate::props::{UserPermission, UserTenantAccessPermission, UserType};
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
 
@@ -3809,6 +3883,132 @@ mod tests {
             &mut bad_binder,
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_tenant_relation_sort_evaluates_reach_per_project(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let table = find_pg_table("MonitorStatusTimeline").ok_or("MonitorStatusTimeline")?;
+        let p_full = "11111111-1111-4111-8111-111111111111";
+        let p_label = "22222222-2222-4222-8222-222222222222";
+        let p_sso = "33333333-3333-4333-8333-333333333333";
+        let p_none = "44444444-4444-4444-8444-444444444444";
+        let label_id = "55555555-5555-4555-8555-555555555555";
+        let user_id = "66666666-6666-4666-8666-666666666666";
+
+        let mut props = InteractionProps::for_user(user_id, None::<String>);
+        props.is_multi_tenant_request = true;
+        props.user_tenant_access_permission.insert(
+            p_full.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+            },
+        );
+        props.user_tenant_access_permission.insert(
+            p_label.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![
+                    UserPermission::allow("EditProjectMonitor").with_labels([label_id])
+                ],
+            },
+        );
+        props.user_tenant_access_permission.insert(
+            p_sso.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: true,
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+            },
+        );
+        props.user_tenant_access_permission.insert(
+            p_none.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("Viewer")],
+            },
+        );
+
+        // `incomingEmailCustomLocalPart` is NOT `can_read_on_relation_query` and requires
+        // editor-level read permission on `Monitor`.
+        let sort = json!({ "monitor": { "incomingEmailCustomLocalPart": "ASC" } })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut binder = ParamBinder::new();
+        let (_items, sql) = compile_sort_for(table, "t0", Some(&sort), None, &props, &mut binder)?;
+        assert!(
+            !sql.contains("AND FALSE"),
+            "authorized projects must not collapse to FALSE: {sql}"
+        );
+        assert!(
+            sql.contains(" OR "),
+            "expected per-project OR branches for full + label-scoped projects: {sql}"
+        );
+        assert!(
+            sql.contains("MonitorLabel"),
+            "label-scoped project branch must enforce MonitorLabel reach: {sql}"
+        );
+        let bound_uuids: Vec<String> = binder
+            .into_params()
+            .into_iter()
+            .filter_map(|p| match p {
+                SqlParam::Uuid(u) => Some(u.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(bound_uuids.contains(&p_full.to_string()), "{bound_uuids:?}");
+        assert!(
+            bound_uuids.contains(&p_label.to_string()),
+            "{bound_uuids:?}"
+        );
+        assert!(
+            !bound_uuids.contains(&p_sso.to_string()),
+            "SSO-awaited project must be excluded: {bound_uuids:?}"
+        );
+        assert!(
+            !bound_uuids.contains(&p_none.to_string()),
+            "unauthorized project must be excluded: {bound_uuids:?}"
+        );
+
+        // When no project authorizes the column, the subquery narrows to FALSE.
+        let mut no_access = InteractionProps::for_user(user_id, None::<String>);
+        no_access.is_multi_tenant_request = true;
+        no_access.user_tenant_access_permission.insert(
+            p_none.to_string(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow("Viewer")],
+            },
+        );
+        let mut no_binder = ParamBinder::new();
+        let (_items, no_sql) =
+            compile_sort_for(table, "t0", Some(&sort), None, &no_access, &mut no_binder)?;
+        assert!(
+            no_sql.contains("AND FALSE"),
+            "zero-access multi-tenant sort must emit FALSE: {no_sql}"
+        );
+
+        // A relation-label column (`name`) readable by every reader of the relation needs no
+        // per-project reach clause at all.
+        let name_sort = json!({ "monitor": { "name": "ASC" } })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut name_binder = ParamBinder::new();
+        let (_items, name_sql) = compile_sort_for(
+            table,
+            "t0",
+            Some(&name_sort),
+            None,
+            &props,
+            &mut name_binder,
+        )?;
+        assert!(
+            !name_sql.contains("projectId"),
+            "relation-label sort should not add redundant projectId conditions: {name_sql}"
+        );
         Ok(())
     }
 }

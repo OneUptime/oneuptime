@@ -269,6 +269,24 @@ fn parent_reach(
     })
 }
 
+/// Whether any column named in `filter` on `related` requires per-record reach checks for `props`
+/// (i.e., is neither always-readable metadata nor readable by every reader of the relation).
+pub(crate) fn needs_filter_conditions(
+    related: &PgTableDescriptor,
+    filter: &Map<String, Value>,
+    props: &InteractionProps,
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return false;
+    }
+    filter.keys().any(|name| {
+        find_column(related, name).is_some_and(|column| {
+            !is_excluded_for_read_with_props(column.name, props)
+                && !is_read_by_every_reader_of_relation(column)
+        })
+    })
+}
+
 /// What a filter through a relation to `related` adds beside the caller's own conditions there
 /// (Node's `RelatedRecordReach.addToRelationFilters`): for each column it compares that is no
 /// label of the relation's, the related records the caller reads it on - by their grants in
