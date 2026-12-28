@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use super::channel_name::{channel_name, name_key, ChannelNameParts, MAX_NAME_ATTEMPTS};
 use super::log::{self, Action, Entry};
+use super::owed::Owed;
 use super::people::{add_on_call, invited_by, members_among, on_call_in};
-use super::reads::{Connection, Reads};
+use super::reads::{Connection, Reads, Unread};
 use super::record::{dashboard_link, store_channels, RecordFacts};
 use super::rule::{is_channel_of_rule, ChannelRule};
 use super::RecordChannels;
@@ -364,13 +365,49 @@ impl RecordChannels {
     /// Opens the channels of the rules that match a record only now, before a message about what
     /// changed is posted: it is posted there too. Never for a record still setting up its own
     /// channels, or one that is over, nor for a channel its workspace refused for it before.
+    ///
+    /// When the record's channel lock cannot be acquired in time, logs what happened to both the
+    /// server log and Notification Logs and queues [`Owed::OpenChannels`] on `WorkspacePostsOwed`
+    /// so the record is retried until its channels are opened (#21687).
     pub(crate) async fn open_for_rules_that_now_match(
         &self,
         reads: &Reads,
     ) -> Vec<WorkspaceRecordChannel> {
+        match self.try_open_for_rules_that_now_match(reads).await {
+            Ok(channels) => channels,
+            Err(why) => {
+                self.owe(
+                    &Owed::OpenChannels {
+                        record: reads.record.clone(),
+                    },
+                    &why,
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// Retries opening channels for rules that now match `record` from `WorkspacePostsOwed`
+    /// (#21687).
+    pub(super) async fn open_for_rules_that_now_match_now(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), Unread> {
+        let Some(reads) = self.read(record).await? else {
+            return Ok(());
+        };
+        self.try_open_for_rules_that_now_match(&reads)
+            .await
+            .map(|_| ())
+    }
+
+    async fn try_open_for_rules_that_now_match(
+        &self,
+        reads: &Reads,
+    ) -> Result<Vec<WorkspaceRecordChannel>, Unread> {
         let record = &reads.record;
         if !record.event_type.has_record_channels() || !reads.may_open_channels_later() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let parts = ChannelNameParts::of(record.event_type, &reads.facts.name_source());
         let lacking = |channels: &[WorkspaceRecordChannel]| {
@@ -387,16 +424,43 @@ impl RecordChannels {
                 })
                 .collect::<Vec<&ChannelRule>>()
         };
-        if lacking(reads.facts.channels()).is_empty() {
-            return Vec::new();
+        let lacking_before = lacking(reads.facts.channels());
+        if lacking_before.is_empty() {
+            return Ok(Vec::new());
         }
         // Under the record's lock: another change may have opened them meanwhile.
-        let Some(lock) = self.lock(&record.id).await else {
-            return Vec::new();
+        let Some(lock) = self.lock_for_project(&record.project_id, &record.id).await else {
+            tracing::warn!(
+                record_id = %record.id,
+                project_id = %record.project_id,
+                lacking_rules = lacking_before.len(),
+                "timed out waiting for record channel lock; queuing channel creation retry"
+            );
+            let mut logged: Vec<(WorkspaceType, String)> = Vec::new();
+            for rule in &lacking_before {
+                let name = channel_name(rule.workspace_type, rule.prefix(), &parts, 1);
+                let key = (rule.workspace_type, name.clone());
+                if logged.contains(&key) {
+                    continue;
+                }
+                logged.push(key);
+                let mut entry = Entry::new(
+                    record,
+                    rule.workspace_type,
+                    Action::CreateChannel,
+                    "",
+                    &name,
+                );
+                entry.error = Some(log::CHANNEL_OPEN_DEFERRED_STATUS_MESSAGE);
+                log::write(&self.pool, entry).await;
+            }
+            return Err(Unread::of("a record's channels")(
+                "another change held this record's channel lock for too long",
+            ));
         };
         let now = match RecordFacts::read(&self.pool, record).await {
             Ok(Some(facts)) if !facts.is_over => facts,
-            _ => return Vec::new(),
+            _ => return Ok(Vec::new()),
         };
         let mut held = now.channels().to_vec();
         let mut opened = Opened::default();
@@ -433,7 +497,7 @@ impl RecordChannels {
         drop(lock);
         self.note_not_added(&reads.connections, record, &opened.members_not_added)
             .await;
-        opened.channels
+        Ok(opened.channels)
     }
 
     /// The first message of a channel opened for a record later: what it is for, and why it was

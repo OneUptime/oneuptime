@@ -354,7 +354,13 @@ impl RecordChannels {
             return Ok(());
         }
         let key = format!("{project_id}:{MEMBERS_NOT_ADDED_KEY}:{}", channel.id);
-        let Some(_lock) = self.lock(&key).await else {
+        let Some(_lock) = self.lock_for_project(&record.project_id, &key).await else {
+            tracing::warn!(
+                record_id = %record.id,
+                project_id = %record.project_id,
+                channel_id = %channel.id,
+                "timed out waiting for channel lock to post members-not-added note"
+            );
             return Ok(());
         };
         let kept = live::find(

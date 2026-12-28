@@ -76,6 +76,9 @@ pub(crate) enum Owed {
         record: WorkspaceRecord,
         team_ids: Vec<Uuid>,
     },
+    /// Channels for rules that now match a record, deferred when the record's channel lock was
+    /// busy and retried until opened (#21687).
+    OpenChannels { record: WorkspaceRecord },
 }
 
 fn record_json(record: &WorkspaceRecord) -> Value {
@@ -179,6 +182,9 @@ impl Owed {
             Self::InviteTeams { record, team_ids } => {
                 json!({ "inviteTeams": record_json(record), "teamIds": team_ids })
             }
+            Self::OpenChannels { record } => {
+                json!({ "openChannels": record_json(record) })
+            }
         }
     }
 
@@ -209,6 +215,11 @@ impl Owed {
                 team_ids: ids_of(json.get("teamIds")),
             });
         }
+        if let Some(record) = json.get("openChannels") {
+            return Some(Self::OpenChannels {
+                record: record_of(record)?,
+            });
+        }
         message_json::from_json(json).map(|message| Self::Message(Box::new(message)))
     }
 
@@ -219,7 +230,8 @@ impl Owed {
             Self::Together(_) => None,
             Self::Archive { record, .. }
             | Self::Invite { record, .. }
-            | Self::InviteTeams { record, .. } => Some(record),
+            | Self::InviteTeams { record, .. }
+            | Self::OpenChannels { record } => Some(record),
         }
     }
 
@@ -499,6 +511,7 @@ impl RecordChannels {
                 reason,
             } => self.invite_joined_now(record, people, *reason).await,
             Owed::InviteTeams { record, team_ids } => self.invite_teams_now(record, team_ids).await,
+            Owed::OpenChannels { record } => self.open_for_rules_that_now_match_now(record).await,
         };
         done.err().map(|why| (owed.clone(), why))
     }
@@ -520,6 +533,9 @@ impl RecordChannels {
             Owed::Archive { record, markdown } if !markdown.trim().is_empty() => {
                 let last = WorkspaceMessage::new(record.clone(), markdown.clone());
                 self.note_not_sent(&last, why).await;
+            }
+            Owed::OpenChannels { record } => {
+                self.note_channels_not_opened(record, why).await;
             }
             _ => {}
         }
@@ -558,6 +574,31 @@ impl RecordChannels {
             let mut entry = Entry::new(record, workspace, Action::SendMessage, "", "");
             entry.message = Some(&said);
             entry.user_id = message.author_user_id.as_deref();
+            entry.error = Some(&error);
+            log::write(&self.pool, entry).await;
+        }
+    }
+
+    /// Writes in Notification Logs that a record's deferred channel creation exhausted retries
+    /// (#21687).
+    async fn note_channels_not_opened(&self, record: &WorkspaceRecord, why: &Unread) {
+        let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
+            return;
+        };
+        let connected: Vec<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "workspaceType" FROM "WorkspaceProjectAuthToken"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let error = why.for_people();
+        for workspace in WorkspaceType::ALL {
+            if !connected.iter().any(|name| name == workspace.as_str()) {
+                continue;
+            }
+            let mut entry = Entry::new(record, workspace, Action::CreateChannel, "", "");
             entry.error = Some(&error);
             log::write(&self.pool, entry).await;
         }
@@ -608,6 +649,9 @@ mod tests {
             Owed::InviteTeams {
                 record: record("a"),
                 team_ids: vec![person],
+            },
+            Owed::OpenChannels {
+                record: record("a"),
             },
         ];
         for owed in asked {

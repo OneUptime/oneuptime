@@ -16,9 +16,10 @@ use axum::{Json, Router};
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, OnCallRunAlarm, OnCallRunEnding, OnCallRunMessage,
-    OnCallRunReader, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
-    WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind, RECORD_FOLLOW_UP_QUEUE,
+    OnCallRunReader, PlaybookApproval, WaitingPosts, WorkspaceChannelNameSource,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks,
+    WorkspaceMessaging, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
+    RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -58,6 +59,8 @@ struct Workspaces {
     refusals: Vec<(String, u16, Value)>,
     /// What a channel's topic is, and who set it.
     topic: (String, String),
+    /// Optional artificial delay on Slack channel creation to test concurrency and project isolation (#21687).
+    slack_create_delay: Duration,
     next: u32,
 }
 
@@ -67,6 +70,12 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
     let path = percent_encoding::percent_decode_str(uri.path())
         .decode_utf8_lossy()
         .to_string();
+    if method == Method::POST && path == "/api/conversations.create" {
+        let delay = shared.lock().slack_create_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
     let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
         Value::Object(
             url::form_urlencoded::parse(&body)
@@ -2349,6 +2358,264 @@ async fn rules_say_beforehand(
     for (id, rule, is_matched) in rules {
         assert_eq!(posting.contains(&id), is_matched, "{rule}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_channel_open_burst_opens_all_without_blocking_other_projects() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "newChannelTemplateName": "sev-",
+                "filterCondition": "All",
+                "filters": []
+            }),
+        )
+        .await?;
+
+    // Set up a second project (Project B) on Mattermost with its own create-channel rule.
+    let project_b = Uuid::new_v4();
+    let state_b = Uuid::new_v4();
+    let sev_b = Uuid::new_v4();
+    world
+        .execute(format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ('{project_b}', 1, 'Globex', 'globex')"#
+        ))
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ('{state_b}', 1, '{project_b}', 'Identified', '{state_b}', '#ff0000', 0,
+                       TRUE, FALSE, FALSE)"#
+        ))
+        .await?;
+    world
+        .execute(format!(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order")
+               VALUES ('{sev_b}', 1, '{project_b}', 'Critical', 'critical', '#ff0000', 1)"#
+        ))
+        .await?;
+    world
+        .create(
+            "WorkspaceProjectAuthToken",
+            json!({
+                "projectId": project_b,
+                "workspaceType": "Mattermost",
+                "authToken": json!({
+                    "serverUrl": world.base,
+                    "accessToken": "mm-b",
+                    "teamId": MM_TEAM,
+                }).to_string(),
+                "workspaceProjectId": "mm-b",
+                "miscData": {},
+            }),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+               "eventType", "workspaceType", "notificationRule")
+           VALUES ($1, 1, $2, 'Project B Critical', 'Incident', 'Mattermost', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_b)
+    .bind(json!({
+        "shouldCreateNewChannel": true,
+        "newChannelTemplateName": "p2sev",
+        "filterCondition": "All",
+        "filters": []
+    }))
+    .execute(&world.pool)
+    .await?;
+
+    // Create 20 incidents in Project A already initialized with empty channel list (so later rules open channels).
+    let mut incidents_a = Vec::with_capacity(20);
+    for n in 1..=20i32 {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                   "incidentNumber", "incidentNumberWithPrefix", "currentIncidentStateId",
+                   "incidentSeverityId", "postUpdatesToWorkspaceChannels", "declaredAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, '[]'::jsonb, NOW())"#,
+        )
+        .bind(id)
+        .bind(world.project)
+        .bind(format!("Burst {n}"))
+        .bind(id.to_string())
+        .bind(n)
+        .bind(format!("INC-{n}"))
+        .bind(world.states[0].1)
+        .bind(world.severity)
+        .execute(&world.pool)
+        .await?;
+        incidents_a.push(WorkspaceRecord::new(
+            world.project.to_string(),
+            WorkspaceEventType::Incident,
+            id.to_string(),
+        ));
+    }
+    let inc_b_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+               "incidentNumber", "incidentNumberWithPrefix", "currentIncidentStateId",
+               "incidentSeverityId", "postUpdatesToWorkspaceChannels", "declaredAt")
+           VALUES ($1, 1, $2, 'Project B Critical', $3, 10, 'INC-10', $4, $5, '[]'::jsonb, NOW())"#,
+    )
+    .bind(inc_b_id)
+    .bind(project_b)
+    .bind(inc_b_id.to_string())
+    .bind(state_b)
+    .bind(sev_b)
+    .execute(&world.pool)
+    .await?;
+    let inc_b = WorkspaceRecord::new(
+        project_b.to_string(),
+        WorkspaceEventType::Incident,
+        inc_b_id.to_string(),
+    );
+
+    // Slow down Slack channel creation (250ms each). With the old global LOCKS_AT_ONCE = 2,
+    // 20 incidents would serialize 2 at a time (~2.5s+) and block Project B behind them (#21687).
+    world.workspaces.lock().slack_create_delay = Duration::from_millis(250);
+    let burst_start = std::time::Instant::now();
+    let mut set = tokio::task::JoinSet::new();
+    for record in incidents_a {
+        let engine = world.engine.clone();
+        set.spawn(async move {
+            let opened = engine.open_channels_for_rules_that_now_match(&record).await;
+            opened.len()
+        });
+    }
+    // Give Project A a brief moment to occupy its per-project slots, then open Project B's channel.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let b_start = std::time::Instant::now();
+    let opened_b = world
+        .engine
+        .open_channels_for_rules_that_now_match(&inc_b)
+        .await;
+    let b_elapsed = b_start.elapsed();
+    assert_eq!(opened_b.len(), 1, "Project B channel must open");
+    assert!(
+        b_elapsed < Duration::from_millis(500),
+        "Project B must not wait behind Project A's slow Slack opens, took {b_elapsed:?}"
+    );
+
+    let mut total_a = 0usize;
+    while let Some(res) = set.join_next().await {
+        total_a += res?;
+    }
+    assert_eq!(total_a, 20, "all 20 Project A channels must open");
+    assert!(
+        burst_start.elapsed() < Duration::from_secs(4),
+        "per-project concurrency should open 20 channels in parallel batches, took {:?}",
+        burst_start.elapsed()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn later_channel_open_lock_timeout_logs_and_queues_retry_until_opened() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "newChannelTemplateName": "sev-",
+                "filterCondition": "All",
+                "filters": []
+            }),
+        )
+        .await?;
+    let incident = world.incident("Lock timeout retry").await?;
+    sqlx::query(
+        r#"UPDATE "Incident" SET "postUpdatesToWorkspaceChannels" = '[]'::jsonb WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&incident.id)?)
+    .execute(&world.pool)
+    .await?;
+
+    // Hold the record's distributed channel lock from another worker so the first attempt times out.
+    let lease_key = ou_notifications::record_channel_lease_name(&incident.id);
+    let competing = ou_jobs::lock::SharedLock::try_hold(&world.pool, &lease_key)
+        .await?
+        .ok_or("expected competing lock")?;
+
+    let first = ou_notifications::with_record_channel_lock_wait(
+        Duration::from_millis(120),
+        world
+            .engine
+            .open_channels_for_rules_that_now_match(&incident),
+    )
+    .await;
+    assert!(first.is_empty());
+
+    // Notification Log must record the deferral (not silently drop it) (#21687).
+    let log_messages: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "actionType", "status", "statusMessage"
+           FROM "WorkspaceNotificationLog"
+           WHERE "projectId" = $1 AND "incidentId" = $2
+           ORDER BY "createdAt""#,
+    )
+    .bind(world.project)
+    .bind(Uuid::parse_str(&incident.id)?)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(log_messages.len(), 1, "{log_messages:?}");
+    assert_eq!(log_messages[0].0, "CreateChannel");
+    assert_eq!(log_messages[0].1, "Error");
+    assert!(
+        log_messages[0].2.contains("queued to retry"),
+        "{log_messages:?}"
+    );
+
+    // Wait briefly for the async owed-job enqueue task to insert the OpenChannels retry job.
+    let mut owed_line: Option<String> = None;
+    for _ in 0..40 {
+        owed_line = sqlx::query_scalar(
+            r#"SELECT "idempotency_key"
+               FROM "ou_jobs"
+               WHERE "queue" = $1
+                 AND "payload"->'held'->0 ? 'openChannels'
+               LIMIT 1"#,
+        )
+        .bind(RECORD_FOLLOW_UP_QUEUE)
+        .fetch_optional(&world.pool)
+        .await?;
+        if owed_line.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let line = owed_line.ok_or("expected owed OpenChannels job on RecordCreatedFollowUp")?;
+
+    // Release the competing lock and run the queued retry: channel must open cleanly
+    // (the deferral log row must NOT trigger was_channel_refused!).
+    competing.release().await;
+    world
+        .engine
+        .post_waiting(WaitingPosts::Owed(&line), false)
+        .await?;
+
+    let channels: Value = sqlx::query_scalar(
+        r#"SELECT "postUpdatesToWorkspaceChannels" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&incident.id)?)
+    .fetch_one(&world.pool)
+    .await?;
+    let list = channels.as_array().ok_or("expected channel array")?;
+    assert_eq!(list.len(), 1, "retry must open the channel: {channels}");
     Ok(())
 }
 
