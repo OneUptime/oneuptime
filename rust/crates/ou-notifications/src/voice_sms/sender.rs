@@ -125,25 +125,11 @@ impl ProjectCallSmsConfigRecord {
         }
     }
 
-    /// What an SMS to `to`, or a call, goes out through on the project's own account. None when
-    /// the configuration is not used for such messages: they go out on the server's account then.
-    /// An error says what it lacks.
-    pub fn sender(&self, to: &str, is_call: bool) -> Result<Option<Sender>, String> {
-        let kind = provider_kind_of(self);
-        let numbers = self.numbers();
-        if !kind.can(is_call) || !numbers.used_for.is_for(is_call) {
-            return Ok(None);
-        }
-        if kind != TelephonyProviderKind::Twilio {
-            let saved = ProviderSettings::of(self);
-            if let Some(problem) = settings_problem(kind, &saved, true, is_call) {
-                return Err(problem);
-            }
-            let config = project_call_sms_config_to_alternative_config(self);
-            return Ok(config.map(|config| Sender::Other(Box::new(config))));
-        }
+    /// The Twilio account the configuration is. An error says what it lacks.
+    pub(crate) fn twilio_account(&self) -> Result<TwilioAccount, String> {
         let lacks = |what: &str| format!("Project Call and SMS Config {what}");
         let filled = |text: &Option<String>| text.clone().filter(|text| !text.trim().is_empty());
+        let numbers = self.numbers();
         let account_sid = filled(&self.twilio_account_sid)
             .ok_or_else(|| lacks("twilio account SID is not set"))?;
         if numbers.used_for != TwilioUse::SmsOnly && numbers.primary.is_none() {
@@ -155,14 +141,33 @@ impl ProjectCallSmsConfigRecord {
             return Err(lacks("is used for SMS only and has no SMS phone numbers"));
         }
         let voice = get_call_voice(self.twilio_call_voice.as_deref());
-        let account = TwilioAccount {
+        Ok(TwilioAccount {
             owner: self.owner(),
             account_sid,
             auth_token,
             numbers,
             call_voice: voice.map(|voice| voice.value.to_owned()),
-        };
-        let sender = account.sender(to, is_call);
+        })
+    }
+
+    /// What an SMS to `to`, or a call, goes out through on the project's own account. None when
+    /// the configuration is not used for such messages: they go out on the server's account then.
+    /// An error says what it lacks.
+    pub fn sender(&self, to: &str, is_call: bool) -> Result<Option<Sender>, String> {
+        let kind = provider_kind_of(self);
+        let used_for = TwilioUse::read(self.used_for.as_deref());
+        if !kind.can(is_call) || !used_for.is_for(is_call) {
+            return Ok(None);
+        }
+        if kind != TelephonyProviderKind::Twilio {
+            let saved = ProviderSettings::of(self);
+            if let Some(problem) = settings_problem(kind, &saved, true, is_call) {
+                return Err(problem);
+            }
+            let config = project_call_sms_config_to_alternative_config(self);
+            return Ok(config.map(|config| Sender::Other(Box::new(config))));
+        }
+        let sender = self.twilio_account()?.sender(to, is_call);
         Ok(sender.map(|sender| Sender::Twilio(Box::new(sender))))
     }
 }

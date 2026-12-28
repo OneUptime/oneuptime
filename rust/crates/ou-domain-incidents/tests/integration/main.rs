@@ -107,6 +107,7 @@ mod pg_rows;
 mod pg_unavailable;
 mod policies_of_one_schedule_pg;
 mod postmortem_comments_pg;
+mod pressed_keys_pg;
 mod private_records_in_episodes_pg;
 mod public_note_approvers_pg;
 mod public_notes_pg;

@@ -70,7 +70,6 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, OnCallStore,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::who_is_told::levels::LevelReader;
 use ou_domain_incidents::who_is_told::model::Channel;
 use ou_domain_incidents::who_is_told::people::read_fallback_channels;
@@ -1375,13 +1374,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
             ..PgServiceConfig::default()
         },
     ));
-    let live_disp = LiveNotificationDispatcher::new(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryTwilioAccounts::default()),
-        SECRET,
-        None,
-    );
+    let live_disp = LiveNotificationDispatcher::new(pool.clone(), None, SECRET, None);
     let pending_deps = UserOnCallPendingDeps {
         pool: &pool,
         service: &reject_svc,

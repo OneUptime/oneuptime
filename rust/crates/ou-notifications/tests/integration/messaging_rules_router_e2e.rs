@@ -36,9 +36,7 @@ use ou_notifications::rules::{
     UserNotificationRuleEngine, UserNotificationTickInput, UserOnCallPageRecord,
     UserOnCallPageStatus, UserRuleEvaluationPolicy,
 };
-use ou_notifications::voice_sms::{
-    compute_twilio_signature, CallAndSmsGatewayClient, TwilioClient,
-};
+use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::InMemoryWhatsAppStatusStore;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -1073,9 +1071,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             "+15550001111",
             Some(base.clone()),
         ))),
-        twilio_webhook_auth_token: Some("twilio-auth".to_owned()),
-        twilio_callback_token: Some("cb-tok".to_owned()),
-        keypad_signing_secret: "test-keypad-secret".to_owned(),
         gateway_client: Some(Arc::new(gw)),
         telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
         whatsapp_statuses: Arc::new(InMemoryWhatsAppStatusStore::with_statuses([
@@ -1097,12 +1092,8 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
 
     let app = router_support::keyed_router(Arc::new(state));
 
-    // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
-    // URL, where `/api/notification` is served as `/notification`.
-    for (prefix, public_prefix, whatsapp_message) in [
-        ("", "", "wamid.R1"),
-        ("/api/notification", "/notification", "wamid.R2"),
-    ] {
+    // Verify BOTH `/` and `/api/notification` prefixes!
+    for (prefix, whatsapp_message) in [("", "wamid.R1"), ("/api/notification", "wamid.R2")] {
         // Mounted at both prefixes: with no mail service set up, it is refused there.
         let (st, v) = send_json(
             &app,
@@ -1155,72 +1146,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             app.clone().oneshot(pm_req).await?.status(),
             StatusCode::FORBIDDEN
         );
-
-        // A key pressed on a call
-        let mut answers = serde_json::Map::new();
-        answers.insert("1".to_owned(), json!({ "sayMessage": "Acknowledged." }));
-        answers.insert("default".to_owned(), json!({ "sayMessage": "Done." }));
-        let item_id = format!("tl-{}", if prefix.is_empty() { "root" } else { "api" });
-        let kt = ou_notifications::router::sign_on_call_keypad_token(
-            "test-keypad-secret",
-            &item_id,
-            &answers,
-            None,
-            None,
-            Utc::now(),
-        )
-        .ok_or("failed to sign keypad token")?;
-        let gather_path = format!("{prefix}/call/gather-input/{item_id}?token={kt}");
-        let gather_public_path = format!("{public_prefix}/call/gather-input/{item_id}?token={kt}");
-        let gather_params = BTreeMap::from([("Digits".to_owned(), vec!["1".to_owned()])]);
-        let gather_sig = compute_twilio_signature(
-            "twilio-auth",
-            &format!("https://oneuptime.local{gather_public_path}"),
-            &gather_params,
-        );
-        let gather_req = Request::builder()
-            .method("POST")
-            .uri(&gather_path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header("x-twilio-signature", gather_sig)
-            .body(Body::from("Digits=1"))?;
-        assert_eq!(
-            app.clone().oneshot(gather_req).await?.status(),
-            StatusCode::OK
-        );
-
-        // Twilio signed status callback
-        let cb_path = "/sms/status-callback/cb-tok";
-        let cb_form = "MessageSid=SM1&MessageStatus=delivered";
-        let cb_params = BTreeMap::from([
-            ("MessageSid".to_owned(), vec!["SM1".to_owned()]),
-            ("MessageStatus".to_owned(), vec!["delivered".to_owned()]),
-        ]);
-        let tw_sig = compute_twilio_signature(
-            "twilio-auth",
-            &format!("https://oneuptime.local{public_prefix}{cb_path}"),
-            &cb_params,
-        );
-        let tw_req = Request::builder()
-            .method("POST")
-            .uri(format!("{prefix}{cb_path}"))
-            .header("x-twilio-signature", tw_sig)
-            .body(Body::from(cb_form))?;
-        assert_eq!(app.clone().oneshot(tw_req).await?.status(), StatusCode::OK);
-
-        // Incoming call webhook
-        let inc_path = "/incoming-call/webhook";
-        let inc_sig = compute_twilio_signature(
-            "twilio-auth",
-            &format!("https://oneuptime.local{public_prefix}{inc_path}"),
-            &BTreeMap::new(),
-        );
-        let inc_req = Request::builder()
-            .method("POST")
-            .uri(format!("{prefix}{inc_path}"))
-            .header("x-twilio-signature", inc_sig)
-            .body(Body::empty())?;
-        assert_eq!(app.clone().oneshot(inc_req).await?.status(), StatusCode::OK);
 
         // The test of the Call & SMS Gateway
         let (st, _) = send_json(

@@ -69,25 +69,19 @@ fn twilio_signature_verifies_against_any_candidate_url() {
         "token",
         &format!("  {signature} "),
         &candidates,
-        &form,
-        None,
-        None
+        &form
     ));
     assert!(!verify_twilio_webhook_signature(
         "token",
         &signature,
         &candidates[..1],
-        &form,
-        None,
-        None
+        &form
     ));
     assert!(!verify_twilio_webhook_signature(
         "other-token",
         &signature,
         &candidates,
-        &form,
-        None,
-        None
+        &form
     ));
 }
 
@@ -97,26 +91,11 @@ fn twilio_signature_needs_a_token_and_a_header() {
     let url = vec!["https://a.example/cb".to_owned()];
     let signature = compute_twilio_signature("", &url[0], &form);
     assert!(!verify_twilio_webhook_signature(
-        "", &signature, &url, &form, None, None
+        "", &signature, &url, &form
     ));
     assert!(!verify_twilio_webhook_signature(
-        "token", "   ", &url, &form, None, None
+        "token", "   ", &url, &form
     ));
-}
-
-#[test]
-fn twilio_dual_lock_needs_the_url_token_as_well() {
-    let form = BTreeMap::new();
-    let url = vec!["https://a.example/cb/tok".to_owned()];
-    let signature = compute_twilio_signature("token", &url[0], &form);
-    let verify = |expected: Option<&str>, presented: Option<&str>| {
-        verify_twilio_webhook_signature("token", &signature, &url, &form, expected, presented)
-    };
-    assert!(verify(Some("tok"), Some("tok")));
-    assert!(!verify(Some("tok"), Some("other")));
-    assert!(!verify(Some("tok"), None));
-    // An empty expected token is a misconfiguration: it never verifies.
-    assert!(!verify(Some(""), Some("")));
 }
 
 #[test]

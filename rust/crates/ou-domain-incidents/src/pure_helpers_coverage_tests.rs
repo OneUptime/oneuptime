@@ -2,8 +2,7 @@ use crate::call_keypad::{
     ask_again_twiml, call_answer_escalated, call_answer_not_acknowledged,
     call_answer_not_escalated, call_answer_wrong_key_sentence, key_answer, keypad_refusal_line,
     read_call_keypad_prompt, read_keypad_token, read_wrong_key_count, say_twiml,
-    should_ask_again_after_wrong_key, sign_keypad_token, spoken_call_voice, to_spoken_text,
-    CallKeypadPrompt, KeypadTokenRefusal,
+    should_ask_again_after_wrong_key, sign_keypad_token, CallKeypadPrompt, KeypadTokenRefusal,
 };
 use crate::draft_prompts::{
     describe_transcript_info, format_calls_for_prompt, format_channel_messages, format_offset,
@@ -74,6 +73,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::InteractionProps;
 use ou_i18n::ServerTranslator;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_notifications::voice_sms::get_spoken_call_voice;
 use serde_json::{json, Map};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -740,7 +740,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         Some("man"),
         Some("alice"),
     ] {
-        let voice = spoken_call_voice(v);
+        let voice = get_spoken_call_voice(v);
         assert!(!say_twiml("Hello <world> & friends", voice).is_empty());
         assert!(!ask_again_twiml(&prompt, voice, "https://oneuptime.test/cb?x=1&y=2").is_empty());
         let translator = ServerTranslator::plain(voice.map(|voice| voice.reader_language));
@@ -760,7 +760,6 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
     assert_eq!(key_answer(&answers, Some("1")), Some("Ack"));
     assert_eq!(key_answer(&answers, Some("9")), None);
     assert_eq!(key_answer(&answers, None), None);
-    assert!(!to_spoken_text("`code` **bold** [link](https://example.com) # heading").is_empty());
 
     let tok = sign_keypad_token(
         secret,

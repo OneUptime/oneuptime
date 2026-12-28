@@ -11,8 +11,8 @@ use ou_domain_incidents::call_keypad::{
     ask_again_twiml, call_answer_escalated, call_answer_not_acknowledged,
     call_answer_not_escalated, call_answer_wrong_key_sentence, key_answer, keypad_refusal_line,
     read_call_keypad_prompt, read_keypad_token, read_wrong_key_count, say_twiml,
-    should_ask_again_after_wrong_key, sign_keypad_token, spoken_call_voice, CallKeypadPrompt,
-    CallVoice, KeypadTokenRefusal, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
+    should_ask_again_after_wrong_key, sign_keypad_token, CallKeypadPrompt, KeypadTokenRefusal,
+    KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
 };
 use ou_domain_incidents::escalation::{
     PassOnOutcomeKind, PassOnReader, PassOnRefusal, PassOnResult, PassOnRuleInfo,
@@ -20,6 +20,7 @@ use ou_domain_incidents::escalation::{
 use ou_domain_incidents::page_links::{decode_signed_claims, sign_page_link_token};
 use ou_domain_incidents::twilio::{TwilioCallbackHealth, TwilioCallbackKey};
 use ou_i18n::ServerTranslator;
+use ou_notifications::voice_sms::{get_spoken_call_voice, CatalogCallVoice};
 use serde_json::{json, Map, Value};
 
 const ITEM: &str = "0e5c8f2a-1b3c-4d5e-8f90-123456789abc";
@@ -56,13 +57,13 @@ fn object(value: &Value) -> Result<Map<String, Value>, AnyError> {
 }
 
 /// The voice a fixture names, as the call speaks with it.
-fn voice_of(case: &Value) -> Option<CallVoice> {
-    spoken_call_voice(case["voice"].as_str())
+fn voice_of(case: &Value) -> Option<&'static CatalogCallVoice> {
+    get_spoken_call_voice(case["voice"].as_str())
 }
 
 /// The language a call in the voice `name` is answered in.
 fn answers_in(name: Option<&str>) -> ServerTranslator {
-    ServerTranslator::plain(spoken_call_voice(name).map(|voice| voice.reader_language))
+    ServerTranslator::plain(get_spoken_call_voice(name).map(|voice| voice.reader_language))
 }
 
 #[test]
@@ -72,7 +73,7 @@ fn a_call_speaks_with_a_listed_voice_only() -> TestResult {
     assert_eq!(voices.len(), 38);
     for listed in voices {
         let value = listed[0].as_str().ok_or("no value")?;
-        let voice = spoken_call_voice(Some(value)).ok_or("not listed")?;
+        let voice = get_spoken_call_voice(Some(value)).ok_or("not listed")?;
         assert_eq!(
             (voice.value, voice.language, voice.reader_language),
             (
@@ -82,13 +83,13 @@ fn a_call_speaks_with_a_listed_voice_only() -> TestResult {
             )
         );
         assert_eq!(
-            spoken_call_voice(Some(&format!(" {value}\u{feff}"))),
+            get_spoken_call_voice(Some(&format!(" {value}\u{feff}"))),
             Some(voice)
         );
-        assert_eq!(spoken_call_voice(Some(&value.to_lowercase())), None);
+        assert_eq!(get_spoken_call_voice(Some(&value.to_lowercase())), None);
     }
-    assert_eq!(spoken_call_voice(None), None);
-    assert_eq!(spoken_call_voice(Some("Polly.Nobody-Neural")), None);
+    assert_eq!(get_spoken_call_voice(None), None);
+    assert_eq!(get_spoken_call_voice(Some("Polly.Nobody-Neural")), None);
     Ok(())
 }
 

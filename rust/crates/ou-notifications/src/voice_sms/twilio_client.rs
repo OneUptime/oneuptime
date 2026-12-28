@@ -46,25 +46,16 @@ pub fn compute_twilio_signature(
     STANDARD.encode(hmac::sign(&key, data.as_bytes()))
 }
 
-/// Verifies Twilio's `X-Twilio-Signature` header against candidate public URLs
-/// (reconstructed from forwarded headers + ingress `/api/notification` -> `/notification` rewrite)
-/// AND optional dual-lock URL `:token` in constant time.
+/// Whether `signature_header` (`X-Twilio-Signature`) is what `auth_token` signs `params` with at
+/// one of `candidate_urls`: the public URLs the request may have been made at.
 pub fn verify_twilio_webhook_signature(
     auth_token: &str,
     signature_header: &str,
     candidate_urls: &[String],
     params: &BTreeMap<String, Vec<String>>,
-    expected_url_token: Option<&str>,
-    presented_url_token: Option<&str>,
 ) -> bool {
     if auth_token.is_empty() || signature_header.trim().is_empty() {
         return false;
-    }
-    if let Some(exp_tok) = expected_url_token {
-        let pres = presented_url_token.unwrap_or("");
-        if exp_tok.is_empty() || !bool::from(pres.as_bytes().ct_eq(exp_tok.as_bytes())) {
-            return false;
-        }
     }
     let sig = signature_header.trim();
     candidate_urls.iter().any(|url| {

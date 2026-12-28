@@ -96,7 +96,6 @@ use ou_domain_incidents::state::{
     ReferenceTranscriptProvider,
 };
 use ou_domain_incidents::testing::ProjectMembers;
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::who_is_told::owners::OwnersReached;
 use ou_domain_incidents::who_is_told::plans::label_plan;
 use ou_domain_incidents::who_is_told::record_rules::{InheritSource, RecordRule};
@@ -1560,7 +1559,6 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     let live_disp = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(build_mail_service(&pool)),
-        Arc::new(InMemoryTwilioAccounts::default()),
         SECRET,
         Some("https://oneuptime.test".to_string()),
     )
@@ -2492,7 +2490,6 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
     let live_disp = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(build_mail_service(&pool)),
-        Arc::new(InMemoryTwilioAccounts::default()),
         SECRET,
         Some("https://oneuptime.test".to_string()),
     );
@@ -2775,7 +2772,6 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
     let live_disp = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(build_mail_service(&pool)),
-        Arc::new(InMemoryTwilioAccounts::default()),
         SECRET,
         Some("https://oneuptime.test".to_string()),
     );

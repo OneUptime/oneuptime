@@ -90,7 +90,6 @@ impl Project {
         ));
         let state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_webhook_auth_token: Some(SERVER_SECRET.to_owned()),
             alt_callback_secrets: AltProviderCallbackSecrets {
                 telnyx_public_keys: vec![telnyx_public_key(SERVER_SECRET)?],
                 vonage_signature_secrets: vec![SERVER_SECRET.to_owned()],

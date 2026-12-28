@@ -46,7 +46,6 @@ pub mod alt_callbacks;
 mod amazon_sns;
 mod answers;
 pub mod auth;
-pub mod call_keypad;
 mod callback_gateway_handlers;
 mod email_event_refusals;
 mod email_handlers;
@@ -60,7 +59,6 @@ mod provider_reports;
 mod push_relay;
 mod seen_deliveries;
 pub(crate) mod slack_handlers;
-mod sms_call_handlers;
 pub mod stores;
 mod teams_handlers;
 pub mod twilio_callbacks;
@@ -78,15 +76,6 @@ pub use alt_callbacks::{
     parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
     provider_kind_db_name, verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
     verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
-};
-pub use call_keypad::{
-    ask_again_twiml, keypad_answer_text, read_wrong_key_count, say_twiml,
-    sign_on_call_keypad_token, verify_on_call_keypad_token, CacheKeypadReplayGuard,
-    CallKeypadHandler, CallKeypadPrompt, InMemoryKeypadReplayGuard, KeypadPressRequest,
-    KeypadPressResponse, KeypadReplayGuard, PgCallKeypadHandler, StandaloneCallKeypadHandler,
-    VerifiedKeypadToken, CALL_NOT_ACKNOWLEDGED_SENTENCE, CALL_WRONG_KEY_ASKS,
-    CALL_WRONG_KEY_SENTENCE, KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
-    KEYPAD_TOKEN_PURPOSE,
 };
 pub use incoming_call::{
     generate_greeting_and_dial_twiml, generate_hangup_twiml, incoming_call_policy_repeats_allowed,
@@ -118,8 +107,7 @@ pub use workspace_common::{add_private_note, CHAT_AI_NOT_AVAILABLE};
 use callback_gateway_handlers::{
     handle_call_amd_callback, handle_call_and_sms_gateway_test,
     handle_call_status_callback_per_log, handle_gateway_status_callback_per_log,
-    handle_incoming_call_webhook, handle_sms_status_callback_per_log,
-    handle_twilio_status_callback,
+    handle_sms_status_callback_per_log,
 };
 use email_handlers::{handle_email_events, handle_email_send};
 use messaging_handlers::{
@@ -127,7 +115,6 @@ use messaging_handlers::{
     handle_telegram_test, handle_telegram_verify_bot, handle_telegram_webhook,
     handle_telegram_webhook_info, handle_whatsapp_webhook_event, handle_whatsapp_webhook_verify,
 };
-use sms_call_handlers::{handle_call_gather_input, handle_call_gather_input_path};
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
@@ -143,8 +130,6 @@ pub struct NotificationRouterState {
     pub mail_transport: Option<Arc<dyn MailTransport>>,
     pub smtp_test_transport: Option<Arc<dyn MailTransport>>,
     pub twilio_client: Option<Arc<TwilioClient>>,
-    pub twilio_webhook_auth_token: Option<String>,
-    pub twilio_callback_token: Option<String>,
     pub twilio_public_base_url: String,
     /// The certificates of custom domains are issued here, and not left to a proxy: a status
     /// page is read at its domain once that has one.
@@ -165,11 +150,6 @@ pub struct NotificationRouterState {
     pub sns_signing_keys: amazon_sns::SnsSigningKeys,
     /// How long the server's test SMS waits for Twilio to say how it ended.
     pub sms_delivery_wait: SmsDeliveryWait,
-    pub keypad_signing_secret: String,
-    /// Pluggable on-call keypad press handler (`#13925`).
-    pub keypad_handler: Option<Arc<dyn call_keypad::CallKeypadHandler>>,
-    /// Replay guard shared across standalone keypad requests when `keypad_handler` is `None`.
-    pub keypad_replay_guard: Arc<dyn call_keypad::KeypadReplayGuard>,
     /// Pluggable incoming-call policy & call-log store (`#13925`).
     pub incoming_call_store: Option<Arc<dyn incoming_call::IncomingCallStore>>,
     /// Pluggable Postgres / in-memory store for telephony logs, project configs, users,
@@ -310,7 +290,6 @@ impl std::fmt::Debug for NotificationRouterState {
                 "has_twilio_status_callback_checks",
                 &self.twilio_status_callback_checks.is_some(),
             )
-            .field("has_keypad_handler", &self.keypad_handler.is_some())
             .field(
                 "has_incoming_call_store",
                 &self.incoming_call_store.is_some(),
@@ -371,8 +350,6 @@ impl NotificationRouterState {
             mail_transport: None,
             smtp_test_transport: None,
             twilio_client: None,
-            twilio_webhook_auth_token: None,
-            twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
             issues_free_custom_domain_certificates: false,
             twilio_status_callback_checks: None,
@@ -380,15 +357,6 @@ impl NotificationRouterState {
             aws_sns_base_url_override: None,
             sns_signing_keys: amazon_sns::SnsSigningKeys::default(),
             sms_delivery_wait: SmsDeliveryWait::default(),
-            // A secret nobody holds: keypad tokens are accepted only once the server is
-            // given its own, never with one anyone can read here.
-            keypad_signing_secret: format!(
-                "{}{}",
-                Uuid::new_v4().simple(),
-                Uuid::new_v4().simple()
-            ),
-            keypad_handler: None,
-            keypad_replay_guard: Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
             incoming_call_store: None,
             data_store: None,
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
@@ -479,13 +447,15 @@ impl NotificationRouterState {
     }
 
     /// Wires PostgreSQL stores for telephony logs, project configs, incoming call routing,
-    /// on-call keypad mutations, user lookups, and subscriber previews in one call.
+    /// user lookups, and subscriber previews in one call, and the `cache` the installation's
+    /// servers share, unless there is one.
     pub fn with_pg_stores(
         mut self,
         pool: PgPool,
         service: Arc<PgService>,
-        keypad_replay_cache: Option<Arc<dyn CacheBackend>>,
+        cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
+        self.cache = self.cache.or(cache);
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
             stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
                 .with_keypad_answers(self.keypad_answers.clone()),
@@ -494,20 +464,7 @@ impl NotificationRouterState {
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store))
                 .with_on_call_duty(self.on_call_duty.clone()),
         );
-        let replay_guard: Arc<dyn call_keypad::KeypadReplayGuard> = match keypad_replay_cache {
-            Some(cache) => {
-                if self.cache.is_none() {
-                    self.cache = Some(Arc::clone(&cache));
-                }
-                Arc::new(call_keypad::CacheKeypadReplayGuard::new(cache, ""))
-            }
-            None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
-        };
-        self.emails_to_all_users = Some(EmailsToAllUsers::new(pool.clone()));
-        let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
-                .with_keypad_answers(self.keypad_answers.clone()),
-        );
+        self.emails_to_all_users = Some(EmailsToAllUsers::new(pool));
         if self.server_products.is_none() {
             let env = EnvSource::from_process_env().unwrap_or_default();
             let mut warnings = Vec::new();
@@ -525,7 +482,6 @@ impl NotificationRouterState {
         self.alternative_dispatcher = Arc::new(dispatcher);
         self.data_store = Some(data_store);
         self.incoming_call_store = Some(incoming_store);
-        self.keypad_handler = Some(keypad);
         self
     }
 }
@@ -622,7 +578,7 @@ fn core_notification_routes(
     // and user/master-admin routes (authenticated by AuthResolver / RequestSessions — never cluster key).
     let open = Router::new()
         .route("/email/events/{provider}", post(handle_email_events))
-        // Per-log Twilio delivery-status callbacks (Node paths) + legacy global-token path.
+        // What Twilio reports of an SMS or a call, each at an address of its own.
         .route(
             "/sms/status-callback/{sms_log_id}/{token}",
             post(handle_sms_status_callback_per_log),
@@ -634,14 +590,6 @@ fn core_notification_routes(
         .route(
             "/call/amd-callback/{call_log_id}/{token}",
             post(handle_call_amd_callback),
-        )
-        .route(
-            "/sms/status-callback/{token}",
-            post(handle_twilio_status_callback),
-        )
-        .route(
-            "/call/status-callback/{token}",
-            post(handle_twilio_status_callback),
         )
         // Alternative telephony provider delivery-status & answer callbacks (#14109).
         .route(
@@ -700,12 +648,6 @@ fn core_notification_routes(
             "/call/sip-status-callback/{call_log_id}/{token}",
             post(alt_callbacks::handle_sip_voice_gateway_status_callback),
         )
-        // On-call keypad callbacks (#13925).
-        .route(
-            "/call/gather-input/{item_id}",
-            post(handle_call_gather_input_path),
-        )
-        .route("/call/gather-input", post(handle_call_gather_input))
         .route(
             "/call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}",
             post(handle_gateway_status_callback_per_log),
@@ -723,11 +665,6 @@ fn core_notification_routes(
             "/incoming-call/dial-status/{call_log_id}/{call_log_item_id}",
             post(incoming_call::handle_incoming_call_dial_status_path),
         )
-        .route(
-            "/incoming-call/dial-status",
-            post(incoming_call::handle_incoming_call_dial_status_query),
-        )
-        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
         // Send Test SMS and Send Test Call on a project's own configuration.
         .route("/sms/test", post(project_test_sends::handle_sms_test))
         .route("/call/test", post(project_test_sends::handle_call_test))

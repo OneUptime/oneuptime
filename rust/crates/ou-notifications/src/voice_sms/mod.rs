@@ -228,12 +228,13 @@ pub(crate) use twilio_client::{
     node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,
 };
 pub use twiml_speech::{
-    build_speech_attempts, build_twiml_for_call_with_speech, get_call_voice,
+    build_speech_attempts, build_twiml_for_call_with_speech, gather_open, get_call_voice,
     get_call_voice_for_language, get_record_number_speech, get_speech_parts, get_spoken_call_voice,
     is_ssml_voice, is_twilio_twiml_or_voice_error, render_speech_as_text,
-    render_speech_as_twiml_ssml, to_spoken_text, write_code_for_call, CallSentence,
+    render_speech_as_twiml_ssml, say_element, to_spoken_text, write_code_for_call, CallSentence,
     CallSpeechOptions, CallVoiceGender, CallVoiceProvider, CatalogCallVoice, SpeechPart, TwimlStep,
     CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD,
     CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
 };
+pub(crate) use twiml_speech::{escape_twiml_attribute, escape_twiml_text};
 pub use voicemail::VoicemailMessage;

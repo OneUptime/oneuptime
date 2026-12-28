@@ -1,13 +1,11 @@
 //! Integration tests for #16128 (CLOUD-10):
 //! - Teams `messageReaction` Bot webhook + `MicrosoftTeamsReactionNotes` Graph sync (no bogus or duplicate notes)
-//! - Atomic `CacheKeypadReplayGuard::claim_once` under concurrency (Valkey + LocalCacheBackend)
 //! - Fail-closed Plivo answer webhook when auth tokens are empty
 //! - Cross-instance email event deduplication backed by Valkey (`SET NX PX`)
 //! - Twilio SMS / Call / AMD status callbacks returning 500 when primary DB writes fail
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
@@ -26,9 +24,8 @@ use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
-use ou_notifications::router::{
-    CacheKeypadReplayGuard, KeypadReplayGuard, NotificationRouterState,
-};
+use ou_notifications::router::NotificationRouterState;
+use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
@@ -427,78 +424,6 @@ async fn teams_message_reaction_webhook_does_not_create_bogus_or_duplicate_notes
 }
 
 #[tokio::test]
-async fn keypad_replay_guard_claims_once_atomically_under_concurrency_on_valkey_and_local_cache(
-) -> TestResult {
-    // 1. Concurrency test on real Valkey (SET NX PX via as_valkey()).
-    let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
-    let prefix = format!("ou-notif-keypad-test-{}", Uuid::new_v4().simple());
-    let token = format!("keypad-tok-{}", Uuid::new_v4());
-    let guard = Arc::new(CacheKeypadReplayGuard::new(
-        Arc::clone(&valkey) as Arc<dyn CacheBackend>,
-        prefix.clone(),
-    ));
-
-    let barrier = Arc::new(tokio::sync::Barrier::new(16));
-    let mut handles = Vec::new();
-    for _ in 0..16 {
-        let guard = Arc::clone(&guard);
-        let barrier = Arc::clone(&barrier);
-        let token = token.clone();
-        handles.push(tokio::spawn(async move {
-            barrier.wait().await;
-            guard.claim_once(&token, Duration::from_secs(60)).await
-        }));
-    }
-    let mut won = 0usize;
-    for h in handles {
-        if h.await?? {
-            won += 1;
-        }
-    }
-    // Clean up our prefixed Valkey key before asserting.
-    let fp = ou_crypto::sha256_hex(token.as_bytes());
-    let _ = valkey
-        .delete(&format!("{prefix}:oncall-keypad-used:{fp}"))
-        .await;
-    assert_eq!(
-        won, 1,
-        "exactly one concurrent claim_once must succeed against Valkey"
-    );
-
-    // 2. Concurrency test on in-process LocalCacheBackend fallback.
-    let local = Arc::new(LocalCacheBackend::new(1024));
-    let local_guard = Arc::new(CacheKeypadReplayGuard::new(
-        local as Arc<dyn CacheBackend>,
-        "local-test",
-    ));
-    let barrier = Arc::new(tokio::sync::Barrier::new(16));
-    let mut handles = Vec::new();
-    for _ in 0..16 {
-        let guard = Arc::clone(&local_guard);
-        let barrier = Arc::clone(&barrier);
-        let token = token.clone();
-        handles.push(tokio::spawn(async move {
-            barrier.wait().await;
-            guard.claim_once(&token, Duration::from_secs(60)).await
-        }));
-    }
-    let mut local_won = 0usize;
-    for h in handles {
-        if h.await?? {
-            local_won += 1;
-        }
-    }
-    assert_eq!(
-        local_won, 1,
-        "exactly one concurrent claim_once must succeed against LocalCacheBackend"
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn plivo_answer_webhook_fails_closed_when_auth_tokens_are_empty() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -719,11 +644,20 @@ async fn twilio_status_callbacks_return_500_when_primary_db_write_fails() -> Tes
     .execute(&pool)
     .await?;
 
+    save_server_telephony(
+        &pool,
+        &json!({
+            "twilioAccountSID": "AC1",
+            "twilioAuthToken": auth_token,
+            "twilioPrimaryPhoneNumber": "+15550002222",
+        }),
+    )
+    .await?;
+
     let service = pg_service(&pool);
     let public_base = "https://oneuptime.test";
     let app = router(
         NotificationRouterState {
-            twilio_webhook_auth_token: Some(auth_token.to_owned()),
             twilio_public_base_url: public_base.to_owned(),
             ..NotificationRouterState::default()
         }

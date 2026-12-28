@@ -53,7 +53,6 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
 use ou_domain_incidents::state::{
     EscalationRuleRecord, ManualClock, NotificationDispatcher, OnCallPolicyRecord, OnCallStore,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -308,26 +307,20 @@ async fn new_world(use_valkey: bool) -> TestResult<Option<World>> {
         "https://admin.oneuptime.test".to_string(),
     ));
     let live = Arc::new(
-        LiveNotificationDispatcher::new(
-            pool.clone(),
-            Some(mail),
-            Arc::new(InMemoryTwilioAccounts::new()),
-            SECRET,
-            None,
-        )
-        .with_cache(Arc::clone(&cache))
-        .with_paging_feed(feed.clone())
-        .with_enterprise_features(Arc::new(EveryFeature))
-        .with_webhook_ssrf_policy(SsrfPolicy {
-            allow_private_networks: true,
-            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-            ..SsrfPolicy::default()
-        })
-        .with_expo_push_client(ExpoPushClient::new(
-            format!("{webhook_base}/expo/send"),
-            format!("{webhook_base}/expo/receipts"),
-            Some("expo-test-token".to_string()),
-        )),
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail), SECRET, None)
+            .with_cache(Arc::clone(&cache))
+            .with_paging_feed(feed.clone())
+            .with_enterprise_features(Arc::new(EveryFeature))
+            .with_webhook_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                ..SsrfPolicy::default()
+            })
+            .with_expo_push_client(ExpoPushClient::new(
+                format!("{webhook_base}/expo/send"),
+                format!("{webhook_base}/expo/receipts"),
+                Some("expo-test-token".to_string()),
+            )),
     );
     let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
     let store: Arc<dyn OnCallStore> = Arc::new(

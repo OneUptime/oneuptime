@@ -15,7 +15,6 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, on_their_way, LiveNotificationDispatcher};
 use ou_notifications::slack::SlackClient;
 use serde_json::{json, Value};
@@ -86,14 +85,8 @@ impl Ada {
             is_master_admin: false,
             exp: None,
         })?;
-        let dispatcher = LiveNotificationDispatcher::new(
-            pool.clone(),
-            None,
-            Arc::new(InMemoryTwilioAccounts::new()),
-            SECRET,
-            None,
-        )
-        .with_slack_client(slack);
+        let dispatcher = LiveNotificationDispatcher::new(pool.clone(), None, SECRET, None)
+            .with_slack_client(slack);
         let state = IncidentsDomainState::new(
             resolver,
             Arc::new(PgIncidentsStore::new(pool.clone())),

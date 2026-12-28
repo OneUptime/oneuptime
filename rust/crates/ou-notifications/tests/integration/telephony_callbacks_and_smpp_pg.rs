@@ -7,8 +7,7 @@
 //!   Polly voice/SSML, Telnyx TeXML, SSRF refusals)
 //! - `router::alt_callbacks` & `router::callback_gateway_handlers` (all SMS & Call status/answer callbacks across
 //!   Gateway, AWS, Telnyx Ed25519, Vonage HS256 JWT, Plivo v3 HMAC, Azure ACS, Sinch HMAC, SIP Voice Gateway HMAC)
-//! - `router::call_keypad`, `router::incoming_call::handlers`, `router::messaging_handlers` (`PgCallKeypadHandler`
-//!   across Incident/Alert/IncidentEpisode/AlertEpisode + pass-on + replay; incoming call escalation/repeat/completed/
+//! - `router::incoming_call::handlers`, `router::messaging_handlers` (incoming call escalation/repeat/completed/
 //!   caller-hung-up/missed-call; Telegram connect/verify/register-webhook/rollback/webhook-info/test)
 
 use std::collections::BTreeMap;
@@ -19,12 +18,11 @@ use aws_lc_rs::hmac as lc_hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
@@ -32,14 +30,9 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_i18n::ServerTranslator;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::TelegramClient;
-use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::{
     apply_smpp_delivery_receipt, project_call_sms_config_to_alternative_config,
     AltProviderCallbackSecrets, SinchVoiceAppSecret, StoreSmppReceipts,
-};
-use ou_notifications::router::call_keypad::{
-    sign_on_call_keypad_token, CacheKeypadReplayGuard, CallKeypadHandler, CallKeypadPrompt,
-    KeypadPressRequest, PgCallKeypadHandler,
 };
 use ou_notifications::router::stores::{NotificationDataStore, PgNotificationDataStore};
 use ou_notifications::router::NotificationRouterState;
@@ -74,8 +67,7 @@ use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 use crate::router_support::{
-    post_json, post_json_with_headers, router, send, FakeProvider, RecordedAnswers,
-    TestAuthFixture, TestResult,
+    post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
 use crate::telephony_support::project_config;
 
@@ -1186,192 +1178,14 @@ async fn gateway_and_all_alt_provider_callbacks_end_to_end() -> TestResult {
 }
 
 #[tokio::test]
-async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestResult {
+async fn pg_incoming_call_and_telegram_routes_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = pg_service(&pool);
     let project_id = insert_project(&pool, "Keypad Incoming Proj").await?;
     let user_a = insert_user(&pool, "Alice OnCall", "alice-oc@example.test").await?;
     let user_b = insert_user(&pool, "Bob Backup", "bob-oc@example.test").await?;
 
-    // 1) PgCallKeypadHandler across Incident, Alert, IncidentEpisode, AlertEpisode + pass-on
-    let inc_c = Uuid::new_v4();
-    let inc_a = Uuid::new_v4();
-    let inc_sev = Uuid::new_v4();
-    for (sid, name, ord, is_c, is_a) in [
-        (inc_c, "Created", 1_i16, true, false),
-        (inc_a, "Ack", 2_i16, false, true),
-    ] {
-        sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, '#f00', $5, $6, $7, NOW(), NOW(), 1)"#)
-            .bind(sid).bind(project_id).bind(name).bind(format!("is-{}", sid.simple())).bind(ord).bind(is_c).bind(is_a)
-            .execute(&pool).await?;
-    }
-    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Sev1', $3, '#f00', 1, NOW(), NOW(), 1)"#)
-        .bind(inc_sev).bind(project_id).bind(format!("sev-{}", inc_sev.simple())).execute(&pool).await?;
-
-    let alert_c = Uuid::new_v4();
-    let alert_a = Uuid::new_v4();
-    let alert_sev = Uuid::new_v4();
-    for (sid, name, ord, is_c, is_a) in [
-        (alert_c, "Created", 1_i16, true, false),
-        (alert_a, "Ack", 2_i16, false, true),
-    ] {
-        sqlx::query(r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, '#f00', $4, $5, $6, NOW(), NOW(), 1)"#)
-            .bind(sid).bind(project_id).bind(name).bind(ord).bind(is_c).bind(is_a)
-            .execute(&pool).await?;
-    }
-    sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Sev1', $3, '#f00', 1, NOW(), NOW(), 1)"#)
-        .bind(alert_sev).bind(project_id).bind(format!("asev-{}", alert_sev.simple())).execute(&pool).await?;
-
-    let policy_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "acknowledgementTimeoutInMinutes", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Primary', $3, 15, NOW(), NOW(), 1)"#)
-        .bind(policy_id).bind(project_id).bind(format!("pol-{}", policy_id.simple())).execute(&pool).await?;
-
-    let incident_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Inc 1', $3, $4, $5, NOW(), NOW(), 1)"#)
-        .bind(incident_id).bind(project_id).bind(format!("i-{}", incident_id.simple())).bind(inc_c).bind(inc_sev).execute(&pool).await?;
-    let alert_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Alert 1', $3, $4, NOW(), NOW(), 1)"#)
-        .bind(alert_id).bind(project_id).bind(alert_c).bind(alert_sev).execute(&pool).await?;
-    let inc_ep_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "IncidentEpisode" ("_id", "projectId", "title", "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'IncEp 1', $3, $4, NOW(), NOW(), 1)"#)
-        .bind(inc_ep_id).bind(project_id).bind(inc_c).bind(inc_sev).execute(&pool).await?;
-    let alert_ep_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "AlertEpisode" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'AlertEp 1', $3, $4, NOW(), NOW(), 1)"#)
-        .bind(alert_ep_id).bind(project_id).bind(alert_c).bind(alert_sev).execute(&pool).await?;
-
-    let data_store: Arc<dyn NotificationDataStore> = Arc::new(PgNotificationDataStore::new(
-        pool.clone(),
-        Arc::clone(&service),
-    ));
-    let cache = Arc::new(LocalCacheBackend::new(1024));
-    let replay_guard = Arc::new(CacheKeypadReplayGuard::new(cache, "kp-test:"));
-    let domain = Arc::new(RecordedAnswers {
-        acknowledges: true,
-        ..RecordedAnswers::default()
-    });
-    let relay = OnCallKeypadAnswersRelay::default();
-    assert!(relay.fill(Arc::clone(&domain) as Arc<dyn OnCallKeypadAnswers>));
-    let keypad = PgCallKeypadHandler::new(pool.clone(), Arc::clone(&data_store), replay_guard)
-        .with_keypad_answers(relay);
-
-    let make_timeline = |col: &'static str, rec_id: Uuid| {
-        let pool = pool.clone();
-        async move {
-            let exec_id = Uuid::new_v4();
-            sqlx::query(r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, 'Executing', 'Running', 'Incident Created', NOW(), NOW(), 1)"#)
-                .bind(exec_id).bind(project_id).bind(policy_id).execute(&pool).await?;
-            let exec_tl_id = Uuid::new_v4();
-            sqlx::query(r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, 'Executing', 'Started', 'Incident Created', NOW(), NOW(), 1)"#)
-                .bind(exec_tl_id).bind(project_id).bind(policy_id).bind(exec_id).execute(&pool).await?;
-            let ulog_id = Uuid::new_v4();
-            sqlx::query(r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#)
-                .bind(ulog_id).bind(project_id).bind(user_a).bind(policy_id).bind(exec_id).bind(exec_tl_id).execute(&pool).await?;
-            let tl_id = Uuid::new_v4();
-            let sql = format!(
-                r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationLogId", "status", "statusMessage", "userNotificationEventType", "{col}", "createdAt", "updatedAt", "version")
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 'Sent', 'Called', 'Incident Created', $8, NOW(), NOW(), 1)"#
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(tl_id)
-                .bind(project_id)
-                .bind(user_a)
-                .bind(policy_id)
-                .bind(exec_id)
-                .bind(exec_tl_id)
-                .bind(ulog_id)
-                .bind(rec_id)
-                .execute(&pool)
-                .await?;
-            Ok::<Uuid, sqlx::Error>(tl_id)
-        }
-    };
-
-    let tw_tok = "server-tw-token";
-    let kp_secret = "keypad-signing-secret";
-    let send_kp = |tl_id: Uuid, digit: &str, tok: &str| {
-        let url = format!("{PUBLIC_BASE}/call/gather-input/{tl_id}?token={tok}");
-        let mut form = BTreeMap::new();
-        form.insert("Digits".to_owned(), vec![digit.to_owned()]);
-        let sig = compute_twilio_signature(tw_tok, &url, &form);
-        let mut headers = HeaderMap::new();
-        if let Ok(v) = sig.parse() {
-            headers.insert("x-twilio-signature", v);
-        }
-        KeypadPressRequest {
-            item_id: tl_id.to_string(),
-            query_params: vec![("token".to_owned(), tok.to_owned())],
-            form_params: form,
-            headers,
-            original_url: url.clone(),
-            signed_urls: vec![url],
-            keypad_signing_secret: kp_secret.to_owned(),
-            server_twilio_auth_token: Some(tw_tok.to_owned()),
-        }
-    };
-
-    let mut keypad_answers = Map::new();
-    keypad_answers.insert("default".to_owned(), json!({ "sayMessage": "Thank you." }));
-    keypad_answers.insert(
-        "1".to_owned(),
-        json!({ "sayMessage": "Incident acknowledged." }),
-    );
-    keypad_answers.insert("2".to_owned(), json!({ "sayMessage": "Alert escalated." }));
-    let mut asked = Vec::new();
-    for (col, rec_id) in [
-        ("triggeredByIncidentId", incident_id),
-        ("triggeredByAlertId", alert_id),
-        ("triggeredByIncidentEpisodeId", inc_ep_id),
-        ("triggeredByAlertEpisodeId", alert_ep_id),
-    ] {
-        let tl_id = make_timeline(col, rec_id).await?;
-        let tok = sign_on_call_keypad_token(
-            kp_secret,
-            &tl_id.to_string(),
-            &keypad_answers,
-            None,
-            None,
-            Utc::now(),
-        )
-        .ok_or("failed to sign keypad token")?;
-        let resp = keypad.handle_keypad_press(send_kp(tl_id, "1", &tok)).await;
-        assert_eq!(resp.status, StatusCode::OK, "body={}", resp.body);
-        assert!(resp.body.contains("acknowledged"), "{}", resp.body);
-        asked.push(("acknowledge", tl_id));
-        // Replay rejected with 403
-        let replay = keypad.handle_keypad_press(send_kp(tl_id, "1", &tok)).await;
-        assert_eq!(replay.status, StatusCode::FORBIDDEN);
-    }
-
-    // DTMF "2" pass-on & wrong digit retry
-    let tl_pass = make_timeline("triggeredByIncidentId", incident_id).await?;
-    let prompt = CallKeypadPrompt {
-        say_message: "Press 1 to acknowledge or 2 to escalate.".to_owned(),
-        no_input_message: "No input received.".to_owned(),
-        timeout_in_seconds: 5,
-    };
-    let tok_pass = sign_on_call_keypad_token(
-        kp_secret,
-        &tl_pass.to_string(),
-        &keypad_answers,
-        Some(&prompt),
-        None,
-        Utc::now(),
-    )
-    .ok_or("failed to sign pass keypad token")?;
-    let wrong_r = keypad
-        .handle_keypad_press(send_kp(tl_pass, "9", &tok_pass))
-        .await;
-    assert_eq!(wrong_r.status, StatusCode::OK);
-    let pass_r = keypad
-        .handle_keypad_press(send_kp(tl_pass, "2", &tok_pass))
-        .await;
-    assert_eq!(pass_r.status, StatusCode::OK);
-    assert!(pass_r.body.contains("escalated"), "{}", pass_r.body);
-    asked.push(("pass on", tl_pass));
-    // The incidents domain was asked once for each page a key answered, and for nothing else.
-    assert_eq!(*domain.asked.lock(), asked);
-
-    // 2) Incoming Call Policy webhook + dial-status (escalation -> repeat -> completed + missed-call owner email + query variant)
+    // 1) Incoming Call Policy webhook + dial-status (escalation -> repeat -> completed + missed-call owner email)
     let team_id = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Oncall Team', $3, NOW(), NOW(), 1)"#)
         .bind(team_id).bind(project_id).bind(format!("tm-{}", team_id.simple())).execute(&pool).await?;
@@ -1407,7 +1221,6 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
     let app = router(
         NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            twilio_webhook_auth_token: Some("inc-tw-tok".to_owned()),
             telegram_client: Some(Arc::new(TelegramClient::new(tg_mock.base_url.clone()))),
             ..NotificationRouterState::default()
         }
@@ -1480,9 +1293,9 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
     .fetch_one(&pool)
     .await?;
 
-    // Dial-status no-answer on rule 2 -> repeats policy back to rule 1 (query variant!)
+    // Dial-status no-answer on rule 2 -> repeats policy back to rule 1
     let r_d2 = post_tw(
-        &format!("/incoming-call/dial-status?callLogId={call_log_id}&callLogItemId={item2_id}"),
+        &format!("/incoming-call/dial-status/{call_log_id}/{item2_id}"),
         &[("DialCallStatus", "no-answer"), ("DialCallDuration", "0")],
     )
     .await?;
@@ -1517,12 +1330,6 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
     )
     .await?;
     assert_eq!(r_idem.status, StatusCode::OK);
-
-    // Missing query params -> 400
-    assert_eq!(
-        post_tw("/incoming-call/dial-status", &[]).await?.status,
-        StatusCode::BAD_REQUEST
-    );
 
     // Nobody answers, also when the rules are tried again: the policy's owners are told, once.
     let r_miss_start = post_tw(

@@ -16,7 +16,7 @@ use crate::voice_sms::{
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::uri::PathAndQuery;
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::DbError;
@@ -66,7 +66,6 @@ fn end_by_machine(answered_by: &str) -> Option<CallEnd> {
 }
 
 async fn collect_twilio_candidate_auth_tokens(
-    state: &NotificationRouterState,
     store: &dyn stores::NotificationDataStore,
     project_id: Option<&str>,
 ) -> Result<Vec<String>, DbError> {
@@ -76,15 +75,6 @@ async fn collect_twilio_candidate_auth_tokens(
             if !tok.is_empty() && !auth_tokens.contains(&tok) {
                 auth_tokens.push(tok);
             }
-        }
-    }
-    if let Some(server_tok) = state
-        .twilio_webhook_auth_token
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
-        if !auth_tokens.iter().any(|t| t == server_tok) {
-            auth_tokens.push(server_tok.to_owned());
         }
     }
     let server_cfg = store.load_server_telephony_config().await?;
@@ -189,11 +179,11 @@ impl<'a> TwilioReport<'a> {
             let signer = checks.signed_by(request).await;
             signer.map_err(DbError::Database)
         } else {
-            let tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
+            let tokens = collect_twilio_candidate_auth_tokens(store, project_id).await;
             let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+            let signature = header_str(headers, "x-twilio-signature").unwrap_or_default();
             let signs = |token: &String| {
-                let token = std::slice::from_ref(token);
-                call_keypad::verify_any_twilio_auth_token(token, headers, &urls, &self.params)
+                verify_twilio_webhook_signature(token, signature, &urls, &self.params)
             };
             tokens.map(|tokens| {
                 let auth_token = tokens.into_iter().find(signs)?;
@@ -363,73 +353,6 @@ async fn leave_voicemail_message(
         is_known.then_some(false)
     };
     take_voicemail(store, log, report, call_id, leave).await
-}
-
-/// Legacy single-segment Twilio delivery-status callback (`/{token}`).
-pub(super) async fn handle_twilio_status_callback(
-    State(state): State<Arc<NotificationRouterState>>,
-    Path(token): Path<String>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(expected_token) = state.twilio_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "callback token not configured");
-    };
-    let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
-    };
-    let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    let params = parse_form_params(&body);
-    if !verify_twilio_webhook_signature(
-        auth_token,
-        sig,
-        &urls,
-        &params,
-        Some(expected_token),
-        Some(&token),
-    ) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
-}
-
-/// `POST /incoming-call/webhook`: delegates to policy-backed `/incoming-call/voice` when an
-/// [`IncomingCallStore`] is configured, and otherwise rejects unsigned calls with `403`.
-pub(super) async fn handle_incoming_call_webhook(
-    State(state): State<Arc<NotificationRouterState>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if state.incoming_call_store.is_some() {
-        return incoming_call::handle_incoming_call_voice(
-            State(state),
-            OriginalUri(uri),
-            headers,
-            body,
-        )
-        .await;
-    }
-    let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
-    };
-    let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    let params = parse_form_params(&body);
-    if !verify_twilio_webhook_signature(auth_token, sig, &urls, &params, None, None) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
-    }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
-        incoming_call::generate_hangup_twiml(
-            Some(incoming_call::DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE),
-            GreetingSpeech::NO_VOICE_CHOSEN,
-        ),
-    )
-        .into_response()
 }
 
 /// `POST /call-and-sms-gateway/test`: asks the server's gateway whether it takes a message, and

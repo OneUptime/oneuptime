@@ -48,7 +48,6 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, NotificationDispatcher, OnCallStore,
     RecordingNotificationDispatcher, UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveNotificationDispatcher};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -400,7 +399,6 @@ async fn cloud_p1_01_alert_and_severity_test_pages_and_disable_fallback_pg() -> 
     let dispatcher = Arc::new(LiveNotificationDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
-        Arc::new(InMemoryTwilioAccounts::new()),
         SECRET,
         None,
     ));
@@ -1214,16 +1212,10 @@ async fn cloud_p1_03_outbound_call_passes_configured_call_voice_pg() -> TestResu
         ("ENCRYPTION_SECRET", SECRET),
     ]);
 
-    let dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryTwilioAccounts::new()),
-        SECRET,
-        None,
-    )
-    .with_env(env)
-    .with_twilio_base_url(twilio_base)
-    .with_public_base_url("https://oneuptime.test");
+    let dispatcher = LiveNotificationDispatcher::new(pool.clone(), None, SECRET, None)
+        .with_env(env)
+        .with_twilio_base_url(twilio_base)
+        .with_public_base_url("https://oneuptime.test");
 
     let sent = dispatcher
         .dispatch_page(

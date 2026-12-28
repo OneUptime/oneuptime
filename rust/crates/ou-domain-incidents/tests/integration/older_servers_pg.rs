@@ -8,15 +8,14 @@ use crate::blocked_project_pages_pg::written;
 use crate::on_call_world::{
     run_sql, Kind, OnCallWorld, Severity, State, TestResult, BOB, PROJECT, SECRET,
 };
-use crate::page_calls_pg::{speak_with, Heard, JOANNA, PAUSE, VICKI};
+use crate::page_calls_pg::{press, speak_with, Heard, JOANNA, PAUSE, VICKI};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::State as Shared;
 use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::{Json, Router};
-use ou_domain_incidents::build_router;
+use ou_config::EnvSource;
 use ou_domain_incidents::live_notifications::{older_servers, LiveNotificationDispatcher};
-use ou_domain_incidents::pg::{PgTwilioAccounts, ServerTwilioEnvironment};
-use ou_domain_incidents::twilio::{expected_twilio_signature, TWILIO_SIGNATURE_HEADER};
+use ou_domain_incidents::pg::PgTwilioAccounts;
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_http_kit::testing::{https_server, TestCa};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
@@ -372,33 +371,12 @@ fn script_of_the_call(outside: &Outside) -> TestResult<String> {
 
 /// What the call says to whoever pressed `key` on it, as Twilio reports it.
 async fn pressed(w: &OnCallWorld, script: &str, key: &str) -> TestResult<Heard> {
-    let (_, rest) = script
-        .split_once(r#"action=""#)
-        .ok_or("nobody takes the keys")?;
-    let (address, _) = rest.split_once('"').ok_or("an address without end")?;
-    let address = address.replace("&amp;", "&");
-    let path = address
-        .strip_prefix(&format!("{SITE}/api"))
-        .ok_or("another server takes the keys")?;
-    let form = [("AccountSid", "AC1"), ("Digits", key)]
-        .map(|(name, value)| (name.to_string(), value.to_string()));
-    let signature = expected_twilio_signature("token", &format!("{SITE}{path}"), &form);
-    let form = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(&form)
-        .finish();
-    let request = Request::post(path)
-        .header("host", "oneuptime.example.com")
-        .header("x-forwarded-proto", "https")
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header(TWILIO_SIGNATURE_HEADER, signature)
-        .body(Body::from(form))?;
-    let state = w.state();
-    let environment = ServerTwilioEnvironment::default();
-    let accounts = PgTwilioAccounts::new(w.pool.clone(), SECRET, None, environment);
-    state.set_twilio_accounts(Arc::new(accounts));
-    let answer = build_router(state).oneshot(request).await?;
-    let said = to_bytes(answer.into_body(), usize::MAX).await?;
-    Heard::from_script(std::str::from_utf8(&said)?)
+    let server = w.state();
+    let environment = EnvSource::from_pairs([("ENCRYPTION_SECRET", SECRET)]);
+    let accounts = PgTwilioAccounts::new(w.pool.clone(), environment);
+    server.set_twilio_accounts(Arc::new(accounts));
+    let (_, said) = press(&server, script, key, ("AC1", "token")).await?;
+    Heard::from_script(&said)
 }
 
 /// Bob hears the page in his language where the voice of the account speaks it, and in English

@@ -342,7 +342,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
     // and acceptance is counted where OneUptime Health reads them.
     let twilio_status_callback_checks = TwilioStatusCallbackSignatures::new(
-        crate::incidents::twilio_accounts(context),
+        crate::incidents::twilio_accounts(context.datastores, env),
         Some(context.config.base_url()),
     )
     .with_cache(
@@ -377,7 +377,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         twilio_public_base_url: context.config.base_url(),
         issues_free_custom_domain_certificates: env.issues_free_custom_domain_certificates(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
-        keypad_signing_secret: context.signing_key.active_key().to_string(),
         keypad_answers: context.database.keypad_answers(),
         on_call_duty: context.database.on_call_duty(),
         on_call_pages: context.database.on_call_pages(),

@@ -6,7 +6,7 @@ use crate::escalation::EscalationEngine;
 use crate::holiday_calendar_reads::read_due;
 use crate::live_notifications::LiveNotificationDispatcher;
 use crate::paging_feed::PagingFeed;
-use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
+use crate::pg::PgOnCallStore;
 use crate::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
 };
@@ -38,7 +38,6 @@ use crate::policy_runs::user_on_call_pending::{
 };
 use crate::readiness::digest::{self, run_weekly_readiness_digest, WEEKLY_READINESS_DIGEST};
 use crate::state::{NotificationDispatcher, OnCallStore, SystemClock};
-use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMBER_JOINED_JOB};
@@ -156,35 +155,11 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
-    let secret = deps.env.encryption_secret_or_default();
-    let previous = deps.env.previous_encryption_secret();
-    let twilio_vars: Vec<(String, String)> = [
-        "GLOBAL_TWILIO_ACCOUNT_SID",
-        "GLOBAL_TWILIO_AUTH_TOKEN",
-        "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER",
-        "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS",
-        "GLOBAL_TWILIO_SMS_PHONE_NUMBERS",
-        "GLOBAL_TWILIO_USED_FOR",
-    ]
-    .iter()
-    .filter_map(|name| {
-        deps.env
-            .get_non_empty(name)
-            .map(|val| ((*name).to_string(), val))
-    })
-    .collect();
-    let twilio_accounts: Arc<dyn TwilioAccountSource> = Arc::new(PgTwilioAccounts::new(
-        deps.pool.clone(),
-        secret.clone(),
-        previous.clone(),
-        ServerTwilioEnvironment::from_vars(twilio_vars),
-    ));
     let mut dispatcher = LiveNotificationDispatcher::new(
         deps.pool.clone(),
         Some(deps.effective_mail_service()),
-        twilio_accounts,
-        secret.clone(),
-        previous,
+        deps.env.encryption_secret_or_default(),
+        deps.env.previous_encryption_secret(),
     )
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())

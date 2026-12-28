@@ -3,11 +3,20 @@
 //! and who pays for it.
 
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
 use crate::project_sending::{cannot_send, ProjectMessage};
+use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
+use crate::voice_sms::{TelephonyProviderKind, TwilioAccount};
+
+/// The columns that say what an account is, and what goes out through it.
+const COLUMNS: &str = r#""_id", "projectId", "providerType", "usedFor", "twilioAccountSID",
+                  "twilioAuthToken", "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers",
+                  "twilioSmsPhoneNumbers", "twilioCallVoice", "providerConfig",
+                  "providerSecrets""#;
 
 /// One of these accounts, and how the messages through it went.
 #[derive(Debug, Clone)]
@@ -51,10 +60,7 @@ pub async fn read_project_telephony(
         "isProjectDefaultForSms"
     };
     let sql = format!(
-        r#"SELECT "_id", "projectId", "providerType", "usedFor", "twilioAccountSID",
-                  "twilioAuthToken", "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers",
-                  "twilioSmsPhoneNumbers", "twilioCallVoice", "providerConfig",
-                  "providerSecrets", "sendingHealth"
+        r#"SELECT {COLUMNS}, "sendingHealth"
            FROM "ProjectCallSMSConfig"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND CASE WHEN $2::uuid IS NULL
@@ -71,6 +77,18 @@ pub async fn read_project_telephony(
     let Some(row) = row else {
         return Ok(None);
     };
+    Ok(Some(ProjectTelephony {
+        config: config_of(&row, encryption_secret, previous_encryption_secret)?,
+        sending_health: row.try_get("sendingHealth")?,
+    }))
+}
+
+/// The account in `row`'s [`COLUMNS`], its credentials read with either secret.
+fn config_of(
+    row: &PgRow,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> Result<ProjectCallSmsConfigRecord, sqlx::Error> {
     let id: Uuid = row.try_get("_id")?;
     let project_id: Uuid = row.try_get("projectId")?;
     let text = |column: &str| row.try_get::<Option<String>, _>(column);
@@ -85,7 +103,7 @@ pub async fn read_project_telephony(
         });
         Ok::<_, sqlx::Error>(read.filter(|read| !read.trim().is_empty()))
     };
-    let config = ProjectCallSmsConfigRecord {
+    Ok(ProjectCallSmsConfigRecord {
         id: id.to_string(),
         project_id: project_id.to_string(),
         provider_type: text("providerType")?,
@@ -98,11 +116,34 @@ pub async fn read_project_telephony(
         twilio_call_voice: text("twilioCallVoice")?,
         provider_config: row.try_get("providerConfig")?,
         provider_secrets: secret("providerSecrets")?,
-    };
-    Ok(Some(ProjectTelephony {
-        config,
-        sending_health: row.try_get("sendingHealth")?,
-    }))
+    })
+}
+
+/// The project's Twilio accounts, whether anything goes out through them now or not: Twilio still
+/// reports on what went out before. One that lacks what it needs to send is none.
+pub async fn project_twilio_accounts(
+    pool: &PgPool,
+    project_id: Uuid,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> Result<Vec<TwilioAccount>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT {COLUMNS} FROM "ProjectCallSMSConfig"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC, "_id""#
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+    let mut accounts = Vec::new();
+    for row in &rows {
+        let config = config_of(row, encryption_secret, previous_encryption_secret)?;
+        if provider_kind_of(&config) == TelephonyProviderKind::Twilio {
+            accounts.extend(config.twilio_account().ok());
+        }
+    }
+    Ok(accounts)
 }
 
 /// The account of its own that the project's texts, or its calls, go out through, and that it

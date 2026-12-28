@@ -28,7 +28,6 @@ use ou_domain_incidents::state::{
     RecordingNotificationDispatcher, SystemClock, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveNotificationDispatcher};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email_service::MailService;
@@ -433,7 +432,6 @@ impl PageSender {
             allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
             ..SsrfPolicy::default()
         };
-        let twilio = Arc::new(InMemoryTwilioAccounts::new());
         Self {
             pool: pool.clone(),
             service: PgService::new(
@@ -441,7 +439,7 @@ impl PageSender {
                 PgServiceConfig::default(),
             ),
             cache: Arc::clone(&cache),
-            dispatcher: LiveNotificationDispatcher::new(pool.clone(), mail, twilio, SECRET, None)
+            dispatcher: LiveNotificationDispatcher::new(pool.clone(), mail, SECRET, None)
                 .with_webhook_ssrf_policy(webhooks)
                 .with_cache(cache),
         }

@@ -19,8 +19,7 @@ use uuid::Uuid;
 use super::handlers::{signed_by_provider, signed_by_sinch, ProviderRequest};
 use super::parse_telephony_provider_kind;
 use crate::installation_brand::installation_brand;
-use crate::on_call_answers::{AfterKey, KeyPress};
-use crate::router::call_keypad::{CALL_WRONG_KEY_ASKS, WRONG_KEYS_QUERY_PARAM};
+use crate::on_call_answers::{AfterKey, KeyPress, CALL_WRONG_KEY_ASKS, WRONG_KEYS_PARAM};
 use crate::router::stores::CallLogCallbackRecord;
 use crate::router::{
     answers, constant_time_str_eq, json_error, parse_form_params, NotificationRouterState,
@@ -64,7 +63,7 @@ pub(crate) fn pressed_key_url(
     }
     if provider == Kind::Sinch {
         // Its menu asks again by itself.
-        query.append_pair(WRONG_KEYS_QUERY_PARAM, &CALL_WRONG_KEY_ASKS.to_string());
+        query.append_pair(WRONG_KEYS_PARAM, &CALL_WRONG_KEY_ASKS.to_string());
     }
     Some(format!("{call}?{}", query.finish()))
 }
@@ -195,11 +194,11 @@ fn say(
     let question = after.asked_again.as_ref().map(|again| {
         let mut answers = form_urlencoded::Serializer::new(String::new());
         for (name, value) in form_urlencoded::parse(query.as_bytes()) {
-            if name != WRONG_KEYS_QUERY_PARAM {
+            if name != WRONG_KEYS_PARAM {
                 answers.append_pair(&name, &value);
             }
         }
-        answers.append_pair(WRONG_KEYS_QUERY_PARAM, &again.wrong_keys.to_string());
+        answers.append_pair(WRONG_KEYS_PARAM, &again.wrong_keys.to_string());
         let base = state.twilio_public_base_url.trim_end_matches('/');
         let path = rewrite_twilio_public_path(uri.path());
         AlternativeCallGather {

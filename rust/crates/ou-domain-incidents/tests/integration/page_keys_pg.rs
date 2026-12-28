@@ -23,7 +23,6 @@ use ou_domain_incidents::state::{
     EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
     OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::provider_webhooks::{
@@ -251,17 +250,13 @@ impl World {
 
         let (address, asked) = stand_in().await?;
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
-        let dispatcher = LiveNotificationDispatcher::new(
-            pool.clone(),
-            None,
-            Arc::new(InMemoryTwilioAccounts::new()),
-            SIGNING_KEY,
-            None,
-        )
-        .with_public_base_url(PUBLIC_BASE)
-        .with_cache(Arc::clone(&cache))
-        .with_twilio_base_url(address.as_str().trim_end_matches('/'))
-        .with_alternative_dispatcher(AlternativeTelephonyDispatcher::new().asking_instead(address));
+        let dispatcher = LiveNotificationDispatcher::new(pool.clone(), None, SIGNING_KEY, None)
+            .with_public_base_url(PUBLIC_BASE)
+            .with_cache(Arc::clone(&cache))
+            .with_twilio_base_url(address.as_str().trim_end_matches('/'))
+            .with_alternative_dispatcher(
+                AlternativeTelephonyDispatcher::new().asking_instead(address),
+            );
         let members = InMemoryAuthResolver::new("page-keys");
         members.add_project(ProjectAuthState {
             project_id: project.to_string(),

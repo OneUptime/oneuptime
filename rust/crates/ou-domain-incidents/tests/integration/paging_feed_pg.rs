@@ -7,10 +7,11 @@
 //! through the live dispatcher, its people's emails sent through the mail service, answered
 //! through the page routes, a provider's report, and the stuck-notification job.
 
+use crate::page_calls_pg::press;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::http::{Method, Request, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
@@ -35,7 +36,9 @@ use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::call_keypad::{
+    sign_keypad_token, DomainKeypadAnswers, KEYPAD_TOKEN_PARAM,
+};
 use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, CUSTOM_CHANNEL_INVALID_LINK_MESSAGE,
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
@@ -70,13 +73,12 @@ use ou_domain_incidents::state::{
     NotificationDispatcher, OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
     DependencySuppression, MonitorRecordResources, MonitorRecords, Opening, RecordKind,
 };
-use ou_notifications::compute_twilio_signature;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -90,10 +92,6 @@ use ou_notifications::notification_records::{
 };
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::provider_webhooks::{Webhook, PUBLIC_BASE};
-use ou_notifications::router::call_keypad::{
-    sign_on_call_keypad_token, CallKeypadHandler, InMemoryKeypadReplayGuard, KeypadPressRequest,
-    PgCallKeypadHandler,
-};
 use ou_notifications::router::{
     notification_router, NotificationDataStore, NotificationRouterState, PgNotificationDataStore,
 };
@@ -106,7 +104,7 @@ use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tokio::net::TcpListener;
@@ -335,14 +333,8 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         .with_workspace_messaging(Arc::new(workspaces.clone()) as Arc<dyn WorkspaceMessaging>);
     let (mail, transports) = mail_service(&service);
     let live = Arc::new(
-        LiveNotificationDispatcher::new(
-            pool.clone(),
-            Some(mail),
-            Arc::new(InMemoryTwilioAccounts::new()),
-            "test-secret",
-            None,
-        )
-        .with_paging_feed(feed.clone()),
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail), "test-secret", None)
+            .with_paging_feed(feed.clone()),
     );
     let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
     let store: Arc<dyn OnCallStore> = Arc::new(
@@ -2356,58 +2348,30 @@ async fn a_key_answers_the_page_whichever_route_hears_it() -> TestResult {
     );
     assert_eq!(stops().await?, 1, "{:?}", w.feed().await?);
 
-    // The route of the calls Twilio places.
+    // The address that Twilio posts the keys of its calls to.
     let run_2 = w.start().await?;
     let (item_2, _) = w.notification_of(&run_2, ADA).await?;
-    let handler = PgCallKeypadHandler::new(
-        w.pool.clone(),
-        Arc::new(data_store),
-        Arc::new(InMemoryKeypadReplayGuard::new()),
-    )
-    .with_keypad_answers(w.keypad_answers());
-    let signing_secret = "keypad-test-secret";
-    let twilio_auth_token = "twilio-test-auth-token";
-    let mut answers = Map::new();
-    answers.insert(
-        "1".to_string(),
-        json!({ "sayMessage": "You have acknowledged this incident. Good bye." }),
+    let answers = json!({
+        "1": { "sayMessage": "Thank you. Good bye." },
+        "default": { "sayMessage": "Invalid input. Good bye." },
+    });
+    let answers = answers.as_object().ok_or("no answers")?;
+    let page = item_2.to_string();
+    let token = sign_keypad_token("test-secret", Some(&page), answers, None, None, Utc::now());
+    let token = token.ok_or("no token")?;
+    let script = format!(
+        r#"<Gather action="https://{HOST}/api/user-notification-log-timeline/call/gather-input/{page}?{KEYPAD_TOKEN_PARAM}={token}">"#
     );
-    answers.insert(
-        "default".to_string(),
-        json!({ "sayMessage": "Invalid input. Good bye." }),
-    );
-    let token = sign_on_call_keypad_token(
-        signing_secret,
-        &item_2.to_string(),
-        &answers,
-        None,
-        None,
-        Utc::now(),
-    )
-    .ok_or("failed to sign keypad token")?;
-    let signed_url = format!(
-        "https://{HOST}/api/user-notification-log-timeline/call/gather-input/{item_2}?token={token}"
-    );
-    let mut form_params = BTreeMap::new();
-    form_params.insert("Digits".to_string(), vec!["1".to_string()]);
-    let sig = compute_twilio_signature(twilio_auth_token, &signed_url, &form_params);
-    let mut headers = HeaderMap::new();
-    headers.insert("x-twilio-signature", HeaderValue::from_str(&sig)?);
-    let reply = handler
-        .handle_keypad_press(KeypadPressRequest {
-            item_id: item_2.to_string(),
-            original_url: format!(
-                "/api/user-notification-log-timeline/call/gather-input/{item_2}?token={token}"
-            ),
-            signed_urls: vec![signed_url],
-            headers,
-            query_params: vec![("token".to_string(), token)],
-            form_params,
-            keypad_signing_secret: signing_secret.to_string(),
-            server_twilio_auth_token: Some(twilio_auth_token.to_string()),
-        })
-        .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let accounts = InMemoryTwilioAccounts::new();
+    accounts.set_server_account(Some(TwilioAccount {
+        account_sid: "AC1".to_string(),
+        auth_token: "token".to_string(),
+    }));
+    w.state.set_twilio_accounts(Arc::new(accounts));
+    let (status, said) = press(&w.state, &script, "1", ("AC1", "token"))
+        .await
+        .map_err(|error| error.to_string())?;
+    assert_eq!(status, StatusCode::OK, "{said}");
     assert_eq!(stops().await?, 2, "{:?}", w.feed().await?);
     Ok(())
 }

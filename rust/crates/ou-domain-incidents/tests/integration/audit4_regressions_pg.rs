@@ -54,7 +54,6 @@ use ou_domain_incidents::hooks::{
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::state::NotificationDispatcher;
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{
@@ -2628,16 +2627,11 @@ async fn a4_t5_11_custom_channel_http_and_mqtt_v1_payload_no_webhook_log_pg() ->
         ..SsrfPolicy::default()
     };
 
-    let dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        Some(mail_service),
-        Arc::new(InMemoryTwilioAccounts::default()),
-        SECRET,
-        None,
-    )
-    .with_public_base_url("https://app.test")
-    .with_webhook_ssrf_policy(ssrf)
-    .with_enterprise_features(Arc::new(ActiveCustomChannelFeatures));
+    let dispatcher =
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail_service), SECRET, None)
+            .with_public_base_url("https://app.test")
+            .with_webhook_ssrf_policy(ssrf)
+            .with_enterprise_features(Arc::new(ActiveCustomChannelFeatures));
 
     let pol_id = insert_policy(&pool, s.project, "On-Call Primary").await?;
     let esc_id = Uuid::new_v4();

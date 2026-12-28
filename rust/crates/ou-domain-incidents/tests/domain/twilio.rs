@@ -169,6 +169,19 @@ fn a_request_is_checked_at_every_url_twilio_may_have_signed() -> TestResult {
             .collect();
         assert_eq!(twilio_webhook_urls(&request), expected, "{case}");
     }
+    // The path is the one the request came to, whatever a header says of it.
+    let request = TwilioWebhookRequest {
+        headers: &headers(&[
+            ("host", "oneuptime.example.com"),
+            ("x-forwarded-proto", "https"),
+            ("x-forwarded-uri", "/api/another"),
+        ])?,
+        original_url: KEYPAD_URL,
+        params: &[],
+        public_base_url: None,
+    };
+    let expected = [format!("https://oneuptime.example.com{KEYPAD_URL}")];
+    assert_eq!(twilio_webhook_urls(&request), expected);
     assert_eq!(twilio_public_path("/api/notification"), "/notification");
     assert_eq!(
         twilio_public_path("/api/notificationx"),
@@ -240,7 +253,7 @@ fn a_signature_header_is_read_as_express_reads_it() -> TestResult {
     Ok(())
 }
 
-/// A source of accounts whose project configs cannot be read.
+/// A source of accounts that cannot be read.
 #[derive(Debug)]
 struct Unreadable;
 
@@ -252,8 +265,10 @@ impl TwilioAccountSource for Unreadable {
         ))
     }
 
-    async fn server_account(&self) -> Option<TwilioAccount> {
-        None
+    async fn server_account(&self) -> Result<Option<TwilioAccount>, DomainError> {
+        Err(DomainError::Internal(
+            "the settings cannot be read".to_string(),
+        ))
     }
 }
 
@@ -401,14 +416,13 @@ async fn an_account_signed_a_request_when_its_auth_token_made_the_signature() ->
         check(&accounts, &unaddressed, &posted, Some(PROJ), None).await?,
         refused("Its X-Twilio-Signature cannot be checked: the request names no host, and this server's HOST is not set.")
     );
-    // Configs that cannot be read are no answer.
-    assert_eq!(
-        check(&Unreadable, &signed, &posted, Some(PROJ), None).await,
-        Err(DomainError::Internal(
-            "the configs cannot be read".to_string()
-        ))
-    );
-    assert_eq!(Unreadable.server_account().await, None);
+    // Accounts that cannot be read are no answer.
+    for (project, what) in [(Some(PROJ), "configs"), (None, "settings")] {
+        assert_eq!(
+            check(&Unreadable, &signed, &posted, project, None).await,
+            Err(DomainError::Internal(format!("the {what} cannot be read")))
+        );
+    }
     Ok(())
 }
 

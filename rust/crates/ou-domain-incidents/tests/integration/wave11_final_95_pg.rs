@@ -61,7 +61,6 @@ use ou_domain_incidents::state::{
     ReferenceAiDraftProvider, UserReadinessProfile,
 };
 use ou_domain_incidents::testing::ProjectMembers;
-use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -690,16 +689,10 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
     //    - TestPage Email (SimpleMessage.hbs ACTION REQUIRED: L290-305) & Push (L540-545)
     //    - LevelInFlight page_start & scheduled_send from cache (L1244-1259)
     //    - WhatsApp for Alert / IncidentEpisode / AlertEpisode (L800-804)
-    let twilio = Arc::new(InMemoryTwilioAccounts::default());
-    twilio.set_server_account(Some(TwilioAccount {
-        account_sid: "AC_SERVER".to_string(),
-        auth_token: "tok_server".to_string(),
-    }));
     let mail = build_ok_mail_service(&pool);
     let disp = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
-        twilio,
         SECRET,
         Some("https://oneuptime.test".to_string()),
     )

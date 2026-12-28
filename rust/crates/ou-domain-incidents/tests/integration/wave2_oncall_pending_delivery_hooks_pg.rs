@@ -47,7 +47,6 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
     write_notification_status_while_still, UserOnCallPendingDeps,
 };
 use ou_domain_incidents::state::NotificationDispatcher;
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -482,16 +481,10 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     let service = build_hooked_service(&pool)?;
     let cache = Arc::new(LocalCacheBackend::new(256));
     let (mock_base, hits) = spawn_all_channels_mock_server().await?;
-    let dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryTwilioAccounts::new()),
-        SECRET,
-        None,
-    )
-    .with_webhook_ssrf_policy(loopback_ssrf())
-    .with_cache(cache.clone())
-    .with_public_base_url("https://oneuptime.test");
+    let dispatcher = LiveNotificationDispatcher::new(pool.clone(), None, SECRET, None)
+        .with_webhook_ssrf_policy(loopback_ssrf())
+        .with_cache(cache.clone())
+        .with_public_base_url("https://oneuptime.test");
 
     let now = Utc::now();
 
@@ -1180,7 +1173,6 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
     let dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
-        Arc::new(InMemoryTwilioAccounts::new()),
         SECRET,
         None,
     )
@@ -1528,15 +1520,9 @@ async fn a_persons_own_webhook_receives_the_documented_page_pg() -> TestResult {
     )))
     .execute(&pool)
     .await?;
-    let dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        None,
-        Arc::new(InMemoryTwilioAccounts::new()),
-        SECRET,
-        None,
-    )
-    .with_webhook_ssrf_policy(loopback_ssrf())
-    .with_public_base_url("https://oneuptime.test");
+    let dispatcher = LiveNotificationDispatcher::new(pool.clone(), None, SECRET, None)
+        .with_webhook_ssrf_policy(loopback_ssrf())
+        .with_public_base_url("https://oneuptime.test");
 
     let record = |id: Uuid, title: &str, description: &str, number: &str, told: [Value; 2]| {
         let [plain, prefixed] = told;
@@ -2159,7 +2145,6 @@ async fn execute_pending_runs_all_lifecycle_waiting_archived_test_and_direct_pat
     let dispatcher = Arc::new(LiveNotificationDispatcher::new(
         pool.clone(),
         None,
-        Arc::new(InMemoryTwilioAccounts::new()),
         SECRET,
         None,
     ));

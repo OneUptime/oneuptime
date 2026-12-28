@@ -25,8 +25,8 @@ use crate::policy_runs::execute_pending::RecordLifecycleState;
 use crate::record_on_call::{answer_late_acknowledgement, AcknowledgedBy};
 use crate::state::{parse_uuid, DomainError, IncidentsDomainState};
 use crate::twilio::{
-    find_twilio_account_that_signed, is_js_whitespace, js_trim, values_of, TwilioCallbackKey,
-    TwilioSignatureCheck, TwilioWebhookRequest, KEYPAD_CALLBACK,
+    find_twilio_account_that_signed, js_trim, values_of, TwilioCallbackKey, TwilioSignatureCheck,
+    TwilioWebhookRequest, KEYPAD_CALLBACK,
 };
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -36,8 +36,12 @@ use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
 use ou_notifications::installation_brand;
-use ou_notifications::on_call_answers::{AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers};
-use ou_notifications::voice_sms::AlternativeCallGather;
+use ou_notifications::on_call_answers::{
+    AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers, CALL_WRONG_KEY_ASKS, WRONG_KEYS_PARAM,
+};
+use ou_notifications::voice_sms::{
+    gather_open, get_spoken_call_voice, say_element, AlternativeCallGather, CatalogCallVoice,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -50,17 +54,9 @@ pub const KEYPAD_TOKEN_PURPOSE: &str = "on-call-keypad";
 /// (`ON_CALL_KEYPAD_TOKEN_PARAM`).
 pub const KEYPAD_TOKEN_PARAM: &str = "token";
 
-/// The query parameter that counts the wrong keys asked again for
-/// (`ON_CALL_KEYPAD_WRONG_KEYS_PARAM`).
-pub const KEYPAD_WRONG_KEYS_PARAM: &str = "wrongKeys";
-
 /// How long a keypad token lasts (`ON_CALL_KEYPAD_TOKEN_EXPIRES_IN_SECONDS`): a day, longer
 /// than any call goes on.
 pub const KEYPAD_TOKEN_EXPIRES_IN_SECONDS: i64 = 24 * 60 * 60;
-
-/// How often a call asks again after a wrong key (`CALL_WRONG_KEY_ASKS`): as often as it asks
-/// when no key is pressed.
-pub const CALL_WRONG_KEY_ASKS: u32 = 2;
 
 /// What the call says to a wrong key, before it asks again (`CALL_WRONG_KEY_SENTENCE`).
 pub const CALL_WRONG_KEY_SENTENCE: &str = "That key does nothing.";
@@ -102,83 +98,11 @@ const DEFAULT_PROMPT_TIMEOUT_IN_SECONDS: u32 = 5;
 pub const ACKNOWLEDGEMENT_MOVES_ON_FROM: &[&str] =
     &["Sending", "Sent", "Error", "Not Answered", "Passed On"];
 
-// "OneUptime" as a voice says it: two words.
-const PRODUCT_NAME: &str = "OneUptime";
-const SPOKEN_PRODUCT_NAME: &str = "One Uptime";
-
 const XML_DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
 
 // Why a key press is not answered: the page's address was not right
 // (`OnCallLinkRefusal.NotAvailable`).
 const PAGE_NOT_AVAILABLE: &str = "This page is not available: it was removed, or the link is not right. Use the link in the newest message you were paged with, or open OneUptime to see what is paging you.";
-
-/// The voices a call speaks with, from OneUptime's lists (`SPOKEN_CALL_VOICES`): its value,
-/// the language Twilio speaks it in, and the language its answers are worded in.
-const CALL_VOICES: [(&str, &str, &str); 38] = [
-    ("Polly.Joanna-Neural", "en-US", "en"),
-    ("Polly.Matthew-Neural", "en-US", "en"),
-    ("Polly.Amy-Neural", "en-GB", "en"),
-    ("Polly.Brian-Neural", "en-GB", "en"),
-    ("Google.en-US-Neural2-F", "en-US", "en"),
-    ("Google.en-US-Neural2-J", "en-US", "en"),
-    ("Polly.Vicki-Neural", "de-DE", "de"),
-    ("Polly.Daniel-Neural", "de-DE", "de"),
-    ("Polly.Lea-Neural", "fr-FR", "fr"),
-    ("Polly.Remi-Neural", "fr-FR", "fr"),
-    ("Polly.Lucia-Neural", "es-ES", "es"),
-    ("Polly.Sergio-Neural", "es-ES", "es"),
-    ("Polly.Bianca-Neural", "it-IT", "it"),
-    ("Polly.Adriano-Neural", "it-IT", "it"),
-    ("Polly.Camila-Neural", "pt-BR", "pt"),
-    ("Polly.Thiago-Neural", "pt-BR", "pt"),
-    ("Polly.Laura-Neural", "nl-NL", "nl"),
-    ("Google.nl-NL-Wavenet-G", "nl-NL", "nl"),
-    ("Polly.Sofie-Neural", "da-DK", "da"),
-    ("Google.da-DK-Wavenet-G", "da-DK", "da"),
-    ("Polly.Ida-Neural", "nb-NO", "no"),
-    ("Google.nb-NO-Wavenet-G", "nb-NO", "no"),
-    ("Polly.Elin-Neural", "sv-SE", "sv"),
-    ("Google.sv-SE-Wavenet-G", "sv-SE", "sv"),
-    ("Google.ru-RU-Wavenet-A", "ru-RU", "ru"),
-    ("Google.ru-RU-Wavenet-B", "ru-RU", "ru"),
-    ("Polly.Kazuha-Neural", "ja-JP", "ja"),
-    ("Polly.Takumi-Neural", "ja-JP", "ja"),
-    ("Polly.Seoyeon-Neural", "ko-KR", "ko"),
-    ("Google.ko-KR-Neural2-C", "ko-KR", "ko"),
-    ("Polly.Zhiyu-Neural", "cmn-CN", "zh-CN"),
-    ("Google.cmn-CN-Wavenet-B", "cmn-CN", "zh-CN"),
-    ("Google.cmn-TW-Wavenet-A", "cmn-TW", "zh-TW"),
-    ("Google.cmn-TW-Wavenet-B", "cmn-TW", "zh-TW"),
-    ("Polly.Kajal-Neural", "hi-IN", "hi"),
-    ("Google.hi-IN-Neural2-B", "hi-IN", "hi"),
-    ("Google.ar-XA-Wavenet-A", "ar-XA", "ar"),
-    ("Google.ar-XA-Wavenet-B", "ar-XA", "ar"),
-];
-
-/// A voice a call speaks with, from OneUptime's lists (`SpokenCallVoice`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallVoice {
-    /// Its value, as TwiML names it: `Polly.Joanna-Neural`.
-    pub value: &'static str,
-    /// The language Twilio speaks it in: `en-US`.
-    pub language: &'static str,
-    /// The language a call in it is answered in: `en`.
-    pub reader_language: &'static str,
-}
-
-/// The listed voice `value` names, around it whitespace aside (`getSpokenCallVoice`): none
-/// for a value that names none, and the call speaks in its account's default voice.
-pub fn spoken_call_voice(value: Option<&str>) -> Option<CallVoice> {
-    let name = js_trim(value?);
-    CALL_VOICES
-        .iter()
-        .find(|(listed, _, _)| *listed == name)
-        .map(|&(value, language, reader_language)| CallVoice {
-            value,
-            language,
-            reader_language,
-        })
-}
 
 /// The prompt a call asks with, said again after a wrong key (`CallKeypadPrompt`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,7 +213,7 @@ pub struct KeypadTokenReading {
     /// The prompt it asks with, said again after a wrong key.
     pub prompt: Option<CallKeypadPrompt>,
     /// The voice the call speaks with; none for the account's default.
-    pub voice: Option<CallVoice>,
+    pub voice: Option<&'static CatalogCallVoice>,
 }
 
 /// Whether claims say what each key answers: at least what any other key does
@@ -359,7 +283,7 @@ pub fn read_keypad_token(
         answers: claims.clone(),
         is_earlier_call,
         prompt: read_call_keypad_prompt(claims.get(PROMPT_CLAIM)),
-        voice: spoken_call_voice(claims.get(VOICE_CLAIM).and_then(Value::as_str)),
+        voice: get_spoken_call_voice(claims.get(VOICE_CLAIM).and_then(Value::as_str)),
     })
 }
 
@@ -385,7 +309,7 @@ pub fn sign_keypad_token(
     if let Some(prompt) = read_call_keypad_prompt(asked.as_ref()) {
         claims.insert(PROMPT_CLAIM.to_string(), json!(prompt));
     }
-    if let Some(voice) = spoken_call_voice(voice) {
+    if let Some(voice) = get_spoken_call_voice(voice) {
         claims.insert(VOICE_CLAIM.to_string(), json!(voice.value));
     }
     let issued_at = now.timestamp();
@@ -405,126 +329,13 @@ pub fn keypad_refusal_line(notification_id: &str, refusal: KeypadTokenRefusal) -
     )
 }
 
-/// Whether a voice can say `c`, and TwiML carry it (`CallSpeech`'s `isSpeakable`): no control
-/// character but tab and line breaks, and no noncharacter.
-fn is_speakable(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\r')
-        || !(c < ' ' || ('\u{7f}'..='\u{9f}').contains(&c) || c == '\u{fffe}' || c == '\u{ffff}')
-}
-
-/// `text` without the codes that colour a terminal (`\x1b[31m`), which a voice would read out.
-fn without_terminal_codes(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while at < chars.len() {
-        if chars[at] == '\u{1b}' && chars.get(at + 1) == Some(&'[') {
-            let mut end = at + 2;
-            while chars
-                .get(end)
-                .is_some_and(|c| ('\u{30}'..='\u{3f}').contains(c))
-            {
-                end += 1;
-            }
-            while chars
-                .get(end)
-                .is_some_and(|c| ('\u{20}'..='\u{2f}').contains(c))
-            {
-                end += 1;
-            }
-            if chars
-                .get(end)
-                .is_some_and(|c| ('\u{40}'..='\u{7e}').contains(c))
-            {
-                at = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[at]);
-        at += 1;
-    }
-    out
-}
-
-/// A character of a word, as JavaScript's `\b` reads one.
-fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-/// `text` as a call's voice is given it (`toSpokenText`): without terminal codes, a space for
-/// each character no voice says, and the product's name as two words - "OneUptime's", never
-/// inside a longer word.
-pub fn to_spoken_text(text: &str) -> String {
-    let speakable: String = without_terminal_codes(text)
-        .chars()
-        .map(|c| if is_speakable(c) { c } else { ' ' })
-        .collect();
-    let mut out = String::with_capacity(speakable.len());
-    let mut next = 0;
-    for (at, c) in speakable.char_indices() {
-        if at < next {
-            continue;
-        }
-        let rest = &speakable[at..];
-        if rest.starts_with(PRODUCT_NAME)
-            && !speakable[..at].ends_with(is_word_char)
-            && !rest[PRODUCT_NAME.len()..].starts_with(is_word_char)
-        {
-            out.push_str(SPOKEN_PRODUCT_NAME);
-            next = at + PRODUCT_NAME.len();
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Appends `text` as XML text, as the TwiML library writes it (`xmlbuilder`).
-fn push_xml_text(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#xD;"),
-            other => out.push(other),
-        }
-    }
-}
-
-/// Appends `value` as an XML attribute's value, as the TwiML library writes it.
-fn push_xml_attribute(out: &mut String, value: &str) {
-    for c in value.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '"' => out.push_str("&quot;"),
-            '\t' => out.push_str("&#x9;"),
-            '\n' => out.push_str("&#xA;"),
-            '\r' => out.push_str("&#xD;"),
-            other => out.push(other),
-        }
-    }
-}
-
-/// Appends a `<Say>` of `sentence`, in `voice` (`sayInto`): nothing for a sentence with
-/// nothing to say.
-fn push_say(out: &mut String, sentence: &str, voice: Option<CallVoice>) {
-    let text = to_spoken_text(&installation_brand().text(sentence));
-    if text.chars().all(is_js_whitespace) {
-        return;
-    }
-    out.push_str("<Say");
-    if let Some(voice) = voice {
-        out.push_str(" voice=\"");
-        push_xml_attribute(out, voice.value);
-        out.push_str("\" language=\"");
-        push_xml_attribute(out, voice.language);
-        out.push('"');
-    }
-    out.push('>');
-    push_xml_text(out, &text);
-    out.push_str("</Say>");
+/// The `<Say>` of `sentence` in `voice`: nothing for a sentence with nothing to say.
+fn say(sentence: &str, voice: Option<&CatalogCallVoice>) -> String {
+    say_element(
+        &installation_brand().text(sentence),
+        voice.map(|voice| voice.value),
+        voice.map(|voice| voice.language),
+    )
 }
 
 /// A TwiML document of what is inside its `<Response>`.
@@ -537,10 +348,8 @@ fn twiml_document(inside: &str) -> String {
 }
 
 /// The TwiML that says `sentence` in `voice`, and so ends the call (`sendResponse`).
-pub fn say_twiml(sentence: &str, voice: Option<CallVoice>) -> String {
-    let mut says = String::new();
-    push_say(&mut says, sentence, voice);
-    twiml_document(&says)
+pub fn say_twiml(sentence: &str, voice: Option<&CatalogCallVoice>) -> String {
+    twiml_document(&say(sentence, voice))
 }
 
 /// The TwiML that answers a wrong key by asking again (`getAskAgainTwiml`): "That key does
@@ -549,29 +358,22 @@ pub fn say_twiml(sentence: &str, voice: Option<CallVoice>) -> String {
 /// always does: its no-input words, then it hangs up.
 pub fn ask_again_twiml(
     prompt: &CallKeypadPrompt,
-    voice: Option<CallVoice>,
+    voice: Option<&CatalogCallVoice>,
     action: &str,
 ) -> String {
-    let mut inside = format!(
-        r#"<Gather input="dtmf" numDigits="1" timeout="{}" action=""#,
-        prompt.timeout_in_seconds
-    );
-    push_xml_attribute(&mut inside, action);
-    inside.push_str(r#"" method="POST" finishOnKey="">"#);
     let wrong_key = call_answer_wrong_key_sentence(&call_translator(voice));
-    push_say(&mut inside, &wrong_key, voice);
-    push_say(&mut inside, &prompt.say_message, voice);
-    inside.push_str("</Gather>");
-    if !prompt.no_input_message.is_empty() {
-        push_say(&mut inside, &prompt.no_input_message, voice);
-    }
-    inside.push_str("<Hangup/>");
-    twiml_document(&inside)
+    twiml_document(&format!(
+        "{}{}{}</Gather>{}<Hangup/>",
+        gather_open(1, prompt.timeout_in_seconds, action),
+        say(&wrong_key, voice),
+        say(&prompt.say_message, voice),
+        say(&prompt.no_input_message, voice)
+    ))
 }
 
 /// The translator of a call's answers: the language of the voice it speaks with, English for
 /// none (`getCallAnswerTranslator`).
-fn call_translator(voice: Option<CallVoice>) -> ServerTranslator {
+fn call_translator(voice: Option<&CatalogCallVoice>) -> ServerTranslator {
     ServerTranslator::plain(Some(
         voice.map_or(DEFAULT_LANGUAGE, |voice| voice.reader_language),
     ))
@@ -1063,13 +865,13 @@ pub async fn answer_keypad_press(
         [only] => *only,
         _ => "",
     };
-    let wrong_keys = read_wrong_key_count(&values_of(&query, KEYPAD_WRONG_KEYS_PARAM));
+    let wrong_keys = read_wrong_key_count(&values_of(&query, WRONG_KEYS_PARAM));
     let translator = call_translator(voice);
     let after = after_key(state, &item, &keypad, key, wrong_keys, &translator).await?;
     Ok(KeypadAnswer::twiml(match after {
         (_, Some(prompt)) => {
             let action = format!(
-                "{}/api/user-notification-log-timeline/call/gather-input/{item_id}?{KEYPAD_TOKEN_PARAM}={token}&{KEYPAD_WRONG_KEYS_PARAM}={}",
+                "{}/api/user-notification-log-timeline/call/gather-input/{item_id}?{KEYPAD_TOKEN_PARAM}={token}&{WRONG_KEYS_PARAM}={}",
                 public_base_url.as_deref().unwrap_or("http://localhost"),
                 wrong_keys + 1
             );
@@ -1212,7 +1014,7 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
                 asked_again: None,
             }));
         };
-        let wrong_keys = read_wrong_key_count(&values_of(&query, KEYPAD_WRONG_KEYS_PARAM));
+        let wrong_keys = read_wrong_key_count(&values_of(&query, WRONG_KEYS_PARAM));
         let translator = ServerTranslator::plain(press.language);
         let (said, prompt) = after_key(state, &item, &keypad, key, wrong_keys, &translator)
             .await
@@ -1236,10 +1038,16 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_notifications::voice_sms::{CALL_LANGUAGE_VOICES, CALL_VOICES};
+
+    /// The voices a call is spoken in, each of them of a language OneUptime answers in.
+    fn voices() -> impl Iterator<Item = &'static CatalogCallVoice> {
+        CALL_VOICES.iter().chain(CALL_LANGUAGE_VOICES)
+    }
 
     #[test]
     fn why_3_resolved_nothing_is_said_in_the_language_of_the_call() {
-        for (_, _, language) in CALL_VOICES {
+        for language in voices().map(|voice| voice.reader_language) {
             let translator = ServerTranslator::plain(Some(language));
             for why_not in [NOT_ALLOWED_TO_RESOLVE, NOT_RESOLVED] {
                 let is_english = translator.translate_text(why_not) == why_not;
@@ -1259,7 +1067,7 @@ mod tests {
     #[test]
     fn whose_the_record_was_is_said_in_the_language_of_the_voice() {
         let said = |voice, kind, taken: &TakenBefore| {
-            call_answer_taken_before(&call_translator(spoken_call_voice(voice)), kind, taken)
+            call_answer_taken_before(&call_translator(voice), kind, taken)
         };
         let acknowledged_by = |who: Option<&str>| TakenBefore::Acknowledged {
             by: who.map(str::to_string),
@@ -1285,11 +1093,12 @@ mod tests {
             assert_eq!(said(None, TriggeredRecordKind::Incident, &taken), expected);
             for kind in KINDS {
                 let english = said(None, kind, &taken);
-                for (voice, _, language) in CALL_VOICES {
+                for voice in voices() {
                     let said = said(Some(voice), kind, &taken);
                     for sentence in english.split_inclusive(". ") {
                         let is_english = said.contains(sentence.trim());
-                        assert_eq!(is_english, language == "en", "{voice}: {said}");
+                        let is_english_voice = voice.reader_language == "en";
+                        assert_eq!(is_english, is_english_voice, "{}: {said}", voice.value);
                     }
                 }
             }
@@ -1299,14 +1108,17 @@ mod tests {
     /// The same of a record that could not be acknowledged.
     #[test]
     fn a_record_left_open_is_said_in_the_language_of_the_voice() {
-        let said = |voice, kind| {
-            call_answer_record_left_open(&call_translator(spoken_call_voice(voice)), kind)
-        };
+        let said = |voice, kind| call_answer_record_left_open(&call_translator(voice), kind);
         for kind in KINDS {
             let english = said(None, kind);
-            for (voice, _, language) in CALL_VOICES {
+            for voice in voices() {
                 let is_english = said(Some(voice), kind) == english;
-                assert_eq!(is_english, language == "en", "{voice}, {kind:?}");
+                assert_eq!(
+                    is_english,
+                    voice.reader_language == "en",
+                    "{}, {kind:?}",
+                    voice.value
+                );
             }
         }
     }

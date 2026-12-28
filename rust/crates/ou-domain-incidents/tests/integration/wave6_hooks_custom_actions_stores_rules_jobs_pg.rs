@@ -66,7 +66,6 @@ use ou_domain_incidents::state::{
     ReadinessCoverageCellRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, UserReadinessProfile,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -1312,19 +1311,13 @@ async fn wave6_pg_oncall_stores_and_live_holiday_refresh_pg() -> TestResult {
         let _ = axum::serve(listener, mock_app).await;
     });
 
-    let dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        Some(mail),
-        Arc::new(InMemoryTwilioAccounts::default()),
-        SECRET,
-        None,
-    )
-    .with_calendar_ssrf_policy(SsrfPolicy {
-        allow_private_networks: true,
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
-        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-        ..SsrfPolicy::default()
-    });
+    let dispatcher = LiveNotificationDispatcher::new(pool.clone(), Some(mail), SECRET, None)
+        .with_calendar_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowed_protocols: vec!["http".to_string(), "https".to_string()],
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        });
 
     let cal_ok = HolidayCalendarRecord {
         id: Uuid::new_v4().to_string(),
