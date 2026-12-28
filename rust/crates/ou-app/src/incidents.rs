@@ -5,9 +5,9 @@
 //!
 //! Backed by live providers:
 //! - [`PgIncidentsStore`] & [`PgOnCallStore`] on PostgreSQL,
-//! - [`LiveNotificationDispatcher`] on `MailService`, `PgTwilioAccounts`,
-//!   Expo Push, Slack, Microsoft Teams, Telegram, WhatsApp, webhooks and
-//!   SSRF-guarded holiday calendar feeds,
+//! - [`LiveNotificationDispatcher`] on `MailService`, Expo Push, Slack,
+//!   Microsoft Teams, Telegram, WhatsApp, webhooks and SSRF-guarded holiday
+//!   calendar feeds,
 //! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL (the "Generate with AI"
 //!   postmortems and notes of incidents, episodes, alerts and scheduled maintenance),
 //! - `CallTranscripts` on `"IncidentVideoCall"` + `"VideoCallConnection"`,
@@ -40,9 +40,7 @@ use ou_domain_incidents::incidents_api::{
 };
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_domain_incidents::paging_feed::PagingFeed;
-use ou_domain_incidents::pg::{
-    PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
-};
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, PgTwilioAccounts};
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::run_starter::RunStarter;
@@ -67,29 +65,17 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::datastores::Datastores;
-use crate::features::{Context, WiringParts};
+use crate::features::WiringParts;
 use crate::keys;
 
-/// The Twilio accounts on `datastores`: the projects', and the server's own from `env`.
-fn twilio_accounts_from_parts(
-    datastores: &Datastores,
-    env: &EnvSource,
-    env_names: &[String],
-) -> Arc<PgTwilioAccounts> {
+/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
+/// projects' Twilio configs and the server's own. The on-call keypad and the SMS and call status
+/// callbacks are checked against them.
+pub(crate) fn twilio_accounts(datastores: &Datastores, env: &EnvSource) -> Arc<PgTwilioAccounts> {
     Arc::new(PgTwilioAccounts::new(
         datastores.postgres.clone(),
-        keys::encryption_secret(env),
-        env.previous_encryption_secret(),
-        ServerTwilioEnvironment::from_vars(crate::env_vars(env, env_names)),
+        env.clone(),
     ))
-}
-
-/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
-/// projects' Twilio configs and the server's own (`GLOBAL_TWILIO_`, else the saved one), their
-/// auth tokens read with the installation's encryption secret. The on-call keypad and the SMS
-/// and call status callbacks are checked against them.
-pub(crate) fn twilio_accounts(context: &Context<'_>) -> Arc<PgTwilioAccounts> {
-    twilio_accounts_from_parts(context.datastores, context.env, context.env_names)
 }
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
@@ -178,7 +164,6 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     let WiringParts {
         config,
         env,
-        env_names,
         datastores,
         database,
         edition,
@@ -188,7 +173,6 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     let pool = datastores.postgres.clone();
     let secret = keys::encryption_secret(env);
     let previous = env.previous_encryption_secret();
-    let twilio_accounts = twilio_accounts_from_parts(datastores, env, env_names);
     let mail = Arc::new(crate::mail::mail_service(
         config,
         env,
@@ -230,17 +214,12 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         )
         .with_user_groups(Arc::new(crate::platform::workspace_user_groups(parts))),
     );
-    let mut dispatcher = LiveNotificationDispatcher::new(
-        pool.clone(),
-        Some(mail),
-        Arc::clone(&twilio_accounts) as Arc<dyn ou_domain_incidents::twilio::TwilioAccountSource>,
-        secret.clone(),
-        previous.clone(),
-    )
-    .with_billing_enabled(crate::billing_enabled(env))
-    .with_public_base_url(config.base_url())
-    .with_env(env.clone())
-    .with_enterprise_features(Arc::clone(&enterprise_features));
+    let mut dispatcher =
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail), secret.clone(), previous.clone())
+            .with_billing_enabled(crate::billing_enabled(env))
+            .with_public_base_url(config.base_url())
+            .with_env(env.clone())
+            .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -341,7 +320,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     if let Err(error) = state.set_token_signing_key(signing_key.active_key()) {
         tracing::error!(%error, "the incidents domain kept the signing key it had");
     }
-    state.set_twilio_accounts(twilio_accounts);
+    state.set_twilio_accounts(twilio_accounts(datastores, env));
     state.set_public_base_url(&config.base_url());
     state.set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     state.set_test_page_events(Arc::new(SaasTestPageEventsObserver {

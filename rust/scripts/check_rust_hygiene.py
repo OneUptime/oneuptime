@@ -186,7 +186,6 @@ VALKEY_ITSELF: Dict[str, Dict[str, int]] = {
         "rust/crates/ou-model-hooks/src/probe_pending_work.rs": 2,
         "rust/crates/ou-monitor/src/heartbeat_state.rs": 1,
         "rust/crates/ou-notifications/src/push_receipts.rs": 2,
-        "rust/crates/ou-notifications/src/router/call_keypad.rs": 1,
         "rust/crates/ou-runbook/src/server_api/mod.rs": 1,
         "rust/crates/ou-security/src/rate_limit.rs": 2,
         "rust/crates/ou-telemetry/src/billing_admission.rs": 1,

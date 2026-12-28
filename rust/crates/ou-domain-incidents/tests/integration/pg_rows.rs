@@ -11,9 +11,8 @@
 //! `packages/Common`).
 
 use chrono::{DateTime, TimeZone, Utc};
-use ou_domain_incidents::pg::{
-    PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
-};
+use ou_config::EnvSource;
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, PgTwilioAccounts};
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, DayOfWeek, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
     RotationUnit, WallClockTime, WeeklyRestriction,
@@ -586,12 +585,8 @@ async fn a_project_s_twilio_config_node_wrote_is_an_account_rust_signs_with() ->
     .bind(NODE_ENCRYPTED_TWILIO_TOKEN)
     .execute(&pool)
     .await?;
-    let accounts = PgTwilioAccounts::new(
-        pool.clone(),
-        SECRET.to_string(),
-        None,
-        ServerTwilioEnvironment::default(),
-    );
+    let environment = EnvSource::from_pairs([("ENCRYPTION_SECRET", SECRET)]);
+    let accounts = PgTwilioAccounts::new(pool.clone(), environment);
     let found = accounts.project_accounts(PROJECT).await?;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].account_sid, sid);

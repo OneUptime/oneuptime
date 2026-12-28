@@ -89,8 +89,8 @@ pub trait TwilioAccountSource: Send + Sync + fmt::Debug {
     async fn project_accounts(&self, project_id: &str) -> Result<Vec<TwilioAccount>, DomainError>;
 
     /// The server's own Twilio account (`ServerTwilioConfig`): none when its settings name
-    /// none, or cannot be read.
-    async fn server_account(&self) -> Option<TwilioAccount>;
+    /// none.
+    async fn server_account(&self) -> Result<Option<TwilioAccount>, DomainError>;
 }
 
 /// The Twilio accounts of a server kept in memory: none until they are added.
@@ -132,8 +132,8 @@ impl TwilioAccountSource for InMemoryTwilioAccounts {
             .unwrap_or_default())
     }
 
-    async fn server_account(&self) -> Option<TwilioAccount> {
-        self.server.read().clone()
+    async fn server_account(&self) -> Result<Option<TwilioAccount>, DomainError> {
+        Ok(self.server.read().clone())
     }
 }
 
@@ -158,12 +158,6 @@ pub enum TwilioSignatureCheck {
     Signed(TwilioAccount),
     /// Why it is not Twilio's, for the log: never a token.
     Refused(String),
-}
-
-/// Whether `c` is whitespace to JavaScript's `String.prototype.trim`: Unicode's white space
-/// and the byte order mark, but not U+0085.
-pub(crate) fn is_js_whitespace(c: char) -> bool {
-    ou_config::js::is_whitespace(c)
 }
 
 /// `text` without the whitespace around it, as JavaScript's `trim` takes it off.
@@ -478,7 +472,7 @@ pub async fn find_twilio_account_that_signed_leaving_out(
             }
         }
     }
-    if let Some(account) = source.server_account().await {
+    if let Some(account) = source.server_account().await? {
         if js_trim(&account.account_sid) == account_sid {
             is_account_known = true;
             if signed_with(&account) {

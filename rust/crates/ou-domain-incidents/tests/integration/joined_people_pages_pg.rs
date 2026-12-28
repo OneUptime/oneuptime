@@ -25,7 +25,6 @@ use ou_domain_incidents::readiness;
 use ou_domain_incidents::state::{
     EscalationRuleRecord, ManualClock, NotificationDispatcher, OnCallPolicyRecord, OnCallStore,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::who_is_told::model::Channel;
 use ou_domain_incidents::who_is_told::people::{read_fallback_channels, FallbackChannels};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -149,25 +148,19 @@ impl World {
         );
         let push = push_services().await?;
         let live = Arc::new(
-            LiveNotificationDispatcher::new(
-                pool.clone(),
-                Some(Arc::new(mail)),
-                Arc::new(InMemoryTwilioAccounts::new()),
-                SECRET,
-                None,
-            )
-            .with_cache(Arc::clone(&cache))
-            .with_expo_push_client(ExpoPushClient::new(
-                format!("{push}/send"),
-                format!("{push}/receipts"),
-                Some("expo-test-token".to_string()),
-            ))
-            .with_webhook_ssrf_policy(SsrfPolicy {
-                allow_private_networks: true,
-                allowed_protocols: vec!["http".to_string(), "https".to_string()],
-                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-                ..SsrfPolicy::default()
-            }),
+            LiveNotificationDispatcher::new(pool.clone(), Some(Arc::new(mail)), SECRET, None)
+                .with_cache(Arc::clone(&cache))
+                .with_expo_push_client(ExpoPushClient::new(
+                    format!("{push}/send"),
+                    format!("{push}/receipts"),
+                    Some("expo-test-token".to_string()),
+                ))
+                .with_webhook_ssrf_policy(SsrfPolicy {
+                    allow_private_networks: true,
+                    allowed_protocols: vec!["http".to_string(), "https".to_string()],
+                    allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                    ..SsrfPolicy::default()
+                }),
         );
         let store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
         let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();

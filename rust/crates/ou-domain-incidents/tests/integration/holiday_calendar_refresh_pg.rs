@@ -28,7 +28,6 @@ use ou_domain_incidents::state::{
     HolidayCalendarRecord, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, SystemClock,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, CalledServer, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -374,8 +373,7 @@ async fn read_link(
         next_read_at: None,
     };
     let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
-    let accounts = Arc::new(InMemoryTwilioAccounts::new());
-    let reader = LiveNotificationDispatcher::new(pool, None, accounts, SECRET, None)
+    let reader = LiveNotificationDispatcher::new(pool, None, SECRET, None)
         .with_env(EnvSource::from_pairs([("APP_VERSION", "19.0.0")]))
         .with_calendar_ssrf_policy(SsrfPolicy {
             allowlist: vec![AllowlistEntry::ExactHost(host.to_string())],
@@ -637,10 +635,8 @@ impl Followed {
             is_master_admin: false,
             exp: None,
         })?;
-        let accounts = Arc::new(InMemoryTwilioAccounts::new());
-        let links =
-            LiveNotificationDispatcher::new(self.pool.clone(), None, accounts, SECRET, None)
-                .with_env(EnvSource::new());
+        let links = LiveNotificationDispatcher::new(self.pool.clone(), None, SECRET, None)
+            .with_env(EnvSource::new());
         let app = ou_domain_incidents::build_router(IncidentsDomainState::new(
             auth,
             Arc::new(PgIncidentsStore::new(self.pool.clone())),

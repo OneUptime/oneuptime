@@ -33,7 +33,6 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ProjectReadinessSettings, ReferenceAiDraftProvider,
     ReferenceTranscriptProvider, SystemClock, UserReadinessProfile,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -959,9 +958,8 @@ async fn a_setup_reminder_says_what_is_missing_and_goes_only_to_those_who_miss_s
     let (auth, session) = signed_in(&project, olga, "OnCallAdmin")?;
     let mailbox = Mailbox::default();
     let mail = mail_service(&service(&pool), &mailbox);
-    let twilio = Arc::new(InMemoryTwilioAccounts::default());
     let dispatcher =
-        LiveNotificationDispatcher::new(pool.clone(), Some(mail), twilio, "reminder-secret", None)
+        LiveNotificationDispatcher::new(pool.clone(), Some(mail), "reminder-secret", None)
             .with_public_base_url("https://app.example.com");
     let app = ou_domain_incidents::build_router(IncidentsDomainState::new(
         auth,

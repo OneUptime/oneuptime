@@ -102,9 +102,6 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-domain-core/src/github/code_host_webhooks.rs": ("CodeRepository.*",),
         "rust/crates/ou-domain-core/src/pg_store/github_app.rs": ("CodeRepository.*",),
         "rust/crates/ou-domain-core/src/pg_store/settings.rs": ("CodeRepository.*",),
-        "rust/crates/ou-domain-incidents/src/pg/twilio.rs": (
-            "ProjectCallSMSConfig.twilioAuthToken",
-        ),
         "rust/crates/ou-domain-platform/src/data_security/linked_fixes.rs": ("CodeRepository.*",),
         "rust/crates/ou-domain-platform/src/security_case_pull_request_follower.rs": (
             "CodeRepository.*",

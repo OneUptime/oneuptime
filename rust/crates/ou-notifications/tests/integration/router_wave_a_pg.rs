@@ -11,9 +11,9 @@
 //!   (all validation errors, all `nothingSentReason` branches, `StatusPageResource` monitor lookup,
 //!   user contact / verification / mail service errors, keypad digits with & without the `OnCallAnswers`
 //!   relay, Telegram verification invalid/already-claimed)
-//! - `router::sms_call_handlers`, `router::messaging_handlers`, `router::email_handlers`
-//!   (query-string gather-input, Telegram connect/verify/register rollback/webhook-info/test error
-//!   paths, SES SNS signed `Notification` + `GlobalConfig` topic merge).
+//! - `router::messaging_handlers`, `router::email_handlers` (Telegram connect/verify/register
+//!   rollback/webhook-info/test error paths, SES SNS signed `Notification` + `GlobalConfig` topic
+//!   merge).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::any;
 use axum::{Json, Router};
@@ -61,7 +61,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::router_support::{
-    get_with_headers, post_json, post_json_with_headers, router, send, TestResult,
+    get_with_headers, post_json, post_json_with_headers, router, TestResult,
 };
 use crate::telephony_support::{servers_gateway, servers_twilio};
 
@@ -1813,15 +1813,6 @@ async fn the_telegram_bot_is_connected_and_tested_and_the_events_of_mails_are_ch
         ..NotificationRouterState::default()
     };
     let app = router(state);
-
-    // A key pressed on a call, with the page in the query.
-    let gather_req = Request::builder()
-        .method("POST")
-        .uri(format!("/call/gather-input?itemId={}", Uuid::new_v4()))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("Digits=1"))?;
-    let r_gather = send(&app, gather_req).await?;
-    assert_eq!(r_gather.status, StatusCode::FORBIDDEN);
 
     // --- Telegram admin endpoints ---
     // Connect: missing token, invalid token

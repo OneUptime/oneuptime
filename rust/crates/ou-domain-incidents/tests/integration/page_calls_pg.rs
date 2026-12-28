@@ -7,48 +7,69 @@ use crate::on_call_world::{
     policies_json, run_sql, signed_in, Kind, OnCallWorld, Severity, State, TestResult, BOB, CAT,
     DAN, PROJECT,
 };
+use axum::body::{to_bytes, Body};
 use axum::extract::{Form, State as Shared};
-use axum::http::StatusCode;
+use axum::http::{Request, StatusCode, Uri};
 use axum::{Json, Router};
+use ou_domain_incidents::build_router;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::state::IncidentsDomainState;
+use ou_domain_incidents::twilio::{expected_twilio_signature, TWILIO_SIGNATURE_HEADER};
 use ou_notifications::saved_telephony::save_server_telephony;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 
 pub(crate) const JOANNA: &str = "Polly.Joanna-Neural";
 pub(crate) const VICKI: &str = "Polly.Vicki-Neural";
 /// Where a call waits before it says things again.
 pub(crate) const PAUSE: &str = "(pause)";
-const QUESTION: &str = "Press 1 to acknowledge, or 2 to escalate.";
+pub(crate) const QUESTION: &str = "Press 1 to acknowledge, or 2 to escalate.";
 const PHONES: [(Uuid, &str); 3] = [
     (BOB, "+15551230001"),
     (CAT, "+15551230002"),
     (DAN, "+15551230003"),
 ];
 
-/// The calls Twilio was asked for since it was last looked at: the number and the script of each.
+/// A call that Twilio was asked for.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    /// The account that places it.
+    pub(crate) account: String,
+    to: String,
+    pub(crate) script: String,
+}
+
+/// The calls Twilio was asked for since it was last looked at.
 #[derive(Debug, Clone, Default)]
-struct Twilio {
-    asked: Arc<Mutex<Vec<(String, String)>>>,
+pub(crate) struct Twilio {
+    asked: Arc<Mutex<Vec<Asked>>>,
     /// The voice it does not have.
     lacks: Arc<Mutex<Option<&'static str>>>,
 }
 
 async fn take(
     Shared(twilio): Shared<Twilio>,
+    uri: Uri,
     Form(call): Form<HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let of = |name: &str| call.get(name).cloned().unwrap_or_default();
-    let (number, script) = (of("To"), of("Twiml"));
+    // "/2010-04-01/Accounts/AC1/Calls.json"
+    let account = uri.path().split('/').nth(3).unwrap_or_default().to_string();
+    let (to, script) = (of("To"), of("Twiml"));
     let is_refused = twilio
         .lacks
         .lock()
         .is_some_and(|voice| script.contains(voice));
-    twilio.asked.lock().push((number, script));
+    twilio.asked.lock().push(Asked {
+        account,
+        to,
+        script,
+    });
     if is_refused {
         let refusal = json!({ "code": 13520, "message": "Say: Invalid voice" });
         return (StatusCode::BAD_REQUEST, Json(refusal));
@@ -59,7 +80,7 @@ async fn take(
 impl Twilio {
     /// Has Bob, Cat and Dan called five minutes after they are paged, through the server's
     /// account, whose calls speak with `voice`.
-    async fn calling(world: &mut OnCallWorld, voice: Option<&str>) -> TestResult<Self> {
+    pub(crate) async fn calling(world: &mut OnCallWorld, voice: Option<&str>) -> TestResult<Self> {
         let twilio = Self::default();
         let app = Router::new().fallback(take).with_state(twilio.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -92,23 +113,64 @@ impl Twilio {
         Ok(twilio)
     }
 
-    /// The scripts of the calls to `person` that it was asked for since the last look.
-    fn asked_to_call(&self, person: Uuid) -> Vec<String> {
+    /// The calls to `person` that it was asked for since the last look.
+    fn asked_to_call(&self, person: Uuid) -> Vec<Asked> {
         let phone = PHONES.iter().find(|(of, _)| *of == person);
         let number = phone.map_or("", |(_, number)| *number);
         let mut asked = self.asked.lock();
-        let (theirs, others): (Vec<_>, Vec<_>) = asked.drain(..).partition(|(to, _)| to == number);
+        let (theirs, others) = asked.drain(..).partition(|call| call.to == number);
         *asked = others;
-        theirs.into_iter().map(|(_, script)| script).collect()
+        theirs
+    }
+
+    /// The same, when that is one call.
+    pub(crate) fn the_call_to(&self, person: Uuid) -> TestResult<Asked> {
+        let mut calls = self.asked_to_call(person);
+        match (calls.pop(), calls.is_empty()) {
+            (Some(call), true) => Ok(call),
+            (last, _) => Err(format!("not one call: {calls:?}, {last:?}").into()),
+        }
     }
 
     /// What the one call to `person` said.
     fn heard_by(&self, person: Uuid) -> TestResult<Heard> {
-        match &self.asked_to_call(person)[..] {
-            [script] => Heard::from_script(script),
-            scripts => Err(format!("{} calls: {scripts:?}", scripts.len()).into()),
-        }
+        Heard::from_script(&self.the_call_to(person)?.script)
     }
+}
+
+/// What `server` answers Twilio, which reports that `key` was pressed on the call of `script`.
+/// Twilio asks at the address in the script, for its account `sid`, and signs with `token`.
+pub(crate) async fn press(
+    server: &Arc<IncidentsDomainState>,
+    script: &str,
+    key: &str,
+    (sid, token): (&str, &str),
+) -> TestResult<(StatusCode, String)> {
+    let (_, rest) = script
+        .split_once(r#"action=""#)
+        .ok_or("nobody takes the keys")?;
+    let (address, _) = rest.split_once('"').ok_or("an address without end")?;
+    let address = address.replace("&amp;", "&");
+    let path = address
+        .strip_prefix("https://oneuptime.example.com")
+        .ok_or("another server takes the keys")?;
+    let form = [("AccountSid", sid), ("Digits", key)]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+    let signature = expected_twilio_signature(token, &address, &form);
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&form)
+        .finish();
+    let request = Request::post(path)
+        .header("host", "oneuptime.example.com")
+        .header("x-forwarded-proto", "https")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(TWILIO_SIGNATURE_HEADER, signature)
+        .body(Body::from(form))?;
+    let router = Router::new().nest("/api", build_router(Arc::clone(server)));
+    let answer = router.oneshot(request).await?;
+    let status = answer.status();
+    let said = to_bytes(answer.into_body(), usize::MAX).await?;
+    Ok((status, String::from_utf8(said.to_vec())?))
 }
 
 pub(crate) async fn speak_with(world: &OnCallWorld, voice: Option<&str>) -> TestResult {
@@ -302,10 +364,9 @@ async fn a_call_is_in_english_where_no_voice_speaks_the_language_of_the_person()
         world.wait_for_people(Kind::Incident, incident, 1).await?;
         world.person_page_job(5).await?;
 
-        let scripts = twilio.asked_to_call(BOB);
         let mut heard = Vec::new();
-        for script in &scripts {
-            heard.push(Heard::from_script(script)?);
+        for call in twilio.asked_to_call(BOB) {
+            heard.push(Heard::from_script(&call.script)?);
         }
         let voices: Vec<Option<&str>> = heard.iter().map(|heard| heard.voice.as_deref()).collect();
         assert_eq!(voices, asked_for);

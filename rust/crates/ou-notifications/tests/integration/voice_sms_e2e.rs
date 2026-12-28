@@ -122,17 +122,6 @@ fn twilio_signature_and_plivo_v3_signature() -> TestResult {
             url.to_owned()
         ],
         &params,
-        Some("secret-tok"),
-        Some("secret-tok"),
-    ));
-    // Wrong URL token fails dual-lock!
-    assert!(!verify_twilio_webhook_signature(
-        auth_token,
-        &sig,
-        &[url.to_owned()],
-        &params,
-        Some("secret-tok"),
-        Some("wrong-tok"),
     ));
     // Wrong signature fails!
     assert!(!verify_twilio_webhook_signature(
@@ -140,8 +129,6 @@ fn twilio_signature_and_plivo_v3_signature() -> TestResult {
         "bad-sig",
         &[url.to_owned()],
         &params,
-        None,
-        None,
     ));
 
     // Plivo v3 signature verification: HMAC-SHA256 of "{url}.{nonce}" (Node PlivoWebhookSignature.ts)

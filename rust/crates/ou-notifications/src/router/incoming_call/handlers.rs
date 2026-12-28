@@ -1,12 +1,11 @@
 //! Incoming call webhook field extraction and Axum voice/dial-status handlers.
 
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path, Query, State};
+use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_pg::DbError;
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -473,14 +472,6 @@ async fn new_call(
     Ok(call.begin().await?)
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct DialStatusQuery {
-    #[serde(rename = "callLogId")]
-    call_log_id: Option<String>,
-    #[serde(rename = "callLogItemId", alias = "itemId")]
-    call_log_item_id: Option<String>,
-}
-
 /// `POST /incoming-call/dial-status/{callLogId}/{callLogItemId}` — handles dial completion,
 /// escalation to the next rule, policy repetition, or final missed-call hangup.
 pub(crate) async fn handle_incoming_call_dial_status_path(
@@ -490,28 +481,6 @@ pub(crate) async fn handle_incoming_call_dial_status_path(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let steps = dialled_call(
-        state,
-        &call_log_id,
-        &call_log_item_id,
-        &uri,
-        &headers,
-        &body,
-    );
-    answer_to(steps.await)
-}
-
-/// `POST /incoming-call/dial-status?callLogId=...&callLogItemId=...` query-parameter variant.
-pub(crate) async fn handle_incoming_call_dial_status_query(
-    State(state): State<Arc<NotificationRouterState>>,
-    Query(q): Query<DialStatusQuery>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let (Some(call_log_id), Some(call_log_item_id)) = (q.call_log_id, q.call_log_item_id) else {
-        return plain_status(StatusCode::BAD_REQUEST, "Invalid webhook URL");
-    };
     let steps = dialled_call(
         state,
         &call_log_id,

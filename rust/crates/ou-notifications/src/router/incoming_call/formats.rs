@@ -11,39 +11,13 @@ use super::*;
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::voice_sms::{
-    get_call_voice, get_call_voice_for_language, to_spoken_text, CatalogCallVoice,
-    TelephonyProviderKind, CALL_LANGUAGE_VOICES, CALL_VOICES,
+    escape_twiml_attribute, escape_twiml_text, get_call_voice, get_call_voice_for_language,
+    say_element, CatalogCallVoice, TelephonyProviderKind, CALL_LANGUAGE_VOICES, CALL_VOICES,
 };
 
 // ============================================================================
 // TwiML rendering for Incoming Call routing
 // ============================================================================
-
-fn push_xml_text(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#xD;"),
-            other => out.push(other),
-        }
-    }
-}
-
-fn push_xml_attr(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '"' => out.push_str("&quot;"),
-            '\t' => out.push_str("&#x9;"),
-            '\n' => out.push_str("&#xA;"),
-            '\r' => out.push_str("&#xD;"),
-            other => out.push(other),
-        }
-    }
-}
 
 /// The voice and the language the `<Say>` of a TwiML answer names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,34 +90,10 @@ fn twilio_voice(
         .or(chosen)
 }
 
-fn push_say(out: &mut String, message: &str, speech: GreetingSpeech<'_>) {
-    let spoken = to_spoken_text(message);
-    if spoken.trim().is_empty() {
-        return;
-    }
-    out.push_str("<Say");
-    for (name, value) in [("voice", speech.voice), ("language", speech.language)] {
-        if let Some(value) = value {
-            out.push(' ');
-            out.push_str(name);
-            out.push_str("=\"");
-            push_xml_attr(out, value);
-            out.push('"');
-        }
-    }
-    out.push('>');
-    push_xml_text(out, &spoken);
-    out.push_str("</Say>");
-}
-
 /// Generates hangup TwiML, optionally speaking `message` first.
 pub fn generate_hangup_twiml(message: Option<&str>, speech: GreetingSpeech<'_>) -> String {
-    let mut inside = String::new();
-    if let Some(msg) = message.filter(|m| !m.trim().is_empty()) {
-        push_say(&mut inside, msg, speech);
-    }
-    inside.push_str("<Hangup/>");
-    format!("{XML_DECLARATION}<Response>{inside}</Response>")
+    let said = say_element(message.unwrap_or_default(), speech.voice, speech.language);
+    format!("{XML_DECLARATION}<Response>{said}<Hangup/></Response>")
 }
 
 /// Generates greeting + `<Dial>` TwiML forwarding the incoming caller to `to_phone_number`.
@@ -155,18 +105,13 @@ pub fn generate_greeting_and_dial_twiml(
     status_callback_url: &str,
     speech: GreetingSpeech<'_>,
 ) -> String {
-    let mut inside = String::new();
-    push_say(&mut inside, message, speech);
-    inside.push_str("<Dial timeout=\"");
-    inside.push_str(&timeout_seconds.to_string());
-    inside.push_str("\" callerId=\"");
-    push_xml_attr(&mut inside, from_phone_number);
-    inside.push_str("\" action=\"");
-    push_xml_attr(&mut inside, status_callback_url);
-    inside.push_str("\" method=\"POST\"><Number>");
-    push_xml_text(&mut inside, to_phone_number);
-    inside.push_str("</Number></Dial>");
-    format!("{XML_DECLARATION}<Response>{inside}</Response>")
+    format!(
+        r#"{XML_DECLARATION}<Response>{}<Dial timeout="{timeout_seconds}" callerId="{}" action="{}" method="POST"><Number>{}</Number></Dial></Response>"#,
+        say_element(message, speech.voice, speech.language),
+        escape_twiml_attribute(from_phone_number),
+        escape_twiml_attribute(status_callback_url),
+        escape_twiml_text(to_phone_number)
+    )
 }
 
 fn xml_response(xml: String) -> Response {

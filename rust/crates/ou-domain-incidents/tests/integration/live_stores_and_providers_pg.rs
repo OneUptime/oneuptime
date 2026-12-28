@@ -51,7 +51,6 @@ use ou_domain_incidents::state::{
     ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, StoredUserOverride,
     UserReadinessProfile,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
@@ -841,7 +840,6 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let strict_dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
-        Arc::new(InMemoryTwilioAccounts::new()),
         "test-secret",
         None,
     );
@@ -1923,7 +1921,6 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     let dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
-        Arc::new(InMemoryTwilioAccounts::new()),
         "pager-test-secret",
         None,
     );

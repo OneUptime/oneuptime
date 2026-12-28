@@ -73,7 +73,6 @@ use ou_domain_incidents::state::{
     EpisodeKind, NotificationDispatcher, OnCallStore, RecordingNotificationDispatcher,
 };
 use ou_domain_incidents::testing::ProjectMembers;
-use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -1402,15 +1401,9 @@ async fn wave12_shift_reminders_linked_schedule_live_delivery_and_pending_merges
         .await?;
     }
 
-    let twilio = Arc::new(InMemoryTwilioAccounts::default());
-    twilio.set_server_account(Some(TwilioAccount {
-        account_sid: "AC_W12".to_string(),
-        auth_token: "tok_w12".to_string(),
-    }));
     let live_disp = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(ok_mail),
-        twilio,
         SECRET,
         Some("https://oneuptime.test".to_string()),
     )

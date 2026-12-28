@@ -44,7 +44,6 @@ use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -901,7 +900,6 @@ impl World {
         let dispatcher = LiveNotificationDispatcher::new(
             self.pool.clone(),
             None,
-            Arc::new(InMemoryTwilioAccounts::new()),
             "record-channels-secret",
             None,
         )

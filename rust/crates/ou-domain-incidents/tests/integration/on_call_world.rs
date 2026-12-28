@@ -56,7 +56,6 @@ use ou_domain_incidents::state::{
     ReferenceTranscriptProvider, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
     SystemClock,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{
@@ -788,7 +787,6 @@ impl OnCallWorld {
             let dispatcher = LiveNotificationDispatcher::new(
                 pool,
                 Some(mail_service(&email_records, &mail)),
-                Arc::new(InMemoryTwilioAccounts::new()),
                 SECRET,
                 None,
             )

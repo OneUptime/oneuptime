@@ -184,7 +184,6 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         alternative_dispatcher: Arc::new(
             AlternativeTelephonyDispatcher::new().with_ssrf_policy(this_machine.clone()),
         ),
-        twilio_webhook_auth_token: Some("tw-srv-tok".to_owned()),
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
         alt_callback_secrets: AltProviderCallbackSecrets {
             vonage_signature_secrets: vec!["vonage-sec".to_owned()],
@@ -215,13 +214,12 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
 
-    // 3. Incoming call voice & dial-status error/delegation paths:
-    //    - /incoming-call/webhook delegates to handle_incoming_call_voice
+    // 3. Incoming call voice & dial-status error paths:
     //    - Missing store returns 400 Configuration error
     //    - A number of no policy returns 404, whoever signed the request
     //    - A policy without a configuration returns 400, whatever secrets the server has
     let app_no_store = router(NotificationRouterState::default());
-    for path in ["/incoming-call/voice", "/incoming-call/dial-status"] {
+    for path in ["/incoming-call/voice", "/incoming-call/dial-status/1/2"] {
         let req = Request::builder()
             .method("POST")
             .uri(path)
@@ -233,16 +231,15 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "path={path}");
     }
 
-    // /incoming-call/webhook with incoming_call_store delegates directly to handle_incoming_call_voice!
-    let req_wh = Request::builder()
+    let req_no_policy = Request::builder()
         .method("POST")
-        .uri("/incoming-call/webhook")
+        .uri("/incoming-call/voice")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(
             "To=%2B15550003333&From=%2B15559998888&CallSid=CA1",
         ))?;
-    let r_wh = send(&app, req_wh).await?;
-    assert_eq!(r_wh.status, StatusCode::NOT_FOUND);
+    let r_no_policy = send(&app, req_no_policy).await?;
+    assert_eq!(r_no_policy.status, StatusCode::NOT_FOUND);
 
     // A policy without a call and SMS configuration
     let pol_id = Uuid::new_v4();

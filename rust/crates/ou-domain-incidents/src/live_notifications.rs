@@ -40,7 +40,6 @@ use crate::state::{
     DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
     SETUP_REMINDER_NOT_SENT_MESSAGE,
 };
-use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 #[cfg(test)]
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -233,12 +232,10 @@ impl DueRule<'_> {
 
 impl LiveNotificationDispatcher {
     /// Creates a new live notification dispatcher over `pool`, optional `mail_service`, and
-    /// the installation's encryption secret(s). `_twilio_accounts` is not asked: the server's
-    /// settings say what a page goes out through (`ServerTelephonyConfig`).
+    /// the installation's encryption secret(s).
     pub fn new(
         pool: PgPool,
         mail_service: Option<Arc<MailService>>,
-        _twilio_accounts: Arc<dyn TwilioAccountSource>,
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {

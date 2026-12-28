@@ -65,7 +65,6 @@ use ou_domain_incidents::policy_runs::user_on_call_pending::{
 use ou_domain_incidents::readiness::digest::run_weekly_readiness_digest;
 use ou_domain_incidents::record_on_call::reevaluate_waiting_runs_on_record_change;
 use ou_domain_incidents::state::{OnCallStore, RecordingNotificationDispatcher};
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -389,13 +388,7 @@ async fn wave7_user_on_call_pending_failures_backoff_fallback_and_in_flight_clai
 
     // LiveNotificationDispatcher bound to an unreachable PgPool makes delivery return Err,
     // cleanly exercising give_back_claim + record_transient_failure (backoff & max tries)!
-    let failing_dispatcher = LiveNotificationDispatcher::new(
-        dead_pg_pool()?,
-        None,
-        Arc::new(InMemoryTwilioAccounts::default()),
-        SECRET,
-        None,
-    );
+    let failing_dispatcher = LiveNotificationDispatcher::new(dead_pg_pool()?, None, SECRET, None);
 
     let pol_id = Uuid::new_v4();
     let esc_rule_id = Uuid::new_v4();

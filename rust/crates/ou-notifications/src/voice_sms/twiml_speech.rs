@@ -1,6 +1,7 @@
 //! TwiML builder (`<= 4,000` chars), spoken voice catalog, speech fallback, and keypad tokens.
 
 use super::*;
+use ou_config::js;
 use ou_markdown::{
     fit_texts_to_budget, utf16_len, MAX_CALL_TWIML_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN,
 };
@@ -521,14 +522,14 @@ pub const CALL_LANGUAGE_VOICES: &[CatalogCallVoice] = &[
 
 /// Looks up an admin-selectable English voice (`CALL_VOICES`).
 pub fn get_call_voice(value: Option<&str>) -> Option<&'static CatalogCallVoice> {
-    let name = value?.trim();
+    let name = js::trim(value?);
     CALL_VOICES.iter().find(|v| v.value == name)
 }
 
 /// Looks up any voice a call may speak with across `CALL_VOICES` and `CALL_LANGUAGE_VOICES`
 /// (`CallVoice.getSpokenCallVoice`).
 pub fn get_spoken_call_voice(value: Option<&str>) -> Option<&'static CatalogCallVoice> {
-    let name = value?.trim();
+    let name = js::trim(value?);
     CALL_VOICES
         .iter()
         .chain(CALL_LANGUAGE_VOICES.iter())
@@ -983,7 +984,7 @@ pub(super) fn to_twiml_text(text: &str) -> String {
 
 /// A text node as Twilio's TwiML builder (xmlbuilder) writes it: `&`, `<`, `>` and
 /// carriage returns escaped, quotes as they are.
-pub(super) fn escape_twiml_text(text: &str) -> String {
+pub(crate) fn escape_twiml_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match speakable(c) {
@@ -999,7 +1000,7 @@ pub(super) fn escape_twiml_text(text: &str) -> String {
 
 /// An attribute value as xmlbuilder writes it: `&`, `<`, `"`, tab, line feed and
 /// carriage return escaped.
-pub(super) fn escape_twiml_attribute(value: &str) -> String {
+pub(crate) fn escape_twiml_attribute(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match speakable(c) {
@@ -1038,8 +1039,33 @@ pub(super) fn prompt_timeout_seconds(timeout_seconds: u32) -> u32 {
     }
 }
 
+/// The start of a `<Say>`, naming its voice and the language of it when they are given.
+fn say_open(voice: Option<&str>, language: Option<&str>) -> String {
+    let mut open = "<Say".to_owned();
+    for (name, value) in [("voice", voice), ("language", language)] {
+        if let Some(value) = value {
+            open.push_str(&format!(r#" {name}="{}""#, escape_twiml_attribute(value)));
+        }
+    }
+    open.push('>');
+    open
+}
+
+/// The `<Say>` of `text` as a voice is given it, or nothing for a text without words.
+pub fn say_element(text: &str, voice: Option<&str>, language: Option<&str>) -> String {
+    let spoken = to_spoken_text(text);
+    if js::trim(&spoken).is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}{}</Say>",
+        say_open(voice, language),
+        escape_twiml_text(&spoken)
+    )
+}
+
 /// The start of a `<Gather>` that brings `num_digits` keys to `action_url`.
-fn gather_open(num_digits: u32, timeout_seconds: u32, action_url: &str) -> String {
+pub fn gather_open(num_digits: u32, timeout_seconds: u32, action_url: &str) -> String {
     format!(
         r#"<Gather input="dtmf" numDigits="{}" timeout="{}" action="{}" method="POST" finishOnKey="{CALL_KEYPAD_FINISH_ON_KEY}">"#,
         num_digits.max(1),
@@ -1056,15 +1082,11 @@ fn render_twiml_with_speech(
     speech: &CallSpeechOptions,
     say: &mut dyn FnMut(String) -> String,
 ) -> String {
-    let catalog_voice = get_spoken_call_voice(speech.voice.as_deref());
-    let say_open = match catalog_voice {
-        Some(v) => format!(
-            r#"<Say voice="{}" language="{}">"#,
-            escape_twiml_attribute(v.value),
-            escape_twiml_attribute(v.language)
-        ),
-        None => "<Say>".to_owned(),
-    };
+    let voice = get_spoken_call_voice(speech.voice.as_deref());
+    let say_open = say_open(
+        voice.map(|voice| voice.value),
+        voice.map(|voice| voice.language),
+    );
     let use_ssml = speech.is_ssml_allowed && is_ssml_voice(speech.voice.as_deref());
     let mut say_into =
         |out: &mut String, text: &str, record_number: Option<&str>, code: Option<&str>| {

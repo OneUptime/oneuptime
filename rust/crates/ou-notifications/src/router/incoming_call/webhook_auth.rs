@@ -12,11 +12,11 @@ use std::fmt;
 use crate::router::alt_callbacks::{
     provider_kind_of, verify_telnyx_webhook_signature, verify_vonage_webhook_jwt, webhook_secret,
 };
-use crate::router::call_keypad::verify_any_twilio_auth_token;
 use crate::router::header_str;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::voice_sms::{
-    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, TelephonyProviderKind,
+    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, verify_twilio_webhook_signature,
+    TelephonyProviderKind,
 };
 
 /// A webhook as it came in.
@@ -61,7 +61,8 @@ impl Webhook<'_> {
         let header = |name: &str| header_str(self.headers, name);
         let signed = match provider_kind_of(config) {
             TelephonyProviderKind::Twilio => {
-                verify_any_twilio_auth_token(&[secret], self.headers, self.urls, self.params)
+                let signature = header("x-twilio-signature").unwrap_or_default();
+                verify_twilio_webhook_signature(&secret, signature, self.urls, self.params)
             }
             TelephonyProviderKind::Telnyx => verify_telnyx_webhook_signature(
                 &secret,

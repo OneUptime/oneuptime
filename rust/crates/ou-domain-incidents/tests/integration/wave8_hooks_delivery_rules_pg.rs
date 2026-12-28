@@ -57,7 +57,6 @@ use ou_domain_incidents::state::{
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     UserReadinessProfile,
 };
-use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_domain_incidents::who_is_told::owners::OwnersReached;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -1138,20 +1137,13 @@ async fn wave8_live_notifications_delivery_calendar_redirects_and_twilio_pg() ->
         let _ = axum::serve(listener, mock_app).await;
     });
 
-    let twilio = Arc::new(InMemoryTwilioAccounts::default());
-    twilio.set_server_account(Some(TwilioAccount {
-        account_sid: "AC_SERVER".to_string(),
-        auth_token: "TOKEN_SERVER".to_string(),
-    }));
-
-    let dispatcher =
-        LiveNotificationDispatcher::new(pool.clone(), Some(mail), twilio, SECRET, None)
-            .with_calendar_ssrf_policy(SsrfPolicy {
-                allow_private_networks: true,
-                allowed_protocols: vec!["http".to_string(), "https".to_string()],
-                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-                ..SsrfPolicy::default()
-            });
+    let dispatcher = LiveNotificationDispatcher::new(pool.clone(), Some(mail), SECRET, None)
+        .with_calendar_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowed_protocols: vec!["http".to_string(), "https".to_string()],
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        });
 
     // 1. A calendar whose server redirects without saying where to.
     let cal_no_loc = HolidayCalendarRecord {

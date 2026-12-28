@@ -49,7 +49,6 @@ use ou_domain_incidents::state_timeline::{
     only_state_delete_message, StateTimelineEngine, StateTransitionRequest,
     StateTransitionSideEffects,
 };
-use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::ServerEmailEnvironmentReading;
@@ -2284,7 +2283,6 @@ async fn incident_paging_without_smtp_marks_notification_sent_and_records_email_
     let dispatcher = Arc::new(LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail_service),
-        Arc::new(InMemoryTwilioAccounts::new()),
         "test-secret",
         None,
     ));

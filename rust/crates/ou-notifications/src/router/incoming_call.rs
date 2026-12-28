@@ -1202,8 +1202,7 @@ pub use formats::{
 };
 pub use handlers::{extract_incoming_call_fields, IncomingCallWebhookFields};
 pub(crate) use handlers::{
-    handle_incoming_call_dial_status_path, handle_incoming_call_dial_status_query,
-    handle_incoming_call_ended, handle_incoming_call_voice,
+    handle_incoming_call_dial_status_path, handle_incoming_call_ended, handle_incoming_call_voice,
 };
 
 #[cfg(test)]

@@ -14,6 +14,13 @@ use uuid::Uuid;
 use crate::chat_members::{ChatMember, ChatRecordKind};
 use crate::voice_sms::AlternativeCallGather;
 
+/// How often a call asks again after a key that does nothing: as often as it asks when no key is
+/// pressed.
+pub const CALL_WRONG_KEY_ASKS: u32 = 2;
+
+/// What counts those keys, in the address of the call's keys.
+pub const WRONG_KEYS_PARAM: &str = "wrongKeys";
+
 /// A key somebody pressed on the call that pages them, as the call's provider told it.
 #[derive(Debug, Clone, Copy)]
 pub struct KeyPress<'a> {

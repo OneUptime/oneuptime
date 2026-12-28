@@ -181,11 +181,10 @@ describe("the call handler and shared default messages", () => {
     "utf8",
   );
 
-  test("the Rust notification router mounts /incoming-call/webhook", () => {
-    expect(rustNotificationRouter).toContain(
-      '.route("/incoming-call/webhook", post(handle_incoming_call_webhook))',
+  test("the Rust notification router mounts /incoming-call/voice", () => {
+    expect(rustNotificationRouter).toMatch(
+      /"\/incoming-call\/voice",\s+post\(incoming_call::handle_incoming_call_voice\)/,
     );
-    expect(rustNotificationRouter).toContain("handle_incoming_call_webhook");
   });
 
   test("Common/Types defines the default spoken incoming-call messages", () => {
