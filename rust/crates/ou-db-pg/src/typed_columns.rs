@@ -176,6 +176,44 @@ fn is_empty_text(value: &Value) -> bool {
     matches!(unwrap_typed_wire_scalar(value), Ok(Value::String(text)) if js::trim(&text).is_empty())
 }
 
+/// Whether `column` is a `HashedString` column in the schema (`column.hashed` or
+/// `columnType == "Hashed String"` — e.g. `User.password`, `ApiKey.apiKey`,
+/// `GlobalConfig.masterApiKey`). Matches Node's `DatabaseBaseModel.isHashedStringColumn`.
+pub(crate) fn is_hashed_string_column(column: &PgColumnDescriptor) -> bool {
+    column.hashed || column.column_type == Some("Hashed String")
+}
+
+/// Unwraps a dashboard `Password` field envelope (`{"_type": "HashedString", "value": ...}`)
+/// sent to a non-hashed column (`!is_hashed_string_column(column)`) before hooks, RBAC,
+/// encryption, and SQL binding run (Node's `JSONFunctions.deserialize` +
+/// `DatabaseService.unwrapHashedStringValue`).
+///
+/// A missing or `null` `"value"` unwraps to `""` (matching `HashedString.fromJSON`), while
+/// non-string values (arrays, nested objects, numbers) stay untouched so SQL binding rejects them.
+pub(crate) fn unwrap_hashed_string_for_unhashed_column(
+    column: &PgColumnDescriptor,
+    value: &mut Value,
+) {
+    if is_hashed_string_column(column) {
+        return;
+    }
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    if obj.get("_type").and_then(Value::as_str) != Some(ObjectType::HashedString.as_str()) {
+        return;
+    }
+    match obj.get("value") {
+        Some(Value::String(text)) => {
+            *value = Value::String(text.clone());
+        }
+        None | Some(Value::Null) => {
+            *value = Value::String(String::new());
+        }
+        Some(_) => {}
+    }
+}
+
 /// Reads the values a write sends typed (Node's `JSONFunctions.deserialize`): each becomes what its
 /// column stores, or is refused. An address that is none, of a person or of a page, and a domain
 /// without a name stay as they were sent, for a hook that has its own words for one and for
@@ -189,6 +227,7 @@ pub(crate) fn read_typed_values(
         let Some(column) = find_column(table, name) else {
             continue;
         };
+        unwrap_hashed_string_for_unhashed_column(column, value);
         if matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint") {
             read_whole_numbers(value);
         }
@@ -248,6 +287,7 @@ pub(crate) fn store_typed_values(
         let Some(column) = find_column(table, name) else {
             continue;
         };
+        unwrap_hashed_string_for_unhashed_column(column, value);
         let nothing = if is_update && keeps_its_value_when_sent_empty(column) {
             Value::String(String::new())
         } else {
@@ -519,6 +559,88 @@ mod tests {
                 assert_eq!(data["subscriberWebhook"], stored, "{sent} {is_update}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hashed_string_envelopes_unwrap_on_non_hashed_columns_before_hooks() -> TestResult {
+        let encrypted_secret = ou_crypto::encrypt("already-sealed", "a secret of the tests");
+        for (table_name, col_name) in [
+            ("ThreatIntelFeed", "apiToken"),
+            ("ThreatIntelFeed", "basicAuthPassword"),
+            ("XcpNgConnection", "apiToken"),
+            ("ProjectCallSMSConfig", "twilioAuthToken"),
+            ("ProjectSMTPConfig", "password"),
+            ("NetworkDevice", "snmpV3AuthKey"),
+            ("GlobalConfig", "smtpPassword"),
+            ("UserWebhook", "secret"),
+            // Non-encrypted plain text column too
+            ("Incident", "title"),
+        ] {
+            let table = find_table(table_name).ok_or(table_name)?;
+            for (sent, expected) in [
+                (
+                    json!({ "_type": "HashedString", "value": "my-secret-value" }),
+                    json!("my-secret-value"),
+                ),
+                (json!({ "_type": "HashedString", "value": "" }), json!("")),
+                (json!({ "_type": "HashedString", "value": null }), json!("")),
+                (json!({ "_type": "HashedString" }), json!("")),
+                (
+                    json!({ "_type": "HashedString", "value": encrypted_secret }),
+                    json!(encrypted_secret),
+                ),
+            ] {
+                let mut data = Map::from_iter([(col_name.to_string(), sent.clone())]);
+                read_typed_values(table, &mut data)?;
+                assert_eq!(
+                    data[col_name], expected,
+                    "{table_name}.{col_name} with {sent}"
+                );
+            }
+            // Non-string, non-null inner value is left alone so the binder refuses it.
+            let bad = json!({ "_type": "HashedString", "value": ["x"] });
+            let mut bad_data = Map::from_iter([(col_name.to_string(), bad.clone())]);
+            read_typed_values(table, &mut bad_data)?;
+            assert_eq!(bad_data[col_name], bad, "{table_name}.{col_name} invalid");
+        }
+
+        // Hashed columns (and Hashed String typed columns such as ApiKey.apiKey) keep their envelope.
+        for (table_name, col_name, sent) in [
+            (
+                "User",
+                "password",
+                json!({ "_type": "HashedString", "value": "MyPassword123!" }),
+            ),
+            (
+                "StatusPage",
+                "masterPassword",
+                json!({ "_type": "HashedString", "value": "PageSecret123!" }),
+            ),
+            (
+                "Dashboard",
+                "masterPassword",
+                json!({ "_type": "HashedString", "value": "DashSecret123!" }),
+            ),
+            (
+                "ApiKey",
+                "apiKey",
+                json!({ "_type": "HashedString", "value": "abcdef", "isHashed": true }),
+            ),
+        ] {
+            let table = find_table(table_name).ok_or(table_name)?;
+            let mut data = Map::from_iter([(col_name.to_string(), sent.clone())]);
+            read_typed_values(table, &mut data)?;
+            assert_eq!(data[col_name], sent, "{table_name}.{col_name} preserved");
+        }
+
+        // Script URLs wrapped in HashedString are unwrapped and still refused by URL validation.
+        assert!(written(
+            "StatusPageSubscriber",
+            "subscriberWebhook",
+            &json!({ "_type": "HashedString", "value": "javascript:alert(1)" }),
+        )
+        .is_err());
         Ok(())
     }
 }

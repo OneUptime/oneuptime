@@ -123,3 +123,65 @@ async fn a_row_that_changes_at_every_try_is_left_to_the_next_run() -> TestResult
     assert_eq!(read_with_the_new_key(&pool).await?, (kept.to_vec(), true));
     Ok(())
 }
+
+/// Legacy pre-repair rows that stored a ciphertext inside a `HashedString` JSON envelope rotate
+/// cleanly under `rotate_database`, keeping the envelope shape while re-encrypting the inner
+/// ciphertext with the new key (matching Node's `EncryptedColumnValue.mapCiphertexts`).
+#[tokio::test]
+async fn legacy_hashed_string_envelope_ciphertexts_rotate_to_the_new_key() -> TestResult {
+    let Some((_db, pool)) = with_secrets(&["plain-row"]).await? else {
+        return Ok(());
+    };
+    let wrapped_old = serde_json::json!({
+        "_type": "HashedString",
+        "value": ou_crypto::encrypt("wrapped-secret-value", OLD)
+    })
+    .to_string();
+    let wrapped_plain = serde_json::json!({
+        "_type": "HashedString",
+        "value": "not-encrypted-yet"
+    })
+    .to_string();
+    sqlx::query(r#"INSERT INTO "MonitorSecret" ("name", "secretValue") VALUES ($1, $2), ($3, $4)"#)
+        .bind("wrapped-old")
+        .bind(&wrapped_old)
+        .bind("wrapped-plain")
+        .bind(&wrapped_plain)
+        .execute(&pool)
+        .await?;
+
+    let mut told = Terminal::default();
+    let code = rotate_database(&pool, NEW, Some(OLD), true, &mut told.console()).await;
+    assert_eq!(code, 0, "{}{}", told.said(), told.warned());
+    assert!(
+        told.said().contains("MonitorSecret: 2 values re-encrypted"),
+        "{}",
+        told.said()
+    );
+
+    let rotated_wrapped: String = sqlx::query_scalar(
+        r#"SELECT "secretValue" FROM "MonitorSecret" WHERE "name" = 'wrapped-old'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let parsed: serde_json::Value = serde_json::from_str(&rotated_wrapped)?;
+    assert_eq!(parsed["_type"], "HashedString");
+    let inner = parsed["value"].as_str().ok_or("wrapped value")?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(inner, NEW).as_deref(),
+        Some("wrapped-secret-value")
+    );
+    assert_eq!(
+        ou_crypto::read_stored_value(&rotated_wrapped, NEW, None).as_deref(),
+        Some("wrapped-secret-value")
+    );
+
+    // Non-ciphertext HashedString envelope stays unchanged during rotation.
+    let untouched: String = sqlx::query_scalar(
+        r#"SELECT "secretValue" FROM "MonitorSecret" WHERE "name" = 'wrapped-plain'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(untouched, wrapped_plain);
+    Ok(())
+}

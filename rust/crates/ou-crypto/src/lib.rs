@@ -275,22 +275,46 @@ pub fn decrypt_with_rotation(
     decrypt(ciphertext_b64, current_secret)
 }
 
+/// Unwraps a legacy `HashedString` JSON envelope stored in a non-hashed column:
+/// `'{"_type":"HashedString","value":"..."}'` (Node's
+/// `EncryptedColumnValue.unwrapHashedStringEnvelope`).
+///
+/// Ciphertexts are base64 and never start with `'{'`, so checking for a JSON object with
+/// `"_type": "HashedString"` and a string `"value"` unambiguously unwraps pre-repair rows while
+/// leaving plain values and unrelated JSON strings untouched.
+pub fn unwrap_hashed_string_envelope(stored: &str) -> Option<String> {
+    if !stored.starts_with('{') {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(stored).ok()?;
+    let obj = parsed.as_object()?;
+    if obj.get("_type").and_then(serde_json::Value::as_str) != Some("HashedString") {
+        return None;
+    }
+    obj.get("value")
+        .and_then(serde_json::Value::as_str)
+        .map(ToString::to_string)
+}
+
 /// A value kept encrypted at rest as its readers see it (`DatabaseService.decrypt`): our
 /// ciphertext decrypted, with `previous_secret` too while one is set, and anything else as it is
-/// - it was stored before its column was kept encrypted. `None` for a ciphertext neither reads.
+/// (it was stored before its column was kept encrypted). Legacy `HashedString` JSON envelopes
+/// stored before write-path unwrapping are unwrapped first. `None` for a ciphertext neither reads.
 pub fn read_stored_value(
     stored: &str,
     current_secret: &str,
     previous_secret: Option<&str>,
 ) -> Option<String> {
-    if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
-        return Some(stored.to_string());
+    let unwrapped = unwrap_hashed_string_envelope(stored);
+    let candidate = unwrapped.as_deref().unwrap_or(stored);
+    if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        return Some(candidate.to_string());
     }
     if current_secret.is_empty() {
         return None;
     }
     // Nothing is never encrypted: a ciphertext that reads as nothing was read with another key.
-    decrypt_with_rotation(stored, current_secret, previous_secret)
+    decrypt_with_rotation(candidate, current_secret, previous_secret)
         .ok()
         .filter(|read| !read.is_empty())
 }
@@ -574,6 +598,36 @@ mod tests {
             read
         );
         assert_eq!(read_stored_value("", "now", None), Some(String::new()));
+    }
+
+    #[test]
+    fn read_stored_value_unwraps_legacy_hashed_string_envelopes() {
+        let ct_cur = encrypt_with_salt("api-token-cur", "now", b"a-salt-2");
+        let ct_prev = encrypt_with_salt("api-token-prev", "old", b"a-salt-3");
+        let env_cur = json!({ "_type": "HashedString", "value": ct_cur }).to_string();
+        let env_prev = json!({ "_type": "HashedString", "value": ct_prev }).to_string();
+        let env_plain =
+            json!({ "_type": "HashedString", "value": "plain-webhook-secret" }).to_string();
+        let regular_json = json!({ "apiKey": "plain-json-secret" }).to_string();
+
+        assert_eq!(
+            read_stored_value(&env_cur, "now", None).as_deref(),
+            Some("api-token-cur")
+        );
+        assert_eq!(
+            read_stored_value(&env_prev, "now", Some("old")).as_deref(),
+            Some("api-token-prev")
+        );
+        assert_eq!(read_stored_value(&env_prev, "now", None), None);
+        assert_eq!(read_stored_value(&env_cur, "", None), None);
+        assert_eq!(
+            read_stored_value(&env_plain, "now", None).as_deref(),
+            Some("plain-webhook-secret")
+        );
+        assert_eq!(
+            read_stored_value(&regular_json, "now", None).as_deref(),
+            Some(regular_json.as_str())
+        );
     }
 
     #[test]
@@ -923,5 +977,33 @@ mod tests {
         assert!(timing_safe_equal("secret-value", "secret-value"));
         assert!(!timing_safe_equal("secret-value", "secret-valuf"));
         assert!(!timing_safe_equal("short", "much-longer-secret"));
+    }
+
+    #[test]
+    fn unwrap_hashed_string_envelope_handles_valid_and_invalid_inputs() {
+        assert_eq!(unwrap_hashed_string_envelope("plain-secret"), None);
+        assert_eq!(unwrap_hashed_string_envelope("{not-json"), None);
+        assert_eq!(
+            unwrap_hashed_string_envelope(r#"{"_type":"Email","value":"a@b.com"}"#),
+            None
+        );
+        assert_eq!(
+            unwrap_hashed_string_envelope(r#"{"_type":"HashedString","value":42}"#),
+            None
+        );
+        assert_eq!(
+            unwrap_hashed_string_envelope(r#"{"_type":"HashedString","value":null}"#),
+            None
+        );
+        assert_eq!(
+            unwrap_hashed_string_envelope(r#"{"_type":"HashedString","value":""}"#),
+            Some(String::new())
+        );
+        assert_eq!(
+            unwrap_hashed_string_envelope(
+                r#"{"_type":"HashedString","value":"inner-secret","isHashed":false}"#
+            ),
+            Some("inner-secret".to_string())
+        );
     }
 }

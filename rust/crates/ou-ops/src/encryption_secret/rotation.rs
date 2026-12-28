@@ -3,7 +3,8 @@
 //! (Node's `EncryptionSecretRotation.ts` & `KeyOfCiphertext.ts`, `#16154`).
 
 use ou_crypto::{
-    decrypt_strict, encrypt, is_plausible_text, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX,
+    decrypt_strict, encrypt, is_plausible_text, legacy_hash_bare, unwrap_hashed_string_envelope,
+    ENCRYPTED_VALUE_PREFIX,
 };
 use serde_json::Value;
 use sqlx::{Executor, PgPool, Postgres, Row};
@@ -374,6 +375,15 @@ pub(super) fn format_table_tally_line(table_name: &str, tally: &TableTally) -> O
     Some(format!("  {table_name}: {}", parts.join(", ")))
 }
 
+/// Replaces `"value"` inside a stored `HashedString` JSON envelope while preserving its
+/// surrounding fields (Node's `EncryptedColumnValue.mapCiphertexts`).
+fn replace_hashed_string_envelope_value(stored: &str, replacement: String) -> Option<String> {
+    let mut parsed: Value = serde_json::from_str(stored).ok()?;
+    let obj = parsed.as_object_mut()?;
+    obj.insert("value".to_string(), Value::String(replacement));
+    serde_json::to_string(&parsed).ok()
+}
+
 fn select_list_of(table: &EncryptedTableSpec) -> String {
     let mut select_cols = vec![
         r#""_id"::text AS "__id""#.to_string(),
@@ -429,16 +439,24 @@ where
                 }
             }
         } else {
-            let (plaintext, decision) =
-                read_ciphertext_key(&stored_text, current_secret, prev_secret);
+            let unwrapped = unwrap_hashed_string_envelope(&stored_text);
+            let candidate = unwrapped.as_deref().unwrap_or(&stored_text);
+            let (plaintext, decision) = read_ciphertext_key(candidate, current_secret, prev_secret);
             match decision {
                 CipherDecision::Rotated => {
                     counts.rotated += 1;
                     let plain = plaintext.as_deref().unwrap_or_default();
-                    updates.push((col.column.clone(), encrypt(plain, current_secret), false));
+                    let new_cipher = encrypt(plain, current_secret);
+                    let next_stored = if unwrapped.is_some() {
+                        replace_hashed_string_envelope_value(&stored_text, new_cipher.clone())
+                            .unwrap_or(new_cipher)
+                    } else {
+                        new_cipher
+                    };
+                    updates.push((col.column.clone(), next_stored, false));
                 }
                 CipherDecision::AlreadyCurrent => {
-                    if stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                    if candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
                         counts.current += 1;
                     }
                 }
@@ -454,8 +472,8 @@ where
                     CipherDecision::Rotated | CipherDecision::AlreadyCurrent => {
                         match plaintext.as_deref() {
                             Some(plain) => Some(plain),
-                            None if !stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
-                                Some(stored_text.as_str())
+                            None if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) => {
+                                Some(candidate)
                             }
                             None => None,
                         }
