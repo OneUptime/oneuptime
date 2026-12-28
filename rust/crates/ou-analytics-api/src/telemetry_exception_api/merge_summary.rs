@@ -437,6 +437,10 @@ pub(super) fn recompute_survivor_seen_after_unmerge(
     }
 }
 
+/// Maximum times `exception_unmerge` re-authorizes and re-locks when a concurrent
+/// merge moves the exception onto a different survivor between pre-check and `FOR UPDATE`.
+const MAX_UNMERGE_SURVIVOR_RETRIES: usize = 3;
+
 async fn apply_unmerge_updates(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     locked_merged: &LockedExceptionRow,
@@ -463,6 +467,10 @@ async fn apply_unmerge_updates(
         came_back.fold_row(f);
     }
 
+    // Only update a survivor row that was actually locked via `FOR UPDATE` with
+    // `"deletedAt" IS NULL`. When the survivor changed concurrently, the caller retries
+    // after re-authorizing and locking the new survivor; if the survivor was soft-deleted,
+    // leave the deleted row untouched and only detach `locked_merged`.
     if let Some(locked_survivor) = rows
         .iter()
         .find(|r| r.id.eq_ignore_ascii_case(actual_survivor_id))
@@ -493,18 +501,6 @@ async fn apply_unmerge_updates(
         .bind(seen.last_seen_at)
         .bind(&seen.first_seen_in_release)
         .bind(&seen.last_seen_in_release)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-    } else {
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $1),
-                   "updatedAt" = now()
-               WHERE "_id" = $2::uuid"#,
-        )
-        .bind(leaving_count)
-        .bind(actual_survivor_id)
         .execute(&mut **tx)
         .await
         .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
@@ -599,7 +595,7 @@ pub(super) async fn exception_unmerge(
             "A former fingerprint row cannot be unmerged directly.".to_string(),
         ));
     }
-    let Some(survivor_id) = merged_row.merged_into_id else {
+    let Some(mut survivor_id) = merged_row.merged_into_id else {
         return Ok((
             StatusCode::OK,
             Json(json!({
@@ -611,132 +607,153 @@ pub(super) async fn exception_unmerge(
             .into_response());
     };
 
-    let Some(survivor_row) =
-        load_editable_exception(&state, &caller, &project_id, &survivor_id).await?
-    else {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to edit the exception this one was merged into."
-                .to_string(),
-        ));
-    };
-    let survivor_entity_id = survivor_row.primary_entity_id;
-    let survivor_fp = survivor_row.fingerprint;
+    for _attempt in 0..MAX_UNMERGE_SURVIVOR_RETRIES {
+        let Some(survivor_row) =
+            load_editable_exception(&state, &caller, &project_id, &survivor_id).await?
+        else {
+            return Err(AnalyticsApiError::NotAuthorized(
+                "You do not have permission to edit the exception this one was merged into."
+                    .to_string(),
+            ));
+        };
+        let survivor_entity_id = survivor_row.primary_entity_id;
+        let survivor_fp = survivor_row.fingerprint;
 
-    // Read survivor's own seen range from ClickHouse BEFORE acquiring the PG lock.
-    let own_seen = if let Some(ref fp) = survivor_fp {
-        read_survivor_own_seen(&state, &project_id, &survivor_entity_id, fp).await
-    } else {
-        None
-    };
+        // Read survivor's own seen range from ClickHouse BEFORE acquiring the PG lock.
+        let own_seen = if let Some(ref fp) = survivor_fp {
+            read_survivor_own_seen(&state, &project_id, &survivor_entity_id, fp).await
+        } else {
+            None
+        };
 
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
 
-    let lock_sql = format!(
-        r#"{LOCKED_ROW_SELECT}
-           WHERE ("_id" = ANY($1::uuid[])
-               OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[])
-               OR "formerFingerprintOfTelemetryExceptionId" = ANY($3::uuid[]))
-             AND "deletedAt" IS NULL
-           ORDER BY "projectId", "primaryEntityId", "fingerprint"
-           FOR UPDATE"#
-    );
-    let rows: Vec<LockedExceptionRow> = sqlx::query_as(sqlx::AssertSqlSafe(lock_sql))
-        .bind(vec![canonical_merged_id.clone(), survivor_id.clone()])
-        .bind(vec![survivor_id.clone()])
-        .bind(vec![canonical_merged_id.clone()])
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
+        let lock_sql = format!(
+            r#"{LOCKED_ROW_SELECT}
+               WHERE ("_id" = ANY($1::uuid[])
+                   OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[])
+                   OR "formerFingerprintOfTelemetryExceptionId" = ANY($3::uuid[]))
+                 AND "deletedAt" IS NULL
+               ORDER BY "projectId", "primaryEntityId", "fingerprint"
+               FOR UPDATE"#
+        );
+        let rows: Vec<LockedExceptionRow> = sqlx::query_as(sqlx::AssertSqlSafe(lock_sql))
+            .bind(vec![canonical_merged_id.clone(), survivor_id.clone()])
+            .bind(vec![survivor_id.clone()])
+            .bind(vec![canonical_merged_id.clone()])
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
 
-    let Some(locked_merged) = rows
-        .iter()
-        .find(|r| r.id.eq_ignore_ascii_case(&canonical_merged_id))
-        .cloned()
-    else {
-        tx.rollback().await.ok();
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "telemetryExceptionId": canonical_merged_id,
-                "unmergedFromTelemetryExceptionId": Value::Null,
-                "outcome": "not-merged",
-            })),
+        let Some(locked_merged) = rows
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(&canonical_merged_id))
+            .cloned()
+        else {
+            tx.rollback().await.ok();
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "telemetryExceptionId": canonical_merged_id,
+                    "unmergedFromTelemetryExceptionId": Value::Null,
+                    "outcome": "not-merged",
+                })),
+            )
+                .into_response());
+        };
+        if locked_merged.former_fingerprint_of_id.is_some() {
+            tx.rollback().await.ok();
+            return Err(AnalyticsApiError::BadData(
+                "A former fingerprint row cannot be unmerged directly.".to_string(),
+            ));
+        }
+        let Some(actual_survivor_id) = locked_merged.merged_into_id.clone() else {
+            tx.rollback().await.ok();
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "telemetryExceptionId": locked_merged.id,
+                    "unmergedFromTelemetryExceptionId": Value::Null,
+                    "outcome": "not-merged",
+                })),
+            )
+                .into_response());
+        };
+
+        if !actual_survivor_id.eq_ignore_ascii_case(&survivor_id) {
+            // Re-pointed concurrently: rollback without mutating and re-authorize + lock
+            // the actual survivor in canonical order.
+            tx.rollback().await.ok();
+            survivor_id = actual_survivor_id;
+            continue;
+        }
+
+        apply_unmerge_updates(
+            &mut tx,
+            &locked_merged,
+            &actual_survivor_id,
+            &rows,
+            own_seen.as_ref(),
         )
-            .into_response());
-    };
-    let Some(actual_survivor_id) = locked_merged.merged_into_id.clone() else {
-        tx.rollback().await.ok();
+        .await?;
+
+        tx.commit()
+            .await
+            .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
+
+        // On the survivor: the other was unmerged from it. On the one taken out: it was unmerged
+        // from the survivor, which tells OneUptime never to merge it back on its own
+        // (`TelemetryExceptionSplitHeal`).
+        let actor = MergeActor::person(caller.user_id.as_deref());
+        record_exception_activity(
+            pool,
+            &locked_merged.project_id,
+            &actual_survivor_id,
+            "Unmerged",
+            &actor,
+            Some(&locked_merged.id),
+        )
+        .await;
+        record_exception_activity(
+            pool,
+            &locked_merged.project_id,
+            &locked_merged.id,
+            "UnmergedFrom",
+            &actor,
+            Some(&actual_survivor_id),
+        )
+        .await;
+        // The one taken out, by the person who asked.
+        record_merges_in_audit_log(
+            &state,
+            &caller,
+            &[MergedIntoChange {
+                project_id: locked_merged.project_id.clone(),
+                telemetry_exception_id: locked_merged.id.clone(),
+                from: Some(actual_survivor_id.clone()),
+                to: None,
+            }],
+        )
+        .await;
+
         return Ok((
             StatusCode::OK,
             Json(json!({
                 "telemetryExceptionId": locked_merged.id,
-                "unmergedFromTelemetryExceptionId": Value::Null,
-                "outcome": "not-merged",
+                "unmergedFromTelemetryExceptionId": actual_survivor_id,
+                "outcome": "unmerged",
             })),
         )
             .into_response());
-    };
+    }
 
-    apply_unmerge_updates(
-        &mut tx,
-        &locked_merged,
-        &actual_survivor_id,
-        &rows,
-        own_seen.as_ref(),
-    )
-    .await?;
-
-    tx.commit()
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    // On the survivor: the other was unmerged from it. On the one taken out: it was unmerged
-    // from the survivor, which tells OneUptime never to merge it back on its own
-    // (`TelemetryExceptionSplitHeal`).
-    let actor = MergeActor::person(caller.user_id.as_deref());
-    record_exception_activity(
-        pool,
-        &locked_merged.project_id,
-        &actual_survivor_id,
-        "Unmerged",
-        &actor,
-        Some(&locked_merged.id),
-    )
-    .await;
-    record_exception_activity(
-        pool,
-        &locked_merged.project_id,
-        &locked_merged.id,
-        "UnmergedFrom",
-        &actor,
-        Some(&actual_survivor_id),
-    )
-    .await;
-    // The one taken out, by the person who asked.
-    record_merges_in_audit_log(
-        &state,
-        &caller,
-        &[MergedIntoChange {
-            project_id: locked_merged.project_id.clone(),
-            telemetry_exception_id: locked_merged.id.clone(),
-            from: Some(actual_survivor_id.clone()),
-            to: None,
-        }],
-    )
-    .await;
-
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "telemetryExceptionId": locked_merged.id,
-            "unmergedFromTelemetryExceptionId": actual_survivor_id,
-            "outcome": "unmerged",
-        })),
-    )
-        .into_response())
+    Err(AnalyticsApiError::BadData(
+        "This exception was concurrently merged into another exception. Please try again."
+            .to_string(),
+    ))
 }
 
 pub(super) async fn exception_merge_split(
