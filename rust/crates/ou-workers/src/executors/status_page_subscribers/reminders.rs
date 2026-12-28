@@ -9,7 +9,6 @@ use super::delivery::{deliver_event_to_subscribers, ChatClients};
 use super::event_payload::load_event_payload;
 use super::feed_text::{write_given_up_reminder, write_reminder_entry};
 use super::pages::prepare_send;
-use super::reports::compute_next_reminder_time;
 use super::skip_reasons::reason_not_to_remind;
 use super::{SubscriberNotificationJobKind, BATCH_LIMIT};
 use crate::begun_notices::{BegunNotice, BegunNoticeKind};
@@ -18,6 +17,7 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
+use ou_model_hooks::report_schedule::next_subscriber_notification_before_event;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -130,7 +130,7 @@ async fn begin_reminder(
     let has_started: bool = row.try_get("hasStarted")?;
     let next_reminder = starts_at
         .filter(|_| !has_started)
-        .and_then(|at| compute_next_reminder_time(at, reminders.as_ref(), now));
+        .and_then(|at| next_subscriber_notification_before_event(at, reminders.as_ref(), now));
 
     let mut transaction = deps.pool.begin().await?;
     let claimed = sqlx::query(

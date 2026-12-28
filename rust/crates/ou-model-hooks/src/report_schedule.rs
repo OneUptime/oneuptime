@@ -457,6 +457,103 @@ pub fn add_calendar_units(
         .map_or(at, |clock| resolve_local(clock, zone))
 }
 
+fn extract_reminder_count(val: &Value) -> Option<i64> {
+    match val {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.floor() as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        Value::Object(map) => map.get("value").and_then(extract_reminder_count),
+        _ => None,
+    }
+}
+
+/// Parses a `Recurring` interval entry for a scheduled maintenance reminder (either wrapped
+/// `{"_type": "Recurring", "value": {...}}` or unwrapped `{"intervalType": ..., "intervalCount": ...}`).
+fn parse_reminder_recurring(value: &Value) -> Option<(IntervalType, u32)> {
+    let obj = value.as_object()?;
+    let inner = if obj.get("_type").and_then(Value::as_str) == Some("Recurring") {
+        obj.get("value")?.as_object()?
+    } else {
+        obj
+    };
+    let raw_unit = inner.get("intervalType")?.as_str()?.trim();
+    let unit = match raw_unit.to_ascii_lowercase().as_str() {
+        "hour" | "hours" => IntervalType::Hour,
+        "day" | "days" => IntervalType::Day,
+        "week" | "weeks" => IntervalType::Week,
+        "month" | "months" => IntervalType::Month,
+        "year" | "years" => IntervalType::Year,
+        _ => return None,
+    };
+    let count_val = inner.get("intervalCount")?;
+    let raw_count = extract_reminder_count(count_val)?;
+    let count = u32::try_from(raw_count.max(1)).ok()?;
+    Some((unit, count))
+}
+
+/// Subtracts `count` units from `target` in UTC (`Recurring.getNextDateInterval` with
+/// `getDateInThePast = true`, `#21736`): months and years step in whole calendar months, and
+/// counts that overflow the calendar fall back to `ou_tz::EARLIEST`.
+pub fn subtract_recurring_from(
+    target: DateTime<Utc>,
+    unit: IntervalType,
+    count: u32,
+) -> DateTime<Utc> {
+    let n = i64::from(count);
+    match unit {
+        IntervalType::Hour => ou_tz::earlier(target, Duration::try_hours(n)),
+        IntervalType::Day => ou_tz::earlier(target, Duration::try_days(n)),
+        IntervalType::Week => ou_tz::earlier(target, Duration::try_weeks(n)),
+        IntervalType::Month => {
+            let naive = target.naive_utc();
+            naive
+                .date()
+                .checked_sub_months(Months::new(count))
+                .map_or(ou_tz::EARLIEST, |date| {
+                    date.and_time(naive.time()).and_utc()
+                })
+        }
+        IntervalType::Year => {
+            let naive = target.naive_utc();
+            count
+                .checked_mul(12)
+                .and_then(|months| naive.date().checked_sub_months(Months::new(months)))
+                .map_or(ou_tz::EARLIEST, |date| {
+                    date.and_time(naive.time()).and_utc()
+                })
+        }
+    }
+}
+
+/// Computes `nextSubscriberNotificationBeforeTheEventAt` from `starts_at` and
+/// `sendSubscriberNotificationsOnBeforeTheEvent` JSON array (`ScheduledMaintenanceService.getNextTimeToNotify`,
+/// `#21736`): returns the earliest reminder timestamp strictly in the future (`> now`), or `None`
+/// if none remain. Shared by both saving an event and advancing reminders in the worker job so
+/// months and years always step in calendar units.
+pub fn next_subscriber_notification_before_event(
+    starts_at: DateTime<Utc>,
+    send_before_json: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let items = send_before_json?.as_array()?;
+    if items.is_empty() {
+        return None;
+    }
+    let mut earliest: Option<DateTime<Utc>> = None;
+    for item in items {
+        let Some((unit, count)) = parse_reminder_recurring(item) else {
+            continue;
+        };
+        let candidate = subtract_recurring_from(starts_at, unit, count);
+        if candidate > now {
+            earliest = Some(match earliest {
+                Some(prev) if prev <= candidate => prev,
+                _ => candidate,
+            });
+        }
+    }
+    earliest
+}
+
 /// Milliseconds from `from` to `to`.
 fn millis_between(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
     (to - from).num_milliseconds() as f64
@@ -1768,5 +1865,75 @@ mod tests {
         assert!(next_send_after_due(start, Some(&from_str_count), None, None, start).is_some());
         // Invalid intervalType falls back cleanly.
         assert!(next_send_after_due(start, Some(&json!(123)), None, None, start).is_none());
+    }
+
+    /// Regression for #21736: a reminder "1 month before" (or 2 months / 2 years across a leap day)
+    /// steps in calendar months, so after the Dec 28 reminder for a Jan 28 event fires, no second
+    /// reminder is scheduled for Dec 29 (30 days before).
+    #[test]
+    fn before_event_reminders_use_calendar_months_and_years_without_duplicate_next_day() {
+        let one_month = json!([
+            {
+                "_type": "Recurring",
+                "value": {
+                    "intervalType": "Month",
+                    "intervalCount": { "_type": "PositiveNumber", "value": 1 }
+                }
+            }
+        ]);
+        let starts_jan_28 = at("2027-01-28T10:44:00.000Z");
+        let before_send = at("2026-12-28T10:42:00.000Z");
+        let at_send = at("2026-12-28T10:44:00.000Z");
+
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_jan_28, Some(&one_month), before_send),
+            Some(at_send)
+        );
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_jan_28, Some(&one_month), at_send),
+            None
+        );
+
+        // Two months before Feb 28 (31-day Dec + 31-day Jan = 62 days, not 60):
+        let two_months = json!([
+            { "intervalType": "Month", "intervalCount": 2 }
+        ]);
+        let starts_feb_28 = at("2027-02-28T10:44:00.000Z");
+        assert_eq!(
+            next_subscriber_notification_before_event(
+                starts_feb_28,
+                Some(&two_months),
+                before_send
+            ),
+            Some(at_send)
+        );
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_feb_28, Some(&two_months), at_send),
+            None
+        );
+
+        // Two years across a leap day (2028-02-29): Dec 28 2026 -> Dec 28 2028 is 731 days, not 730.
+        let two_years = json!([
+            { "intervalType": "Year", "intervalCount": 2 }
+        ]);
+        let starts_2028 = at("2028-12-28T10:44:00.000Z");
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_2028, Some(&two_years), before_send),
+            Some(at_send)
+        );
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_2028, Some(&two_years), at_send),
+            None
+        );
+
+        // Overflowing month/year counts never wrap back to starts_at as a future reminder.
+        let huge = json!([
+            { "intervalType": "Month", "intervalCount": i32::MAX },
+            { "intervalType": "Year", "intervalCount": 1_000_000_000 }
+        ]);
+        assert_eq!(
+            next_subscriber_notification_before_event(starts_jan_28, Some(&huge), before_send),
+            None
+        );
     }
 }

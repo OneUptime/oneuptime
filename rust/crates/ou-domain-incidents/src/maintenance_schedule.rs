@@ -113,28 +113,14 @@ impl RecurringInterval {
     /// Computes a past date (`getDateInThePast = true`) used by
     /// `ScheduledMaintenanceService.getNextTimeToNotify` (`sendSubscriberNotificationsOnBeforeTheEvent`).
     pub fn subtract_from(self, target: DateTime<Utc>) -> DateTime<Utc> {
-        let n = i64::from(self.count);
-        match self.unit {
-            RecurrenceIntervalUnit::Hour => ou_tz::earlier(target, Duration::try_hours(n)),
-            RecurrenceIntervalUnit::Day => ou_tz::earlier(target, Duration::try_days(n)),
-            RecurrenceIntervalUnit::Week => ou_tz::earlier(target, Duration::try_weeks(n)),
-            RecurrenceIntervalUnit::Month => {
-                let naive = target.naive_utc();
-                let date = naive
-                    .date()
-                    .checked_sub_months(Months::new(self.count))
-                    .unwrap_or(naive.date());
-                date.and_time(naive.time()).and_utc()
-            }
-            RecurrenceIntervalUnit::Year => {
-                let naive = target.naive_utc();
-                let date = naive
-                    .date()
-                    .checked_sub_months(Months::new(self.count.saturating_mul(12)))
-                    .unwrap_or(naive.date());
-                date.and_time(naive.time()).and_utc()
-            }
-        }
+        let unit = match self.unit {
+            RecurrenceIntervalUnit::Hour => ou_model_hooks::report_schedule::IntervalType::Hour,
+            RecurrenceIntervalUnit::Day => ou_model_hooks::report_schedule::IntervalType::Day,
+            RecurrenceIntervalUnit::Week => ou_model_hooks::report_schedule::IntervalType::Week,
+            RecurrenceIntervalUnit::Month => ou_model_hooks::report_schedule::IntervalType::Month,
+            RecurrenceIntervalUnit::Year => ou_model_hooks::report_schedule::IntervalType::Year,
+        };
+        ou_model_hooks::report_schedule::subtract_recurring_from(target, unit, self.count)
     }
 }
 
@@ -366,34 +352,7 @@ impl MaintenanceTemplateSchedule {
     }
 }
 
-/// Computes `nextSubscriberNotificationBeforeTheEventAt` from `starts_at` and
-/// `sendSubscriberNotificationsOnBeforeTheEvent` JSON array, matching
-/// `ScheduledMaintenanceService.getNextTimeToNotify`: returns the earliest reminder
-/// timestamp strictly in the future (`> now`), or `None` if none remain.
-pub fn next_subscriber_notification_before_event(
-    starts_at: DateTime<Utc>,
-    send_before_json: Option<&Value>,
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let items = send_before_json?.as_array()?;
-    if items.is_empty() {
-        return None;
-    }
-    let mut earliest: Option<DateTime<Utc>> = None;
-    for item in items {
-        let Some(interval) = RecurringInterval::from_json(item) else {
-            continue;
-        };
-        let candidate = interval.subtract_from(starts_at);
-        if candidate > now {
-            earliest = Some(match earliest {
-                Some(prev) if prev <= candidate => prev,
-                _ => candidate,
-            });
-        }
-    }
-    earliest
-}
+pub use ou_model_hooks::report_schedule::next_subscriber_notification_before_event;
 
 #[cfg(test)]
 mod tests {

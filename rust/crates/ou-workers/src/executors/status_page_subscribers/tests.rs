@@ -153,8 +153,40 @@ fn reminder_and_report_schedule_advancement() -> Result<(), Box<dyn std::error::
         { "intervalType": "Day", "intervalCount": { "value": 1 } }, // 2026-06-11 (future)
         { "intervalType": "Hour", "intervalCount": { "value": 1 } } // 2026-06-12 11:00 (future)
     ]);
-    let next = compute_next_reminder_time(starts, Some(&reminders), now);
+    let next = ou_model_hooks::report_schedule::next_subscriber_notification_before_event(
+        starts,
+        Some(&reminders),
+        now,
+    );
     assert_eq!(next, Utc.with_ymd_and_hms(2026, 6, 11, 12, 0, 0).single());
+
+    // Regression for #21736: "1 month before" a Jan 28 event is Dec 28 (calendar month, not 30d),
+    // so after Dec 28 fires, no duplicate reminder is scheduled for Dec 29.
+    let jan_28 = Utc
+        .with_ymd_and_hms(2027, 1, 28, 10, 44, 0)
+        .single()
+        .ok_or("invalid jan_28")?;
+    let dec_28 = Utc
+        .with_ymd_and_hms(2026, 12, 28, 10, 44, 0)
+        .single()
+        .ok_or("invalid dec_28")?;
+    let one_month = json!([next_reports::every("Month", 1)]);
+    assert_eq!(
+        ou_model_hooks::report_schedule::next_subscriber_notification_before_event(
+            jan_28,
+            Some(&one_month),
+            dec_28 - ChronoDuration::minutes(2),
+        ),
+        Some(dec_28)
+    );
+    assert_eq!(
+        ou_model_hooks::report_schedule::next_subscriber_notification_before_event(
+            jan_28,
+            Some(&one_month),
+            dec_28,
+        ),
+        None
+    );
 
     let report_due = Utc
         .with_ymd_and_hms(2026, 1, 31, 9, 0, 0)
@@ -1889,7 +1921,11 @@ fn intervals_of_any_count_make_a_time() -> Result<(), Box<dyn std::error::Error>
             let interval = next_reports::every(unit, count);
             // So long before the event, nobody is reminded.
             assert_eq!(
-                compute_next_reminder_time(now, Some(&json!([interval])), now),
+                ou_model_hooks::report_schedule::next_subscriber_notification_before_event(
+                    now,
+                    Some(&json!([interval])),
+                    now,
+                ),
                 None,
                 "{unit} {count}"
             );
@@ -2032,14 +2068,15 @@ fn report_periods_and_pure_helpers() {
             now,
         );
         assert!(next > now);
-        let _ = parse_recurring_duration(&interval);
     }
-    let min_interval = json!({ "intervalType": "Minute", "intervalCount": 5 });
     assert_eq!(
-        parse_recurring_duration(&min_interval),
-        ChronoDuration::try_minutes(5)
+        ou_model_hooks::report_schedule::next_subscriber_notification_before_event(
+            now,
+            Some(&json!([{"intervalType": "Bogus", "intervalCount": 1}])),
+            now - ChronoDuration::hours(1),
+        ),
+        None
     );
-    assert!(parse_recurring_duration(&json!({"intervalType": "Bogus"})).is_none());
 
     // merge_time_intervals_secs, TestReportRefusal messages
     assert_eq!(merge_time_intervals_secs(&[]), 0.0);
@@ -3693,5 +3730,232 @@ async fn a_subscriber_s_webhook_goes_through_a_proxy_named_by_its_host_name(
     )
     .await?;
     assert_eq!(asked, ["POST http://localhost:8093/hook"]);
+    Ok(())
+}
+
+/// Regression for #21735: the emailed status page uptime report must exclude archived monitors
+/// both when added directly as a StatusPageResource and when belonging to a MonitorGroup.
+#[tokio::test]
+async fn emailed_uptime_report_excludes_archived_direct_and_grouped_monitors(
+) -> Result<(), TestError> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    let mon_ok = Uuid::new_v4();
+    let mon_down = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Archived Report Test', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("arch-rep-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPage"
+           ("_id", "version", "projectId", "name", "slug", "isReportEnabled")
+           VALUES ($1, 1, $2, 'Shop Status', $3, TRUE)"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("sp-arch-{}", page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus"
+           ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+           VALUES ($1, 1, $3, 'Operational', 'op', '#00ff00', TRUE, 1),
+                  ($2, 1, $3, 'Offline', 'off', '#ff0000', FALSE, 2)"#,
+    )
+    .bind(mon_ok)
+    .bind(mon_down)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDownMonitorStatus" ("statusPageId", "monitorStatusId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(page_id)
+    .bind(mon_down)
+    .execute(&pool)
+    .await?;
+
+    let period_start = now - ChronoDuration::days(30);
+    let shop_mon = Uuid::new_v4();
+    let old_shop_mon = Uuid::new_v4();
+    let group_live_mon = Uuid::new_v4();
+    let group_archived_mon = Uuid::new_v4();
+
+    for (mid, name, status, archived) in [
+        (shop_mon, "Shop", mon_ok, false),
+        (old_shop_mon, "Old shop", mon_down, true),
+        (group_live_mon, "API Live", mon_ok, false),
+        (group_archived_mon, "API Retired", mon_down, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+               ("_id", "version", "projectId", "name", "slug", "monitorType",
+                "currentMonitorStatusId", "isArchived", "firstMeasuredAt")
+               VALUES ($1, 1, $2, $3, $4, 'Manual', $5, $6, $7)"#,
+        )
+        .bind(mid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("mon-{}", mid.simple()))
+        .bind(status)
+        .bind(archived)
+        .bind(period_start)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mid)
+        .bind(status)
+        .bind(period_start)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Monitor group containing one live Operational monitor and one archived Offline monitor.
+    let mg_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'API Fleet', $3)"#,
+    )
+    .bind(mg_id)
+    .bind(project_id)
+    .bind(format!("mg-arch-{}", mg_id.simple()))
+    .execute(&pool)
+    .await?;
+    for mid in [group_live_mon, group_archived_mon] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mg_id)
+        .bind(mid)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Add direct live resource, direct archived resource, and monitor group resource.
+    for (display, mon_id, group_id, order) in [
+        ("Shop", Some(shop_mon), None, 1_i32),
+        ("Old shop", Some(old_shop_mon), None, 2_i32),
+        ("API Fleet", None, Some(mg_id), 3_i32),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource"
+               ("_id", "version", "projectId", "statusPageId", "monitorId", "monitorGroupId", "displayName", "order")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(page_id)
+        .bind(mon_id)
+        .bind(group_id)
+        .bind(display)
+        .bind(order)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Incident only on the archived monitor must not be counted in the report.
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'inv-arch', '#ff0000', TRUE, 1)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Major', 'maj-arch', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident"
+           ("_id", "version", "projectId", "title", "description", "slug",
+            "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage", "createdAt")
+           VALUES ($1, 1, $2, 'Old Shop Outage', 'Archived monitor outage', $3, $4, $5, TRUE, $6)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(format!("inc-arch-{}", inc_id.simple()))
+    .bind(inc_state)
+    .bind(inc_sev)
+    .bind(now - ChronoDuration::hours(2))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(old_shop_mon)
+        .execute(&pool)
+        .await?;
+
+    let loaded = load_status_pages(
+        &pool,
+        "https://oneuptime.test",
+        project_id,
+        &[page_id],
+        "isReportEnabled",
+    )
+    .await?;
+    let period =
+        resolve_status_page_report_period(Some("Rolling"), None, Some(30), Some("UTC"), now);
+    let computed = build_status_page_report_data(&pool, &loaded[0], &period).await?;
+
+    assert_eq!(computed.total_resources, 2, "Old shop must be omitted");
+    let names: Vec<&str> = computed
+        .resources
+        .iter()
+        .map(|r| r.display_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Shop", "API Fleet"]);
+    assert_eq!(computed.average_uptime_percent, "100.00%");
+    assert_eq!(computed.total_downtime_minutes, Some(0));
+    assert_eq!(computed.total_incidents, 0);
+    for res in &computed.resources {
+        assert_eq!(
+            res.uptime_percent,
+            Some(100.0),
+            "resource {}",
+            res.display_name
+        );
+        assert_eq!(
+            res.uptime_percent_as_string, "100%",
+            "resource {}",
+            res.display_name
+        );
+        assert_eq!(
+            res.downtime_minutes,
+            Some(0),
+            "resource {}",
+            res.display_name
+        );
+    }
+
     Ok(())
 }
