@@ -260,3 +260,101 @@ tests:
       - equal:
           path: spec.template.spec.containers[1].securityContext.capabilities.drop
           value: ["ALL"]
+
+  - it: leaves runAsUser and runAsGroup unset on browser-runner when chart-wide podSecurityContext sets runAsUser
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      probes.one.podSecurityContext: {}
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsGroup
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  - it: leaves runAsUser and runAsGroup unset on browser-runner when probes.<name>.podSecurityContext sets runAsUser
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        fsGroup: 2000
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsGroup
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.capabilities.drop
+          value: ["ALL"]
+
+  - it: defaults browser-runner to 65532:65532 when podSecurityContext has no runAsUser
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        fsGroup: 1000
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsGroup
+          value: 65532
+
+  - it: matches probes.<name>.containerSecurityContext runAsUser and runAsGroup over podSecurityContext
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      probes.one.containerSecurityContext:
+        runAsUser: 2000
+        runAsGroup: 2000
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 2000
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsGroup
+          value: 2000
+
+  - it: preserves explicit browserRunner.containerSecurityContext override
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      probes.one.browserRunner.containerSecurityContext:
+        runAsUser: 3000
+        runAsGroup: 3000
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 3000
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsGroup
+          value: 3000
