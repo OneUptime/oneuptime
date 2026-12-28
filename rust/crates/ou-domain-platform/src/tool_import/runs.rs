@@ -146,6 +146,51 @@ fn database_error(error: &sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
 
+/// Removes NUL (`\0`) characters recursively from a JSON value so PostgreSQL
+/// `jsonb` / `text` columns never reject a snapshot or report for `\u0000`.
+fn strip_nuls_in_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if text.contains('\0') {
+                *text = text.replace('\0', "");
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_nuls_in_value(item);
+            }
+        }
+        Value::Object(map) => {
+            let needs_key_clean = map.keys().any(|key| key.contains('\0'));
+            if needs_key_clean {
+                let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+                for (key, mut entry) in entries {
+                    strip_nuls_in_value(&mut entry);
+                    map.insert(key.replace('\0', ""), entry);
+                }
+            } else {
+                for entry in map.values_mut() {
+                    strip_nuls_in_value(entry);
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn clean_snapshot_json(snapshot: &ToolImportSnapshot) -> Value {
+    let mut json = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+    strip_nuls_in_value(&mut json);
+    json
+}
+
+fn clean_account_name(snapshot: &ToolImportSnapshot) -> Option<String> {
+    snapshot
+        .account_name
+        .as_deref()
+        .map(|name| name.replace('\0', "").chars().take(100).collect::<String>())
+}
+
 const RUN_COLUMNS: &str = r#""_id"::text AS id, "projectId"::text AS project_id, "source", "region", "status",
     "apiKey", "accountName", "snapshot", "selection", "progress", "report", "error",
     "createdByUserId"::text AS created_by_user_id, "createdAt", "updatedAt", "completedAt""#;
@@ -361,13 +406,8 @@ pub async fn keep_upload(
     .bind(now)
     .bind(uuid_of(project_id)?)
     .bind(source.as_str())
-    .bind(serde_json::to_value(snapshot).unwrap_or(Value::Null))
-    .bind(
-        snapshot
-            .account_name
-            .as_deref()
-            .map(|name| name.chars().take(100).collect::<String>()),
-    )
+    .bind(clean_snapshot_json(snapshot))
+    .bind(clean_account_name(snapshot))
     .bind(uuid_of(user_id)?)
     .execute(&mut *transaction)
     .await
@@ -907,10 +947,22 @@ pub async fn execute_run(deps: &ExecuteDeps, run_id: &str) -> Result<ExecuteOutc
     };
     let outcome = match find_run_by_id(&deps.pool, run_id).await {
         Ok(Some(run)) if run.status == ToolImportRunStatus::Reading.as_str() => {
-            read_run(deps, &run).await
+            match read_run(deps, &run).await {
+                Ok(outcome) => Ok(outcome),
+                Err(error) => {
+                    let message = describe_failure(&ReadError::Read(error.to_string()), &[]);
+                    fail(deps, &run, ToolImportRunStatus::Reading, &message, None).await
+                }
+            }
         }
         Ok(Some(run)) if run.status == ToolImportRunStatus::Importing.as_str() => {
-            import_run(deps, &run).await
+            match import_run(deps, &run).await {
+                Ok(outcome) => Ok(outcome),
+                Err(error) => {
+                    let message = describe_failure(&ReadError::Read(error.to_string()), &[]);
+                    fail(deps, &run, ToolImportRunStatus::Importing, &message, None).await
+                }
+            }
         }
         Ok(_) => Ok(ExecuteOutcome::Nothing),
         Err(error) => Err(error),
@@ -928,6 +980,7 @@ async fn fail(
     report: Option<Value>,
 ) -> Result<ExecuteOutcome, DbError> {
     let now = now_of(deps);
+    let clean_msg = message.replace('\0', "");
     sqlx::query(
         r#"UPDATE "ToolImportRun" SET "status" = 'Failed', "error" = $3, "snapshot" = NULL, "apiKey" = NULL,
                "progress" = NULL, "report" = COALESCE($4, "report"), "completedAt" = $5, "updatedAt" = $5,
@@ -936,13 +989,13 @@ async fn fail(
     )
     .bind(uuid_of(&run.id)?)
     .bind(status.as_str())
-    .bind(message)
+    .bind(&clean_msg)
     .bind(report)
     .bind(now)
     .execute(&deps.pool)
     .await
     .map_err(|error| database_error(&error))?;
-    Ok(ExecuteOutcome::Failed(message.to_string()))
+    Ok(ExecuteOutcome::Failed(clean_msg))
 }
 
 struct ReadProgressWriter {
@@ -1056,23 +1109,30 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
     match adapters::read(&read_settings, &context).await {
         Ok(snapshot) => {
             let now = now_of(deps);
-            let updated = sqlx::query(
+            let save_result = sqlx::query(
                 r#"UPDATE "ToolImportRun" SET "status" = 'ReadyToReview', "snapshot" = $2, "accountName" = $3,
                        "apiKey" = NULL, "progress" = NULL, "error" = NULL, "updatedAt" = $4,
                        "version" = "version" + 1
                   WHERE "_id" = $1 AND "status" = 'Reading'"#,
             )
             .bind(uuid_of(&run.id)?)
-            .bind(serde_json::to_value(&snapshot).unwrap_or(Value::Null))
-            .bind(snapshot.account_name.as_deref().map(|name| name.chars().take(100).collect::<String>()))
+            .bind(clean_snapshot_json(&snapshot))
+            .bind(clean_account_name(&snapshot))
             .bind(now)
             .execute(&deps.pool)
-            .await
-            .map_err(|error| database_error(&error))?;
-            if updated.rows_affected() == 0 {
-                return Ok(ExecuteOutcome::Stopped);
+            .await;
+            match save_result {
+                Ok(updated) => {
+                    if updated.rows_affected() == 0 {
+                        return Ok(ExecuteOutcome::Stopped);
+                    }
+                    Ok(ExecuteOutcome::Read)
+                }
+                Err(error) => {
+                    let message = describe_failure(&ReadError::Read(error.to_string()), &secrets);
+                    fail(deps, run, ToolImportRunStatus::Reading, &message, None).await
+                }
             }
-            Ok(ExecuteOutcome::Read)
         }
         Err(error) => {
             let message = describe_failure(&error, &secrets);

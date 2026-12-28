@@ -221,10 +221,10 @@ pub fn as_array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-/// `asString`: text trimmed, a finite number as text, anything else empty.
+/// `asString`: text trimmed with NUL characters removed, a finite number as text, anything else empty.
 pub fn as_string(value: &Value) -> String {
     match value {
-        Value::String(text) => text.trim().to_string(),
+        Value::String(text) => text.replace('\0', "").trim().to_string(),
         Value::Number(number) => {
             if let Some(whole) = number.as_i64() {
                 whole.to_string()
@@ -306,7 +306,12 @@ pub fn clean_name(value: &Value, fallback: &str) -> String {
         }
     }
     let name = one_line.trim();
-    let chosen = if name.is_empty() { fallback } else { name };
+    let fallback_clean = fallback.replace('\0', "");
+    let chosen = if name.is_empty() {
+        fallback_clean.as_str()
+    } else {
+        name
+    };
     if chosen.chars().count() > TOOL_IMPORT_MAX_NAME_LENGTH {
         chosen
             .chars()
