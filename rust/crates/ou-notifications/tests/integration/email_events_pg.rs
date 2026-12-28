@@ -769,3 +769,46 @@ async fn a_subscription_that_amazon_did_not_confirm_is_asked_for_again() -> Test
     assert_eq!(confirmed, [query.clone(), query]);
     Ok(())
 }
+
+#[tokio::test]
+async fn resend_accepts_standard_webhooks_headers_and_refuses_missing_id() -> Result<(), BoxError> {
+    let server = or_skip!(Server::start().await?);
+    let key = "standard-webhooks-resend-key";
+    server.saves(resend_box(key)).await?;
+
+    let body = r#"{"type":"email.delivered"}"#;
+    let timestamp = Utc::now().timestamp().to_string();
+    let signature = hmac_sha256(key.as_bytes(), &format!("msg_std_1.{timestamp}.{body}"))?;
+    let signature = format!("v1,{}", STANDARD.encode(signature));
+
+    let valid_standard = Post {
+        headers: vec![
+            ("webhook-id", "msg_std_1".to_owned()),
+            ("webhook-timestamp", timestamp.clone()),
+            ("webhook-signature", signature),
+        ],
+        ..Post::unsigned("resend", body)
+    };
+    let ok = server.answers(&valid_standard).await?;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.text());
+
+    let missing_id_sig = hmac_sha256(key.as_bytes(), &format!(".{timestamp}.{body}"))?;
+    let missing_id = Post {
+        headers: vec![
+            ("webhook-timestamp", timestamp),
+            (
+                "webhook-signature",
+                format!("v1,{}", STANDARD.encode(missing_id_sig)),
+            ),
+        ],
+        ..Post::unsigned("resend", body)
+    };
+    let refused = server.answers(&missing_id).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        refused.text()
+    );
+    Ok(())
+}
