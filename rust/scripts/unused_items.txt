@@ -7,26 +7,8 @@
 rust/crates/ou-ai/src/code_fix/fix_production/check.rs
   FixProductionCheck::is_checked_here - leftover
 
-rust/crates/ou-ai/src/governance.rs
-  AIBillingService::deduct_balance_atomic - leftover
-  AIBillingService::manual_recharge - leftover
-  AIBillingService::with_lock_timeout - leftover
-  AgentLoopDetector::describe_stop - leftover
-  AlwaysSucceedCharger - leftover
-  LlmLogStore::autonomous_tokens_since - leftover
-  LlmLogStore::list_for_project - leftover
-  ProjectBillingState::enabled - leftover
-
-rust/crates/ou-ai/src/pipelines/domain.rs
-  AiState::has_project_llm - leftover
-  AiState::record_usage_and_log - leftover
-  AiState::register_project - leftover
-  AiState::remediation_handoff_for - leftover
-  AiState::with_dns_lookup - leftover
-  AiState::with_observability_executor - leftover
-  AiState::with_store - leftover
-  ConfidenceSignal::classify - leftover
-  RemediationHandoff::try_settle - leftover
+rust/crates/ou-ai/src/llm/mod.rs
+  LLMCompletionRequest::into_interactive - leftover
 
 rust/crates/ou-app/src/identity.rs
   router - leftover
@@ -40,30 +22,8 @@ rust/crates/ou-domain-core/src/claim_set_aside.rs
 rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
   MonitorPlanCheck::off - leftover
 
-rust/crates/ou-domain-incidents/src/postmortem.rs
-  create_state_change_feed_items - leftover
-
 rust/crates/ou-domain-incidents/src/readiness/removal.rs
   DomainPagingMethods::new - leftover
 
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
-
-rust/crates/ou-domain-incidents/src/state_timeline.rs
-  AllocatedNumber - leftover
-  StateTimelineEngine::take_next_number - leftover
-
-rust/crates/ou-notifications/src/rules/mod.rs
-  OnCallRuleClaimStore::claim_keys - leftover
-  OnCallRuleClaimStore::seed_claims - leftover
-  OnCallRuleClaimStore::try_claim - leftover
-  PlannedUserDelivery - leftover
-  PushNotificationLevel - leftover
-  RuleError - leftover
-  UserNotificationRule - leftover
-  UserNotificationRuleEngine - leftover
-  UserNotificationTickInput - leftover
-  is_critical_push_notification - leftover
-  take_over_merged_page - leftover
-  validate_membership_and_method_owner - leftover
-  validate_repeat_for_channel - leftover
