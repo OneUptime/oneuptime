@@ -19,7 +19,6 @@
  * prettier re-wrapping a line cannot fail one.
  */
 
-import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -39,35 +38,61 @@ function readCode(...relativeParts: Array<string>): string {
     .replace(/\s+/g, " ");
 }
 
-function readRustSpa(): string {
-  return readRustModuleSource(
-    path.join(REPO_ROOT, "rust", "crates", "ou-frontend-host", "src", "spa.rs"),
-  )
+function readSquashedRust(...relativeParts: Array<string>): string {
+  return fs
+    .readFileSync(path.join(REPO_ROOT, ...relativeParts), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
 }
 
-const spaCode: string = readRustSpa();
+const pgResolverCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-frontend-host",
+  "src",
+  "pg_resolver",
+  "frontend_trait.rs",
+);
+const frontendModCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-app",
+  "src",
+  "frontend",
+  "mod.rs",
+);
+const publicPagesCode: string = readSquashedRust(
+  "rust",
+  "crates",
+  "ou-app",
+  "src",
+  "frontend",
+  "public_pages.rs",
+);
 
 describe("the index page renderer in the Rust frontend host", () => {
   test("computes search engine indexing from the preview path and status page metadata", () => {
-    expect(spaCode).toContain(
-      "is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing",
+    expect(pgResolverCode).toContain(
+      "allow_search_engine_indexing: is_search_engine_indexing_allowed( is_preview_path, seo.indexing_flag, )",
+    );
+    expect(publicPagesCode).toContain(
+      "indexable: meta.allow_search_engine_indexing,",
     );
   });
 
   test("sets the X-Robots-Tag response header when indexing is disabled or on a preview path", () => {
-    expect(spaCode).toContain(
-      "if !meta.allow_search_engine_indexing || is_preview_path {",
+    expect(frontendModCode).toContain(
+      'pub const NOINDEX_ROBOTS_DIRECTIVE: &str = "noindex, nofollow";',
     );
-    expect(spaCode).toContain('HeaderName::from_static("x-robots-tag")');
-    expect(spaCode).toContain('HeaderValue::from_static("noindex, nofollow")');
+    expect(publicPagesCode).toContain(
+      'if !head.indexable { headers.insert( "x-robots-tag", HeaderValue::from_static(NOINDEX_ROBOTS_DIRECTIVE), ); }',
+    );
   });
 
   test("keeps a preview URL out of search results when the page could not be looked up", () => {
-    expect(spaCode).toContain(
-      "allow_search_engine_indexing: crate::public_pages::is_search_engine_indexing_allowed(is_preview_path, None)",
+    expect(publicPagesCode).toContain(
+      "None => ( StatusCode::OK, StatusPageHead::fallback(rss_feed_path, preview.is_none()), )",
     );
   });
 });

@@ -27,6 +27,13 @@ function withoutLineComments(source: string): string {
   return source.replace(/\/\/.*$/gm, " ");
 }
 
+function withoutCommentsAndSquashed(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
+    .replace(/\s+/g, " ");
+}
+
 const rustSpaSource: string = withoutLineComments(
   readRustModuleSource(
     path.join(REPO_ROOT, "rust", "crates", "ou-frontend-host", "src", "spa.rs"),
@@ -45,11 +52,40 @@ const rustAppFrontendSource: string = withoutLineComments(
     ),
   ),
 );
+const rustAppFrontendSquashed: string = withoutCommentsAndSquashed(
+  read(
+    path.join(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-app",
+      "src",
+      "frontend",
+      "mod.rs",
+    ),
+  ),
+);
+const rustAppFrontendEnvSquashed: string = withoutCommentsAndSquashed(
+  read(
+    path.join(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-app",
+      "src",
+      "frontend",
+      "env.rs",
+    ),
+  ),
+);
+const rustAppHttpSource: string = withoutLineComments(
+  read(path.join(REPO_ROOT, "rust", "crates", "ou-app", "src", "http.rs")),
+);
 
 describe("all frontend env.js routes use the hardened serializer", () => {
   test("the Rust frontend host registers exactly the five shipped frontend prefixes", () => {
     const routePrefixBlock: string =
-      rustSpaSource
+      rustAppFrontendSource
         .split("pub fn route_prefix(self) -> &'static str {")[1]
         ?.split("\n    }")[0] || "";
     const configuredPrefixes: Array<string> = [
@@ -66,8 +102,12 @@ describe("all frontend env.js routes use the hardened serializer", () => {
   });
 
   test("the Rust frontend host derives every env.js route from its registered prefix", () => {
-    expect(rustSpaSource).toContain('if path == format!("{prefix}/env.js") {');
-    expect(rustSpaSource).toContain("return self.env_js_response();");
+    expect(rustAppFrontendSource).toContain(
+      "let prefix = site.frontend.route_prefix();",
+    );
+    expect(rustAppFrontendSource).toContain(
+      "let Some(rest) = path.strip_prefix(prefix) else {",
+    );
     expect(rustAppFrontendSource).toContain('if rest == "/env.js" {');
     expect(rustAppFrontendSource).toContain(
       "return Some(self.env_js(frontend.carries_help_and_support()).await);",
@@ -75,25 +115,41 @@ describe("all frontend env.js routes use the hardened serializer", () => {
   });
 
   test("both /env.js and inline scripts use the shared hardened serializer", () => {
-    expect(rustSpaSource).toContain(
-      "frontend_environment_script(&self.public_env_json().to_string())",
+    expect(rustAppFrontendEnvSquashed).toMatch(
+      /frontend_environment_script\(\s*&Value::Object\(self\.variables_for\(include_help_and_support\)\.await\)\.to_string\(\),?\s*\)/,
     );
-    expect(rustSpaSource).toContain(
-      "frontend_environment_script(&inline_script_json(&self.public_env_json()))",
+    expect(rustAppFrontendEnvSquashed).toMatch(
+      /frontend_environment_script\(\s*&inline_script_json\(\s*&Value::Object\(\s*self\.variables_for\(include_help_and_support\)\.await,?\s*\)\s*\)\s*\)/,
     );
-    expect(rustSpaSource).toContain("self.render_inline_env_js()");
+    expect(rustAppFrontendSquashed).toMatch(
+      /self\s*\.environment\s*\.script_for\(include_help_and_support\)\s*\.await/,
+    );
+    expect(rustAppFrontendSquashed).toMatch(
+      /self\s*\.environment\s*\.inline_script_for\(include_help_and_support\)\s*\.await/,
+    );
   });
 
   test("the env.js response helper makes every env.js route private and non-cacheable", () => {
     expect(rustSpaSource).toContain(
       'pub const FRONTEND_ENVIRONMENT_CACHE_CONTROL: &str = "private, no-store, no-cache, must-revalidate";',
     );
-    expect(rustSpaSource).toContain(
-      "(header::CACHE_CONTROL, FRONTEND_ENVIRONMENT_CACHE_CONTROL)",
+    expect(rustAppFrontendSource).toContain(
+      "set_environment_cache_headers(response.headers_mut());",
     );
-    expect(rustSpaSource).toContain('(header::PRAGMA, "no-cache")');
-    expect(rustSpaSource).toContain(
-      '(header::X_CONTENT_TYPE_OPTIONS, "nosniff")',
+    expect(rustAppFrontendSquashed).toContain(
+      "headers.insert( CACHE_CONTROL, HeaderValue::from_static(FRONTEND_ENVIRONMENT_CACHE_CONTROL), );",
+    );
+    expect(rustAppFrontendSource).toContain(
+      'headers.insert(PRAGMA, HeaderValue::from_static("no-cache"));',
+    );
+    expect(rustAppFrontendSource).toContain(
+      'headers.insert(EXPIRES, HeaderValue::from_static("0"));',
+    );
+    expect(rustAppHttpSource).toContain(
+      "middleware::from_fn_with_state(settings, default_headers)",
+    );
+    expect(rustAppHttpSource).toContain(
+      'headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));',
     );
   });
 
