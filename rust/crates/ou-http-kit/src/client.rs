@@ -3,6 +3,10 @@
 
 use crate::body_budget::BodyBudget;
 use crate::connect::{connecting_within, HTTP_ADDRESS_TIME};
+use crate::decompression::{
+    decompress_bounded, has_supported_encoding, parse_content_encodings, ChunkControl,
+    DecompressError, DEFAULT_ACCEPT_ENCODING,
+};
 use crate::proxy::{client_through, ProxyConfig};
 use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
 use crate::step_failure::{
@@ -549,6 +553,12 @@ async fn send_pinned(
         tls_options,
     } = request;
     ensure_empty_body_content_length(&method, &mut headers, body.as_ref());
+    if !headers.contains_key(http::header::ACCEPT_ENCODING) {
+        headers.insert(
+            http::header::ACCEPT_ENCODING,
+            HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING),
+        );
+    }
     let validated_url = policy.validate_url_and_ips(url, &resolved_ips)?;
     let raw_host = validated_url.host_str().unwrap_or("");
     let host = raw_host
@@ -613,6 +623,9 @@ async fn send_pinned(
                         unanswered_addrs: &[SocketAddr]|
      -> Result<Client, PinnedRequestError> {
         let mut builder = Client::builder()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
             .redirect(redirect::Policy::none())
             .timeout(total_timeout);
         builder = match &own_tls {
@@ -688,7 +701,7 @@ async fn send_pinned(
             }
         };
         let status = resp.status();
-        let resp_headers = resp.headers().clone();
+        let mut resp_headers = resp.headers().clone();
 
         // Of a request over http, which has no tunnel, the proxy's refusal comes as an answer. A
         // server never gives this one.
@@ -708,8 +721,14 @@ async fn send_pinned(
             continue;
         }
 
-        let bytes =
-            read_bounded_body(resp, &resp_headers, retry.max_response_bytes, budget).await?;
+        let bytes = read_bounded_body(
+            resp,
+            &method,
+            &mut resp_headers,
+            retry.max_response_bytes,
+            budget,
+        )
+        .await?;
         return Ok(BoundedResponse {
             status,
             headers: resp_headers,
@@ -908,6 +927,11 @@ pub fn unanswered_reason(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unan
     unanswered(error, dialled)
 }
 
+/// Formats a list of failed TCP connection attempts in Node's exact multi-address wording.
+pub fn unanswered_of_unreached(unreached: &[Unreached]) -> Unanswered {
+    none_connected(unreached)
+}
+
 /// Node's code for why a request of a client of the caller's own got no
 /// response (`error.code`, as axios keeps it): `ENOTFOUND`, `ECONNREFUSED`,
 /// `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. A certificate's refusal is known from a
@@ -1071,8 +1095,8 @@ pub async fn read_answer(
     answer: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Bytes, PinnedRequestError> {
-    let (status, headers) = (answer.status(), answer.headers().clone());
-    let body = read_bounded_body(answer, &headers, max_bytes, None).await?;
+    let (status, mut headers) = (answer.status(), answer.headers().clone());
+    let body = read_bounded_body(answer, &Method::GET, &mut headers, max_bytes, None).await?;
     let read = BoundedResponse {
         status,
         headers,
@@ -1090,11 +1114,18 @@ pub async fn read_answer(
 /// them is left unread.
 async fn read_bounded_body(
     mut resp: reqwest::Response,
-    headers: &HeaderMap,
-    max_bytes: usize,
+    method: &Method,
+    headers: &mut HeaderMap,
+    raw_max_bytes: usize,
     budget: Option<&BodyBudget>,
 ) -> Result<Bytes, PinnedRequestError> {
     let status = resp.status();
+    let encodings = parse_content_encodings(headers);
+    let decompress = *method != Method::HEAD && has_supported_encoding(&encodings);
+    if decompress {
+        headers.remove(http::header::CONTENT_ENCODING);
+        headers.remove(http::header::CONTENT_LENGTH);
+    }
     let budget_spent = |received: usize| PinnedRequestError::BudgetSpent {
         status,
         headers: headers.clone(),
@@ -1102,8 +1133,8 @@ async fn read_bounded_body(
     };
     let max_bytes = match budget.map(BodyBudget::left) {
         Some(0) => return Err(budget_spent(0)),
-        Some(left) => max_bytes.min(left),
-        None => max_bytes,
+        Some(left) => raw_max_bytes.min(left),
+        None => raw_max_bytes,
     };
     let too_large = |received: usize| PinnedRequestError::TooLarge {
         status,
@@ -1112,6 +1143,81 @@ async fn read_bounded_body(
         max_bytes,
     };
     let is_of_lines = budget.is_some_and(BodyBudget::is_of_lines);
+
+    if decompress {
+        let wire_limit = raw_max_bytes;
+        if resp
+            .content_length()
+            .is_some_and(|length| length > wire_limit as u64)
+        {
+            return Err(too_large(0));
+        }
+        let mut raw = Vec::new();
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    let next = raw.len().saturating_add(chunk.len());
+                    if next > wire_limit {
+                        return Err(too_large(next));
+                    }
+                    raw.extend_from_slice(&chunk);
+                    if answer_memory::hold(raw.len()).is_err() {
+                        return Err(PinnedRequestError::NoMemory {
+                            status,
+                            headers: headers.clone(),
+                            received: raw.len(),
+                        });
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(PinnedRequestError::Aborted {
+                        status,
+                        headers: headers.clone(),
+                        received: raw.len(),
+                    });
+                }
+            }
+        }
+        let decoded = decompress_bounded(&raw, &encodings, max_bytes, false, |chunk, written| {
+            let end = budget.and_then(|budget| budget.end_of_lines(chunk));
+            let take_len = end.unwrap_or(chunk.len());
+            let received = written.saturating_add(take_len);
+            if received > max_bytes {
+                if let Some(budget) = budget {
+                    budget.take_up_to(take_len);
+                }
+                return Err(DecompressError::TooLarge { received });
+            }
+            if budget.is_some_and(|budget| !budget.take(take_len)) {
+                return Err(DecompressError::BudgetSpent { received: written });
+            }
+            if answer_memory::hold(received).is_err() {
+                return Err(DecompressError::NoMemory { received });
+            }
+            Ok(match end {
+                Some(limit) => ChunkControl::StopAfter(limit),
+                None => ChunkControl::Continue,
+            })
+        });
+        return match decoded {
+            Ok(bytes) => Ok(Bytes::from(bytes)),
+            Err(DecompressError::TooLarge { received }) => Err(too_large(received)),
+            Err(DecompressError::BudgetSpent { received }) => Err(budget_spent(received)),
+            Err(DecompressError::NoMemory { received }) => Err(PinnedRequestError::NoMemory {
+                status,
+                headers: headers.clone(),
+                received,
+            }),
+            Err(DecompressError::InvalidData(message)) => Err(PinnedRequestError::DecodeFailed {
+                status,
+                headers: headers.clone(),
+                received: 0,
+                message,
+            }),
+        };
+    }
+
     let length = resp.content_length().filter(|_| !is_of_lines);
     if length.is_some_and(|length| length > max_bytes as u64) {
         return Err(too_large(0));

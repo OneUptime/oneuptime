@@ -104,7 +104,7 @@ fn proxy_address(proxy: &Url) -> String {
 
 /// The `Proxy-Authorization` credentials the proxy's URL holds, as Node's proxy agents sent
 /// them: its user name and password, percent-decoded.
-fn basic_credentials(proxy: &Url) -> Option<String> {
+pub(crate) fn basic_credentials(proxy: &Url) -> Option<String> {
     if proxy.username().is_empty() && proxy.password().is_none() {
         return None;
     }
@@ -119,7 +119,7 @@ fn basic_credentials(proxy: &Url) -> Option<String> {
 
 /// TLS over `tcp` to the proxy at `host`, trusting `extra_roots` beside what the probe trusts and
 /// checking as the installation says.
-async fn tls_to_proxy(
+pub(crate) async fn tls_to_proxy(
     host: &str,
     tcp: TcpStream,
     extra_roots: &[CertificateDer<'static>],

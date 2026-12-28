@@ -18,11 +18,8 @@ pub(super) struct HopTls<'a> {
 }
 
 impl HopTls<'_> {
-    /// The TLS of an HTTP client, trusting `trusted_cas` too.
-    pub(super) fn connector(
-        self,
-        trusted_cas: &TrustedCas,
-    ) -> Result<native_tls::TlsConnector, TlsError> {
+    /// OpenSSL TLS connector trusting `trusted_cas` in addition to the probe's roots.
+    pub(super) fn ou_connector(self, trusted_cas: &TrustedCas) -> Result<Connector, TlsError> {
         let (clock, recorded) = (self.clock, self.recorded_cert);
         let watcher = Watcher::new(move |session, took| {
             clock.handshake_done(took);
@@ -45,7 +42,16 @@ impl HopTls<'_> {
             watcher: Some(watcher),
             ..Options::default()
         };
-        Connector::new(&roots_with(trusted_cas.certificates()), options).map(Into::into)
+        Connector::new(&roots_with(trusted_cas.certificates()), options)
+    }
+
+    /// The TLS of an HTTP client, trusting `trusted_cas` too.
+    #[cfg(test)]
+    pub(super) fn connector(
+        self,
+        trusted_cas: &TrustedCas,
+    ) -> Result<native_tls::TlsConnector, TlsError> {
+        self.ou_connector(trusted_cas).map(Into::into)
     }
 }
 

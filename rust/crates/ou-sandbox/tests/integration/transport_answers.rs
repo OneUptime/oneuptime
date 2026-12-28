@@ -1172,6 +1172,10 @@ async fn name_mismatch_non_http_bad_gzip_and_mixed_multi_address_match_nodes_wor
         31, 139, 8, 0, 122, 220, 32, 107, 2, 255, 75, 175, 202, 44, 80, 200, 207, 6, 0, 74, 191,
         145, 134, 7, 0, 0, 0,
     ];
+    // Raw RFC 1951 deflate bytes for "raw deflate ok" (#21666).
+    const VALID_RAW_DEFLATE_OK: &[u8] = &[
+        43, 74, 44, 87, 72, 73, 77, 203, 73, 44, 73, 85, 200, 207, 6, 0,
+    ];
     let (gzip_port, _gzip_srv) = server(|path| match path {
         "/bad-gzip" => Answer::Close(response(
             "200 OK",
@@ -1182,6 +1186,41 @@ async fn name_mismatch_non_http_bad_gzip_and_mixed_multi_address_match_nodes_wor
             ],
             b"not gzip",
         )),
+        "/raw-deflate" => Answer::Close(response(
+            "200 OK",
+            &[
+                ("content-encoding", "deflate".to_string()),
+                ("content-length", VALID_RAW_DEFLATE_OK.len().to_string()),
+            ],
+            VALID_RAW_DEFLATE_OK,
+        )),
+        "/upper-gzip" => Answer::Close(response(
+            "200 OK",
+            &[
+                ("content-encoding", "GZIP".to_string()),
+                ("content-length", VALID_GZIP_OK.len().to_string()),
+            ],
+            VALID_GZIP_OK,
+        )),
+        "/x-gzip" => Answer::Close(response(
+            "200 OK",
+            &[
+                ("content-encoding", "x-gzip".to_string()),
+                ("content-length", VALID_GZIP_OK.len().to_string()),
+            ],
+            VALID_GZIP_OK,
+        )),
+        "/multi-gzip" => {
+            let multi = [VALID_GZIP_OK, VALID_GZIP_OK].concat();
+            Answer::Close(response(
+                "200 OK",
+                &[
+                    ("content-encoding", "gzip".to_string()),
+                    ("content-length", multi.len().to_string()),
+                ],
+                &multi,
+            ))
+        }
         _ => Answer::Close(response(
             "200 OK",
             &[
@@ -1215,6 +1254,22 @@ async fn name_mismatch_non_http_bad_gzip_and_mixed_multi_address_match_nodes_wor
         good_gzip,
         json!({ "ok": true, "status": 200, "statusText": "OK", "data": "gzip ok" })
     );
+    for (path, expected_data) in [
+        ("/raw-deflate", "raw deflate ok"),
+        ("/upper-gzip", "gzip ok"),
+        ("/x-gzip", "gzip ok"),
+        ("/multi-gzip", "gzip okgzip ok"),
+    ] {
+        let res = run(&format!(
+            "return await probe(() => axios.get('http://127.0.0.1:{gzip_port}{path}'));"
+        ))
+        .await?;
+        assert_eq!(
+            res,
+            json!({ "ok": true, "status": 200, "statusText": "OK", "data": expected_data }),
+            "{path}"
+        );
+    }
 
     // 4. Multi-address fallback: first IP refused (127.0.0.2), second IP answers (127.0.0.1)
     let (ok_port, _ok_srv) = server(|_| {

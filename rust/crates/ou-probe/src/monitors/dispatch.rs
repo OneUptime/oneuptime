@@ -402,17 +402,20 @@ impl MonitorExecutor {
             DEFAULT_DNS_RETRIES,
         );
         // Without a server, the system's nameservers are asked, each in turn.
-        let servers = if resolver_str.is_empty() {
-            Ok(system_dns_servers(&self.resolv_conf_path).await)
+        // Accept `ip:port`, `[ipv6]:port`, or `host:port` embedded in `hostname` (#21667).
+        let (parsed_server_host, servers) = if resolver_str.is_empty() {
+            (None, Ok(system_dns_servers(&self.resolv_conf_path).await))
         } else {
+            let (server_host, server_port) = parse_host_port(resolver_str, port);
             let look_up = self.resolve_server_addr(
                 "DNS server",
-                resolver_str,
-                port,
+                &server_host,
+                server_port,
                 dns_timeout,
                 dns_retries,
             );
-            look_up.await.map(|addr| vec![addr])
+            let resolved = look_up.await.map(|addr| vec![addr]);
+            (Some(server_host), resolved)
         };
         let question = DnsQuestion {
             name: query_name,
@@ -422,8 +425,7 @@ impl MonitorExecutor {
             Ok(servers) => {
                 let named = servers
                     .first()
-                    .filter(|_| !resolver_str.is_empty())
-                    .map(|addr| (resolver_str, *addr));
+                    .and_then(|addr| parsed_server_host.as_deref().map(|h| (h, *addr)));
                 let check = DnsCheck {
                     servers: &servers,
                     timeout: dns_timeout,

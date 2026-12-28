@@ -2,12 +2,8 @@
 
 use crate::wire::HttpPhaseTimings;
 use parking_lot::Mutex;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tower::{Layer, Service};
 
 /// When a connection was opened, when its TLS handshake began and when it was ready.
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,55 +13,22 @@ struct Moments {
     ready: Option<Instant>,
 }
 
-/// Notes the moments of the connection a request is sent over, which the HTTP client does not
-/// tell: it is a layer around the client's connecting, and is told of the TLS handshake.
+/// Notes the moments of the connection a request is sent over: TCP open, TLS handshake,
+/// and ready-to-send.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ConnectClock(Arc<Mutex<Moments>>);
 
-impl<S> Layer<S> for ConnectClock {
-    type Service = TimedConnector<S>;
-
-    fn layer(&self, connector: S) -> Self::Service {
-        TimedConnector {
-            connector,
-            clock: self.clone(),
-        }
-    }
-}
-
-/// The HTTP client's connector, timed by a [`ConnectClock`].
-#[derive(Debug, Clone)]
-pub(super) struct TimedConnector<S> {
-    connector: S,
-    clock: ConnectClock,
-}
-
-impl<S, Target> Service<Target> for TimedConnector<S>
-where
-    S: Service<Target>,
-    S::Future: Send + 'static,
-{
-    type Response = S::Response;
-    type Error = S::Error;
-    type Future = Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.connector.poll_ready(cx)
-    }
-
-    fn call(&mut self, target: Target) -> Self::Future {
-        let moments = Arc::clone(&self.clock.0);
-        moments.lock().opened = Some(Instant::now());
-        let connecting = self.connector.call(target);
-        Box::pin(async move {
-            let connection = connecting.await?;
-            moments.lock().ready = Some(Instant::now());
-            Ok(connection)
-        })
-    }
-}
-
 impl ConnectClock {
+    /// Notes that TCP dialing began now.
+    pub(super) fn mark_opened(&self) {
+        self.0.lock().opened = Some(Instant::now());
+    }
+
+    /// Notes that the connection (including TLS handshake, if any) is ready to send.
+    pub(super) fn mark_ready(&self) {
+        self.0.lock().ready = Some(Instant::now());
+    }
+
     /// Notes that a TLS handshake ended now, and took `took`.
     pub(super) fn handshake_done(&self, took: Duration) {
         self.0.lock().handshake_began = Instant::now().checked_sub(took);
