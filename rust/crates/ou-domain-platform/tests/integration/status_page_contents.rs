@@ -1661,3 +1661,241 @@ async fn an_open_episode_is_listed_however_old_its_incidents_are() -> TestResult
     })
     .await
 }
+
+/// Public status page overview and scheduled-maintenance list must omit monitors that are not
+/// on the status page, drop timeline maintenance events with no page monitor, and return only
+/// Node's six fields on `timelineScheduledMaintenanceEvents`.
+#[tokio::test]
+async fn public_status_page_overview_and_maintenance_lists_omit_off_page_monitors() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        let page = Uuid::parse_str(&world.page)?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showScheduledMaintenanceEventsOnStatusPage" = TRUE,
+                   "showScheduledEventHistoryInDays" = 30
+               WHERE _id = $1"#,
+        )
+        .bind(page)
+        .execute(pool)
+        .await?;
+
+        let off_page_monitor = new_id();
+        store
+            .seed_row(
+                "Monitor",
+                json!({
+                    "_id": off_page_monitor,
+                    "projectId": world.project,
+                    "name": "Internal DB Monitor",
+                    "monitorType": "Manual",
+                    "currentMonitorStatusId": world.operational,
+                }),
+            )
+            .await?;
+
+        let ongoing_state = new_id();
+        let ended_state = new_id();
+        store
+            .seed_row(
+                "ScheduledMaintenanceState",
+                json!({
+                    "_id": ongoing_state,
+                    "projectId": world.project,
+                    "name": "Ongoing",
+                    "color": "#f39c12",
+                    "order": 1,
+                    "isScheduledState": false,
+                    "isOngoingState": true,
+                    "isEndedState": false,
+                    "isResolvedState": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "ScheduledMaintenanceState",
+                json!({
+                    "_id": ended_state,
+                    "projectId": world.project,
+                    "name": "Completed",
+                    "color": "#2ecc71",
+                    "order": 2,
+                    "isScheduledState": false,
+                    "isOngoingState": false,
+                    "isEndedState": true,
+                    "isResolvedState": true,
+                }),
+            )
+            .await?;
+
+        // 1. Active ongoing maintenance on both page monitor and off-page monitor.
+        let active_both = new_id();
+        // 2. Completed maintenance on both page monitor and off-page monitor.
+        let completed_both = new_id();
+        // 3. Completed maintenance on off-page monitor only (still linked to the status page).
+        let completed_off_only = new_id();
+
+        let seed_maint =
+            |id: &str, title: &str, desc: &str, state_id: &str, start_h: i64, end_h: i64| {
+                json!({
+                    "_id": id,
+                    "projectId": world.project,
+                    "title": title,
+                    "description": desc,
+                    "currentScheduledMaintenanceStateId": state_id,
+                    "isVisibleOnStatusPage": true,
+                    "startsAt": iso(world.now - Duration::hours(start_h)),
+                    "endsAt": iso(world.now - Duration::hours(end_h)),
+                })
+            };
+        store
+            .seed_row(
+                "ScheduledMaintenance",
+                seed_maint(
+                    &active_both,
+                    "Active Mixed Maintenance",
+                    "Active description",
+                    &ongoing_state,
+                    2,
+                    -2,
+                ),
+            )
+            .await?;
+        store
+            .seed_row(
+                "ScheduledMaintenance",
+                seed_maint(
+                    &completed_both,
+                    "Completed Mixed Maintenance",
+                    "Secret past description",
+                    &ended_state,
+                    48,
+                    46,
+                ),
+            )
+            .await?;
+        store
+            .seed_row(
+                "ScheduledMaintenance",
+                seed_maint(
+                    &completed_off_only,
+                    "Off-Page Only Maintenance",
+                    "Secret off-page description",
+                    &ended_state,
+                    24,
+                    22,
+                ),
+            )
+            .await?;
+
+        for sm in [&active_both, &completed_both, &completed_off_only] {
+            store
+                .seed_row(
+                    "ScheduledMaintenanceStatusPage",
+                    json!({ "scheduledMaintenanceId": sm, "statusPageId": world.page }),
+                )
+                .await?;
+        }
+        for (sm, mon) in [
+            (&active_both, &world.monitor),
+            (&active_both, &off_page_monitor),
+            (&completed_both, &world.monitor),
+            (&completed_both, &off_page_monitor),
+            (&completed_off_only, &off_page_monitor),
+        ] {
+            store
+                .seed_row(
+                    "ScheduledMaintenanceMonitor",
+                    json!({ "scheduledMaintenanceId": sm, "monitorId": mon }),
+                )
+                .await?;
+        }
+
+        // Overview:
+        let overview = send(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/overview/{}", world.page),
+            &[],
+            None,
+        )
+        .await?
+        .json()?;
+        let overview_str = overview.to_string();
+        assert!(
+            !overview_str.contains(&off_page_monitor),
+            "overview leaked off-page monitor ID: {overview_str}"
+        );
+
+        let active = overview["scheduledMaintenanceEvents"]
+            .as_array()
+            .ok_or("scheduledMaintenanceEvents")?;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["_id"], active_both);
+        assert_eq!(active[0]["monitors"], json!([{ "_id": world.monitor }]));
+
+        let timeline = overview["timelineScheduledMaintenanceEvents"]
+            .as_array()
+            .ok_or("timelineScheduledMaintenanceEvents")?;
+        // Active + completed_both are both started and affect page monitor; completed_off_only
+        // has no monitor on this page and must be dropped.
+        assert_eq!(
+            timeline.len(),
+            2,
+            "unexpected timeline events: {timeline:?}"
+        );
+        for ev in timeline {
+            assert_ne!(ev["_id"], completed_off_only);
+            assert_eq!(ev["monitors"], json!([{ "_id": world.monitor }]));
+            let obj = ev.as_object().ok_or("expected timeline object")?;
+            let keys: std::collections::BTreeSet<&str> = obj.keys().map(String::as_str).collect();
+            let expected_keys: std::collections::BTreeSet<&str> = [
+                "_id",
+                "title",
+                "startsAt",
+                "endsAt",
+                "currentScheduledMaintenanceState",
+                "monitors",
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                keys, expected_keys,
+                "timelineScheduledMaintenanceEvents must contain only the 6 minimal fields"
+            );
+        }
+        assert!(
+            !overview_str.contains("Secret past description"),
+            "overview timeline leaked maintenance description"
+        );
+        assert!(
+            !overview_str.contains("Off-Page Only Maintenance"),
+            "overview timeline leaked off-page-only maintenance event"
+        );
+
+        // Scheduled-maintenance list endpoint must also strip off-page monitor IDs.
+        let list = send(
+            &router,
+            Method::POST,
+            &format!(
+                "/api/status-page/scheduled-maintenance-events/{}",
+                world.page
+            ),
+            &[],
+            None,
+        )
+        .await?
+        .json()?;
+        let list_str = list.to_string();
+        assert!(
+            !list_str.contains(&off_page_monitor),
+            "maintenance list leaked off-page monitor ID: {list_str}"
+        );
+        Ok(())
+    })
+    .await
+}

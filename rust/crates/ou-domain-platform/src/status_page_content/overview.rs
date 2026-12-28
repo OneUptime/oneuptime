@@ -753,7 +753,6 @@ struct OverviewTimelineEvents {
 async fn load_overview_timeline_events(
     state: &PlatformDomainState,
     ctx: &OverviewPageContext<'_>,
-    maint_selection: &'static Selection,
     started_maint_ids: Vec<Uuid>,
 ) -> Result<OverviewTimelineEvents, PlatformError> {
     let &OverviewPageContext {
@@ -821,7 +820,7 @@ async fn load_overview_timeline_events(
             state
                 .store
                 .read_content(&ContentRead::of(
-                    maint_selection,
+                    &TIMELINE_MAINTENANCE,
                     vec![
                         Filter::Pairs {
                             join_table: "ScheduledMaintenanceStatusPage",
@@ -916,13 +915,9 @@ pub(super) async fn read_overview(
 
     let maint_and_ann = load_overview_maintenance_and_announcements(state, &overview_ctx).await?;
 
-    let timeline = load_overview_timeline_events(
-        state,
-        &overview_ctx,
-        maint_and_ann.maint_selection,
-        maint_and_ann.maint_groups.started_ids,
-    )
-    .await?;
+    let timeline =
+        load_overview_timeline_events(state, &overview_ctx, maint_and_ann.maint_groups.started_ids)
+            .await?;
 
     // Incident states only emitted when an active incident or episode is shown (Node line 8432).
     let shown_inc_states =
@@ -943,7 +938,12 @@ pub(super) async fn read_overview(
         "overallStatus": status_summary.overall_status_json,
         "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &maint_and_ann.maint_notes),
         "statusPageHistoryChartBarColorRules": rows_json(&BAR_COLOR_RULE, &maint_and_ann.bar_color_rules),
-        "scheduledMaintenanceEvents": rows_json(maint_and_ann.maint_selection, &maint_and_ann.active_maint),
+        "scheduledMaintenanceEvents": serialize_maintenances(
+            maint_and_ann.maint_selection,
+            &maint_and_ann.active_maint,
+            &page_monitors,
+            false,
+        ),
         "activeAnnouncements": rows_json(&SHOWN_ANNOUNCEMENT, &maint_and_ann.active_announcements),
         "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &active_inc.incident_public_notes),
         "activeIncidents": serialize_incidents(active_inc.inc_selection, &active_inc.active_incidents, &page_monitors),
@@ -965,7 +965,12 @@ pub(super) async fn read_overview(
         "timelineIncidents": serialize_incidents(&TIMELINE_INCIDENT, &timeline.timeline_incidents, &page_monitors),
         "timelineEpisodes": timeline.timeline_episodes_json,
         "incidentListMode": mode,
-        "timelineScheduledMaintenanceEvents": rows_json(maint_and_ann.maint_selection, &timeline.timeline_maintenance),
+        "timelineScheduledMaintenanceEvents": serialize_maintenances(
+            &TIMELINE_MAINTENANCE,
+            &timeline.timeline_maintenance,
+            &page_monitors,
+            true,
+        ),
     });
     Ok((overview, uptime))
 }

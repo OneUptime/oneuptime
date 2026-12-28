@@ -1286,8 +1286,13 @@ impl PgService {
 
         // Clean up unheld attached / custom-field files and unpublish images no
         // longer shown by any published surface (both best-effort).
-        self.after_delete_media_and_files(released_files, before_delete_published)
-            .await;
+        self.after_delete_media_and_files(
+            table,
+            &deleted_ids,
+            released_files,
+            before_delete_published,
+        )
+        .await;
         for project_id in may_be_empty {
             self.tell_of_product_usage(table, project_id, None).await;
         }

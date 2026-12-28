@@ -242,6 +242,8 @@ impl PgService {
 
     pub(super) async fn after_delete_media_and_files(
         &self,
+        table: &PgTableDescriptor,
+        deleted_ids: &[Uuid],
         released_files: FilesLetGo,
         before_delete_published: HashMap<Uuid, HashSet<String>>,
     ) {
@@ -249,6 +251,10 @@ impl PgService {
             return;
         };
         self.delete_unheld_files(&released_files).await;
+        if table.table_name == "Project" && !deleted_ids.is_empty() {
+            make_project_files_private(pool, deleted_ids).await;
+            return;
+        }
         for (pid, tokens) in before_delete_published {
             if !tokens.is_empty() {
                 let tok_list: Vec<String> = tokens.into_iter().collect();
@@ -570,6 +576,30 @@ const PUBLISHED_CASCADES: &[(&str, &str, &str)] = &[
     ),
     ("StatusPage", "StatusPageResource", "statusPageId"),
     ("StatusPageGroup", "StatusPageResource", "statusPageGroupId"),
+    ("Monitor", "StatusPageResource", "monitorId"),
+    ("MonitorGroup", "StatusPageResource", "monitorGroupId"),
+    (
+        "StatusPageMonitorRule",
+        "StatusPageResource",
+        "statusPageMonitorRuleId",
+    ),
+    (
+        "StatusPageMonitorGroupRule",
+        "StatusPageResource",
+        "statusPageMonitorGroupRuleId",
+    ),
+    ("StatusPage", "StatusPageMonitorRule", "statusPageId"),
+    (
+        "StatusPageGroup",
+        "StatusPageMonitorRule",
+        "statusPageGroupId",
+    ),
+    ("StatusPage", "StatusPageMonitorGroupRule", "statusPageId"),
+    (
+        "StatusPageGroup",
+        "StatusPageMonitorGroupRule",
+        "statusPageGroupId",
+    ),
 ];
 
 fn resolve_row_project_uuid(
@@ -835,6 +865,61 @@ async fn read_tokens_from_surface_rows(
     }
 }
 
+/// Walks `PUBLISHED_CASCADES` level by level from `(root_table, root_ids)` so multi-hop
+/// cascades (such as nested `StatusPageGroup` hierarchies or `StatusPageGroup ->
+/// StatusPageMonitorRule -> StatusPageResource`) are collected before the delete removes them.
+async fn collect_cascaded_rows(
+    pool: &PgPool,
+    root_table: &str,
+    root_ids: &[Uuid],
+) -> HashMap<&'static str, Vec<Uuid>> {
+    let mut seen: HashSet<(&str, Uuid)> = root_ids.iter().map(|&id| (root_table, id)).collect();
+    let mut pending: Vec<(&str, Vec<Uuid>)> = vec![(root_table, root_ids.to_vec())];
+    let mut cascaded: HashMap<&'static str, Vec<Uuid>> = HashMap::new();
+
+    while !pending.is_empty() {
+        let mut next: HashMap<&'static str, Vec<Uuid>> = HashMap::new();
+        for (parent_table, parent_ids) in pending {
+            if parent_ids.is_empty() {
+                continue;
+            }
+            for &(cascade_parent, child_table, fk_col) in PUBLISHED_CASCADES {
+                if cascade_parent != parent_table {
+                    continue;
+                }
+                let sql = format!(
+                    r#"SELECT "_id" FROM "{child_table}" WHERE "{fk_col}" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
+                );
+                let child_ids: Vec<Uuid> = match sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                    .bind(&parent_ids)
+                    .fetch_all(pool)
+                    .await
+                {
+                    Ok(ids) => ids,
+                    Err(error) => {
+                        tracing::error!(
+                            parent_table,
+                            child_table,
+                            %error,
+                            "Failed to read cascaded rows for published images before delete"
+                        );
+                        continue;
+                    }
+                };
+                for cid in child_ids {
+                    if seen.insert((child_table, cid)) {
+                        cascaded.entry(child_table).or_default().push(cid);
+                        next.entry(child_table).or_default().push(cid);
+                    }
+                }
+            }
+        }
+        pending = next.into_iter().collect();
+    }
+
+    cascaded
+}
+
 async fn read_currently_published_tokens_for_rows(
     pool: &PgPool,
     table_name: &str,
@@ -848,18 +933,42 @@ async fn read_currently_published_tokens_for_rows(
         }
     }
     if include_cascaded_children {
-        for &(parent_table, child_table, fk_col) in PUBLISHED_CASCADES {
-            if parent_table != table_name {
-                continue;
-            }
+        let cascaded = collect_cascaded_rows(pool, table_name, ids).await;
+        for (child_table, child_ids) in cascaded {
             for spec in PUBLISHED_SURFACES {
                 if spec.table_name == child_table {
-                    read_tokens_from_surface_rows(pool, spec, fk_col, ids, &mut out).await;
+                    read_tokens_from_surface_rows(pool, spec, "_id", &child_ids, &mut out).await;
                 }
             }
         }
     }
     out
+}
+
+/// Marks every public file belonging to a deleted project private (`PROJECT_FILES_PRIVATE_SQL`),
+/// preserving only files still referenced as a `Probe` or `AIAgent` icon.
+async fn make_project_files_private(pool: &PgPool, project_ids: &[Uuid]) {
+    if project_ids.is_empty() {
+        return;
+    }
+    let changed = sqlx::query(
+        r#"UPDATE "File" AS "file"
+           SET "isPublic" = false, "updatedAt" = now()
+           WHERE "file"."isPublic" = true
+             AND "file"."projectId" = ANY($1::uuid[])
+             AND NOT EXISTS (SELECT 1 FROM "Probe" WHERE "Probe"."iconFileId" = "file"."_id")
+             AND NOT EXISTS (SELECT 1 FROM "AIAgent" WHERE "AIAgent"."iconFileId" = "file"."_id")"#,
+    )
+    .bind(project_ids)
+    .execute(pool)
+    .await;
+    if let Err(error) = changed {
+        tracing::error!(
+            ?project_ids,
+            %error,
+            "Could not mark files of deleted project(s) private"
+        );
+    }
 }
 
 async fn set_files_public_by_tokens(
@@ -871,19 +980,28 @@ async fn set_files_public_by_tokens(
     if tokens.is_empty() {
         return;
     }
-    let changed = sqlx::query(
+    let sql = if is_public {
         r#"UPDATE "File"
-           SET "isPublic" = $3, "updatedAt" = now()
+           SET "isPublic" = true, "updatedAt" = now()
            WHERE "projectId" = $1
              AND "imageAccessToken" = ANY($2::text[])
-             AND "isPublic" IS DISTINCT FROM $3
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(tokens)
-    .bind(is_public)
-    .execute(pool)
-    .await;
+             AND "isPublic" IS DISTINCT FROM true
+             AND "deletedAt" IS NULL"#
+    } else {
+        r#"UPDATE "File" AS "file"
+           SET "isPublic" = false, "updatedAt" = now()
+           WHERE "file"."projectId" = $1
+             AND "file"."imageAccessToken" = ANY($2::text[])
+             AND "file"."isPublic" IS DISTINCT FROM false
+             AND "file"."deletedAt" IS NULL
+             AND NOT EXISTS (SELECT 1 FROM "Probe" WHERE "Probe"."iconFileId" = "file"."_id")
+             AND NOT EXISTS (SELECT 1 FROM "AIAgent" WHERE "AIAgent"."iconFileId" = "file"."_id")"#
+    };
+    let changed = sqlx::query(sql)
+        .bind(project_id)
+        .bind(tokens)
+        .execute(pool)
+        .await;
     if let Err(error) = changed {
         tracing::error!(
             %project_id,

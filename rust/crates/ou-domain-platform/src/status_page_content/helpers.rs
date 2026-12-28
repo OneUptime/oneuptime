@@ -426,6 +426,45 @@ pub(super) fn serialize_incidents(
     Value::Array(serialized)
 }
 
+/// Serializes scheduled maintenance events for a status page, filtering each event's `monitors`
+/// list to monitors present on this page so other monitors of the project are never disclosed.
+/// When `drop_without_monitors` is true (for `timelineScheduledMaintenanceEvents`), events left
+/// with no monitor on the page are omitted.
+pub(super) fn serialize_maintenances(
+    selection: &Selection,
+    events: &[NodeRow],
+    monitors_on_page: &[Uuid],
+    drop_without_monitors: bool,
+) -> Value {
+    let page_monitor_set: HashSet<String> = monitors_on_page
+        .iter()
+        .map(|m| m.to_string().to_ascii_lowercase())
+        .collect();
+    let mut serialized = Vec::with_capacity(events.len());
+    for row in events {
+        let mut val = row_json(selection, row);
+        let mut kept_monitors_count = 0usize;
+        if let Some(obj) = val.as_object_mut() {
+            if let Some(Value::Array(monitors)) = obj.get("monitors") {
+                let kept: Vec<Value> = monitors
+                    .iter()
+                    .filter_map(|m| m.get("_id").and_then(Value::as_str))
+                    .map(|s| s.to_ascii_lowercase())
+                    .filter(|s| page_monitor_set.contains(s))
+                    .map(|s| json!({ "_id": s }))
+                    .collect();
+                kept_monitors_count = kept.len();
+                obj.insert("monitors".to_string(), Value::Array(kept));
+            }
+        }
+        if drop_without_monitors && kept_monitors_count == 0 {
+            continue;
+        }
+        serialized.push(val);
+    }
+    Value::Array(serialized)
+}
+
 /// `serializeEpisodesForStatusPage`: attaches `monitors` (only the page's own
 /// monitors that shown member incidents affect) and `incidents` / `incidentIds`
 /// according to `incidentListMode` and `showRelatedIncidentsOnEpisodes`.
