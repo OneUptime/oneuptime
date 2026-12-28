@@ -90,6 +90,12 @@ pub enum CryptoError {
     /// Decryption or UTF-8 validation failed (`Malformed UTF-8 data`).
     #[error("Malformed UTF-8 data")]
     MalformedCiphertext,
+    /// Encrypted value could not be read because no encryption secret was configured.
+    #[error("missing encryption secret")]
+    MissingSecret,
+    /// Ciphertext could not be decrypted with the current or previous encryption secret.
+    #[error("ciphertext could not be decrypted with the configured encryption secret")]
+    UnreadableCiphertext,
     /// Password hashing or verification failed due to missing salt or invalid params.
     #[error("invalid password hash input: {0}")]
     InvalidPasswordInput(String),
@@ -163,6 +169,10 @@ pub fn encrypt_with_salt(plaintext: &str, secret: &str, salt: &[u8; SALT_LEN]) -
 }
 
 /// Strict `SaltedAES.decryptStrict` parity (validates strict base64, header, PKCS#7, and UTF-8).
+///
+/// Low-level primitive reserved for key-verification, rotation, and migration tooling (`ou-ops`,
+/// `ou-setup`, `oneuptime migrate`). Production readers of stored secrets must use
+/// [`read_stored_value`] or [`try_read_stored_value`].
 pub fn decrypt_strict(ciphertext_b64: &str, secret: &str) -> Option<String> {
     if !ciphertext_b64.len().is_multiple_of(4) || ciphertext_b64.is_empty() {
         return None;
@@ -191,6 +201,9 @@ pub fn is_plausible_text(text: &str) -> bool {
 }
 
 /// Lenient `SaltedAES.decrypt` parity (crypto-js compatible unpadding).
+///
+/// Low-level primitive for `ou-crypto` internals and compatibility tests. Production readers of
+/// stored secrets must use [`read_stored_value`] or [`try_read_stored_value`].
 pub fn decrypt(ciphertext_b64: &str, secret: &str) -> Result<String, CryptoError> {
     if ciphertext_b64.is_empty() {
         return Ok(String::new());
@@ -247,6 +260,9 @@ pub fn decrypt(ciphertext_b64: &str, secret: &str) -> Result<String, CryptoError
 
 /// Decrypts ciphertext using `current` secret with rotation fallback to `previous`
 /// (`KeyOfCiphertext.textOf` / `Encryption.decrypt`).
+///
+/// Low-level primitive for `ou-crypto` internals and compatibility tests. Production readers of
+/// stored secrets must use [`read_stored_value`] or [`try_read_stored_value`].
 pub fn decrypt_with_rotation(
     ciphertext_b64: &str,
     current_secret: &str,
@@ -299,24 +315,44 @@ pub fn unwrap_hashed_string_envelope(stored: &str) -> Option<String> {
 /// A value kept encrypted at rest as its readers see it (`DatabaseService.decrypt`): our
 /// ciphertext decrypted, with `previous_secret` too while one is set, and anything else as it is
 /// (it was stored before its column was kept encrypted). Legacy `HashedString` JSON envelopes
+/// stored before write-path unwrapping are unwrapped first.
+///
+/// Returns the error cause when a stored ciphertext cannot be read:
+/// - [`CryptoError::MissingSecret`] when `current_secret` is empty,
+/// - [`CryptoError::MalformedCiphertext`] when decryption fails,
+/// - [`CryptoError::UnreadableCiphertext`] when decryption yields empty text (empty text is never
+///   encrypted, so an empty decryption means another key sealed the ciphertext).
+pub fn try_read_stored_value(
+    stored: &str,
+    current_secret: &str,
+    previous_secret: Option<&str>,
+) -> Result<String, CryptoError> {
+    let unwrapped = unwrap_hashed_string_envelope(stored);
+    let candidate = unwrapped.as_deref().unwrap_or(stored);
+    if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        return Ok(candidate.to_string());
+    }
+    if current_secret.is_empty() {
+        return Err(CryptoError::MissingSecret);
+    }
+    // Nothing is never encrypted: a ciphertext that reads as nothing was read with another key.
+    let read = decrypt_with_rotation(candidate, current_secret, previous_secret)?;
+    if read.is_empty() {
+        return Err(CryptoError::UnreadableCiphertext);
+    }
+    Ok(read)
+}
+
+/// A value kept encrypted at rest as its readers see it (`DatabaseService.decrypt`): our
+/// ciphertext decrypted, with `previous_secret` too while one is set, and anything else as it is
+/// (it was stored before its column was kept encrypted). Legacy `HashedString` JSON envelopes
 /// stored before write-path unwrapping are unwrapped first. `None` for a ciphertext neither reads.
 pub fn read_stored_value(
     stored: &str,
     current_secret: &str,
     previous_secret: Option<&str>,
 ) -> Option<String> {
-    let unwrapped = unwrap_hashed_string_envelope(stored);
-    let candidate = unwrapped.as_deref().unwrap_or(stored);
-    if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
-        return Some(candidate.to_string());
-    }
-    if current_secret.is_empty() {
-        return None;
-    }
-    // Nothing is never encrypted: a ciphertext that reads as nothing was read with another key.
-    decrypt_with_rotation(candidate, current_secret, previous_secret)
-        .ok()
-        .filter(|read| !read.is_empty())
+    try_read_stored_value(stored, current_secret, previous_secret).ok()
 }
 
 // ============================================================================
@@ -598,6 +634,35 @@ mod tests {
             read
         );
         assert_eq!(read_stored_value("", "now", None), Some(String::new()));
+        assert_eq!(
+            try_read_stored_value(&stored, "now", None),
+            Ok("https://hooks.example.com/secret".to_string())
+        );
+        assert_eq!(
+            try_read_stored_value(&stored, "next", Some("now")),
+            Ok("https://hooks.example.com/secret".to_string())
+        );
+        assert_eq!(
+            try_read_stored_value(&stored, "", None),
+            Err(CryptoError::MissingSecret)
+        );
+        assert!(matches!(
+            try_read_stored_value(&stored, "next", None),
+            Err(CryptoError::MalformedCiphertext | CryptoError::UnreadableCiphertext)
+        ));
+        let empty_decrypt_wrong_key = encrypt_with_salt("hello", "key-a", b"saltsalt");
+        assert_eq!(
+            try_read_stored_value(&empty_decrypt_wrong_key, "key-b", None),
+            Err(CryptoError::UnreadableCiphertext)
+        );
+        assert_eq!(
+            try_read_stored_value(&format!("{ENCRYPTED_VALUE_PREFIX}\u{1}"), "now", None),
+            Err(CryptoError::MalformedCiphertext)
+        );
+        assert_eq!(
+            try_read_stored_value("plain text", "", None),
+            Ok("plain text".to_string())
+        );
     }
 
     #[test]

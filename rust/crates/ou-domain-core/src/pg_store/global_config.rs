@@ -373,16 +373,11 @@ impl PgCoreStore {
         let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Vec::new();
         };
-        if raw.starts_with('[') {
-            return parse_alert_destinations_json(raw);
-        }
-        if let Some(secret) = self.encryption_secret.as_deref() {
-            let previous = self.previous_encryption_secret.as_deref();
-            if let Ok(plain) = ou_crypto::decrypt_with_rotation(raw, secret, previous) {
-                return parse_alert_destinations_json(&plain);
-            }
-        }
-        Vec::new()
+        let secret = self.encryption_secret.as_deref().unwrap_or("");
+        let previous = self.previous_encryption_secret.as_deref();
+        ou_crypto::read_stored_value(raw, secret, previous)
+            .map(|plain| parse_alert_destinations_json(&plain))
+            .unwrap_or_default()
     }
 
     fn encrypt_alert_destinations(

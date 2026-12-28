@@ -17,7 +17,7 @@ use std::sync::Arc;
 use ou_ai::production_review::report::{
     ProductionReviewDataStagingCheckJson, ProductionReviewDataStagingJson,
 };
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_db_pg::data_check_health::DBT_TEST_CHECK_TYPE;
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
 use serde_json::Value;
@@ -228,14 +228,17 @@ impl StagingTableComparison {
         };
         let columns_of =
             |row: &sqlx::postgres::PgRow| row.try_get::<Option<Value>, _>("columns").ok().flatten();
-        let connection_string = store.connection_string.as_ref().map(|stored| {
-            decrypt_with_rotation(
-                stored,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .unwrap_or_else(|_| stored.clone())
-        });
+        let connection_string = store
+            .connection_string
+            .as_deref()
+            .and_then(|stored| {
+                read_stored_value(
+                    stored,
+                    &self.encryption_secret,
+                    self.previous_encryption_secret.as_deref(),
+                )
+            })
+            .filter(|s| !s.trim().is_empty());
         let can_run_checks = connection_string.is_some() && !store.is_probe_only;
         let checks = match connection_string.as_deref().filter(|_| can_run_checks) {
             Some(connection_string) => {

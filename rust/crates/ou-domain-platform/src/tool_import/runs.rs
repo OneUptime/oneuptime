@@ -1029,12 +1029,11 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
         .await;
     };
     let decrypted = run.api_key.as_deref().and_then(|stored| {
-        ou_crypto::decrypt_with_rotation(
+        ou_crypto::read_stored_value(
             stored,
             &deps.settings.encryption_secret,
             deps.settings.previous_encryption_secret.as_deref(),
         )
-        .ok()
     });
     let Some(credentials) = decode_credentials(source, decrypted.as_deref()) else {
         return fail(

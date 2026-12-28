@@ -9,8 +9,7 @@
 //! ingress's database fallback (`oneuptime-ingress`).
 
 use async_trait::async_trait;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
-use serde_json::Value;
+use ou_crypto::try_read_stored_value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -231,32 +230,9 @@ impl EncryptionSecrets {
         let Some(stored) = stored.filter(|stored| !stored.is_empty()) else {
             return Ok(None);
         };
-        let unwrapped = unwrap_hashed_string_envelope(stored);
-        if !unwrapped.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            return Ok(Some(unwrapped));
-        }
-        decrypt_with_rotation(&unwrapped, &self.current, self.previous.as_deref())
+        try_read_stored_value(&stored, &self.current, self.previous.as_deref())
             .map(Some)
             .map_err(|_| CertificateReadError::Undecryptable)
-    }
-}
-
-/// The ciphertext a HashedString's envelope holds
-/// (`{"_type":"HashedString","value":...}`), or the value as it is.
-fn unwrap_hashed_string_envelope(stored: String) -> String {
-    if !stored.starts_with('{') {
-        return stored;
-    }
-    match serde_json::from_str::<Value>(&stored) {
-        Ok(Value::Object(object))
-            if object.get("_type").and_then(Value::as_str) == Some("HashedString") =>
-        {
-            match object.get("value") {
-                Some(Value::String(value)) => value.clone(),
-                _ => stored,
-            }
-        }
-        _ => stored,
     }
 }
 
@@ -379,6 +355,7 @@ impl CertificateRows for PgCertificateRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 
     #[test]
     fn internal_records_are_no_domains() {
@@ -441,7 +418,7 @@ mod tests {
         // Salted at random, as `SaltedAES` encrypts.
         assert_ne!(stored, secrets.encrypt("-----BEGIN PRIVATE KEY-----"));
         assert_eq!(
-            ou_crypto::decrypt_with_rotation(&stored, "current", None).ok(),
+            ou_crypto::read_stored_value(&stored, "current", None),
             Some("-----BEGIN PRIVATE KEY-----".to_string())
         );
         assert_eq!(

@@ -39,7 +39,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hickory_resolver::Resolver;
 use ou_cache::CacheBackend;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::try_read_stored_value;
 use ou_data_source_reader::dataverse::read_dataverse_connection;
 use ou_data_source_reader::sql_server::SqlServerTarget;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
@@ -1063,6 +1063,18 @@ async fn read_cloud_big_query_connection(
     )))
 }
 
+fn read_stored_connection_string(
+    stored: Option<&str>,
+    secret: &str,
+    previous: Option<&str>,
+) -> Result<Option<String>, ou_crypto::CryptoError> {
+    let Some(raw) = stored.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let plain = try_read_stored_value(raw, secret, previous)?;
+    Ok((!plain.trim().is_empty()).then_some(plain))
+}
+
 /// `DataObservabilityRunner.collectStore`: one store collected, its due checks run in the same
 /// session, and what it found recorded; none when the store is not this server's to collect.
 pub async fn collect_store(
@@ -1135,13 +1147,21 @@ pub async fn collect_store(
         return Ok(None);
     };
     let stored: Option<String> = row.try_get("connectionString").map_err(read)?;
-    let decrypted = stored
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| {
-            decrypt_with_rotation(&s, ctx.encryption_secret, ctx.previous_encryption_secret)
-                .unwrap_or(s)
-        })
-        .filter(|s| !s.trim().is_empty());
+    let decrypted = match read_stored_connection_string(
+        stored.as_deref(),
+        ctx.encryption_secret,
+        ctx.previous_encryption_secret,
+    ) {
+        Ok(plain) => plain,
+        Err(error) => {
+            return not_collected(
+                ctx,
+                data_store_id,
+                &format!("The store's connection string could not be read: {error}"),
+            )
+            .await;
+        }
+    };
     let connection_string = match decrypted {
         Some(conn) => Some(conn),
         None if engine == "bigquery" => {
@@ -1792,5 +1812,33 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    #[test]
+    fn stored_connection_string_reads_plaintext_rotated_and_refuses_unreadable_ciphertext() {
+        let plain = "postgres://reader:pw@db.example.com:5432/app";
+        assert_eq!(read_stored_connection_string(None, "cur", None), Ok(None));
+        assert_eq!(
+            read_stored_connection_string(Some("   "), "cur", None),
+            Ok(None)
+        );
+        assert_eq!(
+            read_stored_connection_string(Some(plain), "cur", None),
+            Ok(Some(plain.to_string()))
+        );
+        let rotated = ou_crypto::encrypt_with_salt(plain, "prev", b"coll-s01");
+        assert_eq!(
+            read_stored_connection_string(Some(&rotated), "cur", Some("prev")),
+            Ok(Some(plain.to_string()))
+        );
+        let wrapped = serde_json::json!({"_type": "HashedString", "value": rotated}).to_string();
+        assert_eq!(
+            read_stored_connection_string(Some(&wrapped), "cur", Some("prev")),
+            Ok(Some(plain.to_string()))
+        );
+        // Unreadable ciphertext must error instead of being passed through to the DB driver.
+        assert!(read_stored_connection_string(Some(&rotated), "wrong", None).is_err());
+        let corrupt = format!("{}not-valid", ou_crypto::ENCRYPTED_VALUE_PREFIX);
+        assert!(read_stored_connection_string(Some(&corrupt), "cur", None).is_err());
     }
 }

@@ -1472,8 +1472,11 @@ async fn what_a_row_does_not_hold_is_answered_as_node_answered_it() -> TestResul
     let shop = cloud.add("Shop", "k1").await?;
 
     // Its ingestion key cannot be read: no secret is made up, the call is to be retried.
-    cloud
-        .change(r#"UPDATE "TelemetryIngestionKey" SET "secretKey" = 'enc:v2:not one'"#)
+    let unreadable_key =
+        ou_crypto::encrypt_with_salt("key-of-another-secret", "other", b"vm-salt1");
+    sqlx::query(r#"UPDATE "TelemetryIngestionKey" SET "secretKey" = $1"#)
+        .bind(&unreadable_key)
+        .execute(&pool)
         .await?;
     let body = json!({
         "name": "Shop",
@@ -1981,17 +1984,19 @@ async fn a_run_bills_who_it_has_time_for_and_says_whom_it_could_not() -> TestRes
     assert!(cloud.asked().is_empty());
     cloud.semaphore.release(&held).await?;
     // Made before its token was kept, or encrypted with a secret this server does not have.
-    for (change, error) in [
+    let unreadable_token =
+        ou_crypto::encrypt_with_salt("token-of-another-secret", "other", b"vm-salt2");
+    for (value, error) in [
+        (None, "has no access token."),
         (
-            r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = NULL"#,
-            "has no access token.",
-        ),
-        (
-            r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = 'enc:v2:not one'"#,
+            Some(unreadable_token.as_str()),
             "it was encrypted with another ENCRYPTION_SECRET.",
         ),
     ] {
-        cloud.change(change).await?;
+        sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "accessToken" = $1"#)
+            .bind(value)
+            .execute(&pool)
+            .await?;
         assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
         let installation = cloud.installation().await?;
         let said = installation["lastBillingError"]

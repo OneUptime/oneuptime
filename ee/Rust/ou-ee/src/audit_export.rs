@@ -598,23 +598,23 @@ pub fn decrypt_json_secrets(
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(Map::new());
     };
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        let parsed: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("Invalid secrets JSON: {e}"))?;
-        return parsed
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "Secrets JSON must be an object".to_string());
-    }
-    let plaintext = ou_crypto::decrypt_strict(trimmed, encryption_secret)
-        .or_else(|| previous_secret.and_then(|prev| ou_crypto::decrypt_strict(trimmed, prev)))
-        .ok_or_else(|| "Failed to decrypt stored secrets".to_string())?;
-    let parsed: Value = serde_json::from_str(&plaintext)
-        .map_err(|e| format!("Decrypted secrets are not valid JSON: {e}"))?;
-    parsed
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "Decrypted secrets must be a JSON object".to_string())
+    let is_encrypted = trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX);
+    let plaintext = ou_crypto::try_read_stored_value(trimmed, encryption_secret, previous_secret)
+        .map_err(|_| "Failed to decrypt stored secrets".to_string())?;
+    let parsed: Value = serde_json::from_str(&plaintext).map_err(|e| {
+        if is_encrypted {
+            format!("Decrypted secrets are not valid JSON: {e}")
+        } else {
+            format!("Invalid secrets JSON: {e}")
+        }
+    })?;
+    parsed.as_object().cloned().ok_or_else(|| {
+        if is_encrypted {
+            "Decrypted secrets must be a JSON object".to_string()
+        } else {
+            "Secrets JSON must be an object".to_string()
+        }
+    })
 }
 
 /// Overlays unsaved form secret edits onto stored decrypted secrets using Node's exact rules:
@@ -830,11 +830,18 @@ mod tests {
             decrypt_json_secrets(Some(r#"{"token":"abc"}"#), "sec", None).unwrap_or_default();
         assert_eq!(plain["token"], "abc");
 
-        let enc = ou_crypto::encrypt(r#"{"secretAccessKey":"s3sec"}"#, "old-key");
+        let enc =
+            ou_crypto::encrypt_with_salt(r#"{"secretAccessKey":"s3sec"}"#, "old-key", b"audit-s1");
         let dec_prev =
             decrypt_json_secrets(Some(&enc), "new-key", Some("old-key")).unwrap_or_default();
         assert_eq!(dec_prev["secretAccessKey"], "s3sec");
         assert!(decrypt_json_secrets(Some(&enc), "wrong-key", None).is_err());
+        assert!(decrypt_json_secrets(
+            Some(&format!("{}corrupt", ou_crypto::ENCRYPTED_VALUE_PREFIX)),
+            "sec",
+            None
+        )
+        .is_err());
 
         let enc_non_obj = ou_crypto::encrypt("[]", "sec");
         assert!(decrypt_json_secrets(Some(&enc_non_obj), "sec", None).is_err());

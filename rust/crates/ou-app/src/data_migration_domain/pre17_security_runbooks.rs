@@ -9,9 +9,8 @@ mod google_secops;
 mod huntress;
 mod runbook_vars;
 
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::read_stored_value;
 use ou_workers::ExecutorDeps;
-use serde_json::Value;
 
 use google_secops::move_google_secops_connections_to_security_event_connections;
 use huntress::move_huntress_connections_to_workflows;
@@ -138,37 +137,17 @@ pub(crate) fn base64_decode_standard(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn unwrap_hashed_string_envelope(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('{') {
-        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
-            if obj.get("_type").and_then(Value::as_str) == Some("HashedString") {
-                if let Some(val) = obj.get("value").and_then(Value::as_str) {
-                    return val.to_string();
-                }
-            }
-        }
-    }
-    raw.to_string()
-}
-
 fn decrypt_maybe_encrypted(
     raw: &str,
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
 ) -> Option<String> {
-    let unwrapped = unwrap_hashed_string_envelope(raw);
-    let trimmed = unwrapped.trim();
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-        decrypt_with_rotation(trimmed, encryption_secret, previous_encryption_secret)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-    } else {
-        Some(unwrapped)
-    }
+    read_stored_value(trimmed, encryption_secret, previous_encryption_secret)
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn is_transient_sqlx_error(err: &sqlx::Error) -> bool {
@@ -326,12 +305,12 @@ mod tests {
         assert_eq!(base64_decode_standard("ab==abcd"), None);
         assert_eq!(base64_decode_standard("ab!d"), None);
 
-        // unwrap_hashed_string_envelope & decrypt_maybe_encrypted
+        // decrypt_maybe_encrypted (plain, HashedString envelope, encrypted, and unreadable)
         assert_eq!(
-            unwrap_hashed_string_envelope(r#"{"_type":"HashedString","value":"tok"}"#),
-            "tok"
+            decrypt_maybe_encrypted(r#"{"_type":"HashedString","value":"tok"}"#, "sec", None)
+                .as_deref(),
+            Some("tok")
         );
-        assert_eq!(unwrap_hashed_string_envelope("plain"), "plain");
         assert_eq!(decrypt_maybe_encrypted("   ", "sec", None), None);
         assert_eq!(
             decrypt_maybe_encrypted("plain", "sec", None).as_deref(),
@@ -342,6 +321,13 @@ mod tests {
             decrypt_maybe_encrypted(&enc, "sec", None).as_deref(),
             Some("secret-val")
         );
+        let wrapped = serde_json::json!({"_type": "HashedString", "value": enc}).to_string();
+        assert_eq!(
+            decrypt_maybe_encrypted(&wrapped, "sec", None).as_deref(),
+            Some("secret-val")
+        );
+        let bad = format!("{}corrupt", ou_crypto::ENCRYPTED_VALUE_PREFIX);
+        assert_eq!(decrypt_maybe_encrypted(&bad, "sec", None), None);
 
         // is_transient_sqlx_error & is_unique_violation
         assert!(is_transient_sqlx_error(&sqlx::Error::PoolTimedOut));
@@ -408,7 +394,7 @@ mod tests {
         .bind(project_id)
         .execute(&pool)
         .await?;
-        let bad_enc = format!("{ENCRYPTED_VALUE_PREFIX}not-valid-ciphertext");
+        let bad_enc = format!("{}not-valid-ciphertext", ou_crypto::ENCRYPTED_VALUE_PREFIX);
         let conn_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "GoogleSecOpsConnection" ("_id", "version", "projectId", "name", "region", "instanceResourceName", "serviceAccountJson", "isEnabled")

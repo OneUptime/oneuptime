@@ -422,19 +422,12 @@ impl LiveNotificationDispatcher {
                     }
                 },
                 move |stored| {
-                    let trimmed = stored.trim();
-                    if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX)
-                        && !self.encryption_secret.is_empty()
-                    {
-                        ou_crypto::decrypt_with_rotation(
-                            trimmed,
-                            &self.encryption_secret,
-                            prev_secret.as_deref(),
-                        )
-                        .map_err(|e| e.to_string())
-                    } else {
-                        Ok(trimmed.to_owned())
-                    }
+                    ou_crypto::try_read_stored_value(
+                        stored.trim(),
+                        &self.encryption_secret,
+                        prev_secret.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())
                 },
             )
             .await;

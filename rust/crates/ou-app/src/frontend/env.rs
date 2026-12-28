@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{encrypt, try_read_stored_value};
 use ou_db_pg::enterprise_features::{
     help_and_support_is_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
@@ -182,18 +182,13 @@ impl FrontendEnvironment {
                         }
                     },
                     move |stored| {
-                        let trimmed = stored.trim();
-                        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                            let secret = if dec_secret.is_empty() {
-                                DEFAULT_ENCRYPTION_SECRET
-                            } else {
-                                dec_secret.as_str()
-                            };
-                            decrypt_with_rotation(trimmed, secret, prev.as_deref())
-                                .map_err(|e| e.to_string())
+                        let secret = if dec_secret.is_empty() {
+                            DEFAULT_ENCRYPTION_SECRET
                         } else {
-                            Ok(trimmed.to_owned())
-                        }
+                            dec_secret.as_str()
+                        };
+                        try_read_stored_value(stored.trim(), secret, prev.as_deref())
+                            .map_err(|e| e.to_string())
                     },
                 )
                 .await?;

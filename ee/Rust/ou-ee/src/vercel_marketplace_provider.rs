@@ -1235,7 +1235,7 @@ impl VercelProvider {
         .fetch_optional(&self.pool)
         .await?;
         let stored = stored.ok_or_else(|| "the resource's ingestion key is missing".to_string())?;
-        let key = ou_crypto::decrypt_with_rotation(
+        let key = ou_crypto::try_read_stored_value(
             &stored,
             &self.encryption_secret,
             self.previous_encryption_secret.as_deref(),

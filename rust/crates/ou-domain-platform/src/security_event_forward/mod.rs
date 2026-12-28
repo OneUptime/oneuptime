@@ -25,7 +25,7 @@ use crate::security_arrivals::read_storing;
 use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
 use crate::security_project_turns::Turn;
 use chrono::Utc;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_runtime::job_failures::one_failed;
 /// The product the setup test's events name.
@@ -79,8 +79,11 @@ pub fn settings_of_row(
         Some(text) => {
             let previous = deps.env.previous_encryption_secret();
             let plain =
-                decrypt_with_rotation(&text, deps.service.encryption_secret(), previous.as_deref())
-                    .unwrap_or(text);
+                read_stored_value(&text, deps.service.encryption_secret(), previous.as_deref())
+                    .ok_or_else(|| {
+                        "The destination's credentials could not be read. Enter them again."
+                            .to_string()
+                    })?;
             serde_json::from_str(&plain).map_err(|_| {
                 "The destination's credentials could not be read. Enter them again.".to_string()
             })?

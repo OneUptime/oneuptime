@@ -197,16 +197,12 @@ impl PgPlatformStore {
     /// is read as it is; ciphertext that decrypts under neither secret is
     /// read as nothing, which matches nothing.
     pub(crate) fn decrypted(&self, stored: String) -> String {
-        if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            ou_crypto::decrypt_with_rotation(
-                &stored,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .unwrap_or_default()
-        } else {
-            stored
-        }
+        ou_crypto::read_stored_value(
+            &stored,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .unwrap_or_default()
     }
 
     fn subscriber_of(&self, row: &PgRow) -> Result<StatusPageSubscriberRecord, sqlx::Error> {

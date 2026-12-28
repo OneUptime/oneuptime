@@ -15,7 +15,7 @@ use crate::backup_engine::{
 };
 use crate::backup_storage::BackupStorage;
 use chrono::{DateTime, Utc};
-use ou_crypto::{decrypt_with_rotation, encrypt};
+use ou_crypto::{encrypt, read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -319,8 +319,9 @@ impl BackupManifest {
     pub fn reads_encryption(&self, secret: &str, previous: Option<&str>) -> Option<bool> {
         let check = self.encryption_check.as_deref()?;
         Some(
-            decrypt_with_rotation(check, secret, previous)
-                .is_ok_and(|text| text == ENCRYPTION_CHECK_TEXT),
+            check.starts_with(ENCRYPTED_VALUE_PREFIX)
+                && read_stored_value(check, secret, previous).as_deref()
+                    == Some(ENCRYPTION_CHECK_TEXT),
         )
     }
 }
@@ -480,6 +481,15 @@ mod tests {
             .as_bytes(),
         )?;
         assert_eq!(manifest.trigger, "manual");
+        assert_eq!(manifest.reads_encryption("sec", None), None);
+
+        let mut with_check = manifest.clone();
+        with_check.encryption_check = Some(BackupManifest::encryption_check_of("old"));
+        assert_eq!(with_check.reads_encryption("old", None), Some(true));
+        assert_eq!(with_check.reads_encryption("new", Some("old")), Some(true));
+        assert_eq!(with_check.reads_encryption("wrong", None), Some(false));
+        with_check.encryption_check = Some(ENCRYPTION_CHECK_TEXT.to_string());
+        assert_eq!(with_check.reads_encryption("wrong", None), Some(false));
         Ok(())
     }
 }

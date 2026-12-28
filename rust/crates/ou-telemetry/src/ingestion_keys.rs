@@ -27,9 +27,7 @@ use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
-use ou_crypto::{
-    decrypt_with_rotation, encrypt, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
-};
+use ou_crypto::{encrypt, legacy_hash_bare, read_stored_value, timing_safe_equal};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -161,15 +159,11 @@ impl KeySecrets {
     /// An encrypted column's value as Node reads it: decrypted when it is
     /// ciphertext, as written when it is not; `None` when it cannot be decrypted.
     pub fn reveal(&self, stored: &str) -> Option<String> {
-        if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            return Some(stored.to_string());
-        }
-        decrypt_with_rotation(
+        read_stored_value(
             stored,
             &self.encryption_secret,
             self.previous_encryption_secret.as_deref(),
         )
-        .ok()
     }
 
     /// A new key's `secret` as its row holds it: encrypted, and the hash a presented key is

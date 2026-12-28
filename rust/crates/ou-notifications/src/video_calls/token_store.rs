@@ -297,12 +297,13 @@ impl UnifiedVideoCallTokenStore {
         let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Map::new();
         };
-        let plain = ou_crypto::decrypt_with_rotation(
+        let Some(plain) = ou_crypto::read_stored_value(
             raw,
             &self.encryption_secret,
             self.previous_encryption_secret.as_deref(),
-        )
-        .unwrap_or_else(|_| raw.to_owned());
+        ) else {
+            return Map::new();
+        };
         serde_json::from_str::<Value>(&plain)
             .ok()
             .and_then(|v| v.as_object().cloned())
