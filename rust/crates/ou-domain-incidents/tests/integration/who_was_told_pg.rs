@@ -504,7 +504,7 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
             "{told}"
         );
         assert_eq!(
-            told["channels"][6]["messageUrl"],
+            told["channels"][6]["notifications"][0]["messageUrl"],
             "https://slack.com/archives/C123/p1700000001000002"
         );
         let why = &told["channels"][4]["notifications"][0]["statusMessage"];

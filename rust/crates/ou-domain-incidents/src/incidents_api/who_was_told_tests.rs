@@ -525,7 +525,7 @@ fn a_notification_that_did_not_arrive_says_why() {
 }
 
 #[test]
-fn a_channel_links_to_its_first_successful_slack_post() {
+fn each_slack_notification_links_to_its_own_post() {
     let post = |status: &str, ts: &str| Log {
         thread_id: Some(ts.into()),
         ..in_slack(ts, status)
@@ -535,9 +535,16 @@ fn a_channel_links_to_its_first_successful_slack_post() {
         post("Success", "1700000001.000002"),
         post("Success", "1700000002.000003"),
     ];
+    let result = told(vec![], logs);
+    let notifications = &result["channels"][0]["notifications"];
+    assert!(notifications[0].get("messageUrl").is_none());
     assert_eq!(
-        told(vec![], logs)["channels"][0]["messageUrl"],
+        notifications[1]["messageUrl"],
         "https://slack.com/archives/C1/p1700000001000002"
+    );
+    assert_eq!(
+        notifications[2]["messageUrl"],
+        "https://slack.com/archives/C1/p1700000002000003"
     );
     for log in [
         in_slack("old", "Success"),
@@ -551,7 +558,7 @@ fn a_channel_links_to_its_first_successful_slack_post() {
             ..post("Success", "1700000001.000002")
         },
     ] {
-        assert!(told(vec![], vec![log])["channels"][0]
+        assert!(told(vec![], vec![log])["channels"][0]["notifications"][0]
             .get("messageUrl")
             .is_none());
     }

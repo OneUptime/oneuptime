@@ -447,27 +447,36 @@ describe("the request", () => {
 });
 
 describe("WhoWasToldCard", () => {
-  test("the channel opens the original Slack post", async () => {
+  test("each notification in the same channel opens its own Slack post", async () => {
+    function slack(minute: number): WhoWasToldLogRow {
+      return log({
+        id: String(minute),
+        createdAt: AT(minute),
+        kind: WhoWasToldLogKind.Workspace,
+        status: WorkspaceNotificationStatus.Success,
+        workspaceType: WorkspaceType.Slack,
+        channelName: "#incidents",
+      });
+    }
     const result: WhoWasToldResult = answer({
-      logs: [
-        log({
-          kind: WhoWasToldLogKind.Workspace,
-          status: WorkspaceNotificationStatus.Success,
-          workspaceType: WorkspaceType.Slack,
-          channelName: "#incidents",
-        }),
-      ],
+      logs: [slack(1), slack(2), slack(3)],
     });
-    const url: string = "https://slack.com/archives/C1/p1700000001000002";
-    result.channels[0]!.messageUrl = url;
+    const first: string = "https://slack.com/archives/C1/p1700000001000002";
+    const second: string = "https://slack.com/archives/C1/p1700000002000003";
+    result.channels[0]!.notifications[0]!.messageUrl = first;
+    result.channels[0]!.notifications[1]!.messageUrl = second;
     get.mockResolvedValue(result);
     renderCard();
 
-    const link: HTMLElement = await screen.findByRole("link", {
-      name: "#incidents",
+    const row: HTMLElement = await screen.findByTestId("who-was-told-channel");
+    expect(within(row).queryByRole("link")).toBeNull();
+    fireEvent.click(within(row).getByTestId("who-was-told-details-toggle"));
+    const links: Array<HTMLElement> = within(row).getAllByRole("link", {
+      name: "Slack",
     });
-    expect(link).toHaveAttribute("href", url);
-    expect(link).toHaveAttribute("target", "_blank");
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute("href", first);
+    expect(links[1]).toHaveAttribute("href", second);
   });
 
   test("loads in the shape of its rows, then says who was told, one line each", async () => {
@@ -605,7 +614,6 @@ describe("WhoWasToldCard", () => {
     const slack: HTMLElement = screen.getByTestId("who-was-told-channel");
     expect(slack).toHaveAttribute("data-status", "Failed");
     expect(slack).toHaveTextContent("#incidents");
-    expect(within(slack).queryByRole("link")).toBeNull();
     expect(within(slack).getByTestId("who-was-told-reason")).toHaveTextContent(
       "archived",
     );

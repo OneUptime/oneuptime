@@ -63,8 +63,6 @@ pub(super) struct Channel {
     pub(super) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) workspace_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) message_url: Option<String>,
     pub(super) status: Standing,
     pub(super) first_at: String,
     pub(super) last_at: String,
@@ -150,6 +148,8 @@ pub(super) struct Notification {
     pub(super) error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_url: Option<String>,
     sent_at: String,
     is_on_call_page: bool,
 }
@@ -277,23 +277,17 @@ impl Channel {
         };
         let id = id.map(|id| id.to_lowercase()).unwrap_or_default();
         let key = format!("{channel}|{id}");
-        let group = channels.entry(key.clone()).or_insert_with(|| Self {
+        channels.entry(key.clone()).or_insert_with(|| Self {
             key,
             channel,
             name: name.cloned().unwrap_or_default(),
             workspace_type: log.workspace_type.clone(),
-            message_url: None,
             status: Standing::Sending,
             first_at: String::new(),
             last_at: String::new(),
             notifications: Vec::new(),
             failed_count: 0,
-        });
-        // Logs arrive oldest first. Keep the original post when later updates arrive.
-        if group.message_url.is_none() {
-            group.message_url = slack_message_url(log);
-        }
-        group
+        })
     }
 
     /// Where it stands, once all its notifications are there.
@@ -383,6 +377,7 @@ impl Target {
 impl Notification {
     fn of(log: Log) -> Self {
         let channel = channel_of(&log);
+        let message_url = slack_message_url(&log);
         let line = StatusLine::of(log.kind, &log.status, log.status_message.as_deref());
         let status = Delivery::of(log.kind, &log.status, line);
         let says_why = matches!(status, Delivery::Failed | Delivery::NotAnswered);
@@ -400,6 +395,7 @@ impl Notification {
             error_code: status_message.as_ref().and(log.error_code),
             status_message,
             workspace_type: log.workspace_type,
+            message_url,
             sent_at: log.created_at,
             is_on_call_page: log.is_on_call_page,
         }
