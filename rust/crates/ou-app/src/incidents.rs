@@ -201,16 +201,16 @@ pub(crate) fn build_state(
         ScheduleChangeTeller::new(
             pool.clone(),
             UserNotificationService::new(
-                ChannelDispatcher::new(
+                ChannelDispatcher::for_server(
                     pool.clone(),
                     Some(Arc::clone(&mail)),
                     env,
                     crate::billing_enabled(env),
                     config.base_url(),
+                    database.milestones(),
                 )
                 .with_cache(datastores.cache_backend())
-                .with_enterprise_features(Arc::clone(&enterprise_features))
-                .with_milestones(database.milestones()),
+                .with_enterprise_features(Arc::clone(&enterprise_features)),
             ),
             Semaphore::from_backend(datastores.cache.as_deref()),
             PolicyChannels {
@@ -221,12 +221,17 @@ pub(crate) fn build_state(
         )
         .with_user_groups(Arc::new(crate::platform::workspace_user_groups(parts))),
     );
-    let mut dispatcher =
-        LiveNotificationDispatcher::new(pool.clone(), Some(mail), secret.clone(), previous.clone())
-            .with_billing_enabled(crate::billing_enabled(env))
-            .with_public_base_url(config.base_url())
-            .with_env(env.clone())
-            .with_enterprise_features(Arc::clone(&enterprise_features));
+    let mut dispatcher = LiveNotificationDispatcher::for_server(
+        pool.clone(),
+        Some(mail),
+        secret.clone(),
+        previous.clone(),
+        database.milestones(),
+    )
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_public_base_url(config.base_url())
+    .with_env(env.clone())
+    .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
@@ -260,15 +265,18 @@ pub(crate) fn build_state(
         dispatcher
             .with_cache(datastores.cache_backend())
             .with_paging_feed(paging_feed.clone())
-            .with_workspace_messaging(workspace_messaging)
-            .with_milestones(database.milestones()),
+            .with_workspace_messaging(workspace_messaging),
     );
     // Readiness counts a custom channel only while custom channels are active.
     let oncall_store = Arc::new(
-        PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
-            .with_paging_feed(paging_feed.clone())
-            .with_enterprise_features(enterprise_features)
-            .with_milestones(database.milestones()),
+        PgOnCallStore::for_server(
+            pool.clone(),
+            secret.clone(),
+            previous.clone(),
+            database.milestones(),
+        )
+        .with_paging_feed(paging_feed.clone())
+        .with_enterprise_features(enterprise_features),
     );
     let schedule_rosters = Arc::new(ScheduleRosters {
         teller: Arc::clone(&schedule_change_teller),

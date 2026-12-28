@@ -159,17 +159,21 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
     // A step that pages people pages as the worker's on-call jobs page: through the on-call
     // store and the live dispatcher, which reaches each person through their notification
     // rules - a custom channel only while custom channels are active.
-    let paging_deps =
-        ExecutorDeps::new(pool.clone(), database.service(), datastores.cache_backend())
-            .with_env(env.clone())
-            .with_billing_enabled(crate::billing_enabled(env))
-            .with_mail_service(Arc::clone(&mail))
-            .with_enterprise_features(crate::licensing::server_features(
-                edition.is_enterprise(),
-                crate::billing_enabled(env),
-                database.licensing(),
-            ))
-            .with_workspace_messaging(Arc::new(database.workspace_messaging()));
+    let paging_deps = ExecutorDeps::for_server(
+        pool.clone(),
+        database.service(),
+        datastores.cache_backend(),
+        database.milestones(),
+    )
+    .with_env(env.clone())
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_mail_service(Arc::clone(&mail))
+    .with_enterprise_features(crate::licensing::server_features(
+        edition.is_enterprise(),
+        crate::billing_enabled(env),
+        database.licensing(),
+    ))
+    .with_workspace_messaging(Arc::new(database.workspace_messaging()));
     let on_call_backend = Arc::new(PgWorkflowOnCallPageBackend::new(
         pool.clone(),
         database.service(),

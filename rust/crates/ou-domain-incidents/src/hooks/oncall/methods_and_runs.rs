@@ -264,12 +264,24 @@ impl NotificationMethodHooks {
             env.set("ENCRYPTION_SECRET", enc_secret);
         }
         let (mail_service, base_url) = self.build_verification_mail_service(pool, &env);
-        let dispatcher = ChannelDispatcher::new(
+        let milestones = ctx
+            .service
+            .milestones()
+            .or_else(|| ou_db_pg::server_service().and_then(|service| service.milestones()))
+            .unwrap_or_else(|| {
+                Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                    pool.clone(),
+                    ou_db_pg::AccessChangeRelay::new(),
+                    None,
+                ))
+            });
+        let dispatcher = ChannelDispatcher::for_server(
             pool.clone(),
             Some(mail_service),
             &env,
             self.billing_enabled,
             base_url,
+            milestones,
         );
         Some(match &self.cache {
             Some(cache) => dispatcher.with_cache(Arc::clone(cache)),

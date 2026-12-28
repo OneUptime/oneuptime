@@ -275,10 +275,20 @@ impl UserOverrideHooks {
                 }
             }
         }
-        let store = PgOnCallStore::new(
+        let milestones = ou_db_pg::server_service()
+            .and_then(|service| service.milestones())
+            .unwrap_or_else(|| {
+                Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                    pool.clone(),
+                    ou_db_pg::AccessChangeRelay::new(),
+                    None,
+                ))
+            });
+        let store = PgOnCallStore::for_server(
             pool.clone(),
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
+            milestones,
         );
         let server = ServerUrl::from(&self.dashboard_url);
         for (project, people) in &by_project {

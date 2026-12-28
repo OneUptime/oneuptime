@@ -780,7 +780,16 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
     state.records = Some(Arc::clone(&records));
     state.mail = Some(Arc::clone(&mail));
     state.paging_methods = Some(Arc::new(DomainPagingMethods::new(Arc::new(
-        PgOnCallStore::new(pool.clone(), ENC_SECRET, None),
+        PgOnCallStore::for_server(
+            pool.clone(),
+            ENC_SECRET,
+            None,
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            )),
+        ),
     ))));
     let app = build_router(Arc::new(state));
 

@@ -1099,7 +1099,12 @@ impl PgPlatformStore {
             .filter_map(|schedule| id_of(&schedule.id))
             .collect();
         let (secret, previous) = self.encryption_secrets();
-        let oncall = PgOnCallStore::new(self.pool().clone(), secret, previous.map(str::to_string));
+        let oncall = PgOnCallStore::for_server(
+            self.pool().clone(),
+            secret,
+            previous.map(str::to_string),
+            self.milestones(),
+        );
         let materialized = materialize_for_schedules(
             self.pool(),
             &oncall,
