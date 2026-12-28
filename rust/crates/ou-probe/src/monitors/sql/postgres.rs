@@ -38,7 +38,7 @@ pub(crate) async fn connect(
     let port = config.port()?;
     let timeout = config.connection_timeout();
     let options = connect_options(config, port, application_name, read_only_default);
-    let approved = config.pinned_ips.as_deref().filter(|ips| !ips.is_empty());
+    let approved = config.pinned_ips.as_deref();
     let connecting = async {
         match approved {
             Some(approved) => ou_postgres_relay::connect_at(&options, approved).await,

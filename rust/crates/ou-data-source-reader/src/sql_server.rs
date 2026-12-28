@@ -8,7 +8,7 @@ mod target;
 
 pub use instance::{instance_port, server_and_instance};
 pub use parameters::numbered_parameters;
-pub use session::{open, SqlServerClient};
+pub use session::{open, sent_on_to, sign_in_at, NoSession, SqlServerClient};
 pub use target::{Place, SqlServerTarget};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};

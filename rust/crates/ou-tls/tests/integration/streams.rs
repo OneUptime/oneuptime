@@ -80,8 +80,8 @@ async fn an_answer_may_end_without_close_notify() -> TestResult {
 /// The shortest OCSP response there is: `unauthorized`.
 const OCSP_RESPONSE: [u8; 5] = [0x30, 3, 0x0a, 1, 6];
 
-/// What was agreed on is there to be read: the version, the protocol (ALPN), the certificates,
-/// and the OCSP response if it was asked for.
+/// What was agreed on is there to be read: the version, the protocol (ALPN), the certificates and
+/// whom the server's is for, and the OCSP response if it was asked for.
 #[tokio::test]
 async fn a_connection_says_what_it_agreed_on() -> TestResult {
     let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
@@ -122,6 +122,8 @@ async fn a_connection_says_what_it_agreed_on() -> TestResult {
                 [certificate.der()?, between.der()?],
                 "its own first, then the one between",
             );
+            let server_is = ("CN".to_string(), HOST.to_string());
+            assert_eq!(session.subject(), [server_is]);
         }
     }
     let options = Options {

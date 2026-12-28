@@ -524,7 +524,7 @@ struct MongoCandidate {
 ///   internal addresses.
 fn pin_mongo_client_options(
     base: &ClientOptions,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
 ) -> Result<Vec<MongoCandidate>, EngineError> {
     if base.hosts.is_empty() {
         return Err(EngineError::plain(
@@ -583,7 +583,7 @@ fn pin_mongo_client_options(
 impl MongoCatalog {
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
     ) -> Result<Self, EngineError> {
         let parsed_uri = read_mongo_uri(connection_string)
             .ok_or_else(|| EngineError::plain("Not a valid MongoDB connection string."))?;

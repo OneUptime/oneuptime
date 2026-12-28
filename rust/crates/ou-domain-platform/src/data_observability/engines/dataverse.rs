@@ -15,25 +15,29 @@ use ou_data_source_reader::dataverse::{
 };
 use ou_database_agent::rows::Row;
 use ou_security_connectors::transport::ConnectorTransport;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// Microsoft Dataverse catalog session (`DataverseCatalog`).
 #[derive(Debug)]
 pub struct DataverseCatalog {
     reader: DataverseReader,
-    approved: ApprovedHosts,
+    /// Where its host may be dialed.
+    addresses: Vec<IpAddr>,
 }
 
 impl DataverseCatalog {
     pub fn open(
         connection_string: &str,
-        approved: ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, EngineError> {
         let connection = read_dataverse_connection(connection_string)?;
+        let reader = DataverseReader::new(connection, transport);
+        let addresses = approved.addresses_of(reader.host()).unwrap_or_default();
         Ok(Self {
-            reader: DataverseReader::new(connection, transport),
-            approved,
+            addresses: addresses.to_vec(),
+            reader,
         })
     }
 }
@@ -109,11 +113,7 @@ impl CatalogSession for DataverseCatalog {
         params: &[String],
         _limits: Option<&CheckLimits>,
     ) -> Result<Vec<Row>, EngineError> {
-        let addresses = self
-            .approved
-            .addresses_of(self.reader.host())
-            .unwrap_or_default();
-        self.reader.query(sql, params, addresses).await
+        self.reader.query(sql, params, &self.addresses).await
     }
 
     async fn close(self: Box<Self>) {

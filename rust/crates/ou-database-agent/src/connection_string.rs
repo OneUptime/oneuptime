@@ -63,6 +63,22 @@ pub async fn postgres_options(connection_string: &str) -> Result<PgConnectOption
     Ok(options)
 }
 
+/// As [`postgres_options`], of a string that a project gave OneUptime's own servers: they sign in
+/// with what it holds. A password it lacks is none, and not one that the machine has for databases
+/// of its own (`PGPASSWORD`, a password file).
+pub async fn project_postgres_options(
+    connection_string: &str,
+) -> Result<PgConnectOptions, SessionError> {
+    let options = postgres_options(connection_string).await?;
+    let url = parse(connection_string)?;
+    let has_password = url.password().is_some() || last(&url, &["password"]).is_some();
+    Ok(if has_password {
+        options
+    } else {
+        options.password("")
+    })
+}
+
 /// The TLS `url` asks for or, where it says nothing, `environment`: `PGSSLMODE`. Whoever asks for
 /// TLS gets the certificate checked, and the name in it, unless `uselibpqcompat=true` says that a
 /// mode is to mean what it means to libpq.
@@ -464,6 +480,27 @@ mod tests {
         assert_eq!(options.get_port(), 3307);
         assert_eq!(options.get_database(), Some("shop"));
         assert_eq!(options.get_charset(), "latin1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_projects_string_signs_in_with_what_it_holds_alone() -> TestResult {
+        for (login, sent) in [
+            ("reader@db.example.com/shop", ""),
+            ("reader:@db.example.com/shop", ""),
+            ("db.example.com/shop?user=reader", ""),
+            ("reader:p%26ss@db.example.com/shop", "p&ss"),
+            (
+                "db.example.com/shop?user=reader&password=of-the-string",
+                "of-the-string",
+            ),
+        ] {
+            let options = project_postgres_options(&format!("postgres://{login}")).await?;
+            let told = format!("{options:?}");
+            let expected = format!("password: Some({sent:?})");
+            assert!(told.contains(&expected), "{login}: {told}");
+            assert_eq!(options.get_username(), "reader", "{login}");
+        }
         Ok(())
     }
 

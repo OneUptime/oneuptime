@@ -433,6 +433,7 @@ async fn a_server_without_a_certificate_is_refused() -> TestResult {
         NO_CERTIFICATE
     );
     assert!(stream.session().certificates().is_empty());
+    assert!(stream.session().subject().is_empty());
     Ok(())
 }
 

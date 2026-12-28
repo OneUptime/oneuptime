@@ -2,6 +2,8 @@
 //! monitors' tests: each speaks just enough of its wire protocol for the probe's driver to
 //! connect and run statements, answering every statement as a test's script says.
 
+use async_trait::async_trait;
+use ou_http_kit::Hosts;
 use ou_tls::testing::{accept, SslContext};
 use parking_lot::Mutex;
 use std::io;
@@ -111,6 +113,8 @@ enum Protocol {
     Postgres,
     MySql,
     Tds(TdsPreloginConfig),
+    /// SQL Server's, by one that sends its clients on to this host and port.
+    TdsSendingOn(String, u16),
 }
 
 /// Starts a fake PostgreSQL server answering with `script`.
@@ -126,6 +130,25 @@ pub(crate) async fn mysql(script: Script) -> std::io::Result<FakeServer> {
 /// Starts a fake SQL Server answering with `script` (no encryption advertised).
 pub(crate) async fn sql_server(script: Script) -> std::io::Result<FakeServer> {
     sql_server_with_prelogin(TdsPreloginConfig::Plain(0x02), script).await
+}
+
+/// Starts a fake SQL Server that sends whoever signs in on to `port` at `host`.
+pub(crate) async fn sql_server_sending_on(host: &str, port: u16) -> std::io::Result<FakeServer> {
+    let sending_on = Protocol::TdsSendingOn(host.to_string(), port);
+    start(sending_on, script(Vec::new())).await
+}
+
+/// The hosts of a test, and where each is. No other may be connected to.
+pub(crate) struct KnownHosts(pub(crate) Vec<(&'static str, Vec<IpAddr>)>);
+
+#[async_trait]
+impl Hosts for KnownHosts {
+    async fn addresses(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        let known = self.0.iter().find(|(name, _)| *name == host);
+        known
+            .map(|(_, addresses)| addresses.clone())
+            .ok_or_else(|| format!("{host} may not be connected to"))
+    }
 }
 
 /// Starts the Browser of a server with one named `instance`, at an address of its own that ends
@@ -178,6 +201,9 @@ async fn start(protocol: Protocol, script: Script) -> std::io::Result<FakeServer
                     Protocol::Postgres => serve_postgres(socket, script, log).await,
                     Protocol::MySql => serve_mysql(socket, script, log).await,
                     Protocol::Tds(prelogin) => serve_tds(socket, prelogin, script, log).await,
+                    Protocol::TdsSendingOn(host, port) => {
+                        serve_tds_sending_on(socket, &host, port, log).await
+                    }
                 }
             });
         }
@@ -995,6 +1021,34 @@ async fn serve_tds(
             serve_tds_session(tls_stream, script, log).await
         }
     }
+}
+
+/// Takes a login, and answers it with where else to sign in.
+async fn serve_tds_sending_on(
+    mut socket: TcpStream,
+    host: &str,
+    port: u16,
+    log: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    tds_read(&mut socket).await?;
+    tds_write(&mut socket, &build_prelogin_response(0x02)).await?;
+    let login = tds_read(&mut socket).await?;
+    log.lock().push(format!("<connect> {}", tds_login(&login)));
+    // Over TCP, the port, and the host with its length before it.
+    let mut onward = vec![0];
+    onward.extend(port.to_le_bytes());
+    onward.extend((host.encode_utf16().count() as u16).to_le_bytes());
+    onward.extend(utf16(host));
+    let mut change = vec![20];
+    change.extend((onward.len() as u16).to_le_bytes());
+    change.extend(onward);
+    change.extend([0, 0]);
+    let mut answer = vec![0xe3];
+    answer.extend((change.len() as u16).to_le_bytes());
+    answer.extend(change);
+    answer.extend(tds_done(0, 0));
+    tds_write(&mut socket, &answer).await?;
+    hang(&mut socket).await
 }
 
 fn build_prelogin_response(enc_byte: u8) -> Vec<u8> {

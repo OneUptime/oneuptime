@@ -191,11 +191,11 @@ fn engine_of(kind_name: &str) -> Option<&'static str> {
 }
 
 /// Where this server may connect for a connection string (`assertDatabaseConnectionAllowed`).
-async fn approval_of(
-    guard: &dyn DatabaseHostGuard,
+async fn approval_of<'a>(
+    guard: &'a dyn DatabaseHostGuard,
     engine: &str,
     connection_string: &str,
-) -> Result<ApprovedHosts, String> {
+) -> Result<ApprovedHosts<'a>, String> {
     database_connection_approval(guard, engine, connection_string).await
 }
 

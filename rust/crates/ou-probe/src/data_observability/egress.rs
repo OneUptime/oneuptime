@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_data_source_reader::http::{CheckRunError, DataCheckRestarts, EngineError};
 use ou_http_kit::{
-    classify_ip, pinned_client, unanswered_reason, AddressTier, AllowlistEntry, SsrfPolicy,
+    classify_ip, pinned_client, unanswered_reason, AddressTier, AllowlistEntry, Hosts, SsrfPolicy,
 };
 use ou_security_connectors::transport::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
@@ -62,6 +62,16 @@ fn is_ip_allowed(ip: IpAddr, policy: &SsrfPolicy) -> bool {
         AddressTier::Public => true,
         AddressTier::Private => policy.allow_private_networks,
         AddressTier::Forbidden => false,
+    }
+}
+
+/// The hosts that a policy lets the probe connect to.
+pub(super) struct AllowedHosts<'a>(pub(super) &'a SsrfPolicy);
+
+#[async_trait]
+impl Hosts for AllowedHosts<'_> {
+    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+        resolve_and_pin_host(host, port, self.0).await
     }
 }
 

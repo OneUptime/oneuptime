@@ -27,7 +27,6 @@ use crate::data_observability::engines::clickhouse::read_clickhouse_connection;
 use crate::data_observability::engines::databricks::read_databricks_connection;
 use crate::data_observability::engines::http::DataCheckRestarts;
 use crate::data_observability::engines::mongodb::read_mongo_uri;
-use crate::data_observability::engines::oracle::read_oracle_connection;
 use crate::data_observability::engines::{
     open_engine_catalog, CatalogSession, RawColumn, RawTable, UnwatchedTable,
 };
@@ -44,12 +43,13 @@ use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
 };
 use ou_database_agent::connection_string::{
-    mysql_error, mysql_options, postgres_error, postgres_options,
+    mysql_error, mysql_options, postgres_error, project_postgres_options,
 };
 use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::work::DatabaseAgentLineageEdge;
 use ou_http_kit::outbound_user_agent;
+use ou_oracle_reader::OracleSettings;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -400,27 +400,12 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
             });
         }
         "oracle" => {
-            let ora = read_oracle_connection(value).ok()?;
-            let stripped = ora
-                .connect_string
-                .strip_prefix("//")
-                .unwrap_or(&ora.connect_string);
-            let before_query = stripped.split('?').next().unwrap_or(stripped);
-            let (host_port, service) = match before_query.split_once('/') {
-                Some((hp, svc)) => (hp, Some(svc)),
-                None => (before_query, None),
-            };
-            let (host, port_str) = match host_port.split_once(':') {
-                Some((h, p)) => (h, Some(p)),
-                None => (host_port, None),
-            };
-            if host.is_empty() || host.contains('(') {
-                return None;
-            }
+            let place = OracleSettings::read(value).ok()?.connect_string;
+            let first = place.addresses().next()?;
             return Some(TableHealthTarget {
-                database_name: read_target_name(service),
-                host: read_target_name(Some(host)),
-                port: read_target_port(port_str.or(Some("1521"))),
+                database_name: read_target_name(place.service()),
+                host: read_target_name(Some(&first.host)),
+                port: Some(first.port),
             });
         }
         "sqlserver" => {
@@ -488,7 +473,7 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
 
 /// The addresses the egress guard approved for `host`, the host the driver dials.
 fn approved_addresses_of<'a>(
-    approved: &'a ApprovedHosts,
+    approved: &'a ApprovedHosts<'_>,
     host: &str,
 ) -> Result<&'a [IpAddr], SessionError> {
     approved
@@ -504,13 +489,13 @@ fn approved_addresses_of<'a>(
 pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
 ) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
             verify_postgres_hosts_approved("postgresql", connection_string, approved)
                 .map_err(SessionError)?;
-            let options = postgres_options(connection_string).await?;
+            let options = project_postgres_options(connection_string).await?;
             let addresses = resolve_postgres_approved_addresses(
                 "postgresql",
                 connection_string,
@@ -599,7 +584,7 @@ fn to_collected(table: ou_database_agent::work::DatabaseAgentTable) -> Collected
 pub async fn collect_table_health(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     options: &TableHealthCollectOptions,
 ) -> Result<TableHealthSnapshot, String> {
     collect_table_health_with_transport(
@@ -616,7 +601,7 @@ pub async fn collect_table_health(
 pub async fn collect_table_health_with_transport(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     options: &TableHealthCollectOptions,
     transport: Arc<dyn ConnectorTransport>,
 ) -> Result<TableHealthSnapshot, String> {
@@ -1064,7 +1049,7 @@ async fn failing_rows_of(
 pub async fn read_check_values(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     checks: &[PlannedDataCheck],
 ) -> Result<Vec<DataCheckRunResult>, String> {
     read_check_values_with_transport(
@@ -1081,7 +1066,7 @@ pub async fn read_check_values(
 pub async fn read_check_values_with_transport(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     checks: &[PlannedDataCheck],
     transport: Arc<dyn ConnectorTransport>,
 ) -> Result<Vec<DataCheckRunResult>, String> {
@@ -1860,9 +1845,13 @@ mod tests {
         assert_eq!(
             read_connection_target(
                 "oracle",
-                r#"{"user":"u","password":"p","connectString":"(DESCRIPTION=(ADDRESS=(HOST=ora)(PORT=1521)))"}"#
+                r#"{"user":"u","password":"p","connectString":"(DESCRIPTION=(ADDRESS=(HOST=ora)(PORT=1522)))"}"#
             ),
-            None
+            Some(TableHealthTarget {
+                database_name: None,
+                host: Some("ora".into()),
+                port: Some(1522),
+            })
         );
         assert_eq!(
             read_connection_target(

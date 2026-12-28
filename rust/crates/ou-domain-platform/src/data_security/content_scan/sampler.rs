@@ -281,7 +281,7 @@ impl Session {
     async fn open(
         engine: &str,
         connection_string: &str,
-        approved: &ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
     ) -> Result<Self, String> {
         if engine == "sqlserver" {
             return SqlServerSession::open(connection_string, approved)
@@ -520,7 +520,7 @@ fn warn(warnings: &mut Vec<String>, message: String) {
 pub async fn sample_database(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     exclusions: &[String],
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,

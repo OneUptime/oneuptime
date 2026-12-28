@@ -44,6 +44,7 @@ tower.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 futures.workspace = true
 http-body-util.workspace = true
 ou-crypto.workspace = true

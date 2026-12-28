@@ -25,7 +25,7 @@ use crate::data_observability::table_health::{
 };
 use crate::text_start::strip_prefix_ascii_case;
 use async_trait::async_trait;
-use ou_database_agent::connection_string::{postgres_error, postgres_options};
+use ou_database_agent::connection_string::{postgres_error, project_postgres_options};
 use ou_database_agent::rows::{Cell, Row};
 use ou_database_agent::session::pg_row_to_agent_row;
 use ou_database_agent::statements::REDSHIFT_BEGIN_IN_UTC;
@@ -97,12 +97,12 @@ pub struct RedshiftCatalog {
 impl RedshiftCatalog {
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
     ) -> Result<Self, EngineError> {
         verify_postgres_hosts_approved("redshift", connection_string, approved)
             .map_err(EngineError::plain)?;
         let normalized = normalize_redshift_connection_string(connection_string);
-        let options = postgres_options(&normalized)
+        let options = project_postgres_options(&normalized)
             .await
             .map_err(|e| EngineError::plain(e.to_string()))?
             .application_name(APPLICATION_NAME);

@@ -22,6 +22,7 @@ openssl = [
 testing = ["dep:rcgen", "dep:tempfile", "dep:tokio-rustls"]
 
 [dependencies]
+async-trait.workspace = true
 ou-config.workspace = true
 ou-connect.workspace = true
 ou-crypto.workspace = true

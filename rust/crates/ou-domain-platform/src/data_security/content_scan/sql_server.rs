@@ -53,15 +53,11 @@ impl SqlServerSession {
     /// Signs in to the server that `connection_string` names, at an address approved for it.
     pub(super) async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
     ) -> Result<Self, String> {
         let target = SqlServerTarget::read(connection_string)?;
-        let addresses = approved
-            .addresses_of(&target.host)
-            .filter(|addrs| !addrs.is_empty())
-            .ok_or_else(|| format!("Database host {} could not be reached.", target.host))?;
         let entra = EntraClient::new(default_collector_transport());
-        let client = sql_server::open(&target, addresses, APPLICATION_NAME, &entra).await?;
+        let client = sql_server::open(&target, approved, APPLICATION_NAME, &entra).await?;
         Ok(Self {
             client: Some(client),
         })

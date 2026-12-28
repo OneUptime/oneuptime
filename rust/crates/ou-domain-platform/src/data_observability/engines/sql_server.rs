@@ -56,21 +56,12 @@ impl SqlServerCatalog {
     /// `transport` asks Microsoft Entra ID for the token of a string that signs in with one.
     pub async fn open(
         connection_string: &str,
-        approved: &ApprovedHosts,
+        approved: &ApprovedHosts<'_>,
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, EngineError> {
         let target = SqlServerTarget::read(connection_string).map_err(EngineError::plain)?;
-        let addresses = approved
-            .addresses_of(&target.host)
-            .filter(|addrs| !addrs.is_empty())
-            .ok_or_else(|| {
-                EngineError::plain(format!(
-                    "Database host {} could not be reached.",
-                    target.host
-                ))
-            })?;
         let entra = EntraClient::new(transport);
-        let client = sql_server::open(&target, addresses, APPLICATION_NAME, &entra)
+        let client = sql_server::open(&target, approved, APPLICATION_NAME, &entra)
             .await
             .map_err(EngineError::plain)?;
         Ok(Self {

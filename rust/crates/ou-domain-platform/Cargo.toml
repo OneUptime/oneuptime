@@ -85,7 +85,6 @@ subtle.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 tower.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true

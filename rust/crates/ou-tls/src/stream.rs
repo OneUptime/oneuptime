@@ -131,6 +131,20 @@ impl<'a> Session<'a> {
         (!response.is_empty()).then_some(response)
     }
 
+    /// Whom the server's certificate is for, part by part, as in `("CN", "db.example.com")`.
+    pub fn subject(self) -> Vec<(String, String)> {
+        let certificate = self.0.peer_certificate();
+        let entries = certificate.iter().flat_map(|certificate| {
+            let entries = certificate.subject_name().entries();
+            entries.map(|entry| {
+                let name = entry.object().nid().short_name().unwrap_or_default();
+                let value = entry.data().to_string().unwrap_or_default();
+                (name.to_string(), value)
+            })
+        });
+        entries.collect()
+    }
+
     /// The certificates the server sent, its own first, each as DER.
     pub fn certificates(self) -> Vec<Vec<u8>> {
         self.0
