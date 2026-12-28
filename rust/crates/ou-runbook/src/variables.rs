@@ -11,6 +11,7 @@ use crate::kubectl_policy::js_trim;
 use crate::ssh_step::SshHostKey;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use ou_config::js_json::{self, JsValue};
 use ou_config::placeholders::placeholders;
 use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_http_kit::encode_uri_component;
@@ -1359,8 +1360,9 @@ where
 }
 
 /// Fills runbook variables in a JSON headers/body string (`fillHttpStepJsonText`): when the input
-/// parses as a JSON object or array, substitutes inside every JSON string/key and re-serializes so
-/// quotes and newlines stay valid JSON; otherwise substitutes as plain text.
+/// parses as a JSON object or array, substitutes inside every JSON string/key and re-serializes
+/// through `js_json` so quotes/newlines stay valid JSON and key order and numbers are preserved;
+/// otherwise substitutes as plain text.
 pub fn fill_http_step_json_text<'a, F>(text: &str, get_value: F) -> String
 where
     F: Fn(&RunbookVariableReference) -> Option<&'a str>,
@@ -1368,11 +1370,11 @@ where
     if !text.contains("{{") {
         return text.to_string();
     }
-    match serde_json::from_str::<Value>(text) {
-        Ok(parsed @ (Value::Object(_) | Value::Array(_))) => {
-            let filled = fill_json_value(&parsed, &get_value);
-            serde_json::to_string(&filled)
-                .unwrap_or_else(|_| replace_runbook_variable_references(text, &get_value))
+    match js_json::parse(text) {
+        Some(parsed @ (JsValue::Object(_) | JsValue::Array(_))) => {
+            let filled =
+                parsed.with_texts(|item| replace_runbook_variable_references(item, &get_value));
+            js_json::stringify(&filled)
         }
         _ => replace_runbook_variable_references(text, &get_value),
     }

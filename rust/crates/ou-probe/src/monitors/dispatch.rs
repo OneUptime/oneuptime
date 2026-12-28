@@ -61,7 +61,7 @@ impl MonitorExecutor {
             .and_then(Value::as_str)
             .and_then(|m| Method::from_bytes(m.as_bytes()).ok())
             .unwrap_or(Method::GET);
-        let headers = extract_string_map(ctx.step.get("requestHeaders"));
+        let headers = extract_request_headers(ctx.step.get("requestHeaders"));
         let is_text_format = ctx
             .step
             .get("requestBodyFormat")

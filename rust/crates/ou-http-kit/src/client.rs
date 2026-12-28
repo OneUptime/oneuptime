@@ -514,6 +514,23 @@ enum Route {
     Direct,
 }
 
+/// Adds `Content-Length: 0` on POST, PUT, and PATCH requests with no body (or an empty body)
+/// unless the caller already specified `Content-Length` or `Transfer-Encoding` (#21664).
+pub fn ensure_empty_body_content_length(
+    method: &Method,
+    headers: &mut HeaderMap,
+    body: Option<&Bytes>,
+) {
+    let is_empty_body = body.is_none_or(Bytes::is_empty);
+    if is_empty_body
+        && matches!(*method, Method::POST | Method::PUT | Method::PATCH)
+        && !headers.contains_key(http::header::CONTENT_LENGTH)
+        && !headers.contains_key(http::header::TRANSFER_ENCODING)
+    {
+        headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    }
+}
+
 async fn send_pinned(
     policy: &SsrfPolicy,
     retry: &RetryConfig,
@@ -531,6 +548,7 @@ async fn send_pinned(
         certificate_check,
         tls_options,
     } = request;
+    ensure_empty_body_content_length(&method, &mut headers, body.as_ref());
     let validated_url = policy.validate_url_and_ips(url, &resolved_ips)?;
     let raw_host = validated_url.host_str().unwrap_or("");
     let host = raw_host
@@ -1545,6 +1563,68 @@ mod tests {
             ),
             "expected Refused with 2 addrs, got {all_refused:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_post_put_patch_send_content_length_zero_for_411_servers() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let has_zero_len = req.contains("\r\ncontent-length: 0\r\n");
+                    let reply = if has_zero_len {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .as_slice()
+                    } else {
+                        b"HTTP/1.1 411 Length Required\r\nContent-Length: 3\r\nConnection: close\r\n\r\n411".as_slice()
+                    };
+                    let _ = stream.write_all(reply).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        let policy = SsrfPolicy {
+            allowlist: vec![crate::AllowlistEntry::ExactHost("hook.test".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let retry = RetryConfig {
+            max_attempts: 1,
+            request_timeout: Duration::from_secs(5),
+            ..RetryConfig::default()
+        };
+        let url = format!("http://hook.test:{port}/hook");
+        for method in [Method::POST, Method::PUT, Method::PATCH] {
+            for body in [None, Some(Bytes::new())] {
+                let resp = send_pinned(
+                    &policy,
+                    &retry,
+                    PinnedRequest {
+                        method: method.clone(),
+                        url: &url,
+                        resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                        headers: HeaderMap::new(),
+                        body,
+                        certificate_check: CertificateCheck::Required,
+                        tls_options: TlsOptions::default(),
+                    },
+                    Route::Direct,
+                    Tls::Reqwest,
+                    None,
+                )
+                .await?;
+                assert_eq!(resp.status, StatusCode::OK, "{method}");
+                assert_eq!(resp.body.as_ref(), b"ok", "{method}");
+            }
+        }
+        server.abort();
         Ok(())
     }
 }

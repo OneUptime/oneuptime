@@ -34,14 +34,15 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, Method};
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    header_texts, multipart_form, url_encoded_form, BoundedResponse, FormTooLarge, PinnedRequest,
-    PinnedRequestError, RetryConfig, StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
-    UrlEncodedForm, MAX_FORM_MB,
+    clean_header_name, clean_header_value, clean_header_value_text, header_texts, multipart_form,
+    url_encoded_form, BoundedResponse, FormTooLarge, PinnedRequest, PinnedRequestError,
+    RetryConfig, StepCertificateCheck, StepFailure, StepRequest, TlsOptions, UrlEncodedForm,
+    MAX_FORM_MB,
 };
 use ou_runtime::job_places::WaitsOutside;
 use url::{form_urlencoded, Url};
@@ -391,7 +392,7 @@ fn merge_headers(step_headers: &[(String, String)]) -> Vec<(String, String)> {
         if name.is_empty() {
             continue;
         }
-        set_header(&mut merged, name, clean_header_value(value));
+        set_header(&mut merged, name, clean_header_value_text(value));
     }
     if !merged
         .iter()
@@ -411,25 +412,6 @@ fn set_header(merged: &mut Vec<(String, String)>, name: &str, value: String) {
         Some(known) => known.1 = value,
         None => merged.push((name.to_string(), value)),
     }
-}
-
-/// axios's `sanitizeHeaderValue`, then its byte-string pass: control
-/// characters out, spaces and tabs trimmed, then all but Latin-1 out and
-/// trimmed again.
-fn clean_header_value(value: &str) -> String {
-    let value: String = value
-        .chars()
-        .filter(|c| !matches!(c, '\u{0}'..='\u{8}' | '\u{a}'..='\u{1f}' | '\u{7f}'))
-        .collect();
-    let value: String = trim_space_or_tab(&value)
-        .chars()
-        .filter(|c| matches!(c, '\t' | ' '..='~' | '\u{80}'..='\u{ff}'))
-        .collect();
-    trim_space_or_tab(&value).to_string()
-}
-
-fn trim_space_or_tab(text: &str) -> &str {
-    text.trim_matches(|c| c == ' ' || c == '\t')
 }
 
 /// The value of a merged header, whatever the case of its name.
@@ -520,15 +502,10 @@ fn search_params(body: &JsValue) -> Result<String, Failed> {
 fn header_map(merged: &[(String, String)]) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     for (name, value) in merged {
-        let header_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| format!("Header name must be a valid HTTP token [\"{name}\"]"))?;
-        // Every character left is Latin-1, sent as its one byte.
-        let bytes: Vec<u8> = value
-            .chars()
-            .filter_map(|c| u8::try_from(u32::from(c)).ok())
-            .collect();
-        // What is left after cleaning is always a valid value.
-        headers.extend(HeaderValue::from_bytes(&bytes).map(|value| (header_name, value)));
+        let Some(header_name) = clean_header_name(name)? else {
+            continue;
+        };
+        headers.insert(header_name, clean_header_value(value));
     }
     Ok(headers)
 }
@@ -884,7 +861,7 @@ mod tests {
     use axum::response::Response;
     use axum::routing::any;
     use axum::Router;
-    use http::{StatusCode, Uri};
+    use http::{HeaderValue, StatusCode, Uri};
     use ou_http_kit::testing::run_again;
     use ou_http_kit::{AllowlistEntry, WEBHOOK_PRIVATE_NETWORK_HINT};
     use parking_lot::Mutex;
@@ -972,7 +949,7 @@ mod tests {
                 headers.append(name, HeaderValue::from_static(value));
             }
             let latin1 = HeaderValue::from_bytes(b"caf\xe9");
-            headers.extend(latin1.map(|value| (HeaderName::from_static("x-latin1"), value)));
+            headers.extend(latin1.map(|value| (http::HeaderName::from_static("x-latin1"), value)));
         }
         response
     }

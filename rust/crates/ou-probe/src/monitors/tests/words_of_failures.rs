@@ -505,3 +505,101 @@ async fn an_answer_is_asked_for_in_the_codings_the_probe_reads() -> TestResult {
     assert_eq!(answered(&res), Some(json!({ "status": "ok" })));
     Ok(())
 }
+
+/// Regression test for #21664 and #21665: API monitors send `Content-Length: 0` on empty
+/// POST/PUT/PATCH, clean header names/values (trim, strip CR/LF, accept numbers/booleans and
+/// Latin-1 accents), and fail naming an invalid header token instead of silently dropping it.
+#[tokio::test]
+async fn api_monitor_cleans_headers_and_sends_content_length_zero() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_req = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = buf[..n].to_vec();
+                let req_lower = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                seen_req.lock().push(req);
+                let reply = if req_lower.starts_with("post ")
+                    || req_lower.starts_with("put ")
+                    || req_lower.starts_with("patch ")
+                {
+                    if req_lower.contains("\r\ncontent-length: 0\r\n") {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .as_slice()
+                    } else {
+                        b"HTTP/1.1 411 Length Required\r\nContent-Length: 3\r\nConnection: close\r\n\r\n411".as_slice()
+                    }
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .as_slice()
+                };
+                let _ = stream.write_all(reply).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let exec = executor()?;
+    for method in ["POST", "PUT", "PATCH"] {
+        let step = json!({
+            "monitorDestination": format!("http://127.0.0.1:{port}/empty"),
+            "requestType": method,
+        });
+        let res = run_step(&exec, "API", step).await?;
+        assert_eq!(res.is_online, Some(true), "{method}: {}", res.failure_cause);
+        assert_eq!(res.response_code, Some(200), "{method}");
+    }
+
+    let step = json!({
+        "monitorDestination": format!("http://127.0.0.1:{port}/hdrs"),
+        "requestType": "GET",
+        "requestHeaders": {
+            "Authorization": "Bearer abc\r\n",
+            "  X-Sp  ": "v",
+            "X-N": 5,
+            "X-B": true,
+            "X-U": "h\u{e9}"
+        }
+    });
+    let res = run_step(&exec, "API", step).await?;
+    assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+    let last_req = seen
+        .lock()
+        .last()
+        .cloned()
+        .ok_or("expected captured request")?;
+    let last_latin1: String = last_req.iter().map(|&b| char::from(b)).collect();
+    let last_lower = last_latin1.to_ascii_lowercase();
+    assert!(
+        last_lower.contains("authorization: bearer abc\r\n"),
+        "{last_latin1}"
+    );
+    assert!(last_lower.contains("x-sp: v\r\n"), "{last_latin1}");
+    assert!(last_lower.contains("x-n: 5\r\n"), "{last_latin1}");
+    assert!(last_lower.contains("x-b: true\r\n"), "{last_latin1}");
+    assert!(last_lower.contains("x-u: h\u{e9}\r\n"), "{last_latin1}");
+
+    let bad_hdr_step = json!({
+        "monitorDestination": format!("http://127.0.0.1:{port}/bad"),
+        "requestType": "GET",
+        "requestHeaders": { "bad name": "x" }
+    });
+    let bad_res = run_step(&exec, "API", bad_hdr_step).await?;
+    assert_eq!(bad_res.is_online, Some(false));
+    assert!(
+        bad_res.failure_cause.contains("bad name"),
+        "expected failure naming invalid header, got {}",
+        bad_res.failure_cause
+    );
+
+    server.abort();
+    Ok(())
+}

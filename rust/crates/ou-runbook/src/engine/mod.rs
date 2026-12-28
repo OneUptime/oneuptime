@@ -23,7 +23,7 @@ use crate::variables::{
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use ou_db_pg::{InteractionProps, PgService};
 use ou_http_kit::egress::check_address;
 use ou_http_kit::{

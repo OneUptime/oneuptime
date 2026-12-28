@@ -1,4 +1,6 @@
 use super::*;
+use ou_config::js_json::{self, JsValue};
+use ou_http_kit::{clean_header_name, clean_header_value, url_encoded_form};
 
 // ============================================================================
 // Pluggable Queue & Worker-Side Step Backends
@@ -282,14 +284,13 @@ fn describe_response_headers(headers: &HeaderMap) -> String {
 
 /// The response body as axios hands it to Node's step: text that parses as
 /// JSON is parsed - a JSON string is the text it holds, anything else is
-/// laid out with two-space indents as `JSON.stringify(data, null, 2)` does
-/// (serde_json writes an object's keys sorted, where JavaScript keeps the
-/// server's order) - and any other text is as it came.
+/// laid out with two-space indents as `JSON.stringify(data, null, 2)` does,
+/// keeping the server's key order - and any other text is as it came.
 fn describe_response_body(body: &str) -> String {
-    match serde_json::from_str::<Value>(body) {
-        Ok(Value::String(text)) => text,
-        Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or_default(),
-        Err(_) => body.to_string(),
+    match js_json::parse(body) {
+        Some(JsValue::String(text)) => text,
+        Some(parsed) => js_json::stringify_indented(&parsed),
+        None => body.to_string(),
     }
 }
 
@@ -373,21 +374,16 @@ impl DefaultWorkerStepExecutor {
         let own = payload.get("headers").and_then(Value::as_object);
         for (name, value) in own.or(parsed.as_ref()).into_iter().flatten() {
             let values = header_values(value);
-            let header = match HeaderName::from_bytes(name.as_bytes()) {
-                Ok(header) => header,
+            let header = match clean_header_name(name) {
+                Ok(Some(header)) => header,
+                Ok(None) => continue,
                 Err(_) if values.is_empty() => continue,
-                Err(_) => {
-                    return Err(format!(
-                        "Header name must be a valid HTTP token [\"{name}\"]"
-                    ))
-                }
+                Err(err) => return Err(err),
             };
             // A later header of the same name replaces an earlier one.
             headers.remove(&header);
             for text in values {
-                let value = HeaderValue::from_str(&text)
-                    .map_err(|_| format!("Invalid character in header content [\"{name}\"]"))?;
-                headers.append(header.clone(), value);
+                headers.append(header.clone(), clean_header_value(&text));
             }
             named.insert(header);
         }
@@ -395,8 +391,8 @@ impl DefaultWorkerStepExecutor {
         // Node parses a body that is JSON, and axios calls an object or an array JSON.
         let body = payload.get("body").and_then(Value::as_str);
         let is_json = body
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .is_some_and(|body| body.is_object() || body.is_array());
+            .and_then(js_json::parse)
+            .is_some_and(|body| body.is_object_like());
         let content_type = match *method {
             _ if is_json => Some("application/json"),
             Method::POST | Method::PUT | Method::PATCH => Some(FORM_CONTENT_TYPE),
@@ -515,10 +511,26 @@ impl DefaultWorkerStepExecutor {
         let headers = self
             .request_headers(&payload, &method)
             .map_err(|refusal| redact(&refusal))?;
+        let is_form = headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|media| media.trim().eq_ignore_ascii_case(FORM_CONTENT_TYPE));
         // The body goes as it is written rather than read and written again, so the order of its
-        // keys stays the author's.
-        let body = payload.get("body").and_then(Value::as_str);
-        let body = body.map(|text| bytes::Bytes::from(text.to_owned()));
+        // keys stays the author's. When `Content-Type` asks for a URL-encoded form and the body
+        // is a JSON object/array, encode it as form fields matching axios's `transformRequest`.
+        let body = match payload.get("body").and_then(Value::as_str) {
+            Some(text) if is_form => match js_json::parse(text) {
+                Some(parsed) if parsed.is_object_like() => {
+                    let encoded = url_encoded_form(&parsed)
+                        .map_err(|_| "Request form body exceeded the allowed size.".to_string())?;
+                    Some(bytes::Bytes::from(encoded))
+                }
+                _ => Some(bytes::Bytes::from(text.to_owned())),
+            },
+            Some(text) => Some(bytes::Bytes::from(text.to_owned())),
+            None => None,
+        };
 
         let retry = RetryConfig {
             max_attempts: 1,
