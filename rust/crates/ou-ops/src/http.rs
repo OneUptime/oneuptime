@@ -2,10 +2,12 @@
 //! Doctor.js's and BackupScriptRun.js's `defaultRequest`: no redirect
 //! followed, ten seconds, and an error said by its Node code.
 
+use std::fmt;
 use std::io::ErrorKind;
 use std::time::Duration;
 
 use ou_config::EnvSource;
+use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_http_kit::{
     causes, outbound_user_agent, through_the_outbound_proxy, tls_failure_code, with_roots,
     CertificateCheck, TrustRoots,
@@ -31,7 +33,7 @@ pub struct Answer {
 pub type Asked = Result<Answer, String>;
 
 /// A request: method, URL, Host header, other headers, JSON body.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request {
     /// GET or POST.
     pub method: reqwest::Method,
@@ -50,6 +52,35 @@ pub struct Request {
     /// The one certificate authority an `https` answer is trusted by, as
     /// PEM, in place of the system's: a Kubernetes cluster's own.
     pub ca: Option<String>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("host", &self.host)
+            .field("header_names", &header_names)
+            .field("has_body", &self.body.is_some())
+            .field("limit", &self.limit)
+            .field("timeout", &self.timeout)
+            .field("has_ca", &self.ca.is_some())
+            .finish()
+    }
+}
+
+/// Whether `request` carries internal credentials or targets a cluster CA and must therefore
+/// bypass outbound HTTP(S) proxies instead of leaking secrets to a proxy.
+fn should_bypass_outbound_proxy(request: &Request) -> bool {
+    if request.ca.is_some() {
+        return true;
+    }
+    request.headers.iter().any(|(name, _)| {
+        name.eq_ignore_ascii_case(CLUSTER_KEY_HEADER)
+            || name.eq_ignore_ascii_case("authorization")
+            || name.eq_ignore_ascii_case("x-oneuptime-cluster-key")
+    })
 }
 
 /// Why a request got no answer.
@@ -100,7 +131,13 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
         true => CertificateCheck::Skipped,
         false => CertificateCheck::of_process(),
     };
-    let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots))
+    let base_builder = with_roots(reqwest::Client::builder(), check, &roots);
+    let client_builder = if should_bypass_outbound_proxy(request) {
+        base_builder.no_proxy()
+    } else {
+        through_the_outbound_proxy(base_builder)
+    };
+    let client = client_builder
         .user_agent(own_name())
         .redirect(Policy::none())
         .timeout(request.timeout)
@@ -125,7 +162,13 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(NoAnswer::Failed)? {
         let room = request.limit.saturating_sub(bytes.len());
+        if room == 0 {
+            break;
+        }
         bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if bytes.len() >= request.limit {
+            break;
+        }
     }
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let json = serde_json::from_str(&body).ok();
@@ -210,5 +253,33 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn request_debug_redacts_header_values_and_bypasses_proxy_for_credentials() {
+        let req = Request {
+            method: reqwest::Method::POST,
+            url: "http://127.0.0.1:3002/api/admin/health/doctor".to_string(),
+            host: "127.0.0.1:3002".to_string(),
+            headers: vec![(
+                CLUSTER_KEY_HEADER.to_string(),
+                "super-secret-cluster-key".to_string(),
+            )],
+            body: Some(serde_json::json!({"token": "secret-body"})),
+            limit: 1024,
+            timeout: REQUEST_TIMEOUT,
+            ca: None,
+        };
+        let debug_text = format!("{req:?}");
+        assert!(!debug_text.contains("super-secret-cluster-key"));
+        assert!(!debug_text.contains("secret-body"));
+        assert!(should_bypass_outbound_proxy(&req));
+
+        let public_req = Request {
+            headers: Vec::new(),
+            body: None,
+            ..req
+        };
+        assert!(!should_bypass_outbound_proxy(&public_req));
     }
 }

@@ -27,6 +27,7 @@
 //! this does not: `--finished-at` takes an ISO time, as the docs say.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::io::Write;
 use std::time::Duration;
 
@@ -55,6 +56,12 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Backups listed per request: they pile up, a snapshot a day, until deleted.
 const PAGE_SIZE: usize = 500;
+
+/// Maximum pages walked before stopping so a looping API server cannot spin indefinitely.
+const MAX_BACKUP_PAGES: usize = 200;
+
+/// Maximum total Backup resources accumulated across pages.
+const MAX_BACKUP_ITEMS: usize = 100_000;
 
 /// The most of an answer read: a page of Backups is a few megabytes at most.
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -565,7 +572,8 @@ async fn list_backups(
     let ca = api_url.starts_with("https:").then_some(ca);
     let mut items = Vec::new();
     let mut next = String::new();
-    loop {
+    let mut seen_tokens: HashSet<String> = HashSet::new();
+    for _ in 0..MAX_BACKUP_PAGES {
         let mut query = format!("limit={PAGE_SIZE}");
         if !next.is_empty() {
             query = format!("{query}&continue={}", form_encoded(&next));
@@ -605,16 +613,21 @@ async fn list_backups(
                 None,
             ));
         };
-        items.extend(listed.iter().cloned());
+        let room = MAX_BACKUP_ITEMS.saturating_sub(items.len());
+        items.extend(listed.iter().take(room).cloned());
+        if items.len() >= MAX_BACKUP_ITEMS {
+            return Ok(items);
+        }
         next = page
             .pointer("/metadata/continue")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        if next.is_empty() {
+        if next.is_empty() || !seen_tokens.insert(next.clone()) {
             return Ok(items);
         }
     }
+    Ok(items)
 }
 
 /// The newest of a cluster's Backups: by when it was made, then by name,

@@ -291,12 +291,27 @@ impl Install {
         }
     }
 
-    /// A password setting, or DATABASE_PASSWORD when it is empty or names it.
+    /// Reads `DATABASE_PASSWORD` from `DATABASE_PASSWORD_FILE` when set and readable, falling
+    /// back to `DATABASE_PASSWORD`.
+    pub fn database_password(&self) -> String {
+        let file_path = self.env.or("DATABASE_PASSWORD_FILE", "");
+        let file_path = file_path.trim();
+        if !file_path.is_empty() {
+            if let Ok(contents) = fs::read_to_string(file_path) {
+                let trimmed = contents.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        self.env.or("DATABASE_PASSWORD", "")
+    }
+
+    /// A password setting, or DATABASE_PASSWORD (including DATABASE_PASSWORD_FILE) when it is
+    /// empty or names it.
     pub fn password(&self, name: &str) -> String {
         match self.env.get(name).unwrap_or_default() {
-            "" | "${DATABASE_PASSWORD}" | "$DATABASE_PASSWORD" => {
-                self.env.or("DATABASE_PASSWORD", "")
-            }
+            "" | "${DATABASE_PASSWORD}" | "$DATABASE_PASSWORD" => self.database_password(),
             password => password.to_string(),
         }
     }

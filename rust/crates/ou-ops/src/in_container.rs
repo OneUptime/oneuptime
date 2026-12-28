@@ -14,6 +14,7 @@
 //!   whether OneUptime's own server reaches an address, and if not, why.
 
 use std::error::Error as _;
+use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
@@ -130,7 +131,7 @@ pub enum InContainerCommand {
 }
 
 /// Outcome of reading the container's cluster key from `ONEUPTIME_SECRET_FILE` or `ONEUPTIME_SECRET`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ContainerClusterKey {
     /// The file path configured by `ONEUPTIME_SECRET_FILE`, if non-empty.
     pub key_file: Option<String>,
@@ -138,6 +139,19 @@ pub struct ContainerClusterKey {
     pub key_file_error: Option<String>,
     /// The URI-encoded `clusterkey` header value, or `None` if unset/shipped/unreadable.
     pub encoded_header: Option<String>,
+}
+
+impl fmt::Debug for ContainerClusterKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContainerClusterKey")
+            .field("key_file", &self.key_file)
+            .field("key_file_error", &self.key_file_error)
+            .field(
+                "encoded_header",
+                &self.encoded_header.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Maps an I/O error to a Node-style POSIX error code where possible.

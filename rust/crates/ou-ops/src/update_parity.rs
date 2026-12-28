@@ -1518,7 +1518,7 @@ pub(crate) fn run_compose_psql(
     let port = install.env.or("DATABASE_PORT", "5432");
     let user = install.env.or("DATABASE_USERNAME", "postgres");
     let name = install.env.or("DATABASE_NAME", "oneuptimedb");
-    let password = install.env.or("DATABASE_PASSWORD", "");
+    let password = install.database_password();
     let cmd = compose(
         &install.folder,
         &install.env,

@@ -131,13 +131,29 @@ fn can_go_back(
             .filter(|before| *before > current)
             .unwrap_or(current)
             .to_string();
+        let newest_ref = if release_in(folder).as_deref() == Some(newest.as_str()) {
+            "HEAD".to_string()
+        } else {
+            [newest.clone(), format!("v{newest}")]
+                .into_iter()
+                .find(|candidate| {
+                    git(
+                        runner,
+                        folder,
+                        &[
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            &format!("refs/tags/{candidate}"),
+                        ],
+                    )
+                    .succeeded()
+                })
+                .unwrap_or_else(|| newest.clone())
+        };
         let newest = ReleaseAt {
             version: &newest,
-            git_ref: if release_in(folder).as_deref() == Some(newest.as_str()) {
-                "HEAD"
-            } else {
-                &newest
-            },
+            git_ref: &newest_ref,
         };
         if !can_use_the_database(
             install,

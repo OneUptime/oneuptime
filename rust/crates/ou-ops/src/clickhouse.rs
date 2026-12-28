@@ -5,11 +5,13 @@
 //! clickhouse clickhouse-client`, as the scripts ask it, or at a URL of
 //! ClickHouse's HTTP interface (`--clickhouse-url`).
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use reqwest::redirect::Policy;
 
 use crate::compose::{compose, words};
 use crate::console::Console;
@@ -34,7 +36,7 @@ const INSERT_SETTINGS: [(&str, &str); 3] = [
 ];
 
 /// How ClickHouse is asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ClickHouse {
     /// `docker compose exec -T clickhouse clickhouse-client`, in the install's folder.
     Compose {
@@ -56,6 +58,40 @@ pub enum ClickHouse {
         /// Their password.
         password: String,
     },
+}
+
+impl fmt::Debug for ClickHouse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compose { folder, user, .. } => f
+                .debug_struct("ClickHouse::Compose")
+                .field("folder", folder)
+                .field("user", user)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Http { url, user, .. } => f
+                .debug_struct("ClickHouse::Http")
+                .field("url", url)
+                .field("user", user)
+                .field("password", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+/// Strips any embedded `user:pass@` authority portion from a raw URL string before reporting it.
+fn redact_raw_url(raw: &str) -> String {
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some((_, host_part)) = authority.rsplit_once('@') {
+            return format!(
+                "{scheme}://[REDACTED]@{host_part}{}",
+                &rest[authority_end..]
+            );
+        }
+    }
+    raw.to_string()
 }
 
 /// Whether `name` is a ClickHouse name the scripts take: letters, digits, `_`.
@@ -116,8 +152,9 @@ impl ClickHouse {
             .to_string();
         match url {
             Some(url) => {
-                let (url, given_user, given_password) =
-                    parts_of(url).ok_or_else(|| format!("--clickhouse-url {url} is not a URL."))?;
+                let (url, given_user, given_password) = parts_of(url).ok_or_else(|| {
+                    format!("--clickhouse-url {} is not a URL.", redact_raw_url(url))
+                })?;
                 Ok(Self::Http {
                     url,
                     user: given_user.unwrap_or(user),
@@ -187,8 +224,10 @@ async fn http(
         query.extend(INSERT_SETTINGS);
         query.push(("query", sql));
     }
-    // One of OneUptime's own services: never asked through the outbound proxy.
-    let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder()).no_proxy();
+    // One of OneUptime's own services: never asked through the outbound proxy or redirected.
+    let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .no_proxy()
+        .redirect(Policy::none());
     let client = ou_http_kit::connecting_within(builder, Duration::from_secs(10))
         .build()
         .map_err(said_http)?;

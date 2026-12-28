@@ -66,6 +66,19 @@ impl Default for UpgradePostgresArgs {
     }
 }
 
+/// Validates that `--target-version` is a safe PostgreSQL version/Docker tag
+/// (leading ASCII digit, followed only by ASCII alphanumerics, `.`, `-`, or `_`, max 64 chars).
+pub fn is_valid_target_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    let mut bytes = trimmed.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_digit()
+        && trimmed.len() <= 64
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 /// Extracts the leading major version integer (`"15.10"` -> `Some(15)`).
 pub fn major_of(version: &str) -> Option<u32> {
     let digits: String = version
@@ -470,7 +483,10 @@ fn planned_move<'a>(
         }
     };
     let to_version = args.target_version.trim().to_string();
-    let Some(to_major) = major_of(&to_version) else {
+    let Some(to_major) = is_valid_target_version(&to_version)
+        .then(|| major_of(&to_version))
+        .flatten()
+    else {
         console.say(&format!(
             "  {STOP} --target-version {to_version} is not a PostgreSQL major version."
         ));
