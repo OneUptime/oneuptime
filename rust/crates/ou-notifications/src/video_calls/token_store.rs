@@ -16,6 +16,7 @@
 //!   `client_credentials`.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -162,7 +163,7 @@ impl VideoCallTokenError {
 }
 
 /// Ready-to-use access token and connection metadata resolved by [`UnifiedVideoCallTokenStore`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UnifiedVideoCallToken {
     /// Bearer access token.
     pub access_token: String,
@@ -184,9 +185,25 @@ pub struct UnifiedVideoCallToken {
     pub organizer_user_id: Option<String>,
 }
 
+impl fmt::Debug for UnifiedVideoCallToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnifiedVideoCallToken")
+            .field("access_token", &"[REDACTED]")
+            .field("api_base_url", &self.api_base_url)
+            .field("provider", &self.provider)
+            .field("auth_method", &self.auth_method)
+            .field("connected_account_id", &self.connected_account_id)
+            .field("connected_account", &self.connected_account)
+            .field("granted_scope", &self.granted_scope)
+            .field("google_delegation_hint", &self.google_delegation_hint)
+            .field("organizer_user_id", &self.organizer_user_id)
+            .finish()
+    }
+}
+
 /// Single shared token store backing meeting creation, transcript fetching, OAuth token refresh,
 /// and idle sign-in keep-alive across all crates.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct UnifiedVideoCallTokenStore {
     endpoints: VideoCallProviderEndpoints,
     encryption_secret: String,
@@ -196,6 +213,27 @@ pub struct UnifiedVideoCallTokenStore {
     write_retry_base_delay: Duration,
     lock_timeout: Duration,
     lock_acquire_timeout: Duration,
+}
+
+impl fmt::Debug for UnifiedVideoCallTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnifiedVideoCallTokenStore")
+            .field("endpoints", &self.endpoints)
+            .field("encryption_secret", &"[REDACTED]")
+            .field(
+                "previous_encryption_secret",
+                &self
+                    .previous_encryption_secret
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field("has_locks", &self.locks.is_some())
+            .field("ssrf_policy", &self.ssrf_policy)
+            .field("write_retry_base_delay", &self.write_retry_base_delay)
+            .field("lock_timeout", &self.lock_timeout)
+            .field("lock_acquire_timeout", &self.lock_acquire_timeout)
+            .finish()
+    }
 }
 
 impl UnifiedVideoCallTokenStore {
@@ -1889,5 +1927,49 @@ mod token_store_unit_tests {
 
         srv.abort();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{UnifiedVideoCallToken, UnifiedVideoCallTokenStore};
+    use crate::video_calls::VideoCallProviderEndpoints;
+
+    #[test]
+    fn video_call_token_and_store_redact_secrets_in_debug() {
+        let token = UnifiedVideoCallToken {
+            access_token: "video-bearer-secret-21433".to_owned(),
+            api_base_url: Some("https://api.zoom.us/v2".to_owned()),
+            provider: "Zoom".to_owned(),
+            auth_method: "OAuth".to_owned(),
+            connected_account_id: None,
+            connected_account: None,
+            granted_scope: None,
+            google_delegation_hint: None,
+            organizer_user_id: None,
+        };
+        let token_dbg = format!("{token:?}");
+        assert!(token_dbg.contains("access_token: \"[REDACTED]\""));
+        assert!(!token_dbg.contains("video-bearer-secret-21433"));
+
+        let endpoints = VideoCallProviderEndpoints {
+            zoom_client_secret: Some("zoom-client-secret-21433".to_owned()),
+            google_client_secret: Some("google-client-secret-21433".to_owned()),
+            microsoft_client_secret: Some("ms-client-secret-21433".to_owned()),
+            ..VideoCallProviderEndpoints::default()
+        };
+        let store = UnifiedVideoCallTokenStore::new(
+            endpoints,
+            "enc-secret-current-21433",
+            Some("enc-secret-prev-21433".to_owned()),
+        );
+        let store_dbg = format!("{store:?}");
+        assert!(store_dbg.contains("encryption_secret: \"[REDACTED]\""));
+        assert!(store_dbg.contains("previous_encryption_secret: Some(\"[REDACTED]\")"));
+        assert!(!store_dbg.contains("enc-secret-current-21433"));
+        assert!(!store_dbg.contains("enc-secret-prev-21433"));
+        assert!(!store_dbg.contains("zoom-client-secret-21433"));
+        assert!(!store_dbg.contains("google-client-secret-21433"));
+        assert!(!store_dbg.contains("ms-client-secret-21433"));
     }
 }

@@ -3,6 +3,7 @@
 //! `AlertVideoCall` model hooks (`EventVideoCall.prepare`), and error formatting/recording
 //! (`VideoCallConnectionService.startMeeting`, `#14449`, `#14888`, `#15695`).
 
+use std::fmt;
 pub(super) use std::time::Duration;
 
 pub(super) use async_trait::async_trait;
@@ -93,7 +94,7 @@ fn encode_uri_component(value: &str) -> String {
 }
 
 /// Endpoints and OAuth client credentials used by video-call creation and transcripts.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VideoCallProviderEndpoints {
     /// Zoom OAuth client ID (`ZOOM_APP_CLIENT_ID`).
     pub zoom_client_id: Option<String>,
@@ -128,6 +129,41 @@ pub struct VideoCallProviderEndpoints {
     pub microsoft_teams_lookup_delay: Duration,
     /// Dashboard base URL used for meeting descriptions (`EventVideoCall.getEvent`).
     pub dashboard_url: DashboardUrl,
+}
+
+impl fmt::Debug for VideoCallProviderEndpoints {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoCallProviderEndpoints")
+            .field("zoom_client_id", &self.zoom_client_id)
+            .field(
+                "zoom_client_secret",
+                &self.zoom_client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("zoom_token_url", &self.zoom_token_url)
+            .field("zoom_api_base_url", &self.zoom_api_base_url)
+            .field("google_client_id", &self.google_client_id)
+            .field(
+                "google_client_secret",
+                &self.google_client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("google_token_url", &self.google_token_url)
+            .field("google_meet_api_base_url", &self.google_meet_api_base_url)
+            .field("microsoft_client_id", &self.microsoft_client_id)
+            .field(
+                "microsoft_client_secret",
+                &self.microsoft_client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("microsoft_tenant_id", &self.microsoft_tenant_id)
+            .field("microsoft_sign_in_origin", &self.microsoft_sign_in_origin)
+            .field("microsoft_graph_origin", &self.microsoft_graph_origin)
+            .field("microsoft_cloud_error", &self.microsoft_cloud_error)
+            .field(
+                "microsoft_teams_lookup_delay",
+                &self.microsoft_teams_lookup_delay,
+            )
+            .field("dashboard_url", &self.dashboard_url)
+            .finish()
+    }
 }
 
 impl Default for VideoCallProviderEndpoints {

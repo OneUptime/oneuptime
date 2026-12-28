@@ -168,15 +168,24 @@ pub struct UserPushDeviceRecord {
 }
 
 /// Saved `WorkspaceProjectAuthToken` record for a project's Slack or Microsoft Teams workspace.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkspaceAuthTokenRecord {
     pub auth_token: String,
     pub service_url: Option<String>,
 }
 
+impl fmt::Debug for WorkspaceAuthTokenRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceAuthTokenRecord")
+            .field("auth_token", &"[REDACTED]")
+            .field("service_url", &self.service_url)
+            .finish()
+    }
+}
+
 /// What the events of the server's mail service are checked with, as the Admin Dashboard saved it
 /// on `GlobalConfig`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct EmailEventSecrets {
     pub sendgrid_verification_key: Option<String>,
     pub mailgun_signing_key: Option<String>,
@@ -187,13 +196,55 @@ pub struct EmailEventSecrets {
     pub sns_allowed_topic_arns: Vec<String>,
 }
 
+impl fmt::Debug for EmailEventSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailEventSecrets")
+            .field(
+                "sendgrid_verification_key",
+                &self
+                    .sendgrid_verification_key
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field(
+                "mailgun_signing_key",
+                &self.mailgun_signing_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("postmark_basic_username", &self.postmark_basic_username)
+            .field(
+                "postmark_basic_password",
+                &self.postmark_basic_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "resend_webhook_secret",
+                &self.resend_webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("sns_allowed_topic_arns", &self.sns_allowed_topic_arns)
+            .finish()
+    }
+}
+
 /// Saved `GlobalConfig` Telegram settings read per-request.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct GlobalTelegramConfig {
     pub bot_token: Option<String>,
     pub bot_username: Option<String>,
     pub webhook_secret_token: Option<String>,
     pub poll_for_updates: bool,
+}
+
+impl fmt::Debug for GlobalTelegramConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GlobalTelegramConfig")
+            .field("bot_token", &self.bot_token.as_ref().map(|_| "[REDACTED]"))
+            .field("bot_username", &self.bot_username)
+            .field(
+                "webhook_secret_token",
+                &self.webhook_secret_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("poll_for_updates", &self.poll_for_updates)
+            .finish()
+    }
 }
 
 /// Saved `GlobalConfig` WhatsApp webhook/credentials read per-request.
@@ -723,6 +774,40 @@ mod stores_unit_tests {
         assert!(!rendered.contains("secret-access-token"));
         assert!(!rendered.contains("super-secret"));
         assert!(!rendered.contains("verify-secret"));
+
+        let ws = WorkspaceAuthTokenRecord {
+            auth_token: "xoxb-workspace-secret-21433".to_owned(),
+            service_url: Some("https://smba.trafficmanager.net/amer/".to_owned()),
+        };
+        let ws_dbg = format!("{ws:?}");
+        assert!(ws_dbg.contains("auth_token: \"[REDACTED]\""));
+        assert!(!ws_dbg.contains("xoxb-workspace-secret-21433"));
+
+        let email_secrets = EmailEventSecrets {
+            sendgrid_verification_key: Some("sg-key-21433".to_owned()),
+            mailgun_signing_key: Some("mg-key-21433".to_owned()),
+            postmark_basic_username: Some("postmark-user".to_owned()),
+            postmark_basic_password: Some("pm-pass-21433".to_owned()),
+            resend_webhook_secret: Some("whsec-resend-21433".to_owned()),
+            sns_allowed_topic_arns: vec!["arn:aws:sns:us-east-1:123:topic".to_owned()],
+        };
+        let email_dbg = format!("{email_secrets:?}");
+        assert!(email_dbg.contains("[REDACTED]"));
+        assert!(!email_dbg.contains("sg-key-21433"));
+        assert!(!email_dbg.contains("mg-key-21433"));
+        assert!(!email_dbg.contains("pm-pass-21433"));
+        assert!(!email_dbg.contains("whsec-resend-21433"));
+
+        let tg_cfg = GlobalTelegramConfig {
+            bot_token: Some("tg-global-bot-21433".to_owned()),
+            bot_username: Some("oneuptime_bot".to_owned()),
+            webhook_secret_token: Some("tg-global-hook-21433".to_owned()),
+            poll_for_updates: false,
+        };
+        let tg_dbg = format!("{tg_cfg:?}");
+        assert!(tg_dbg.contains("[REDACTED]"));
+        assert!(!tg_dbg.contains("tg-global-bot-21433"));
+        assert!(!tg_dbg.contains("tg-global-hook-21433"));
 
         let missing_err = no_call_sms_config_table();
         assert!(missing_err.to_string().contains("ProjectCallSMSConfig"));
