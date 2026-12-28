@@ -1617,3 +1617,119 @@ async fn a_test_runs_log_opens_with_who_started_it() -> TestResult {
     }
     Ok(())
 }
+
+/// A Run Workflow step given an uppercase UUID for itself or an ancestor in `call_chain`
+/// takes its `error` port immediately and queues zero child runs on live Postgres.
+#[tokio::test]
+async fn run_workflow_rejects_self_execution_and_cycles_regardless_of_uuid_case() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+
+    // Guarantee each workflow UUID has hex letters (a-f) so `.to_uppercase()` genuinely differs.
+    let mut wf_a = seed_workflow(pool, &project, json!({})).await?;
+    while wf_a == wf_a.to_uppercase() {
+        wf_a = seed_workflow(pool, &project, json!({})).await?;
+    }
+    let wf_a_upper = wf_a.to_uppercase();
+    let wf_a_graph = json!({
+        "nodes": [
+            built_step("start", "manual", json!({})),
+            built_step("call-self", "workflow-run", json!({ "workflowId": wf_a_upper })),
+            built_step("ok-branch", "log", json!({ "value": "unexpected-out-branch" })),
+            built_step("err-branch", "log", json!({ "value": "caught-self-upper" })),
+        ],
+        "edges": [
+            { "source": "start", "sourceHandle": "success", "target": "call-self" },
+            { "source": "call-self", "sourceHandle": "out", "target": "ok-branch" },
+            { "source": "call-self", "sourceHandle": "error", "target": "err-branch" },
+        ],
+    });
+    sqlx::query("UPDATE \"Workflow\" SET graph = $1 WHERE \"_id\" = $2::uuid")
+        .bind(&wf_a_graph)
+        .bind(&wf_a)
+        .execute(pool)
+        .await?;
+
+    let wf_b_graph = json!({
+        "nodes": [
+            built_step("start", "manual", json!({})),
+            built_step("call-ancestor", "workflow-run", json!({ "workflowId": wf_a_upper })),
+            built_step("ok-branch", "log", json!({ "value": "unexpected-out-branch" })),
+            built_step("err-branch", "log", json!({ "value": "caught-cycle-upper" })),
+        ],
+        "edges": [
+            { "source": "start", "sourceHandle": "success", "target": "call-ancestor" },
+            { "source": "call-ancestor", "sourceHandle": "out", "target": "ok-branch" },
+            { "source": "call-ancestor", "sourceHandle": "error", "target": "err-branch" },
+        ],
+    });
+    let wf_b = seed_workflow(pool, &project, json!({ "graph": wf_b_graph })).await?;
+
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = engine_on(
+        &store,
+        &queue,
+        Arc::new(RecordingIntegrationBackend::default()),
+    );
+
+    // 1. Self-execution with uppercase UUID goes to error port and enqueues no child run.
+    let self_log = engine.execute(start_of(&wf_a, json!({}))).await?;
+    assert_eq!(self_log.workflow_status, WorkflowStatus::Success);
+    assert!(
+        self_log
+            .logs
+            .contains("A workflow cannot execute itself. Use a different workflow ID."),
+        "logs: {}",
+        self_log.logs
+    );
+    assert!(self_log.logs.contains("caught-self-upper"));
+    assert!(!self_log.logs.contains("unexpected-out-branch"));
+    assert!(queue.queued_jobs().is_empty());
+
+    let wf_a_log_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"workflowId\" = $1::uuid")
+            .bind(&wf_a)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(wf_a_log_count, 1);
+
+    // 2. Calling an ancestor in call_chain using an uppercase UUID goes to error port
+    //    and enqueues zero child WorkflowLog rows.
+    let cycle_req = ExecuteWorkflowRequest {
+        call_chain: vec![wf_a.clone()],
+        ..start_of(&wf_b, json!({}))
+    };
+    let cycle_log = engine.execute(cycle_req).await?;
+    assert_eq!(cycle_log.workflow_status, WorkflowStatus::Success);
+    assert!(
+        cycle_log.logs.contains("Workflow cycle detected:"),
+        "logs: {}",
+        cycle_log.logs
+    );
+    assert!(cycle_log.logs.contains("caught-cycle-upper"));
+    assert!(!cycle_log.logs.contains("unexpected-out-branch"));
+    assert!(queue.queued_jobs().is_empty());
+
+    let wf_a_log_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM \"WorkflowLog\" WHERE \"workflowId\" = $1::uuid")
+            .bind(&wf_a)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(wf_a_log_count_after, 1);
+
+    // 3. assert_run_may_start rejects an uppercase ancestor in call_chain directly.
+    let start_err = engine
+        .execute(ExecuteWorkflowRequest {
+            call_chain: vec![wf_a_upper],
+            ..start_of(&wf_a, json!({}))
+        })
+        .await;
+    assert!(
+        matches!(start_err, Err(WorkflowError::CyclicWorkflow(_))),
+        "expected CyclicWorkflow, got {start_err:?}"
+    );
+    Ok(())
+}

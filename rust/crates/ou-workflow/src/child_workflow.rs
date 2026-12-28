@@ -64,7 +64,7 @@ async fn queue_child(
             ))
         }
     };
-    if child_id == workflow_id {
+    if child_id.eq_ignore_ascii_case(workflow_id) {
         return Err("A workflow cannot execute itself. Use a different workflow ID.".to_string());
     }
 
@@ -109,7 +109,11 @@ pub(crate) fn assert_run_may_start(
     req: &ExecuteWorkflowRequest,
     workflow: &WorkflowDefinition,
 ) -> Result<(), WorkflowError> {
-    if req.call_chain.contains(&workflow.id) {
+    if req
+        .call_chain
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&workflow.id))
+    {
         return Err(WorkflowError::CyclicWorkflow(format!(
             "Cyclic sub-workflow call detected for workflow '{}'.",
             workflow.id
@@ -153,7 +157,11 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
         payload: JsValue,
     ) -> Result<(), WorkflowError> {
         let chain = self.call_chain.join(" -> ");
-        if self.call_chain.iter().any(|id| id == target_workflow_id) {
+        if self
+            .call_chain
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(target_workflow_id))
+        {
             return Err(WorkflowError::CyclicWorkflow(format!(
                 "Workflow cycle detected: {chain} -> {target_workflow_id}. Refusing to enqueue to prevent infinite recursion."
             )));
@@ -526,6 +534,145 @@ mod tests {
                 false,
                 0
             )]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn self_execution_and_cycles_are_refused_regardless_of_uuid_case(
+    ) -> Result<(), WorkflowError> {
+        let hex_parent = "aaaa1111-bbbb-4ccc-8ddd-eeee2222ffff";
+        let hex_parent_upper = hex_parent.to_uppercase();
+        let hex_parent_mixed = "AaAa1111-bBbB-4CcC-8dDd-EeEe2222fFfF";
+        let hex_child = "1111aaaa-2222-4bbb-8ccc-3333dddd4444";
+        let hex_child_upper = hex_child.to_uppercase();
+
+        // 1. queue_child refuses uppercase and mixed-case self-execution
+        //    in both directions, without calling the invoker.
+        let step_invoker = Invoker::default();
+        for (current_id, requested_id) in [
+            (hex_parent, hex_parent_upper.as_str()),
+            (hex_parent, hex_parent_mixed),
+            (hex_parent_upper.as_str(), hex_parent),
+        ] {
+            let mut logs = StepLog::default();
+            let args: Map<String, Value> = json!({ "workflowId": requested_id })
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            let outcome = start_child(&args.into(), current_id, &step_invoker, &mut logs).await;
+            assert_eq!(outcome.execute_port, "error");
+            assert_eq!(
+                Value::from(outcome.return_values),
+                json!({
+                    "error": "A workflow cannot execute itself. Use a different workflow ID."
+                })
+            );
+        }
+        assert!(step_invoker.calls.lock().is_empty());
+
+        // An uppercase UUID of a different workflow still passes queue_child.
+        let mut logs = StepLog::default();
+        let args: Map<String, Value> = json!({ "workflowId": hex_child_upper })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let outcome = start_child(&args.into(), hex_parent, &step_invoker, &mut logs).await;
+        assert_eq!(outcome.execute_port, "out");
+        assert_eq!(step_invoker.calls.lock().len(), 1);
+
+        // 2. EngineChildInvoker::invoke_child refuses cycles regardless of UUID letter case.
+        let store = Arc::new(InMemoryWorkflowStore::default());
+        let queue = Arc::new(InMemoryWorkflowQueue::default());
+        store.upsert_workflow(workflow(
+            hex_parent,
+            "project",
+            "Parent",
+            WorkflowRunAs::Default,
+        ));
+        store.upsert_workflow(workflow(
+            &hex_parent_upper,
+            "project",
+            "Parent Upper",
+            WorkflowRunAs::Default,
+        ));
+        let make_invoker = |chain: Vec<String>| EngineChildInvoker {
+            parent_project_id: "project".to_string(),
+            caller_run_as: WorkflowRunAs::Default,
+            call_chain: chain,
+            store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
+            queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+        };
+
+        for (chain, target) in [
+            (
+                vec![hex_parent.to_string(), hex_child.to_string()],
+                hex_parent_upper.as_str(),
+            ),
+            (
+                vec![hex_parent.to_string(), hex_child.to_string()],
+                hex_parent_mixed,
+            ),
+            (
+                vec![hex_parent_upper.clone(), hex_child.to_string()],
+                hex_parent,
+            ),
+        ] {
+            let err = make_invoker(chain)
+                .invoke_child(target, json!({}).into())
+                .await;
+            assert!(
+                matches!(err, Err(WorkflowError::CyclicWorkflow(_))),
+                "expected CyclicWorkflow for target {target}, got {err:?}"
+            );
+        }
+        assert!(queue.queued_jobs().is_empty());
+
+        // 3. assert_run_may_start refuses cycles regardless of UUID letter case.
+        let make_req = |workflow_id: &str, call_chain: Vec<String>| ExecuteWorkflowRequest {
+            workflow_id: workflow_id.to_string(),
+            workflow_log_id: None,
+            data: json!({}).into(),
+            is_test_run: false,
+            is_dry_run: false,
+            call_chain,
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        };
+        let parent_def = workflow(hex_parent, "project", "Parent", WorkflowRunAs::Default);
+        let upper_def = workflow(
+            &hex_parent_upper,
+            "project",
+            "Parent",
+            WorkflowRunAs::Default,
+        );
+        for (req, def) in [
+            (
+                make_req(hex_parent, vec![hex_parent_upper.clone()]),
+                &parent_def,
+            ),
+            (
+                make_req(hex_parent, vec![hex_parent_mixed.to_string()]),
+                &parent_def,
+            ),
+            (
+                make_req(&hex_parent_upper, vec![hex_parent.to_string()]),
+                &upper_def,
+            ),
+        ] {
+            let err = assert_run_may_start(&req, def);
+            assert!(
+                matches!(err, Err(WorkflowError::CyclicWorkflow(_))),
+                "expected CyclicWorkflow from assert_run_may_start, got {err:?}"
+            );
+        }
+        assert!(
+            assert_run_may_start(&make_req(hex_parent, vec![hex_child_upper]), &parent_def).is_ok()
         );
         Ok(())
     }
