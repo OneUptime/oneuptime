@@ -44,7 +44,7 @@ pub struct OpenStackCatalogService {
 pub fn catalog_types_for(service: OpenStackServiceType) -> &'static [&'static str] {
     match service {
         OpenStackServiceType::Identity => &["identity"],
-        OpenStackServiceType::Compute => &["compute", "compute_legacy"],
+        OpenStackServiceType::Compute => &["compute"],
         OpenStackServiceType::Placement => &["placement"],
         OpenStackServiceType::Network => &["network"],
         OpenStackServiceType::Volume => &["block-storage", "volumev3", "volumev2", "volume"],

@@ -1400,7 +1400,7 @@ pub async fn collect_network(
                 key: "network_ip_availabilities".to_string(),
                 paging: OpenStackPaging::Links,
                 query: Vec::new(),
-                id_field: None,
+                id_field: Some("network_id".to_string()),
                 url: None,
             })
         })

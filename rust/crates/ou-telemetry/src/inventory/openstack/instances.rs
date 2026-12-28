@@ -1620,6 +1620,9 @@ pub fn clear_memory() {
 }
 
 #[cfg(test)]
+mod recordings_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1641,7 +1644,7 @@ mod tests {
         }
     }
 
-    fn envelope_of(readings: &Value, time_ms: u64) -> ResourceMetrics {
+    pub(super) fn envelope_of(readings: &Value, time_ms: u64) -> ResourceMetrics {
         let metrics = readings
             .as_array()
             .into_iter()
@@ -1677,10 +1680,10 @@ mod tests {
 
     /// A point as the fixture lists it: its metric's name and unit, its value, its time in
     /// milliseconds and its labels.
-    type FixturePoint = (String, String, f64, u64, BTreeMap<String, String>);
+    pub(super) type FixturePoint = (String, String, f64, u64, BTreeMap<String, String>);
 
     /// The points of `metrics`, as the fixture lists them: by name, value, time and labels.
-    fn points(metrics: &[OtlpMetric]) -> Vec<FixturePoint> {
+    pub(super) fn points(metrics: &[OtlpMetric]) -> Vec<FixturePoint> {
         let mut points: Vec<_> = metrics
             .iter()
             .flat_map(|metric| {

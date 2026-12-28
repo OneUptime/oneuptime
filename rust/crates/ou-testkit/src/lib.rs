@@ -20,6 +20,7 @@ mod captured_log;
 mod dashboard_routes;
 mod deliveries;
 mod differences;
+mod exported_series;
 #[cfg(unix)]
 mod failing_listener;
 mod failure_sentences;
@@ -40,6 +41,7 @@ pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
 pub use deliveries::Deliveries;
 pub use differences::schema_differences;
+pub use exported_series::ExportedSeries;
 #[cfg(unix)]
 pub use failing_listener::FailingListener;
 pub use failure_sentences::FailureSentences;

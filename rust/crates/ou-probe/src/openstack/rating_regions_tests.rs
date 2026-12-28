@@ -37,7 +37,7 @@ impl Cloud {
     }
 }
 
-fn answer(status: u16, body: &Value) -> OpenStackHttpResponse {
+pub(super) fn answer(status: u16, body: &Value) -> OpenStackHttpResponse {
     let header = |name: &str, value: &str| (name.to_string(), vec![value.to_string()]);
     OpenStackHttpResponse {
         status,
@@ -91,17 +91,20 @@ impl OpenStackTransport for Cloud {
     }
 }
 
-/// What a probe that was just started reports of `cloud`, collecting `regions`, or every region
-/// where none are named.
-async fn collected(cloud: &Arc<Cloud>, regions: &[&str]) -> OpenStackCollectionReport {
+/// What a probe that was just started collects `cloud` with.
+pub(super) fn deps_of<T: OpenStackTransport + 'static>(cloud: &Arc<T>) -> OpenStackCollectorDeps {
     let transport = Arc::clone(cloud);
     let memory = Arc::new(OpenStackCollectorMemory::new());
-    let deps = OpenStackCollectorDeps {
+    OpenStackCollectorDeps {
         resolve: Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::from([10, 0, 0, 1])]) })),
         create_transport: Arc::new(move |_, _| transport.clone()),
         ..OpenStackCollectorDeps::live(memory, TrustedCas::default(), "18.8.0".to_string())
-    };
-    let job = OpenStackCollectionJob {
+    }
+}
+
+/// The job to collect `regions` of a cloud, or every region where none are named.
+pub(super) fn job_of(regions: &[&str]) -> OpenStackCollectionJob {
+    OpenStackCollectionJob {
         open_stack_cloud_id: "cloud-1".to_string(),
         cloud_name: "Berlin".to_string(),
         auth_url: "https://keystone.cloud.test:5000/v3".to_string(),
@@ -115,8 +118,11 @@ async fn collected(cloud: &Arc<Cloud>, regions: &[&str]) -> OpenStackCollectionR
         collection_interval_in_minutes: 1,
         settings_version: 1,
         options: OpenStackCollectionOptions::default(),
-    };
-    collect_openstack(&job, &deps).await
+    }
+}
+
+async fn collected(cloud: &Arc<Cloud>, regions: &[&str]) -> OpenStackCollectionReport {
+    collect_openstack(&job_of(regions), &deps_of(cloud)).await
 }
 
 /// The points of `metric` in `report`: their region, the regions their CloudKitty is for, and

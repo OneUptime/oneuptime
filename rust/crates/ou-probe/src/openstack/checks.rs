@@ -47,6 +47,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
+#[cfg(test)]
+mod launch_tests;
 mod lifecycle_cloud;
 mod lifecycle_run;
 
