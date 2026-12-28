@@ -64,6 +64,9 @@ pub fn strip_html_comments(input: &str) -> String {
             let close = open + 4 + rel_close + 3;
             rest.replace_range(open..close, "");
             search_from = open.saturating_sub(3);
+            while search_from > 0 && !rest.is_char_boundary(search_from) {
+                search_from -= 1;
+            }
         } else {
             rest.truncate(open);
             break;
@@ -489,7 +492,16 @@ fn resolve_safe_file(root: &Path, relative_path: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    candidate.is_file().then_some(candidate)
+    if !candidate.is_file() {
+        return None;
+    }
+    if let Ok(canon_root) = root.canonicalize() {
+        let canon_candidate = candidate.canonicalize().ok()?;
+        if !canon_candidate.starts_with(&canon_root) {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 /// Serves `/oneuptime-assets/*`, `/oneuptime-assets/brand/*`, and `/oneuptime-assets/mermaid/*`
@@ -1588,6 +1600,34 @@ mod tests {
             .await?
             .to_bytes();
         assert_eq!(&body[..], b"gzip-bytes");
+        Ok(())
+    }
+
+    #[test]
+    fn strip_html_comments_handles_multibyte_utf8_before_comment() {
+        assert_eq!(
+            strip_html_comments("a\u{2014}<!-- hidden -->b"),
+            "a\u{2014}b"
+        );
+        assert_eq!(strip_html_comments("\u{1F680}<!-- x -->ok"), "\u{1F680}ok");
+        assert_eq!(
+            strip_html_comments("\u{00E9}<!<!-- nested -->-- outer -->done"),
+            "\u{00E9}done"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_safe_file_rejects_symlinks_outside_root() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("static");
+        std::fs::create_dir_all(&root)?;
+        let outside = dir.path().join("secret.txt");
+        std::fs::write(&outside, "secret")?;
+        std::os::unix::fs::symlink(&outside, root.join("escape.txt"))?;
+
+        let assets = StaticAssets::new(Some(root));
+        assert!(assets.resolve_under_root("/escape.txt").is_none());
         Ok(())
     }
 }

@@ -10,6 +10,8 @@ use url::Url;
 pub const DEFAULT_CONTRIBUTORS: u64 = 120;
 /// Floor commit count shown before the first GitHub fetch finishes.
 pub const DEFAULT_COMMITS: u64 = 52_000;
+/// Maximum response body size read from a single GitHub stats API page.
+const MAX_GITHUB_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Public GitHub contributor record rendered on `/about`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,7 +147,8 @@ impl GitHubStatsStore {
         if !resp.status().is_success() {
             return Err(format!("github stars HTTP {}", resp.status()));
         }
-        let json: Value = resp.json().await.map_err(map_reqwest_err)?;
+        let body = read_response_bytes_bounded(resp, MAX_GITHUB_RESPONSE_BYTES).await?;
+        let json: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
         if let Some(count) = json.get("stargazers_count").and_then(Value::as_u64) {
             if count > 0 {
                 self.set_stars(count);
@@ -159,6 +162,7 @@ impl GitHubStatsStore {
     pub async fn refresh_stats(&self, api_base: &str) -> Result<(), String> {
         let client = github_http_client()?;
         let base = api_base.trim_end_matches('/');
+        let base_url = Url::parse(base).map_err(|e| format!("invalid github api_base: {e}"))?;
 
         // 1. Contributors walk (bounded to 10 pages of 100)
         let mut collected = Vec::new();
@@ -176,7 +180,11 @@ impl GitHubStatsStore {
                 .get("link")
                 .and_then(|v| v.to_str().ok())
                 .map(ToString::to_string);
-            let Ok(page_items) = resp.json::<Vec<GitHubContributor>>().await else {
+            let Ok(body) = read_response_bytes_bounded(resp, MAX_GITHUB_RESPONSE_BYTES).await
+            else {
+                break;
+            };
+            let Ok(page_items) = serde_json::from_slice::<Vec<GitHubContributor>>(&body) else {
                 break;
             };
             let is_empty = page_items.is_empty();
@@ -186,7 +194,15 @@ impl GitHubStatsStore {
                 break;
             }
             match link_header_rel_url(link_hdr.as_deref(), "next") {
-                Some(next) => url = next,
+                Some(next) => {
+                    let Ok(parsed_next) = Url::parse(&next) else {
+                        break;
+                    };
+                    if !is_same_origin(&base_url, &parsed_next) {
+                        break;
+                    }
+                    url = next;
+                }
                 None => {
                     complete = true;
                     break;
@@ -217,6 +233,32 @@ fn map_reqwest_err(err: reqwest::Error) -> String {
     err.to_string()
 }
 
+fn is_same_origin(base: &Url, candidate: &Url) -> bool {
+    base.scheme() == candidate.scheme()
+        && base.host_str() == candidate.host_str()
+        && base.port_or_known_default() == candidate.port_or_known_default()
+}
+
+async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len as usize > max_bytes)
+    {
+        return Err("github stats response exceeded maximum byte limit".to_string());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(map_reqwest_err)? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("github stats response exceeded maximum byte limit".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn github_http_client() -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -229,6 +271,7 @@ fn github_http_client() -> Result<reqwest::Client, String> {
     );
     ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(map_reqwest_err)
@@ -303,6 +346,7 @@ mod tests {
     use super::*;
     use crate::test_support::joined;
     use axum::{http::HeaderValue, routing::get, Json, Router};
+    use std::sync::Arc;
     use tokio::net::TcpListener;
 
     #[test]
@@ -570,6 +614,96 @@ mod tests {
         let _ = tx4.send(());
         joined(s4).await?;
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_stats_ignores_cross_origin_next_link_and_does_not_follow_redirects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let external_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let external_hits_c = Arc::clone(&external_hits);
+        let external_app = Router::new().route(
+            "/secret",
+            get(move || {
+                let hits = Arc::clone(&external_hits_c);
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Json(serde_json::json!([]))
+                }
+            }),
+        );
+        let ext_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let ext_addr = ext_listener.local_addr()?;
+        let (tx_ext, rx_ext) = tokio::sync::oneshot::channel::<()>();
+        let ext_srv = tokio::spawn(async move {
+            let _ = axum::serve(ext_listener, external_app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_ext.await;
+                })
+                .await;
+        });
+
+        let ext_url = format!("http://{ext_addr}/secret");
+        let ext_url_redirect = ext_url.clone();
+        let api_app = Router::new()
+            .route(
+                "/repos/oneuptime/oneuptime",
+                get(move || {
+                    let loc = ext_url_redirect.clone();
+                    async move {
+                        (
+                            axum::http::StatusCode::FOUND,
+                            [(axum::http::header::LOCATION, loc)],
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/contributors",
+                get(move || {
+                    let next_link = format!("<{ext_url}>; rel=\"next\"");
+                    async move {
+                        let mut hdrs = axum::http::HeaderMap::new();
+                        if let Ok(val) = HeaderValue::from_str(&next_link) {
+                            hdrs.insert("link", val);
+                        }
+                        let item = GitHubContributor {
+                            login: "alice".into(),
+                            avatar_url: "https://example.com/a.png".into(),
+                            html_url: "https://github.com/alice".into(),
+                            contributions: 1,
+                        };
+                        (hdrs, Json(vec![item]))
+                    }
+                }),
+            )
+            .route(
+                "/repos/oneuptime/oneuptime/commits",
+                get(|| async { Json(serde_json::json!([])) }),
+            );
+        let api_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let api_addr = api_listener.local_addr()?;
+        let (tx_api, rx_api) = tokio::sync::oneshot::channel::<()>();
+        let api_srv = tokio::spawn(async move {
+            let _ = axum::serve(api_listener, api_app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_api.await;
+                })
+                .await;
+        });
+
+        let store = GitHubStatsStore::new();
+        let base = format!("http://{api_addr}");
+        // Redirect must not be followed to external_app.
+        assert!(store.refresh_stars(&base).await.is_err());
+        // Cross-origin Link: rel="next" must not be fetched.
+        store.refresh_stats(&base).await?;
+        assert_eq!(external_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = tx_api.send(());
+        let _ = tx_ext.send(());
+        joined(api_srv).await?;
+        joined(ext_srv).await?;
         Ok(())
     }
 }

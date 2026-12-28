@@ -3,9 +3,11 @@
 use clap::Parser;
 use ou_config::{AppConfig, AppRole, ConfigWarning, EnvSource};
 use ou_home::{
-    build_home_router, spawn_home_background_jobs, HomeJobsConfig, HomeServerConfig, HomeState,
-    DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS,
+    build_home_router, spawn_home_background_jobs, HomeJobsConfig, HomeServerConfig,
+    HomeServerConfigOverrides, HomeState,
 };
+#[cfg(test)]
+use ou_home::{DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS};
 use ou_runtime::listen::{address, listen};
 use ou_runtime::printing::{self, print_last};
 use ou_runtime::{
@@ -15,8 +17,11 @@ use ou_runtime::{
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
+
+const HOME_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// CLI flags for `oneuptime-home`.
 #[derive(Debug, Parser)]
@@ -49,31 +54,6 @@ pub struct HomeCli {
     pub disable_background_jobs: bool,
 }
 
-fn first_existing_dir(candidates: &[&str]) -> Option<PathBuf> {
-    candidates.iter().map(PathBuf::from).find(|p| p.is_dir())
-}
-
-fn first_existing_file(candidates: &[&str]) -> Option<PathBuf> {
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
-}
-
-fn resolve_opt_dir(
-    cli_val: Option<PathBuf>,
-    env: &EnvSource,
-    env_key: &str,
-    defaults: &[&str],
-) -> Option<PathBuf> {
-    cli_val
-        .or_else(|| env.get_non_empty(env_key).map(PathBuf::from))
-        .or_else(|| first_existing_dir(defaults))
-}
-
-fn resolve_opt_file(env: &EnvSource, env_key: &str, defaults: &[&str]) -> Option<PathBuf> {
-    env.get_non_empty(env_key)
-        .map(PathBuf::from)
-        .or_else(|| first_existing_file(defaults))
-}
-
 /// Builds `HomeServerConfig` from validated `AppConfig`, `EnvSource`, and CLI path overrides,
 /// auto-discovering standard container paths (`/usr/src/...`) when present on disk. A setting
 /// that falls back to its default is added to `warnings`.
@@ -83,131 +63,16 @@ pub fn build_home_config(
     cli: &HomeCli,
     warnings: &mut Vec<ConfigWarning>,
 ) -> HomeServerConfig {
-    let host = app_config.host.clone();
-    let home_url = format!("{}://{host}", app_config.http_protocol);
-    // As `GoogleTagManagerEnabled` in EnvironmentConfig.ts: only where billing is on (exactly
-    // "true"), so a self-hosted install never loads googletagmanager.com; on there by default.
-    let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
-    let enable_gtm =
-        billing_enabled && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
-    let disable_mcp_oauth = env.parse_switch("DISABLE_MCP_OAUTH", false, false, warnings);
-    let app_port = env.parse_port("APP_PORT", 3002, warnings);
-    let api_host = env
-        .get_non_empty("SERVER_APP_HOSTNAME")
-        .map(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.starts_with('[') {
-                if trimmed.contains("]:") {
-                    trimmed.to_string()
-                } else {
-                    format!("{trimmed}:{app_port}")
-                }
-            } else if trimmed.contains(':') {
-                trimmed.to_string()
-            } else {
-                format!("{trimmed}:{app_port}")
-            }
-        })
-        .or_else(|| env.get_non_empty("APP_API_HOSTNAME"))
-        .unwrap_or_else(|| format!("app:{app_port}"));
-
-    let blog_root = cli
-        .blog_dir
-        .clone()
-        .or_else(|| env.get_non_empty("BLOG_ROOT_PATH").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/usr/src/blog"));
-
-    // Said when it falls back, as `TrustedProxyHops` in EnvironmentConfig.ts is.
-    let trusted_proxy_hops = env.get_non_empty("TRUSTED_PROXY_HOPS").map_or(
-        DEFAULT_TRUSTED_PROXY_HOPS,
-        |raw| {
-            raw.parse::<usize>().unwrap_or_else(|_| {
-                warnings.push(ConfigWarning {
-                    key: "TRUSTED_PROXY_HOPS".to_string(),
-                    message: format!("invalid proxy hop count '{raw}' (expected a whole number, 0 or more), falling back to {DEFAULT_TRUSTED_PROXY_HOPS}"),
-                });
-                DEFAULT_TRUSTED_PROXY_HOPS
-            })
+    HomeServerConfig::from_env(
+        app_config,
+        env,
+        HomeServerConfigOverrides {
+            static_dir: cli.static_dir.clone(),
+            tailwind_dir: cli.tailwind_dir.clone(),
+            blog_dir: cli.blog_dir.clone(),
         },
-    );
-    let hsts_max_age_seconds = env
-        .get_non_empty("HSTS_MAX_AGE_SECONDS")
-        .and_then(|raw| {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                trimmed.parse::<u64>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(DEFAULT_HSTS_MAX_AGE_SECONDS);
-
-    HomeServerConfig {
-        host,
-        home_url,
-        enable_google_tag_manager: enable_gtm,
-        mcp_oauth_enabled: !disable_mcp_oauth,
-        static_dir: resolve_opt_dir(
-            cli.static_dir.clone(),
-            env,
-            "HOME_STATIC_DIR",
-            &["/usr/src/app/Static", "Static"],
-        ),
-        tailwind_dir: resolve_opt_dir(
-            cli.tailwind_dir.clone(),
-            env,
-            "HOME_TAILWIND_DIR",
-            &["/usr/src/app/build/tailwind", "build/tailwind"],
-        ),
-        blog_root,
-        blog_history_root: resolve_opt_dir(
-            None,
-            env,
-            "BLOG_HISTORY_PATH",
-            &["/usr/src/blog-history"],
-        ),
-        install_script_path: resolve_opt_file(
-            env,
-            "INSTALL_SCRIPT_PATH",
-            &["/usr/src/app/Scripts/Install.sh", "Scripts/Install.sh"],
-        ),
-        compose_quickstart_path: resolve_opt_file(
-            env,
-            "COMPOSE_QUICKSTART_PATH",
-            &["/usr/src/compose.quickstart.yml", "compose.quickstart.yml"],
-        ),
-        compose_seccomp_path: resolve_opt_file(
-            env,
-            "COMPOSE_SECCOMP_PATH",
-            &[
-                "/usr/src/compose.quickstart.seccomp.json",
-                "compose.quickstart.seccomp.json",
-            ],
-        ),
-        vendor_assets_dir: resolve_opt_dir(
-            None,
-            env,
-            "VENDOR_ASSETS_DIR",
-            &["/usr/src/Common/Static/Vendor"],
-        ),
-        brand_assets_dir: resolve_opt_dir(
-            None,
-            env,
-            "BRAND_ASSETS_DIR",
-            &["/usr/src/Common/Static/Brand"],
-        ),
-        mermaid_assets_dir: resolve_opt_dir(
-            None,
-            env,
-            "MERMAID_ASSETS_DIR",
-            &["/usr/src/Common/build/mermaid-browser"],
-        ),
-        reseller_inquiry_email: env.get_non_empty("RESELLER_INQUIRY_EMAIL"),
-        notification_email_url: format!("http://{api_host}/api/notification/email/send"),
-        cluster_key: env.get_non_empty("ONEUPTIME_SECRET"),
-        trusted_proxy_hops,
-        hsts_max_age_seconds,
-    }
+        warnings,
+    )
 }
 
 /// Builds `HomeJobsConfig` from environment and CLI flags. A setting that falls back to its
@@ -223,13 +88,15 @@ pub fn build_jobs_config(
     HomeJobsConfig::for_environment(is_dev, !disabled)
 }
 
-/// Binds and serves `oneuptime-home` (plus optional background jobs) until `shutdown` triggers.
-pub async fn serve_home_with_shutdown(
+/// Binds and serves `oneuptime-home` (plus optional background jobs) until `shutdown` triggers,
+/// bounding graceful drain to `drain_timeout` so half-open connections cannot stall shutdown.
+async fn serve_home_with_drain_timeout(
     app_config: &AppConfig,
     home_config: HomeServerConfig,
     jobs_config: HomeJobsConfig,
     runtime_state: RuntimeState,
     shutdown: Arc<ShutdownController>,
+    drain_timeout: Duration,
 ) -> Result<String, String> {
     let state = HomeState::new(home_config)?;
     let bg_handles = spawn_home_background_jobs(
@@ -249,18 +116,57 @@ pub async fn serve_home_with_shutdown(
     tracing::info!(%local_addr, "oneuptime-home listening");
 
     let shutdown_signal: ShutdownSignal = shutdown.subscribe();
-    let _ = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal.wait())
-    .await;
+    let serve_signal = shutdown_signal.clone();
+    let mut server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(serve_signal.wait())
+        .await;
+    });
+
+    tokio::select! {
+        _ = &mut server_task => {}
+        () = shutdown_signal.wait() => {
+            if tokio::time::timeout(drain_timeout, &mut server_task)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    drain_ms = drain_timeout.as_millis() as u64,
+                    "oneuptime-home did not finish draining within timeout; cutting remaining connections"
+                );
+                server_task.abort();
+                let _ = server_task.await;
+            }
+        }
+    }
 
     shutdown.trigger(runtime_state.gate());
     for handle in bg_handles {
         let _ = handle.await;
     }
     Ok(format!("stopped {local_addr}"))
+}
+
+/// Binds and serves `oneuptime-home` (plus optional background jobs) until `shutdown` triggers.
+pub async fn serve_home_with_shutdown(
+    app_config: &AppConfig,
+    home_config: HomeServerConfig,
+    jobs_config: HomeJobsConfig,
+    runtime_state: RuntimeState,
+    shutdown: Arc<ShutdownController>,
+) -> Result<String, String> {
+    serve_home_with_drain_timeout(
+        app_config,
+        home_config,
+        jobs_config,
+        runtime_state,
+        shutdown,
+        HOME_SHUTDOWN_DRAIN_TIMEOUT,
+    )
+    .await
 }
 
 /// Installs OS `SIGINT` / `SIGTERM` handlers forwarding into `shutdown` + `gate`. Both are
@@ -410,7 +316,6 @@ async fn run(mut env: EnvSource) -> ExitCode {
 mod tests {
     use super::*;
     use std::future::IntoFuture;
-    use std::time::Duration;
     use tokio::net::TcpListener;
 
     /// Tests never install process-wide signal handlers.
@@ -761,6 +666,54 @@ mod tests {
             without_port.notification_email_url,
             "http://[::1]:3009/api/notification/email/send"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn home_shutdown_cuts_half_open_connections_after_drain_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncWriteExt;
+
+        let probe = TcpListener::bind("127.0.0.1:0").await?;
+        let port = probe.local_addr()?.port();
+        drop(probe);
+
+        let env = EnvSource::from_pairs([("BIND_HOST", "127.0.0.1")]);
+        let app_config = AppConfig::from_env(&env, Some(AppRole::Home), Some(port))?;
+        let home_config = HomeServerConfig::default();
+        let jobs_config = HomeJobsConfig::for_environment(false, false);
+        let runtime = RuntimeState::new("home", "OneUptime", "18.8.0", "drain-test");
+        let gate = runtime.gate().clone();
+        let shutdown = Arc::new(ShutdownController::new());
+
+        let server = tokio::spawn({
+            let shutdown = Arc::clone(&shutdown);
+            async move {
+                serve_home_with_drain_timeout(
+                    &app_config,
+                    home_config,
+                    jobs_config,
+                    runtime,
+                    shutdown,
+                    Duration::from_millis(150),
+                )
+                .await
+            }
+        });
+
+        let mut stream = loop {
+            match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(s) => break s,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        // Send an incomplete HTTP request head so the server stays busy until drain timeout.
+        stream.write_all(b"GET / HTTP/1.1\r\n").await?;
+
+        shutdown.trigger(&gate);
+        let stopped = tokio::time::timeout(Duration::from_secs(5), server).await???;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+        drop(stream);
         Ok(())
     }
 }
