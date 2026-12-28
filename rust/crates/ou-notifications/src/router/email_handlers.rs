@@ -95,6 +95,19 @@ async fn forget_email_event(state: &NotificationRouterState, ev: &EmailEvent) {
         .await;
 }
 
+/// Maximum length accepted for a Standard Webhooks / Svix header value (`MAX_HEADER_LENGTH`).
+const STANDARD_WEBHOOK_MAX_HEADER_LENGTH: usize = 4_096;
+
+/// Reads the first non-empty trimmed header value from `names` (preferring `svix-*` over
+/// Standard Webhooks `webhook-*`), rejecting values longer than [`STANDARD_WEBHOOK_MAX_HEADER_LENGTH`].
+fn standard_webhook_header<'a>(headers: &'a HeaderMap, names: [&str; 2]) -> Option<&'a str> {
+    names.into_iter().find_map(|name| {
+        header_str(headers, name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= STANDARD_WEBHOOK_MAX_HEADER_LENGTH)
+    })
+}
+
 /// Checks a post of `service`'s events with what is saved for that service now: a change counts for
 /// the next event, on every server. `Err` is the answer to a post that is not taken.
 async fn check_email_event(
@@ -140,10 +153,21 @@ async fn check_email_event(
         }
         DeliveryProvider::Resend => {
             let secret = secrets.resend_webhook_secret.ok_or_else(not_set_up)?;
-            let id = header_str(headers, "svix-id").unwrap_or("");
-            let ts = header_str(headers, "svix-timestamp").unwrap_or("");
-            let sig = header_str(headers, "svix-signature").unwrap_or("");
-            verify_resend_event(&secret, id, ts, sig, body, Utc::now().timestamp())
+            let id = standard_webhook_header(headers, ["svix-id", "webhook-id"]);
+            let ts = standard_webhook_header(headers, ["svix-timestamp", "webhook-timestamp"]);
+            let sig = standard_webhook_header(headers, ["svix-signature", "webhook-signature"]);
+            match (id, ts, sig) {
+                (Some(id), Some(ts), Some(sig)) => {
+                    verify_resend_event(&secret, id, ts, sig, body, Utc::now().timestamp())
+                }
+                _ => {
+                    return Err(refuse(
+                        service,
+                        StatusCode::UNAUTHORIZED,
+                        "The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.",
+                    ));
+                }
+            }
         }
         DeliveryProvider::AmazonSes if !secrets.sns_allowed_topic_arns.is_empty() => {
             return check_sns_message(state, &secrets.sns_allowed_topic_arns, body).await;
@@ -285,5 +309,42 @@ mod tests {
                 assert!(!is_first_email_event(&state, event).await);
             }
         }
+    }
+
+    #[test]
+    fn standard_webhook_header_accepts_svix_and_webhook_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut headers = HeaderMap::new();
+        headers.insert("webhook-id", "  msg_fallback  ".parse()?);
+        assert_eq!(
+            standard_webhook_header(&headers, ["svix-id", "webhook-id"]),
+            Some("msg_fallback")
+        );
+
+        // Blank svix-* falls back to webhook-*.
+        headers.insert("svix-id", "   ".parse()?);
+        assert_eq!(
+            standard_webhook_header(&headers, ["svix-id", "webhook-id"]),
+            Some("msg_fallback")
+        );
+
+        // Non-empty svix-* takes precedence over webhook-*.
+        headers.insert("svix-id", "msg_svix".parse()?);
+        assert_eq!(
+            standard_webhook_header(&headers, ["svix-id", "webhook-id"]),
+            Some("msg_svix")
+        );
+
+        // Oversized header values are ignored.
+        let mut oversized = HeaderMap::new();
+        oversized.insert(
+            "webhook-signature",
+            "a".repeat(STANDARD_WEBHOOK_MAX_HEADER_LENGTH + 1).parse()?,
+        );
+        assert_eq!(
+            standard_webhook_header(&oversized, ["svix-signature", "webhook-signature"]),
+            None
+        );
+        Ok(())
     }
 }
