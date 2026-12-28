@@ -1388,9 +1388,17 @@ async fn ask_ai_routes_and_helpers_cover_cancel_resume_from_inbox_and_http_guard
         .bind(run_id)
         .execute(&pool)
         .await?;
+    let state_without_llm = AiState::with_pipeline_store(
+        Arc::new(LLMClient::new()),
+        Arc::new(PgAiPipelinesStore::with_service(
+            pool.clone(),
+            Arc::clone(&db),
+        )),
+    )
+    .with_auth_resolver(auth.clone());
     assert!(matches!(
         resume_from_inbox(
-            &state,
+            &state_without_llm,
             &props,
             (project_id, user_id),
             (Some(conv_id), msg_id),

@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission, UserType,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -216,19 +219,37 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
 
     // Long metric name and long explicit name clip to Monitor.name varchar(100), and creating a
     // second monitor with the same 100-char name in a unique-name project numbers within 100 chars.
+    // Unique-name enforcement applies to non-root callers (`!props.is_root`), matching production.
     sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = TRUE WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
         .await?;
+    let mut member_props = InteractionProps {
+        user_type: UserType::User,
+        tenant_id: Some(project_id.to_string()),
+        user_id: Some(user_id.to_string()),
+        ..InteractionProps::default()
+    };
+    member_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let unique_ctx = SetupActionContext {
+        props: member_props,
+        ..ctx
+    };
     let long_metric = format!("k8s.container.cpu.{}", "throttled_".repeat(12));
     let long_metric_args = obj(json!({
         "kind": "metric",
         "metricName": long_metric,
         "threshold": 1
     }));
-    let long_metric_prep = action.prepare(long_metric_args, &ctx).await;
+    let long_metric_prep = action.prepare(long_metric_args, &unique_ctx).await;
     let long_metric_exec = action
-        .execute(&long_metric_prep.arguments, &ctx)
+        .execute(&long_metric_prep.arguments, &unique_ctx)
         .await
         .map_err(|e| format!("long metric execute: {e:?}"))?;
     assert_eq!(long_metric_exec.row_count, 1);
@@ -249,9 +270,9 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
         "address": "1.1.1.1",
         "name": long_explicit
     }));
-    let explicit_prep = action.prepare(explicit_args, &ctx).await;
+    let explicit_prep = action.prepare(explicit_args, &unique_ctx).await;
     let first_exec = action
-        .execute(&explicit_prep.arguments, &ctx)
+        .execute(&explicit_prep.arguments, &unique_ctx)
         .await
         .map_err(|e| format!("long explicit execute #1: {e:?}"))?;
     let first_name = first_exec
@@ -262,7 +283,7 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
     assert_eq!(first_name.encode_utf16().count(), 100);
 
     let second_exec = action
-        .execute(&explicit_prep.arguments, &ctx)
+        .execute(&explicit_prep.arguments, &unique_ctx)
         .await
         .map_err(|e| format!("long explicit execute #2: {e:?}"))?;
     let second_name = second_exec

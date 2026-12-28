@@ -1324,6 +1324,7 @@ impl Call<'_> {
             is_global_provider: is_unowned_global_provider(provider),
             request_timeout_in_seconds: provider
                 .request_timeout_in_seconds
+                .filter(|seconds| *seconds > 0)
                 .and_then(|seconds| u64::try_from(seconds).ok()),
             azure_api_version: None,
         };

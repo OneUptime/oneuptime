@@ -1,9 +1,10 @@
 //! Every email rolls up in the category Node filed it in, under Node's
-//! heading, in Node's order: the Rust table is held to Node's
+//! heading, in Node's order: the Rust table is held to
 //! `NotificationEmailRollupCategory.ts` (`ROLLUP_CATEGORY_BY_EVENT_TYPE`,
 //! `ROLLUP_CATEGORY_LABEL`, `ROLLUP_CATEGORY_ORDER`), with the event types'
 //! words read from `NotificationSettingEventType.ts`. The emails that never
-//! roll up are those of `NotificationEmailRollupPolicy.ts`.
+//! roll up are pinned in Rust (`NEVER_ROLLED_UP_EVENT_TYPES`) and checked
+//! against `NotificationSettingEventType.ts`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -246,24 +247,60 @@ fn the_emails_filed_by_their_words_before_are_filed_as_node_filed_them() {
     }
 }
 
+/// The `NotificationSettingEventType` members whose emails must never be rolled up
+/// (preserved from the retired `NotificationEmailRollupPolicy.ts` contract).
+const PINNED_NEVER_ROLLED_UP_MEMBERS: &[&str] = &[
+    "SEND_WHEN_USER_IS_ON_CALL_ROSTER",
+    "SEND_WHEN_USER_IS_NEXT_ON_CALL_ROSTER",
+    "SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER",
+    "SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS",
+    "SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED",
+    "SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION",
+    "SEND_SECURITY_CASE_TARGET_NOTIFICATION",
+    "SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION",
+    "SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION",
+    "SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION",
+    "SEND_CLOUD_COST_REPORT_NOTIFICATION",
+];
+
+/// Shrink-only exception list: the only `ON_CALL` enum members allowed to roll up
+/// (policy/schedule membership and ownership notices, never pages).
+const ROLLUP_ELIGIBLE_ON_CALL_ADMIN_MEMBERS: &[&str] = &[
+    "SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY",
+    "SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY",
+    "SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION",
+    "SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION",
+];
+
 #[test]
 fn what_cannot_wait_is_what_node_never_rolled_up() -> TestResult {
     let event_words = event_words()?;
-    let policy = node_file("NotificationEmailRollupPolicy.ts")?;
-    let list = between(
-        &policy,
-        "export const NEVER_ROLLED_UP_EVENT_TYPES",
-        "\n  ]);",
-    )?;
-    let never = names_after(list, "NotificationSettingEventType.")
+    assert_eq!(event_words.len(), 78);
+    let never = PINNED_NEVER_ROLLED_UP_MEMBERS
         .iter()
-        .map(|name| event_words.get(name).ok_or_else(|| format!("no {name}")))
+        .map(|name| {
+            event_words
+                .get(*name)
+                .ok_or_else(|| format!("no NotificationSettingEventType.{name}"))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(never.len(), 11);
     assert_eq!(NEVER_ROLLED_UP_EVENT_TYPES, never);
-    for words in event_words.values() {
-        assert_eq!(may_roll_up(words), !never.contains(&words), "{words}");
+    let mut eligible_count = 0;
+    for (member, words) in &event_words {
+        let eligible = may_roll_up(words);
+        assert_eq!(eligible, !never.contains(&words), "{words}");
+        if eligible {
+            eligible_count += 1;
+            if member.contains("ON_CALL") {
+                assert!(
+                    ROLLUP_ELIGIBLE_ON_CALL_ADMIN_MEMBERS.contains(&member.as_str()),
+                    "unexpected rollup-eligible ON_CALL event {member}"
+                );
+            }
+        }
     }
+    assert_eq!(eligible_count, 67);
     assert!(!may_roll_up("Not an event type"));
     Ok(())
 }

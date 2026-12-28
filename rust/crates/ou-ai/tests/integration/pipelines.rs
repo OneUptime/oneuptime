@@ -327,16 +327,17 @@ async fn records_that_do_not_exist_are_left_alone() -> TestResult {
 #[tokio::test]
 async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     let (app, state) = app();
+    let project_id = "00000000-0000-4000-8000-000000000001";
     // Missing suggestionId is refused (400), never inserts a stray row (#14463 #2).
     let (status, _) = post(
         &app,
         "/api/auto-remediation/approve",
-        json!({"projectId": "p1"}),
+        json!({"projectId": project_id}),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let mut sug = AutoRemediationSuggestionRecord::new("sug-p1", "p1", "Suggested");
+    let mut sug = AutoRemediationSuggestionRecord::new("sug-p1", project_id, "Suggested");
     sug.suggestion_type = "CommandPlan".to_string();
     sug.command_plan = Some(json!({"commands": [{
         "sequence": 1,
@@ -353,22 +354,28 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         .await?;
 
     // A kubectl plan changes no cloud account: nothing to dry-run.
-    let (status, _) = post(
+    let (status, reply) = post(
         &app,
         "/api/auto-remediation/dry-run",
-        json!({"projectId": "p1", "suggestionId": "sug-p1"}),
+        json!({"projectId": project_id, "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        reply["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("nothing to dry-run")),
+        "{reply}"
+    );
     let (status, _) = post(
         &app,
         "/api/auto-remediation/approve",
-        json!({"projectId": "p1", "suggestionId": "sug-p1"}),
+        json!({"projectId": project_id, "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
     // A command that never runs is refused, whoever approves its plan.
-    let mut sug = AutoRemediationSuggestionRecord::new("sug-p2", "p1", "Suggested");
+    let mut sug = AutoRemediationSuggestionRecord::new("sug-p2", project_id, "Suggested");
     sug.suggestion_type = "CommandPlan".to_string();
     sug.command_plan = Some(json!({"commands": [{
         "sequence": 1,
@@ -386,7 +393,7 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
     let (status, reply) = post(
         &app,
         "/api/auto-remediation/approve",
-        json!({"projectId": "p1", "suggestionId": "sug-p2"}),
+        json!({"projectId": project_id, "suggestionId": "sug-p2"}),
     )
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN);

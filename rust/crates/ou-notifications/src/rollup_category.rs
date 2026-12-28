@@ -1,9 +1,9 @@
 //! Which burst and which section of the rollup email each email is counted
-//! in: Node's `NotificationEmailRollupCategory` (`ROLLUP_CATEGORY_BY_EVENT_TYPE`,
+//! in: `NotificationEmailRollupCategory` (`ROLLUP_CATEGORY_BY_EVENT_TYPE`,
 //! `ROLLUP_CATEGORY_LABEL`, `ROLLUP_CATEGORY_ORDER` in
 //! `packages/Common/Types/NotificationSetting/NotificationEmailRollupCategory.ts`),
-//! and which emails are in none, as they cannot wait: Node's
-//! `NEVER_ROLLED_UP_EVENT_TYPES` (`NotificationEmailRollupPolicy.ts` beside it).
+//! and which emails are in none, as they cannot wait:
+//! `NEVER_ROLLED_UP_EVENT_TYPES`.
 //!
 //! Every event type is filed by the table, not by words in its name: an
 //! incoming call policy's owner notices are on-call emails, so they never hold

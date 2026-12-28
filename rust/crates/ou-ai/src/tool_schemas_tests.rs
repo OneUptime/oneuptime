@@ -16,7 +16,7 @@ use ou_testkit::tool_schemas::lists_without_items;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Where a definition is not Node's word for word, and why.
-const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 22] = [
+const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 24] = [
     (
         "open_code_pull_request",
         &["description", "title.description"],
@@ -130,6 +130,16 @@ const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 22] = [
         "query_ai_insights",
         &["status.description"],
         "which of the statuses asks for attention",
+    ),
+    (
+        "set_up_website_monitoring",
+        &["description", "emailOnStatusChange"],
+        "monitor status changed email starts off by default and takes explicit opt-in",
+    ),
+    (
+        "set_up_slo",
+        &["targetPercentage.description"],
+        "SLO target percentage caps at 99.999",
     ),
 ];
 
