@@ -175,7 +175,8 @@ pub use exception_store::{
     TELEMETRY_EXCEPTION_UPSERT_BATCH_SIZE,
 };
 pub use ingestion_keys::{
-    BillingDisabled, IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
+    forget_project_admission, BillingDisabled, IngestionKeyError, KeySecrets, PayAsYouGo,
+    PgIngestionKeys, ProjectAdmission,
 };
 pub use key_rate_limit::ValkeyRpmLimiter;
 pub use openstack_scrub::scrub_openstack_secrets;

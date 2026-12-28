@@ -73,6 +73,12 @@ pub(super) use ou_db_pg::{
     PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, ScopePredicate, SqlxPgExecutor,
     UpdateBy,
 };
+pub(super) use ou_model_hooks::api_key::API_KEY_CACHE_GENERATION_NAMESPACE;
+pub(super) use ou_model_hooks::cache_generations::{
+    bump_cache_generations, format_cache_key, DEFAULT_GENERATION_TTL,
+};
+pub(super) use ou_model_hooks::deps::HookCache;
+pub(super) use ou_model_hooks::resource_defaults::TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE;
 pub(super) use ou_model_hooks::ScheduleRosterRefresherRelay;
 pub(super) use ou_notifications::email_log::EmailAbout;
 pub(super) use ou_notifications::email_service::{EmailSendOptions, MailService};
@@ -282,7 +288,7 @@ impl PublicNoteApproverReconcilerRelay {
 /// What the hooks of this crate work with beside the service each write runs through
 /// ([`register_model_hooks_with_deps`]). A server without some part (a test's) leaves it at its
 /// default.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CoreHookDeps {
     /// Builds people's permissions again once a team, or who belongs to it, changes.
     pub permissions: PermissionRefreshRelay,
@@ -304,6 +310,31 @@ pub struct CoreHookDeps {
     pub schedule_roster_refresher: ScheduleRosterRefresherRelay,
     /// Follows up the public notes waiting for approval once who belongs to a team changes.
     pub public_note_approver_reconciler: PublicNoteApproverReconcilerRelay,
+    /// Shared hook cache (Valkey + Pub/Sub) so project deletion bumps API key and ingestion key
+    /// cache generations across every replica immediately.
+    pub hook_cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for CoreHookDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreHookDeps")
+            .field("permissions", &self.permissions)
+            .field("access_changes", &self.access_changes)
+            .field("billing", &self.billing)
+            .field("has_message_limits", &self.message_limits.is_some())
+            .field("has_invitation_windows", &self.invitation_windows.is_some())
+            .field(
+                "has_enterprise_features",
+                &self.enterprise_features.is_some(),
+            )
+            .field("schedule_roster_refresher", &self.schedule_roster_refresher)
+            .field(
+                "public_note_approver_reconciler",
+                &self.public_note_approver_reconciler,
+            )
+            .field("has_hook_cache", &self.hook_cache.is_some())
+            .finish()
+    }
 }
 
 /// Same as [`register_model_hooks_with_billing`], also wiring `message_limits`
@@ -346,7 +377,8 @@ pub fn register_model_hooks_with_deps(
             ProjectHooks::with_billing_config(deps.billing)
                 .with_permissions(deps.permissions.clone())
                 .with_access_changes(deps.access_changes)
-                .with_enterprise_features(deps.enterprise_features.clone()),
+                .with_enterprise_features(deps.enterprise_features.clone())
+                .with_hook_cache(deps.hook_cache),
         ),
     )?;
     registry.register("TableView", Arc::new(TableViewHooks))?;

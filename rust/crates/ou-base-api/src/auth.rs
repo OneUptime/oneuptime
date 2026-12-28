@@ -686,10 +686,13 @@ async fn authenticate_mcp_delegation(
     if resolver.is_user_blocked(&claims.user_id).await? {
         return Err(user_blocked());
     }
-    // Node asks only whether the project is blocked, and one it cannot find is not: the
-    // membership check below answers for it.
-    let project = resolver.get_project(&claims.project_id).await?;
-    if project.as_ref().is_some_and(|p| p.is_blocked) {
+    let Some(project) = resolver.get_project(&claims.project_id).await? else {
+        return Err(DbError::NotAuthenticated(
+            "You are no longer a member of the project this MCP client is connected to."
+                .to_string(),
+        ));
+    };
+    if project.is_blocked {
         return Err(project_blocked());
     }
 
@@ -723,10 +726,8 @@ async fn authenticate_mcp_delegation(
         .user_tenant_access_permission
         .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
     props.user_team_ids = team_ids;
-    if let Some(project) = project {
-        props.current_plan = project.current_plan;
-        props.is_subscription_unpaid = project.is_subscription_unpaid;
-    }
+    props.current_plan = project.current_plan;
+    props.is_subscription_unpaid = project.is_subscription_unpaid;
     Ok(props)
 }
 
@@ -776,9 +777,10 @@ async fn authenticate_api_key(
             permissions,
             is_read_only,
         } => {
-            // As for an MCP client: a project that cannot be found is not blocked.
-            let project = resolver.get_project(&project_id).await?;
-            if project.as_ref().is_some_and(|p| p.is_blocked) {
+            let Some(project) = resolver.get_project(&project_id).await? else {
+                return Err(tenant_not_found());
+            };
+            if project.is_blocked {
                 return Err(project_blocked());
             }
             resolver.project_is_active(&project_id);
@@ -797,10 +799,8 @@ async fn authenticate_api_key(
             props
                 .user_tenant_access_permission
                 .insert(project_id.to_ascii_lowercase(), permissions);
-            if let Some(project) = project {
-                props.current_plan = project.current_plan;
-                props.is_subscription_unpaid = project.is_subscription_unpaid;
-            }
+            props.current_plan = project.current_plan;
+            props.is_subscription_unpaid = project.is_subscription_unpaid;
             Ok(props)
         }
     }
@@ -2607,12 +2607,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_credential_whose_project_cannot_be_found_has_no_plan(
+    async fn a_credential_whose_project_cannot_be_found_is_refused(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let resolver = setup_resolver()?;
         let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
-        // An MCP client of a project that cannot be found: not blocked, so its member is let in.
+        // An MCP client of a project that cannot be found is refused even if stale permissions
+        // remain cached for that project.
         resolver.set_user_tenant_permissions(
             U1,
             gone,
@@ -2633,19 +2634,19 @@ mod tests {
                 can_write: true,
             },
         );
-        let mcp = authenticate_request(
+        let mcp_err = authenticate_request(
             &resolver,
             &request(&[(
                 HEADER_MCP_DELEGATION,
                 HeaderValue::from_static("mcp-of-gone-project"),
             )]),
         )
-        .await?;
-        assert_eq!(mcp.tenant_id.as_deref(), Some(gone));
-        assert!(mcp.tenant_access(gone).is_some());
-        assert_eq!(mcp.current_plan, None);
+        .await
+        .err()
+        .ok_or("MCP client of a gone project must be refused")?;
+        assert_eq!(mcp_err.http_status(), 401);
 
-        // An API key of one: let in, pinned to it.
+        // An API key of a missing/deleted project is refused with 405 TenantNotFound.
         let key = "abababab-abab-4bab-8bab-abababababab";
         resolver.add_project_api_key(
             Uuid::parse_str(key)?,
@@ -2655,12 +2656,72 @@ mod tests {
             UserTenantAccessPermission::default(),
             true,
         );
-        let api = authenticate_request(
+        let api_err = authenticate_request(
             &resolver,
             &request(&[(HEADER_API_KEY, HeaderValue::from_static(key))]),
         )
+        .await
+        .err()
+        .ok_or("API key of a gone project must be refused")?;
+        assert_eq!(api_err.http_status(), 405);
+        assert_eq!(api_err.to_string(), TENANT_NOT_FOUND_MESSAGE);
+
+        // A live project without a plan still authenticates with `current_plan == None`.
+        let planless = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        resolver.add_project(ProjectAuthState {
+            project_id: planless.into(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            U1,
+            planless,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        resolver.add_mcp_token(
+            "mcp-of-planless-project",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777778".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: planless.into(),
+                can_write: true,
+            },
+        );
+        let mcp = authenticate_request(
+            &resolver,
+            &request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-planless-project"),
+            )]),
+        )
         .await?;
-        assert_eq!(api.tenant_id.as_deref(), Some(gone));
+        assert_eq!(mcp.tenant_id.as_deref(), Some(planless));
+        assert!(mcp.tenant_access(planless).is_some());
+        assert_eq!(mcp.current_plan, None);
+
+        let planless_key = "abababab-abab-4bab-8bab-abababababac";
+        resolver.add_project_api_key(
+            Uuid::parse_str(planless_key)?,
+            planless,
+            "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdce",
+            "Key of a planless project",
+            UserTenantAccessPermission::default(),
+            true,
+        );
+        let api = authenticate_request(
+            &resolver,
+            &request(&[(HEADER_API_KEY, HeaderValue::from_static(planless_key))]),
+        )
+        .await?;
+        assert_eq!(api.tenant_id.as_deref(), Some(planless));
         assert!(api.is_read_only_credential);
         assert_eq!(api.current_plan, None);
         Ok(())
@@ -3001,6 +3062,68 @@ mod tests {
         resolver.block_user(U1);
         let refused = authenticate_request(&resolver, &request(&[session, in_project])).await;
         assert!(refused.is_err());
+        assert!(resolver.take_active().is_empty());
+        Ok(())
+    }
+
+    /// A missing or deleted project must refuse both project API keys and MCP delegation tokens,
+    /// even if stale tenant permissions remain cached for that project, and must not record the
+    /// missing project as active.
+    #[tokio::test]
+    async fn missing_project_rejects_api_key_and_mcp_even_with_stale_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const GONE_PROJECT: &str = "44444444-4444-4444-8444-444444444444";
+        let resolver = setup_resolver()?;
+        // Deliberately seed stale permissions for a project that does not exist in `projects`.
+        resolver.set_user_tenant_permissions(
+            U1,
+            GONE_PROJECT,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec!["team-stale".to_string()],
+        );
+        resolver.add_mcp_token(
+            "stale-mcp",
+            McpDelegationClaims {
+                grant_id: "99999999-9999-4999-8999-999999999999".into(),
+                client_id: "claude".into(),
+                client_name: "Claude Desktop".into(),
+                user_id: U1.into(),
+                project_id: GONE_PROJECT.into(),
+                can_write: true,
+            },
+        );
+        let mcp_err = authenticate_request(
+            &resolver,
+            &request(&[(HEADER_MCP_DELEGATION, HeaderValue::from_static("stale-mcp"))]),
+        )
+        .await
+        .err()
+        .ok_or("MCP token for missing project must be refused")?;
+        assert_eq!(mcp_err.http_status(), 401);
+        assert!(resolver.take_active().is_empty());
+
+        let orphan_key = Uuid::new_v4();
+        resolver.add_project_api_key(
+            orphan_key,
+            GONE_PROJECT,
+            Uuid::new_v4().to_string(),
+            "GoneProjectKey",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        let key_header = HeaderValue::from_str(&orphan_key.to_string())?;
+        let key_err = authenticate_request(&resolver, &request(&[(HEADER_API_KEY, key_header)]))
+            .await
+            .err()
+            .ok_or("API key for missing project must be refused")?;
+        assert_eq!(key_err.http_status(), 405);
+        assert_eq!(key_err.to_string(), TENANT_NOT_FOUND_MESSAGE);
         assert!(resolver.take_active().is_empty());
         Ok(())
     }

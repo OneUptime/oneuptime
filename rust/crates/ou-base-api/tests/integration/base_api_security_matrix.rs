@@ -1159,8 +1159,7 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
         "You are no longer a member of the project this MCP client is connected to."
     );
 
-    // Project API key whose project cannot be found: not blocked, so the key is let in, pinned
-    // to its project, with no plan to read (Node does not refuse it either).
+    // Project API key whose project cannot be found (or was deleted) must be rejected.
     let orphan_key = Uuid::new_v4();
     resolver.add_project_api_key(
         orphan_key,
@@ -1172,7 +1171,7 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
     );
     let mut ak_h = HeaderMap::new();
     ak_h.insert("apikey", HeaderValue::from_str(&orphan_key.to_string())?);
-    let ak_props = authenticate_request(
+    let ak_err = authenticate_request(
         &resolver,
         &AuthRequestInput {
             path_params: HashMap::new(),
@@ -1181,10 +1180,11 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
             body: None,
         },
     )
-    .await?;
-    assert_eq!(ak_props.tenant_id.as_deref(), Some(missing_proj.as_str()));
-    assert_eq!(ak_props.api_key_name.as_deref(), Some("Orphan"));
-    assert_eq!(ak_props.current_plan, None);
+    .await
+    .err()
+    .ok_or("an API key of a missing project was let in")?;
+    assert_eq!(ak_err.http_status(), 405);
+    assert_eq!(ak_err.to_string(), "Invalid tenantId");
 
     // User JWT with valid project where user has NO tenant permissions row, and tenantless non-MT request
     let p_blocked = Uuid::new_v4().to_string();

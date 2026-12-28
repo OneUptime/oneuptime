@@ -22,10 +22,10 @@ use ou_telemetry::auth::{
 };
 use ou_telemetry::cache_generations::CACHE_GENERATIONS_CHANNEL;
 use ou_telemetry::ingestion_keys::{
-    is_uuid, secret_digest, secret_digests_match, BillingDisabled, IngestionKeyError, KeySecrets,
-    PayAsYouGo, PgIngestionKeys, ProjectAdmission, LAST_USED_THROTTLE,
-    PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE, PROJECT_BLOCKED_MESSAGE, PROTECTED_AT_REST_MARKER,
-    TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+    forget_project_admission, is_uuid, secret_digest, secret_digests_match, BillingDisabled,
+    IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
+    LAST_USED_THROTTLE, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE, PROJECT_BLOCKED_MESSAGE,
+    PROTECTED_AT_REST_MARKER, TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
 };
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
@@ -699,9 +699,10 @@ async fn a_usable_keys_project_is_held_to_the_admission_on_every_use() -> TestRe
         ))
     );
     let admission = keys.admission();
-    assert!(!admission.is_project_blocked("not-a-project").await?);
+    // Invalid or nonexistent projects fail closed (never admitted).
+    assert!(admission.is_project_blocked("not-a-project").await?);
     assert!(
-        !admission
+        admission
             .is_project_blocked(&Uuid::new_v4().to_string())
             .await?
     );
@@ -1050,5 +1051,65 @@ async fn the_otlp_routes_answer_a_missing_wrong_disabled_expired_and_right_key_a
     );
     assert!(keys.pool().is_closed());
     assert!(Arc::strong_count(&keys.clock()) >= 1);
+    Ok(())
+}
+
+/// Soft-deleting a project immediately stops cached telemetry ingestion keys, active
+/// `current_policy_by_id` sessions, and direct `ProjectAdmission::admit` checks once
+/// `forget_project_admission` and key generation bumps run, even while `"TelemetryIngestionKey"`
+/// still has `deletedAt IS NULL`.
+#[tokio::test]
+async fn soft_deleting_project_immediately_rejects_cached_ingestion_keys_and_admission(
+) -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let row = Row::node_server();
+    insert(&db.pool, &db.project_id, &row).await?;
+    let clock = ManualClock::new();
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let keys = keys_on(
+        &db.pool,
+        &clock,
+        Setup {
+            cache: Some(cache),
+            ..Setup::default()
+        },
+    );
+    let admission = keys.admission();
+    let digest = secret_digest(SERVER);
+
+    // Warm both the key lookup cache, the current-state cache, and ProjectAdmission's cache.
+    assert!(keys.resolve(SERVER).await?.is_some());
+    assert!(keys.current_policy_by_id(&row.id, &digest).await?.is_some());
+    assert!(!admission.is_project_blocked(&db.project_id).await?);
+    admission.admit(&db.project_id).await?;
+
+    // Soft-delete the project without deleting its child TelemetryIngestionKey row.
+    sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW() WHERE _id = $1::uuid"#)
+        .bind(&db.project_id)
+        .execute(&db.pool)
+        .await?;
+
+    // Evicting ProjectAdmission alone refuses even a still-cached key immediately (0s advance).
+    forget_project_admission(&db.project_id);
+    assert!(admission.is_project_blocked(&db.project_id).await?);
+    assert_eq!(
+        admission.admit(&db.project_id).await,
+        Err(IngestionKeyError::ProjectBlocked(
+            PROJECT_BLOCKED_MESSAGE.into()
+        ))
+    );
+    assert_eq!(
+        keys.resolve(SERVER).await,
+        Err(IngestionKeyError::ProjectBlocked(
+            PROJECT_BLOCKED_MESSAGE.into()
+        ))
+    );
+
+    // Once the key's generation is also bumped, lookup and session checks return Ok(None).
+    keys.forget_keys(std::slice::from_ref(&row.id)).await;
+    assert!(keys.resolve(SERVER).await?.is_none());
+    assert!(keys.current_policy_by_id(&row.id, &digest).await?.is_none());
     Ok(())
 }
