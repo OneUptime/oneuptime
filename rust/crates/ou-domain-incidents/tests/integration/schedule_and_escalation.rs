@@ -578,8 +578,11 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
 
 async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() -> TestResult {
     let (auth, _admin_jwt, _member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, members) =
+    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock, members) =
         ou_domain_incidents::testing::bundle(auth, "enc-secret");
+    inc_store
+        .upsert_project(ProjectRecord::new(PROJ_ID, "Acme"))
+        .await?;
     members.add(PROJ_ID, USER_A).await?;
     members.add(PROJ_ID, USER_B).await?;
     let t0 = Utc
@@ -587,6 +590,13 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
         .single()
         .ok_or("dt")?;
     clock.set(t0);
+    ou_domain_incidents::testing::open_incident(
+        inc_store.as_ref(),
+        (PROJ_ID, INC_1),
+        "DB latency spike",
+        t0,
+    )
+    .await?;
 
     // Seed policy with repeat = 1 and 3 rules:
     // Rule 1 (empty - skipped immediately), Rule 2 (USER_A, wait 10m), Rule 3 (USER_B, wait 10m).

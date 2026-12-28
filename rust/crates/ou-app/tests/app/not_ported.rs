@@ -22,24 +22,8 @@ const REFUSAL: &str = "not served by this OneUptime server yet.";
 /// a constant nothing reads.
 const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
-        "Adding a Meraki organization's devices is not served by this OneUptime server yet.",
-        "a constant nothing reads: the route adds the devices",
-    ),
-    (
         "Checking a domain's TXT record is not served by this OneUptime server yet.",
         "production checks with LiveDomainVerifier",
-    ),
-    (
-        "Connecting GitHub is not served by this OneUptime server yet.",
-        "a constant nothing reads: GitHub connects through its live routes",
-    ),
-    (
-        "Connecting to a data source is not served by this OneUptime server yet.",
-        "production connects with LiveDataSourceExecutor",
-    ),
-    (
-        "Connecting {title} by signing in is not served by this OneUptime server yet.",
-        "production signs in with LiveVideoCallOAuthProvider",
     ),
     (
         "Converting a query with AI is not served by this OneUptime server yet.",
@@ -54,20 +38,8 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "only a store without a PostgreSQL pool answers it",
     ),
     (
-        "Listing GitHub installations is not served by this OneUptime server yet.",
-        "nothing calls the refusing provider's method",
-    ),
-    (
         "Production reviews of pull requests are not served by this OneUptime server yet.",
         "production composes Code's routes with ou_app::production_reviews",
-    ),
-    (
-        "Querying a data source is not served by this OneUptime server yet.",
-        "production queries with LiveDataSourceExecutor",
-    ),
-    (
-        "Querying a project's metrics is not served by this OneUptime server yet.",
-        "production queries with LiveDataSourceExecutor",
     ),
     (
         "Reading a cloud connection now is not served by this OneUptime server yet.",
@@ -82,10 +54,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
         "production refreshes with StoreMonitorRefresher",
     ),
     (
-        "Starting a discovery import is not served by this OneUptime server yet.",
-        "a constant nothing reads: the routes start imports",
-    ),
-    (
         "Testing a cloud connection is not served by this OneUptime server yet.",
         "production tests with LiveCloudConnectionClient",
     ),
@@ -96,10 +64,6 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
         "Testing a resource's AI access is not served by this OneUptime server yet.",
         "production tests with LiveCloudConnectionClient",
-    ),
-    (
-        "Zoom's events are not served by this OneUptime server yet.",
-        "production takes them with LiveVideoCallOAuthProvider",
     ),
 ];
 
