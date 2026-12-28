@@ -1059,6 +1059,53 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         json!({ "incidentMaximumInDays": 365, "alertMaximumInDays": 180 })
     );
 
+    // A member who holds only a product-specific role (plus the ProjectUser marker every
+    // project member holds) can read numbering and resolved-record-retention, matching the
+    // schema read permissions of `Project.incidentNumbersStartAt` and `incidentRetentionInDays`,
+    // while `telemetry-retention-limits` keeps the narrower `defaultTelemetryRetentionInDays` list.
+    for (idx, product_role) in ["IncidentAdmin", "AlertAdmin", "EditProject"]
+        .into_iter()
+        .enumerate()
+    {
+        let user_id = format!("00000000-0000-4000-8000-0000000009{:02}", idx + 1);
+        grant(
+            &fx.resolver,
+            &user_id,
+            PROJECT,
+            &[product_role, "ProjectUser"],
+        );
+        let token = sign(&fx.resolver, &user_id, false)?;
+        let res = fx
+            .get(&format!("/api/project/{PROJECT}/numbering"))
+            .bearer(&token)
+            .project(PROJECT)
+            .send()
+            .await?;
+        res.assert_ok();
+        let res = fx
+            .get(&format!("/api/project/{PROJECT}/resolved-record-retention"))
+            .bearer(&token)
+            .project(PROJECT)
+            .send()
+            .await?;
+        res.assert_ok();
+        assert_eq!(
+            res.json,
+            json!({ "incidentMaximumInDays": 365, "alertMaximumInDays": 180 })
+        );
+        fx.get(&format!(
+            "/api/project/{PROJECT}/telemetry-retention-limits"
+        ))
+        .bearer(&token)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You do not have permission to read this project's telemetry retention settings.",
+        );
+    }
+
     // Count requires ProjectOwner or ProjectAdmin (plain member is refused).
     fx.post(&format!(
         "/api/project/{PROJECT}/resolved-record-retention/count"

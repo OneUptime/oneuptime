@@ -624,29 +624,12 @@ pub(super) async fn refresh_permissions_of_leaver(
 // ProjectAPI Handlers (Numbering, Retention, Telemetry Limits, Saved Sign-In)
 // ============================================================================
 
-pub(super) const NUMBERING_READ_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "ReadProject",
-];
-
-pub(super) const RETENTION_READ_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "ReadProject",
-];
-
-pub(super) const TELEMETRY_RETENTION_READ_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "ReadProject",
-];
+fn project_column_read_permissions(column_name: &str) -> &'static [&'static str] {
+    find_table("Project")
+        .and_then(|table| find_column(table, column_name))
+        .map(|column| column.read_permissions())
+        .unwrap_or(&[])
+}
 
 pub(super) const CHOOSE_PRODUCTS_PERMISSIONS: &[&str] =
     &["ProjectOwner", "ProjectAdmin", "EditProject"];
@@ -698,7 +681,7 @@ pub(super) async fn get_numbering(
     assert_permitted_in_project(
         &props,
         &project_id,
-        NUMBERING_READ_PERMISSIONS,
+        project_column_read_permissions("incidentNumbersStartAt"),
         "You do not have permission to read this project's numbering.",
     )?;
     let project = require_project(&state, &project_id).await?;
@@ -767,7 +750,7 @@ pub(super) async fn get_resolved_record_retention(
     assert_permitted_in_project(
         &props,
         &project_id,
-        RETENTION_READ_PERMISSIONS,
+        project_column_read_permissions("incidentRetentionInDays"),
         "You do not have permission to read this project's retention settings.",
     )?;
     let _ = require_project(&state, &project_id).await?;
@@ -862,7 +845,7 @@ pub(super) async fn get_telemetry_retention_limits(
     assert_permitted_in_project(
         &props,
         &project_id,
-        TELEMETRY_RETENTION_READ_PERMISSIONS,
+        project_column_read_permissions("defaultTelemetryRetentionInDays"),
         "You do not have permission to read this project's telemetry retention settings.",
     )?;
     let project = require_project(&state, &project_id).await?;
