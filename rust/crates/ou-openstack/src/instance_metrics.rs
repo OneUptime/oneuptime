@@ -1,10 +1,10 @@
 //! WHICH INSTANCES' SERIES A CLOUD KEEPS, AND THE BUSIEST INSTANCES ON A HYPERVISOR (the choice's
 //! words, and pure ranking & merging, from Node's `Types/OpenStack/OpenStackInstanceMetrics.ts`).
 
+use crate::capacity::compare_f64_desc;
 use ou_kubernetes::js_builtins::locale_compare_default;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
 /// Which instances' series a cloud keeps (`OpenStackInstanceMetricsMode`), in the words that its
@@ -123,22 +123,17 @@ pub fn rank_instances_by_cpu(
 ) -> Vec<InstanceUsageReading> {
     let mut sorted = readings.to_vec();
     sorted.sort_by(|first, second| {
-        let cpu_diff = second.cpu_cores.unwrap_or(-1.0) - first.cpu_cores.unwrap_or(-1.0);
-        if cpu_diff < 0.0 {
-            return Ordering::Less;
-        }
-        if cpu_diff > 0.0 {
-            return Ordering::Greater;
-        }
-        let mem_diff = second.memory_resident_bytes.unwrap_or(-1.0)
-            - first.memory_resident_bytes.unwrap_or(-1.0);
-        if mem_diff < 0.0 {
-            return Ordering::Less;
-        }
-        if mem_diff > 0.0 {
-            return Ordering::Greater;
-        }
-        locale_compare_default(&first.instance_id, &second.instance_id)
+        compare_f64_desc(
+            first.cpu_cores.unwrap_or(-1.0),
+            second.cpu_cores.unwrap_or(-1.0),
+        )
+        .then_with(|| {
+            compare_f64_desc(
+                first.memory_resident_bytes.unwrap_or(-1.0),
+                second.memory_resident_bytes.unwrap_or(-1.0),
+            )
+        })
+        .then_with(|| locale_compare_default(&first.instance_id, &second.instance_id))
     });
     sorted.truncate(limit);
     sorted
@@ -201,5 +196,30 @@ mod tests {
         assert!(!is_hypervisor_usage_monitor(&[
             "openstack_nova_up".to_string()
         ]));
+    }
+
+    #[test]
+    fn rank_instances_by_cpu_handles_nan_and_infinity_without_panicking() {
+        let readings: Vec<InstanceUsageReading> = (0..32)
+            .map(|i| InstanceUsageReading {
+                instance_id: format!("inst-{i:02}"),
+                cpu_cores: match i % 4 {
+                    0 => Some(f64::NAN),
+                    1 => Some(f64::INFINITY),
+                    2 => Some(i as f64),
+                    _ => None,
+                },
+                cpu_percent: None,
+                contention_percent: None,
+                memory_resident_bytes: if i % 3 == 0 {
+                    Some(f64::NAN)
+                } else {
+                    Some(1024.0)
+                },
+            })
+            .collect();
+        let ranked = rank_instances_by_cpu(&readings, 10);
+        assert_eq!(ranked.len(), 10);
+        assert_eq!(ranked[0].cpu_cores, Some(f64::INFINITY));
     }
 }

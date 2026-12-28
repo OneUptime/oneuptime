@@ -212,7 +212,9 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
     let mut builder = pinned_client_direct(builder, host, addresses);
     if workload.timeout_ms > 0 {
         let quiet = Duration::from_millis(workload.timeout_ms);
-        builder = connecting_within(builder, quiet).read_timeout(quiet);
+        builder = connecting_within(builder, quiet)
+            .read_timeout(quiet)
+            .timeout(quiet);
     }
     if let Some(proxy) = proxy.and_then(|proxy| reqwest::Proxy::all(proxy.as_str()).ok()) {
         builder = builder.proxy(proxy);
@@ -242,6 +244,9 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
             .saturating_sub(kept.len())
             .min(chunk.len());
         kept.extend_from_slice(&chunk[..room]);
+        if kept.len() >= MAX_FAILURE_BODY_BYTES {
+            break;
+        }
     }
     match status {
         200..=299 => Ok(()),

@@ -13,9 +13,9 @@
 //! how long OneUptime has seen it so, which can only ever say too little.
 
 use crate::capacity::{
-    fit_on_host, host_failure_headroom, inventory_capacity, js_max, or_zero, CapacityHost,
-    HostFailureState, HostState, InstancesOnHost, Inventory, OrderedMap,
-    HOST_FAILURE_RESOURCE_CLASSES, RESOURCE_DISK_GB, RESOURCE_MEMORY_MB, RESOURCE_VCPU,
+    compare_f64_asc, compare_f64_desc, fit_on_host, host_failure_headroom, inventory_capacity,
+    js_max, or_zero, CapacityHost, HostFailureState, HostState, InstancesOnHost, Inventory,
+    OrderedMap, HOST_FAILURE_RESOURCE_CLASSES, RESOURCE_DISK_GB, RESOURCE_MEMORY_MB, RESOURCE_VCPU,
 };
 use crate::capacity_refresh::CapacityRows;
 use crate::capacity_snapshot::{read_capacity_flavor, read_capacity_host};
@@ -34,7 +34,6 @@ use ou_kubernetes::js_builtins::{
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 /// A rule (`OpenStackWasteRuleId`).
@@ -436,16 +435,6 @@ fn same_aggregates(first: &[String], second: &[String]) -> bool {
 
 /// The order of `a - b || then()`, of JavaScript's comparers: a difference that is no number is
 /// none.
-fn by_difference(difference: f64, then: impl FnOnce() -> Ordering) -> Ordering {
-    if difference < 0.0 {
-        Ordering::Less
-    } else if difference > 0.0 {
-        Ordering::Greater
-    } else {
-        then()
-    }
-}
-
 /// `placeOnOthers`: each instance, largest first, on the first of `destinations` (positions in
 /// `others`) with room for it, what it takes added to that host. False when one finds no room.
 fn place_on_others(
@@ -553,13 +542,21 @@ pub fn movable_hosts(
         };
         let mut candidates: Vec<&CapacityHost> = hosts_of_zone.iter().filter(is_idle).collect();
         candidates.sort_by(|first, second| {
-            by_difference(vcpu_percent(first) - vcpu_percent(second), || {
-                locale_compare_default(&first.name, &second.name)
-            })
+            compare_f64_asc(vcpu_percent(first), vcpu_percent(second))
+                .then_with(|| locale_compare_default(&first.name, &second.name))
         });
 
         let mut remaining: Vec<CapacityHost> = hosts_of_zone.clone();
         for candidate in candidates {
+            const MAX_MOVABLE_INSTANCES_PER_HOST: usize = 100_000;
+            let host_limit = if candidate.instance_count.is_finite()
+                && candidate.instance_count >= 0.0
+                && candidate.instance_count <= MAX_MOVABLE_INSTANCES_PER_HOST as f64
+            {
+                candidate.instance_count as usize
+            } else {
+                continue;
+            };
             let rows: &[&InstancesOnHost] = instances_by_host
                 .get(&format!(
                     "{}/{}",
@@ -579,16 +576,25 @@ pub fn movable_hosts(
                         flavor_resources
                             .get(&format!("{}/{id}", region(row.region_name.as_deref())))
                     });
-                // An endless count would never end JavaScript's loop: what's on the host isn't
-                // known then either.
-                let Some(resources) = resources.filter(|_| row.count != f64::INFINITY) else {
+                // Guard against non-finite or excessive counts that cannot match `candidate.instance_count`
+                // and would otherwise loop or exhaust memory.
+                let Some(resources) =
+                    resources.filter(|_| row.count.is_finite() && row.count <= host_limit as f64)
+                else {
                     is_known = false;
                     break;
                 };
                 let mut index = 0.0;
                 while index < row.count {
+                    if instances.len() >= host_limit {
+                        is_known = false;
+                        break;
+                    }
                     instances.push(resources);
                     index += 1.0;
+                }
+                if !is_known {
+                    break;
                 }
             }
 
@@ -618,14 +624,11 @@ pub fn movable_hosts(
             largest_first.sort_by(|first, second| {
                 let of =
                     |resources: &JsRecord<f64>, class: &str| or_zero(resources.get(class).copied());
-                by_difference(
-                    of(second, RESOURCE_MEMORY_MB) - of(first, RESOURCE_MEMORY_MB),
-                    || {
-                        by_difference(of(second, RESOURCE_VCPU) - of(first, RESOURCE_VCPU), || {
-                            Ordering::Equal
-                        })
-                    },
+                compare_f64_desc(
+                    of(first, RESOURCE_MEMORY_MB),
+                    of(second, RESOURCE_MEMORY_MB),
                 )
+                .then_with(|| compare_f64_desc(of(first, RESOURCE_VCPU), of(second, RESOURCE_VCPU)))
             });
 
             if !place_on_others(&mut others, &destinations, &largest_first)
@@ -1187,5 +1190,61 @@ mod tests {
             used,
             Some(HashSet::from(["a".to_string(), "b".to_string()]))
         );
+    }
+
+    #[test]
+    fn movable_hosts_rejects_huge_finite_instance_counts_without_oom() {
+        let mut inventories = std::collections::BTreeMap::new();
+        inventories.insert(
+            RESOURCE_VCPU.to_string(),
+            Inventory {
+                total: 100.0,
+                reserved: 0.0,
+                allocation_ratio: 1.0,
+                used: 1.0,
+                min_unit: Some(1.0),
+                max_unit: Some(100.0),
+                step_size: Some(1.0),
+            },
+        );
+        inventories.insert(
+            RESOURCE_MEMORY_MB.to_string(),
+            Inventory {
+                total: 100_000.0,
+                reserved: 0.0,
+                allocation_ratio: 1.0,
+                used: 1_000.0,
+                min_unit: Some(1.0),
+                max_unit: Some(100_000.0),
+                step_size: Some(1.0),
+            },
+        );
+        let host = |name: &str, count: f64| CapacityHost {
+            name: name.to_string(),
+            region_name: Some("RegionOne".to_string()),
+            zone: Some("nova".to_string()),
+            state: HostState::Up,
+            aggregates: Vec::new(),
+            instance_count: count,
+            inventories: inventories.clone(),
+        };
+        let hosts = [host("hv-1", 1.0), host("hv-2", 0.0)];
+        let mut flavor_res = JsRecord::new();
+        flavor_res.set(RESOURCE_VCPU, 1.0);
+        flavor_res.set(RESOURCE_MEMORY_MB, 1_000.0);
+        let flavors = [MovableHostFlavor {
+            region_name: Some("RegionOne".to_string()),
+            flavor_id: "flv-1".to_string(),
+            resources: flavor_res,
+        }];
+        let on_hosts = [InstancesOnHost {
+            hypervisor_name: "hv-1".to_string(),
+            region_name: Some("RegionOne".to_string()),
+            flavor_id: Some("flv-1".to_string()),
+            count: 1e18,
+            moving_count: 0.0,
+        }];
+        let items = movable_hosts(&hosts, &on_hosts, &flavors);
+        assert!(items.is_empty());
     }
 }

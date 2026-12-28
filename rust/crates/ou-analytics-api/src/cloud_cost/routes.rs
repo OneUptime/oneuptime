@@ -122,6 +122,10 @@ fn csv_headers(file_name: &str, focus_version: bool) -> HeaderMap {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),
     );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     if let Ok(value) = HeaderValue::from_str(&attachment(file_name)) {
         headers.insert(header::CONTENT_DISPOSITION, value);
     }
@@ -260,5 +264,11 @@ mod tests {
             HeaderValue::from_static("application/json, text/csv"),
         );
         assert!(!accepts_csv_only(&headers));
+        let csv = csv_headers("report.csv", false);
+        assert_eq!(
+            csv.get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
     }
 }

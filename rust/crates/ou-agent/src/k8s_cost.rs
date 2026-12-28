@@ -853,6 +853,29 @@ pub struct CostEngineClient {
     http: Client,
 }
 
+/// Maximum response body read from a cost engine allocation or metadata endpoint (64 MiB).
+const MAX_COST_ENGINE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+async fn read_cost_engine_body(
+    mut resp: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len as usize > limit)
+    {
+        return Err(format!("cost engine response exceeded {limit} bytes"));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if out.len().saturating_add(chunk.len()) > limit {
+            return Err(format!("cost engine response exceeded {limit} bytes"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 impl CostEngineClient {
     /// Creates a new `CostEngineClient`.
     pub fn new(
@@ -925,7 +948,15 @@ impl CostEngineClient {
                     if status == StatusCode::NOT_FOUND && self.detected_path.is_none() {
                         continue;
                     }
-                    let body = resp.text().await.unwrap_or_default();
+                    let raw_body =
+                        match read_cost_engine_body(resp, MAX_COST_ENGINE_RESPONSE_BYTES).await {
+                            Ok(bytes) => bytes,
+                            Err(err) => {
+                                last_err = Some(AgentError::Http(err));
+                                continue;
+                            }
+                        };
+                    let body = String::from_utf8_lossy(&raw_body);
                     if !status.is_success() {
                         last_err = Some(AgentError::Http(format!(
                             "cost engine HTTP {} for {path}: {}",
@@ -985,7 +1016,10 @@ impl CostEngineClient {
         if !answer.status().is_success() {
             return None;
         }
-        let mut body: Value = answer.json().await.ok()?;
+        let raw = read_cost_engine_body(answer, MAX_COST_ENGINE_RESPONSE_BYTES)
+            .await
+            .ok()?;
+        let mut body: Value = serde_json::from_slice(&raw).ok()?;
         Some(body.get_mut("data")?.take()).filter(|data| !data.is_null())
     }
 }

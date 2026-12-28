@@ -75,6 +75,35 @@ pub(crate) fn js_min(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Total ascending order on `f64` matching JS numeric comparisons on finite values (`-0.0 == 0.0`),
+/// never overflowing subtraction or panicking on `NaN` (which sorts last).
+pub(crate) fn compare_f64_asc(first: f64, second: f64) -> Ordering {
+    match (first.is_nan(), second.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let a = if first == 0.0 { 0.0 } else { first };
+            let b = if second == 0.0 { 0.0 } else { second };
+            a.total_cmp(&b)
+        }
+    }
+}
+
+/// Total descending order on `f64` (largest first, `NaN` last).
+pub(crate) fn compare_f64_desc(first: f64, second: f64) -> Ordering {
+    match (first.is_nan(), second.is_nan()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let a = if first == 0.0 { 0.0 } else { first };
+            let b = if second == 0.0 { 0.0 } else { second };
+            b.total_cmp(&a)
+        }
+    }
+}
+
 /// `value || 0` of a number: 0 for 0, -0 and NaN.
 pub(crate) fn or_zero(value: Option<f64>) -> f64 {
     value
@@ -366,6 +395,9 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
         add_trait(&mut required, "HW_CPU_HYPERTHREADING");
     }
 
+    // Pass 1: unnumbered `resources:<class>` overrides replace base flavor resources before
+    // numbered `resourcesN:<class>` groups add to them, so key ordering (e.g. BTreeMap where
+    // `resources1:` sorts before `resources:`) cannot clobber numbered group additions.
     for (key, value) in size.extra_specs {
         let Some((prefix, name)) = key.split_once(':') else {
             continue;
@@ -373,22 +405,30 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
         if name.is_empty() {
             continue;
         }
-        if is_group_prefix(prefix, "resources") {
+        if prefix == "resources" {
             if let Some(amount) = to_amount(Some(value)) {
-                // A numbered group adds to what the flavor asks for, and resources:<class>
-                // replaces it.
-                let total = if prefix == "resources" {
-                    amount
-                } else {
-                    record_or_zero(&resources, name) + amount
-                };
-                assign(&mut resources, name, total);
+                assign(&mut resources, name, amount);
             }
         } else if is_group_prefix(prefix, "trait") {
             match value.as_str() {
                 Some("required") => add_trait(&mut required, name),
                 Some("forbidden") => add_trait(&mut forbidden, name),
                 _ => {}
+            }
+        }
+    }
+    // Pass 2: numbered request groups (`resources1:<class>`, `resources_gpu:<class>`) add on top.
+    for (key, value) in size.extra_specs {
+        let Some((prefix, name)) = key.split_once(':') else {
+            continue;
+        };
+        if name.is_empty() || prefix == "resources" {
+            continue;
+        }
+        if is_group_prefix(prefix, "resources") {
+            if let Some(amount) = to_amount(Some(value)) {
+                let total = record_or_zero(&resources, name) + amount;
+                assign(&mut resources, name, total);
             }
         }
     }
@@ -1385,5 +1425,51 @@ mod tests {
         assert!(js_max(-0.0, 0.0).is_sign_positive());
         assert!(js_min(0.0, -0.0).is_sign_negative());
         assert_eq!(or_zero(Some(f64::NAN)), 0.0);
+    }
+
+    #[test]
+    fn flavor_request_applies_resources_override_before_numbered_groups() {
+        // Alphabetical/BTreeMap key order puts `resources1:` before `resources:`.
+        let specs = [
+            ("resources1:VCPU".to_string(), json!("2")),
+            ("resources:VCPU".to_string(), json!("4")),
+        ];
+        let req = flavor_request(&FlavorSize {
+            vcpus: Some(1.0),
+            ram_mib: Some(2048.0),
+            disk_gib: Some(20.0),
+            extra_specs: &specs,
+            ..FlavorSize::default()
+        });
+        assert_eq!(req.resources.get(RESOURCE_VCPU), Some(&6.0));
+    }
+
+    #[test]
+    fn total_float_comparators_handle_nan_and_infinities_without_panicking() {
+        let mut asc = [
+            f64::NAN,
+            2.0,
+            f64::INFINITY,
+            -0.0,
+            0.0,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            1.0,
+        ];
+        asc.sort_by(|a, b| compare_f64_asc(*a, *b));
+        assert_eq!(asc[0], f64::NEG_INFINITY);
+        assert!(asc[asc.len() - 1].is_nan());
+
+        let mut desc = [
+            f64::NAN,
+            1.0,
+            f64::INFINITY,
+            2.0,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        desc.sort_by(|a, b| compare_f64_desc(*a, *b));
+        assert_eq!(desc[0], f64::INFINITY);
+        assert!(desc[desc.len() - 1].is_nan());
     }
 }

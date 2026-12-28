@@ -9,11 +9,11 @@
 //! What only a page reads of a snapshot (its shortages, its headline) is the Dashboard's.
 
 use crate::capacity::{
-    allocation_mismatches, capacity_rollup, flavor_fit, flavor_request, host_failure_headroom,
-    host_state, inventory_free, js_max, parse_resources_query, read_inventories,
-    serialize_number_record, zone_key, CapacityHost, CapacityRollup, CapacityScope, FlavorRequest,
-    FlavorSize, HostAllocationMismatch, HostFailureHeadroom, HostState, InstancesOnHost,
-    OrderedMap, OvercommitReading,
+    allocation_mismatches, capacity_rollup, compare_f64_desc, flavor_fit, flavor_request,
+    host_failure_headroom, host_state, inventory_free, js_max, parse_resources_query,
+    read_inventories, serialize_number_record, zone_key, CapacityHost, CapacityRollup,
+    CapacityScope, FlavorRequest, FlavorSize, HostAllocationMismatch, HostFailureHeadroom,
+    HostState, InstancesOnHost, OrderedMap, OvercommitReading,
 };
 use crate::forecast::Forecast;
 use crate::health_rules::percent_of;
@@ -424,25 +424,10 @@ pub fn is_flavor_offered(flavor: &CapacityFlavorRow) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The sign of a JavaScript comparer's number, a 0 and NaN going on to the next.
-fn by_number(difference: f64) -> Ordering {
-    if difference > 0.0 {
-        Ordering::Greater
-    } else if difference < 0.0 {
-        Ordering::Less
-    } else {
-        Ordering::Equal
-    }
-}
-
 /// `compareFlavors`: what people run first, then what they can ask for, then the rest.
 fn compare_flavors(first: &CapacityFlavor, second: &CapacityFlavor) -> Ordering {
-    by_number(second.instance_count - first.instance_count)
-        .then_with(|| {
-            by_number(
-                f64::from(u8::from(second.is_public == Some(true)))
-                    - f64::from(u8::from(first.is_public == Some(true))),
-            )
-        })
+    compare_f64_desc(first.instance_count, second.instance_count)
+        .then_with(|| (second.is_public == Some(true)).cmp(&(first.is_public == Some(true))))
         .then_with(|| {
             locale_compare_default(
                 first.region_name.as_deref().unwrap_or(""),
@@ -519,7 +504,7 @@ pub fn bare_metal_capacity_rows(providers: &[CapacityHost]) -> Vec<BareMetalCapa
             first.region_name.as_deref().unwrap_or(""),
             second.region_name.as_deref().unwrap_or(""),
         )
-        .then_with(|| by_number(second.node_count - first.node_count))
+        .then_with(|| compare_f64_desc(first.node_count, second.node_count))
         .then_with(|| locale_compare_default(&first.resource_class, &second.resource_class))
     });
     rows.truncate(BARE_METAL_CLASS_LIMIT);
@@ -945,13 +930,14 @@ pub fn carry_allocation_mismatches(
         })
         .collect();
     rows.sort_by(|first, second| {
-        by_number(
-            js_max(second.mismatch.vcpu_excess, 0.0) - js_max(first.mismatch.vcpu_excess, 0.0),
+        compare_f64_desc(
+            js_max(first.mismatch.vcpu_excess, 0.0),
+            js_max(second.mismatch.vcpu_excess, 0.0),
         )
         .then_with(|| {
-            by_number(
-                js_max(second.mismatch.memory_mb_excess, 0.0)
-                    - js_max(first.mismatch.memory_mb_excess, 0.0),
+            compare_f64_desc(
+                js_max(first.mismatch.memory_mb_excess, 0.0),
+                js_max(second.mismatch.memory_mb_excess, 0.0),
             )
         })
         .then_with(|| {

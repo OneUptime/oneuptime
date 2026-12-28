@@ -847,3 +847,50 @@ fn pauses_grow_up_to_the_longest_one() {
         );
     }
 }
+
+#[tokio::test]
+async fn kubernetes_api_does_not_follow_redirects() -> TestResult {
+    use axum::http::{header, StatusCode};
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let sink_hits = Arc::new(AtomicUsize::new(0));
+    let sink_hits_c = Arc::clone(&sink_hits);
+    let sink = serve(Router::new().route(
+        "/stolen",
+        get(move || {
+            let hits = Arc::clone(&sink_hits_c);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "{}")
+            }
+        }),
+    ))
+    .await?;
+
+    let redirect_to = format!("http://{sink}/stolen");
+    let api_addr = serve(Router::new().route(
+        "/api/v1/pods",
+        get(move || {
+            let loc = redirect_to.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, loc)]) }
+        }),
+    ))
+    .await?;
+
+    let dir = tempfile::tempdir()?;
+    let ca_path = dir.path().join("ca.crt");
+    let token_path = dir.path().join("token");
+    fs::write(&ca_path, "")?;
+    fs::write(&token_path, "sa-secret-token")?;
+
+    let api = KubernetesApi::new(
+        format!("http://{api_addr}"),
+        &ca_path.display().to_string(),
+        token_path.display().to_string(),
+    )?;
+    assert!(api.pods("").await.is_err());
+    assert_eq!(sink_hits.load(Ordering::SeqCst), 0);
+    Ok(())
+}

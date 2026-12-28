@@ -12,6 +12,15 @@ use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout_at, Instant};
 use tracing::{debug, warn};
 
+/// Maximum pages walked during a single full pod list before failing closed.
+const MAX_POD_LIST_PAGES: usize = 400;
+
+/// Maximum pod UIDs tracked during a single full pod list.
+const MAX_PODS_LISTED: usize = 100_000;
+
+/// Maximum length in bytes of a single NDJSON line from the Kubernetes watch stream (16 MiB).
+const MAX_WATCH_LINE_BYTES: usize = 16 * 1024 * 1024;
+
 /// What became of a pod.
 #[derive(Debug)]
 pub(super) enum PodNews {
@@ -104,12 +113,18 @@ impl PodWatch {
     async fn list(&self) -> Result<Result<String, String>, NobodyListens> {
         let mut all = HashSet::new();
         let mut next = String::new();
-        loop {
+        let mut seen_tokens = HashSet::new();
+        for _ in 0..MAX_POD_LIST_PAGES {
             let page = match self.api.pods(&next).await {
                 Ok(page) => page,
                 Err(error) => return Ok(Err(error.message)),
             };
             for pod in page.pods {
+                if all.len() >= MAX_PODS_LISTED {
+                    return Ok(Err(format!(
+                        "k8s list pods exceeded {MAX_PODS_LISTED} pods"
+                    )));
+                }
                 all.insert(pod.pod_uid.clone());
                 self.tell(PodNews::Is(Box::new(pod))).await?;
             }
@@ -118,8 +133,16 @@ impl PodWatch {
                 self.standing.pods(None);
                 return Ok(Ok(page.version));
             }
+            if !seen_tokens.insert(page.next.clone()) {
+                return Ok(Err(
+                    "k8s list pods repeated its pagination continue token".to_string()
+                ));
+            }
             next = page.next;
         }
+        Ok(Err(format!(
+            "k8s list pods exceeded {MAX_POD_LIST_PAGES} pages"
+        )))
     }
 
     /// Watches the pods from `version` on.
@@ -144,6 +167,12 @@ impl PodWatch {
             };
             let mut rest = &chunk[..];
             while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                if line.len().saturating_add(end) > MAX_WATCH_LINE_BYTES {
+                    return Ok(WatchEnd::Broken(
+                        version,
+                        format!("k8s watch event exceeded {MAX_WATCH_LINE_BYTES} bytes"),
+                    ));
+                }
                 line.extend_from_slice(&rest[..end]);
                 rest = &rest[end + 1..];
                 let change = serde_json::from_slice::<Value>(&std::mem::take(&mut line));
@@ -161,6 +190,12 @@ impl PodWatch {
                         return Ok(WatchEnd::Broken(version, error));
                     }
                 }
+            }
+            if line.len().saturating_add(rest.len()) > MAX_WATCH_LINE_BYTES {
+                return Ok(WatchEnd::Broken(
+                    version,
+                    format!("k8s watch event exceeded {MAX_WATCH_LINE_BYTES} bytes"),
+                ));
             }
             line.extend_from_slice(rest);
         }

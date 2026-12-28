@@ -24,7 +24,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 /// HTTP request sent over [`OpenStackTransport`] (`OpenStackHttpRequest`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenStackHttpRequest {
     pub method: String,
     pub url: String,
@@ -33,12 +33,36 @@ pub struct OpenStackHttpRequest {
     pub timeout_in_ms: u64,
 }
 
+impl fmt::Debug for OpenStackHttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        f.debug_struct("OpenStackHttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("header_names", &header_names)
+            .field("body_len", &self.body.as_ref().map(String::len))
+            .field("timeout_in_ms", &self.timeout_in_ms)
+            .finish()
+    }
+}
+
 /// HTTP response returned by [`OpenStackTransport`] (`OpenStackHttpResponse`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenStackHttpResponse {
     pub status: u16,
     pub headers: BTreeMap<String, Vec<String>>,
     pub body: String,
+}
+
+impl fmt::Debug for OpenStackHttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        f.debug_struct("OpenStackHttpResponse")
+            .field("status", &self.status)
+            .field("header_names", &header_names)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl OpenStackHttpResponse {
@@ -833,5 +857,35 @@ mod tests {
                 .message
                 .is_empty());
         }
+    }
+
+    #[test]
+    fn http_request_and_response_debug_redact_headers_and_bodies() {
+        let mut req_headers = BTreeMap::new();
+        req_headers.insert("X-Auth-Token".to_string(), "secret-token-value".to_string());
+        let req = OpenStackHttpRequest {
+            method: "POST".to_string(),
+            url: "https://keystone.example/v3/auth/tokens".to_string(),
+            headers: req_headers,
+            body: Some("{\"password\":\"super-secret-pass\"}".to_string()),
+            timeout_in_ms: 5_000,
+        };
+        let req_dbg = format!("{req:?}");
+        assert!(!req_dbg.contains("secret-token-value"));
+        assert!(!req_dbg.contains("super-secret-pass"));
+
+        let mut resp_headers = BTreeMap::new();
+        resp_headers.insert(
+            "x-subject-token".to_string(),
+            vec!["issued-token-secret".to_string()],
+        );
+        let resp = OpenStackHttpResponse {
+            status: 201,
+            headers: resp_headers,
+            body: "sensitive-response-body".to_string(),
+        };
+        let resp_dbg = format!("{resp:?}");
+        assert!(!resp_dbg.contains("issued-token-secret"));
+        assert!(!resp_dbg.contains("sensitive-response-body"));
     }
 }

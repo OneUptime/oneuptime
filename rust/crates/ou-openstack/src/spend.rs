@@ -2,7 +2,7 @@
 //! project's month in money where a price list or CloudKitty says it, and in usage where neither
 //! does, worked out once a reading and kept on the cloud (`spendSnapshot`).
 
-use crate::capacity::or_zero;
+use crate::capacity::{compare_f64_desc, or_zero};
 use crate::price_list::{usage_cost, CostLineKind, PriceList};
 use crate::usage::{
     add_usage, has_usage, sum_usage_quantities, usage_month, usage_totals, ProjectHolding,
@@ -435,14 +435,9 @@ pub fn project_growth(
     })
 }
 
-/// The sign of a JavaScript comparer's number.
-fn by_number(difference: f64) -> Ordering {
-    difference.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-}
-
 /// `compareNullableDescending`.
 fn nullable_descending(first: Option<f64>, second: Option<f64>) -> Ordering {
-    by_number(second.unwrap_or(0.0) - first.unwrap_or(0.0))
+    compare_f64_desc(first.unwrap_or(0.0), second.unwrap_or(0.0))
 }
 
 /// `getOpenStackSpendGrowers`.
@@ -508,7 +503,7 @@ pub fn spend_domains(rows: &[(&SpendProject, &UsageTotals)]) -> (Vec<SpendDomain
     let mut domains = domains.into_values();
     domains.sort_by(|first, second| {
         nullable_descending(first.this_month, second.this_month)
-            .then_with(|| by_number(second.vcpu_hours - first.vcpu_hours))
+            .then_with(|| compare_f64_desc(first.vcpu_hours, second.vcpu_hours))
             .then_with(|| {
                 locale_compare_default(
                     first.name.as_deref().unwrap_or(""),
@@ -591,8 +586,8 @@ pub fn spend_breakdown(
     let flavor_count = flavors.len();
     flavors.sort_by(|first, second| {
         nullable_descending(first.amount, second.amount)
-            .then_with(|| by_number(second.vcpu_hours - first.vcpu_hours))
-            .then_with(|| by_number(second.instance_hours - first.instance_hours))
+            .then_with(|| compare_f64_desc(first.vcpu_hours, second.vcpu_hours))
+            .then_with(|| compare_f64_desc(first.instance_hours, second.instance_hours))
             .then_with(|| {
                 locale_compare_default(
                     first.name.as_deref().unwrap_or(""),
@@ -604,7 +599,7 @@ pub fn spend_breakdown(
     let volume_type_count = types.len();
     types.sort_by(|first, second| {
         nullable_descending(first.amount, second.amount)
-            .then_with(|| by_number(second.gb_hours - first.gb_hours))
+            .then_with(|| compare_f64_desc(first.gb_hours, second.gb_hours))
             .then_with(|| locale_compare_default(&first.kind, &second.kind))
     });
     types.truncate(VOLUME_TYPES_KEPT);

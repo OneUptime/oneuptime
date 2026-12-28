@@ -5,13 +5,12 @@
 //! incident read this one answer, so none of them can count differently. The reads it is built from
 //! are the server's (`OpenStackResourceService.getBlastRadius`).
 
-use crate::capacity::OrderedMap;
+use crate::capacity::{compare_f64_desc, OrderedMap};
 use crate::links::ReachAcrossProducts;
 use ou_kubernetes::js_builtins::{locale_compare_default, number_to_string, serialize_number};
 pub use ou_markdown::OPENSTACK_REACH_HEADING;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
-use std::cmp::Ordering;
 use std::collections::HashMap;
 
 /// How many projects a radius names, most affected first (`OPENSTACK_BLAST_RADIUS_PROJECT_LIMIT`).
@@ -337,14 +336,8 @@ pub fn build_blast_radius(
     }
     let mut ranked = projects;
     ranked.sort_by(|first, second| {
-        let difference = second.holdings.reach() - first.holdings.reach();
-        if difference < 0.0 {
-            Ordering::Less
-        } else if difference > 0.0 {
-            Ordering::Greater
-        } else {
-            locale_compare_default(&first.project_id, &second.project_id)
-        }
+        compare_f64_desc(first.holdings.reach(), second.holdings.reach())
+            .then_with(|| locale_compare_default(&first.project_id, &second.project_id))
     });
     ranked.truncate(BLAST_RADIUS_PROJECT_LIMIT);
     radius.projects = ranked;

@@ -551,6 +551,7 @@ pub(super) async fn logs_export(
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (
                     header::CONTENT_DISPOSITION,
                     "attachment; filename=logs-export.csv",
@@ -566,6 +567,7 @@ pub(super) async fn logs_export(
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (
                 header::CONTENT_DISPOSITION,
                 "attachment; filename=logs-export.json",
