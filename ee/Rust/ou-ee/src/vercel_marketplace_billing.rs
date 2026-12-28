@@ -751,7 +751,7 @@ impl VercelBilling<'_> {
         records: &PgService,
         current: VercelInstallation,
     ) -> Result<(), String> {
-        self.finish_deletion_locked_at(records, current, Utc::now())
+        self.finish_deletion_locked_at(records, current, Utc::now)
             .await
     }
 
@@ -759,13 +759,17 @@ impl VercelBilling<'_> {
         &self,
         records: &PgService,
         mut current: VercelInstallation,
-        now: DateTime<Utc>,
+        clock: impl FnOnce() -> DateTime<Utc>,
     ) -> Result<(), String> {
         for purchase in self.list_purchases(&current.installation_id).await? {
             if purchase.status != Some(PurchaseStatus::Cancelled) || purchase.project_id.is_some() {
                 self.deprovision(records, &purchase).await?;
             }
         }
+        // Read the clock after every resource has written its final usage report (and claimed
+        // pending prepaid balance charges) so each final report's periodEnd is <= now and lands
+        // on the final invoice.
+        let now = clock();
         let finalized = async {
             // Every resource has already had its final usage reported above, so completed
             // calendar months do not need to wait for the hourly report lag and are always
@@ -2064,7 +2068,7 @@ mod tests {
             .await?
             .ok_or("installation")?;
         assert!(billing
-            .finish_deletion_locked_at(&records, first, uninstall_at)
+            .finish_deletion_locked_at(&records, first, || uninstall_at)
             .await
             .is_err());
 
@@ -2102,7 +2106,7 @@ mod tests {
             .ok_or("installation")?;
         assert_eq!(second.invoiced_until, None);
         billing
-            .finish_deletion_locked_at(&records, second, retry_at)
+            .finish_deletion_locked_at(&records, second, || retry_at)
             .await?;
 
         let attempt_two: Vec<(String, Value)> = seen.lock().drain(..).collect();

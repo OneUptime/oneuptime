@@ -2110,6 +2110,125 @@ async fn a_team_that_uninstalls_is_billed_to_the_end_and_its_projects_go() -> Te
 }
 
 #[tokio::test]
+async fn a_team_that_uninstalls_is_billed_for_last_usage_and_unbilled_credits_on_final_invoice(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    sqlx::query(r#"UPDATE "VercelMarketplaceInstallation" SET "createdAt" = $1"#)
+        .bind(this_month())
+        .execute(&pool)
+        .await?;
+    // Prior report ending 2 hours ago ($7.00), out of trial, plus unbilled AI ($25.00) and
+    // SMS/Call ($10.00) prepaid balance top-ups bought within the current clock hour.
+    let two_hours_ago =
+        (Utc::now() - ChronoDuration::hours(2)).max(this_month() + ChronoDuration::minutes(1));
+    let prior = json!({ "units": 700, "planId": "price_growth_monthly", "seatsInUSD": 7.0 });
+    cloud.report(&shop, two_hours_ago, prior).await?;
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = $1"#)
+        .bind(two_hours_ago)
+        .execute(&pool)
+        .await?;
+    cloud
+        .change(r#"UPDATE "Project" SET "trialEndsAt" = NULL"#)
+        .await?;
+    let purchase = cloud.purchase(&shop).await?;
+    let subscription_id = Uuid::parse_str(purchase["_id"].as_str().ok_or("subscription id")?)?;
+    let project_id = Uuid::parse_str(purchase["projectId"].as_str().ok_or("project id")?)?;
+    for (balance_type, amount_in_usd) in [("AI", 25.0_f64), ("SmsOrCall", 10.0_f64)] {
+        sqlx::query(
+            r#"INSERT INTO "MarketplaceCharge" (
+                   "version", "marketplaceSubscriptionId", "projectId",
+                   "marketplace", "balanceType", "amountInUSD", "isAutomatic",
+                   "createdByActorType"
+               )
+               VALUES (1, $1, $2, 'Vercel', $3, ($4::float8)::numeric, false, 'System')"#,
+        )
+        .bind(subscription_id)
+        .bind(project_id)
+        .bind(balance_type)
+        .bind(amount_in_usd)
+        .execute(&pool)
+        .await?;
+    }
+
+    let path = format!("installations/{INSTALLATION}");
+    let (status, answer) = cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::OK, json!({ "finalized": false }))
+    );
+    let installation = until(&cloud, "Deleted").await?;
+    assert_eq!(installation["lastBillingError"], Value::Null);
+
+    // Final report was written with isFinal = true and claimed both unbilled credit charges.
+    let final_report = cloud
+        .row(
+            "MarketplaceUsageReport",
+            r#"COALESCE(("breakdown"->>'isFinal')::boolean, false) = true"#,
+        )
+        .await?;
+    assert_eq!(final_report["status"], json!("Reported"), "{final_report}");
+    let final_report_id = Uuid::parse_str(final_report["_id"].as_str().ok_or("final report id")?)?;
+    let claimed_charges: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "MarketplaceCharge"
+           WHERE "marketplaceSubscriptionId" = $1 AND "marketplaceUsageReportId" = $2"#,
+    )
+    .bind(subscription_id)
+    .bind(final_report_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(claimed_charges, 2);
+
+    // The final invoice must cover the prior $7.00 report, the $25.00 + $10.00 credit top-ups,
+    // AND the final seat usage report written by deprovision during uninstall.
+    let asked = cloud.asked();
+    let uris: Vec<&str> = asked.iter().map(|seen| seen.uri.as_str()).collect();
+    let own = format!("/v1/installations/{INSTALLATION}/billing");
+    assert_eq!(uris, [format!("{own}/invoices"), format!("{own}/finalize")]);
+    let invoice = asked[0].json();
+    assert_eq!(invoice["final"], json!(true));
+    assert_eq!(
+        invoice["externalId"],
+        json!(format!("oneuptime-{INSTALLATION}-final"))
+    );
+    let items = invoice["items"].as_array().ok_or("invoice items")?;
+    let users_item = items
+        .iter()
+        .find(|item| {
+            item["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Users"))
+        })
+        .ok_or_else(|| format!("missing Users line item on final invoice: {invoice}"))?;
+    let users_cents = users_item["quantity"].as_i64().unwrap_or_default();
+    assert!(
+        users_cents > 700,
+        "expected Users line item to exceed prior $7.00 with final usage report, got {users_cents} cents: {invoice}"
+    );
+    let topups_item = items
+        .iter()
+        .find(|item| item["name"] == json!("Balance top-ups"))
+        .ok_or_else(|| format!("missing Balance top-ups line item on final invoice: {invoice}"))?;
+    assert_eq!(topups_item["total"], json!("35.00"), "{invoice}");
+    assert_eq!(topups_item["quantity"], json!(3500), "{invoice}");
+    let total_cents: i64 = items
+        .iter()
+        .filter_map(|item| item["quantity"].as_i64())
+        .sum();
+    assert!(
+        total_cents > 4200,
+        "expected final invoice to exceed $42.00 ($7 prior + $35 top-ups + final usage), got {total_cents} cents: {invoice}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_final_invoice_vercel_does_not_take_is_tried_for_a_day() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
