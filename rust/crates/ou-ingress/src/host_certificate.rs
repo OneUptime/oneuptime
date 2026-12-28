@@ -233,10 +233,31 @@ fn plural(count: i64, singular: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { several })
 }
 
+/// A PEM certificate block located in a file, along with whether its
+/// `-----BEGIN CERTIFICATE-----` and `-----END CERTIFICATE-----` lines begin
+/// at column 0 as OpenSSL's `PEM_read_bio_X509_AUX` requires.
+struct CertificateBlock<'a> {
+    body: &'a str,
+    begin_at_line_start: bool,
+    end_at_line_start: bool,
+}
+
+/// Whether `offset` is at the start of a line (index 0, after a leading UTF-8
+/// BOM at index 0, or immediately after `\n`).
+fn is_line_start(text: &str, offset: usize) -> bool {
+    if offset == 0 {
+        return true;
+    }
+    let before = &text[..offset];
+    before.ends_with('\n') || before == "\u{feff}"
+}
+
 /// The bodies of the certificate blocks a PEM text holds, as the regular
 /// expression `/-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END
-/// CERTIFICATE-----/g` finds them.
-fn certificate_blocks(text: &str) -> Vec<&str> {
+/// CERTIFICATE-----/g` finds them, keeping whether the BEGIN/END lines start
+/// at column 0 so OpenSSL-unreadable indentation is reported as
+/// `own-certificate-unreadable` rather than silently accepted.
+fn certificate_blocks(text: &str) -> Vec<CertificateBlock<'_>> {
     let mut blocks = Vec::new();
     let mut at = 0;
     while let Some(found) = text[at..].find(BEGIN_CERTIFICATE) {
@@ -255,8 +276,13 @@ fn certificate_blocks(text: &str) -> Vec<&str> {
             });
         match body {
             Some(body) => {
-                blocks.push(body);
-                at = body_start + body.len() + END_CERTIFICATE.len();
+                let end_offset = body_start + body.len();
+                blocks.push(CertificateBlock {
+                    body,
+                    begin_at_line_start: is_line_start(text, begin),
+                    end_at_line_start: is_line_start(text, end_offset),
+                });
+                at = end_offset + END_CERTIFICATE.len();
             }
             None => at = begin + 1,
         }
@@ -300,10 +326,35 @@ fn time_of(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
-/// One certificate block, read as `new crypto.X509Certificate(block)` reads
-/// it, or `None` when it cannot be.
-fn read_certificate(body: &str) -> Option<Certificate> {
-    let base64: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+/// One certificate block, read as OpenSSL (`PEM_read_bio_X509_AUX` / Node's
+/// `new crypto.X509Certificate(block)`) reads it, or `None` when nginx cannot
+/// load it (indented BEGIN/END lines or blank lines inside the base64 body).
+fn read_certificate(block: &CertificateBlock<'_>) -> Option<Certificate> {
+    if !block.begin_at_line_start || !block.end_at_line_start {
+        return None;
+    }
+    // The remainder of the BEGIN line must hold only horizontal whitespace / CR
+    // before the first newline.
+    let (begin_tail, inner) = block.body.split_once('\n')?;
+    if !begin_tail.trim().is_empty() {
+        return None;
+    }
+    // The inner base64 payload ends at the final `\n` before `-----END CERTIFICATE-----`
+    // (since `end_at_line_start` is true, `inner` ends with `\n`). OpenSSL rejects any
+    // blank or whitespace-only line inside the base64 body.
+    let inner_body = inner.strip_suffix('\n')?;
+    if inner_body.is_empty() {
+        return None;
+    }
+    for line in inner_body.split('\n') {
+        if line.trim().is_empty() {
+            return None;
+        }
+    }
+    let base64: String = inner_body
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let der = STANDARD.decode(base64).ok()?;
     let (_, parsed) = X509Certificate::from_der(&der).ok()?;
     let mut dns_names = Vec::new();
@@ -584,8 +635,7 @@ pub fn findings_of_pair(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let blocks = certificate_blocks(certificate_pem);
-    let certificates: Vec<Option<Certificate>> =
-        blocks.iter().map(|body| read_certificate(body)).collect();
+    let certificates: Vec<Option<Certificate>> = blocks.iter().map(read_certificate).collect();
     let unreadable = certificates.iter().filter(|read| read.is_none()).count();
     let certificates: Vec<Certificate> = certificates.into_iter().flatten().collect();
     let certificate = certificates.first().filter(|_| unreadable == 0);
@@ -1186,5 +1236,120 @@ mod tests {
             "2001:DB8:0:0:0:0:0:1"
         );
         assert_eq!(shown_address(&[1, 2, 3]), "<invalid length=3>");
+    }
+
+    /// Regression for #21814: PEM blocks that nginx/OpenSSL cannot load (indented BEGIN/END
+    /// lines or blank lines inside the base64 body) must be refused as `own-certificate-unreadable`
+    /// while valid OpenSSL variants (long single line, trailing spaces, 1-space inner indent,
+    /// CRLF, UTF-8 BOM, surrounding text) remain accepted.
+    #[test]
+    fn host_certificate_pem_check_matches_openssl_and_nginx() {
+        let mut params = rcgen::CertificateParams::new(vec!["app.example.test".to_string()])
+            .unwrap_or_else(|_| rcgen::CertificateParams::default());
+        params.not_before = rcgen::date_time_ymd(2025, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2030, 1, 1);
+        let Ok(key_pair) = rcgen::KeyPair::generate() else {
+            return;
+        };
+        let Ok(cert) = params.self_signed(&key_pair) else {
+            return;
+        };
+        let pem = cert.pem();
+        let key_pem = key_pair.serialize_pem();
+        let lines: Vec<&str> = pem.trim().lines().collect();
+        let now = DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let files = Files {
+            certificate: "certs/host.crt",
+            key: "certs/host.key",
+        };
+        let finding_ids = |cert_text: &str| -> Vec<&'static str> {
+            findings_of_pair(cert_text, &key_pem, "app.example.test", now, files)
+                .into_iter()
+                .map(|f| f.id)
+                .collect()
+        };
+
+        // Valid OpenSSL/nginx formats pass as own-certificate-valid.
+        let one_sp_inner = std::iter::once(lines[0].to_string())
+            .chain(lines[1..lines.len() - 1].iter().map(|l| format!(" {l}")))
+            .chain(std::iter::once(lines[lines.len() - 1].to_string()))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let long_line = format!(
+            "{}\n{}\n{}\n",
+            lines[0],
+            lines[1..lines.len() - 1].concat(),
+            lines[lines.len() - 1]
+        );
+        let trailing_sp = lines
+            .iter()
+            .map(|l| format!("{l}   "))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let crlf = lines.join("\r\n") + "\r\n";
+        let bom = format!("\u{feff}{pem}");
+        let text_around = format!("Subject: app.example.test\n{pem}trailing comment\n");
+        for (name, valid) in [
+            ("plain", pem.as_str()),
+            ("1sp_inner", one_sp_inner.as_str()),
+            ("long_line", long_line.as_str()),
+            ("trailing_sp", trailing_sp.as_str()),
+            ("crlf", crlf.as_str()),
+            ("bom", bom.as_str()),
+            ("text_around", text_around.as_str()),
+        ] {
+            assert_eq!(
+                finding_ids(valid),
+                vec!["own-certificate-valid"],
+                "expected {name} to pass"
+            );
+        }
+
+        // OpenSSL/nginx-unreadable formats fail as own-certificate-unreadable.
+        let indented_all = lines
+            .iter()
+            .map(|l| format!("    {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let indented_begin = format!(" {pem}");
+        let indented_end = lines[..lines.len() - 1]
+            .iter()
+            .map(|l| (*l).to_string())
+            .chain(std::iter::once(format!(" {}", lines[lines.len() - 1])))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let blank_inner = std::iter::once(lines[0])
+            .chain(std::iter::once(lines[1]))
+            .chain(std::iter::once(""))
+            .chain(lines[2..].iter().copied())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let spaces_inner = std::iter::once(lines[0])
+            .chain(std::iter::once(lines[1]))
+            .chain(std::iter::once("   "))
+            .chain(lines[2..].iter().copied())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        for (name, bad) in [
+            ("indented_all", indented_all.as_str()),
+            ("indented_begin", indented_begin.as_str()),
+            ("indented_end", indented_end.as_str()),
+            ("blank_inner", blank_inner.as_str()),
+            ("spaces_inner", spaces_inner.as_str()),
+        ] {
+            assert_eq!(
+                finding_ids(bad),
+                vec!["own-certificate-unreadable"],
+                "expected {name} to fail as own-certificate-unreadable"
+            );
+        }
     }
 }

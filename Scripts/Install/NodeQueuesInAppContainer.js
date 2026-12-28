@@ -45,6 +45,8 @@ const isCounted = (queue, id) => {
 };
 
 // The jobs of a queue, looked for in the order a job goes through its lists.
+// AuditLogWrite also retains failed jobs until retried because audit entries
+// are stored nowhere else (#21809).
 const jobsOf = async (client, queue) => {
   const lists = [
     ["delayed", "zrange", "zcard"],
@@ -53,6 +55,10 @@ const jobsOf = async (client, queue) => {
     ["paused", "lrange", "llen"],
     ["active", "lrange", "llen"],
   ];
+
+  if (queue === "AuditLogWrite") {
+    lists.push(["failed", "zrange", "zcard"]);
+  }
   let jobs = 0;
 
   for (const [list, read, count] of lists) {

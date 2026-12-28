@@ -43,11 +43,13 @@ type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
 mod local;
 mod s3;
+mod s3_streaming;
 mod sftp;
 
 use local::copy_to_local;
-pub use s3::upload_file_to_s3_with_chunk_size;
 use s3::{build_s3_store, copy_to_s3, s3_object_path};
+pub use s3::{upload_file_to_s3_with_chunk_size, upload_file_to_s3_with_limits};
+pub use s3_streaming::{s3_part_size, s3_part_size_for_limit, S3_MAX_PARTS};
 use sftp::{copy_to_sftp, rclone_command, sftp_target_of};
 
 pub(super) struct OffsiteCopyJob<'a> {

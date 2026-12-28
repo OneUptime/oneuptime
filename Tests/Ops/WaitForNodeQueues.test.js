@@ -45,6 +45,7 @@ const NODE_RELEASE = {
     exports.QueueName = {
       Worker: "Worker", Workflow: "Workflow", Telemetry: "Telemetry",
       RecordCreatedFollowUp: "RecordCreatedFollowUp",
+      AuditLogWrite: "AuditLogWrite",
     };`,
   "node_modules/ioredis/index.js": `
     const fs = require("fs");
@@ -291,6 +292,31 @@ describe("npm start on a server that runs a release written in Node.js (#16933)"
     expect(lines).toEqual([
       "  ! Could not see whether OneUptime has queued jobs left to do: connect ECONNREFUSED 172.18.0.2:6379. Going on: the new release does not do every one of them.",
     ]);
+  });
+
+  test("failed AuditLogWrite jobs kept for retry are counted and taken over when Valkey is reachable (#21809)", () => {
+    valkeyHolds({ "bull:AuditLogWrite:failed": ["audit-1", "audit-2"] });
+
+    const reachable = waitIn({
+      runs: "node",
+      environment: WITH_VALKEY,
+    });
+
+    expect(reachable.result).toEqual({ ok: true, action: "taken-over" });
+    expect(reachable.lines[1]).toContain(
+      "The new release goes on with 2 queued jobs (AuditLogWrite 2).",
+    );
+
+    const unreachable = waitIn({
+      runs: "node",
+      environment: {},
+      answer: "n",
+    });
+
+    expect(unreachable.result).toEqual({ ok: false, action: "stopped" });
+    expect(unreachable.lines[1]).toContain(
+      "does not do 2 queued jobs (AuditLogWrite 2)",
+    );
   });
 });
 
