@@ -302,5 +302,144 @@ async fn code_host_webhooks_cover_gitlab_and_forgejo_commands_refusals_and_pr_ev
         .await?;
     assert!(out_fg.handled);
 
+    // #21722: Close -> Reopen -> Merge on a tracked AI fix merge request (GitLab) updates the row
+    // back to open with nextSyncAt set and then records merged + mergeCommitSha + mergedAt.
+    let pr301 = Uuid::new_v4();
+    let pr302 = Uuid::new_v4();
+    for (id, num, state) in [(pr301, 301i32, "open"), (pr302, 302i32, "closed")] {
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId", "pullRequestId",
+                   "pullRequestNumber", "pullRequestUrl", "pullRequestState", "title",
+                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
+               ) VALUES ($1, 1, $2, $3, $4, $4, $5, $6, 'Fix bug', $7, 'main', 'acme', 'api')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(gl_repo)
+        .bind(num)
+        .bind(format!(
+            "https://gitlab.example.test/acme/api/-/merge_requests/{num}"
+        ))
+        .bind(state)
+        .bind(format!("oneuptime-fix-{num}"))
+        .execute(&pool)
+        .await?;
+    }
+
+    // 1. Close MR 301 -> row transitions to closed.
+    let close_out = wh_open
+        .handle_code_host_event(CodeHostDelivery {
+            provider: CodeHostProvider::GitLab,
+            repository_id: gl_repo,
+            event: "Merge Request Hook",
+            delivery_id: Some("mr-301-close"),
+            payload: &json!({
+                "object_kind": "merge_request",
+                "object_attributes": {
+                    "iid": 301,
+                    "action": "close",
+                    "state": "closed",
+                    "last_commit": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                }
+            }),
+        })
+        .await?;
+    assert!(close_out.handled, "{close_out:?}");
+    let (st_closed,): (String,) = sqlx::query_as(
+        r#"SELECT "pullRequestState" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(pr301)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(st_closed, "closed");
+
+    // 2. Reopen MR 301 -> row returns to open and nextSyncAt is scheduled.
+    let reopen_out = wh_open
+        .handle_code_host_event(CodeHostDelivery {
+            provider: CodeHostProvider::GitLab,
+            repository_id: gl_repo,
+            event: "Merge Request Hook",
+            delivery_id: Some("mr-301-reopen"),
+            payload: &json!({
+                "object_kind": "merge_request",
+                "object_attributes": {
+                    "iid": 301,
+                    "action": "reopen",
+                    "state": "opened",
+                    "last_commit": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                }
+            }),
+        })
+        .await?;
+    assert!(reopen_out.handled, "{reopen_out:?}");
+    let (st_reopened, has_next_sync): (String, bool) = sqlx::query_as(
+        r#"SELECT "pullRequestState", "nextSyncAt" IS NOT NULL FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(pr301)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(st_reopened, "open");
+    assert!(has_next_sync, "reopened PR should schedule nextSyncAt");
+
+    // 3. Merge MR 301 -> row becomes merged with mergeCommitSha & mergedAt.
+    let merge_sha = "cccccccccccccccccccccccccccccccccccccccc";
+    let merge_out = wh_open
+        .handle_code_host_event(CodeHostDelivery {
+            provider: CodeHostProvider::GitLab,
+            repository_id: gl_repo,
+            event: "Merge Request Hook",
+            delivery_id: Some("mr-301-merge"),
+            payload: &json!({
+                "object_kind": "merge_request",
+                "object_attributes": {
+                    "iid": 301,
+                    "action": "merge",
+                    "state": "merged",
+                    "merge_commit_sha": merge_sha,
+                    "last_commit": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                }
+            }),
+        })
+        .await?;
+    assert!(merge_out.handled, "{merge_out:?}");
+    let (st_merged, sha_merged, has_merged_at): (String, Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "pullRequestState", "mergeCommitSha", "mergedAt" IS NOT NULL FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(pr301)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(st_merged, "merged");
+    assert_eq!(sha_merged.as_deref(), Some(merge_sha));
+    assert!(has_merged_at);
+
+    // 4. Merge MR 302 directly from closed state (missed reopen event) -> still records merged.
+    let merge_closed_out = wh_open
+        .handle_code_host_event(CodeHostDelivery {
+            provider: CodeHostProvider::GitLab,
+            repository_id: gl_repo,
+            event: "Merge Request Hook",
+            delivery_id: Some("mr-302-merge"),
+            payload: &json!({
+                "object_kind": "merge_request",
+                "object_attributes": {
+                    "iid": 302,
+                    "action": "merge",
+                    "state": "merged",
+                    "merge_commit_sha": merge_sha,
+                    "last_commit": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+                }
+            }),
+        })
+        .await?;
+    assert!(merge_closed_out.handled, "{merge_closed_out:?}");
+    let (st_302,): (String,) = sqlx::query_as(
+        r#"SELECT "pullRequestState" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(pr302)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(st_302, "merged");
+
     Ok(())
 }

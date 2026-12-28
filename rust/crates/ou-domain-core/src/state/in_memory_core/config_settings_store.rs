@@ -267,13 +267,33 @@ impl SettingsStore for InMemoryCoreStore {
         let mut guard = self.inner.write();
         let (mut imported, mut reconnected, mut skipped) = (0u64, 0u64, 0u64);
         for repo in repos {
+            let ext_id = repo
+                .external_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
             if let Some(existing) = guard.github_code_repositories.iter_mut().find(|r| {
-                r.project_id.eq_ignore_ascii_case(project_id)
-                    && r.organization_name
-                        .eq_ignore_ascii_case(&repo.organization_name)
+                if !r.project_id.eq_ignore_ascii_case(project_id) {
+                    return false;
+                }
+                if let Some(id) = ext_id {
+                    if r.external_id.as_deref() == Some(id) {
+                        return true;
+                    }
+                    if r.external_id.is_some() {
+                        return false;
+                    }
+                }
+                r.organization_name
+                    .eq_ignore_ascii_case(&repo.organization_name)
                     && r.repository_name
                         .eq_ignore_ascii_case(&repo.repository_name)
             }) {
+                if let Some(id) = ext_id {
+                    existing.external_id = Some(id.to_string());
+                }
+                existing.organization_name = repo.organization_name.clone();
+                existing.repository_name = repo.repository_name.clone();
                 if existing.git_hub_app_installation_id.as_deref() == Some(installation_id) {
                     skipped += 1;
                 } else {
@@ -302,6 +322,7 @@ impl SettingsStore for InMemoryCoreStore {
                         repo.default_branch.clone()
                     },
                     git_hub_app_installation_id: Some(installation_id.to_string()),
+                    external_id: ext_id.map(str::to_string),
                 });
             imported += 1;
         }
@@ -351,5 +372,49 @@ impl SettingsStore for InMemoryCoreStore {
                         })
             })
             .cloned())
+    }
+
+    async fn sync_github_repository_identity(
+        &self,
+        installation_id: &str,
+        external_id: Option<&str>,
+        org: &str,
+        repo: &str,
+        _repository_url: Option<&str>,
+        previous: Option<(&str, &str)>,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let ext_id = external_id.map(str::trim).filter(|id| !id.is_empty());
+        let bound_projects: std::collections::HashSet<String> = guard
+            .projects
+            .values()
+            .filter(|p| p.github_app_installation_id.as_deref() == Some(installation_id))
+            .map(|p| p.id.to_ascii_lowercase())
+            .collect();
+        let mut matched = false;
+        for row in &mut guard.github_code_repositories {
+            if row.git_hub_app_installation_id.as_deref() != Some(installation_id)
+                || !bound_projects.contains(&row.project_id.to_ascii_lowercase())
+            {
+                continue;
+            }
+            let by_id = ext_id.is_some_and(|id| row.external_id.as_deref() == Some(id));
+            let by_name = row.external_id.is_none()
+                && ((row.organization_name.eq_ignore_ascii_case(org)
+                    && row.repository_name.eq_ignore_ascii_case(repo))
+                    || previous.is_some_and(|(po, pr)| {
+                        row.organization_name.eq_ignore_ascii_case(po)
+                            && row.repository_name.eq_ignore_ascii_case(pr)
+                    }));
+            if by_id || by_name {
+                if let Some(id) = ext_id {
+                    row.external_id = Some(id.to_string());
+                }
+                row.organization_name = org.to_string();
+                row.repository_name = repo.to_string();
+                matched = true;
+            }
+        }
+        Ok(matched)
     }
 }

@@ -668,6 +668,7 @@ impl CodeWebhooks {
         let fix = match event.action {
             PullRequestAction::Closed
             | PullRequestAction::Merged
+            | PullRequestAction::Reopened
             | PullRequestAction::Synchronize => match self
                 .on_fix_pull_request_event(delivery.provider, &repository, &event)
                 .await
@@ -922,7 +923,7 @@ impl CodeWebhooks {
         .await
     }
 
-    /// One of OneUptime AI's pull requests that merged, closed or got new commits
+    /// One of OneUptime AI's pull requests that merged, closed, reopened or got new commits
     /// (`recordFixPullRequestEvent`).
     async fn on_fix_pull_request_event(
         &self,
@@ -930,17 +931,24 @@ impl CodeWebhooks {
         repository: &HostRepository,
         event: &PullRequestEvent,
     ) -> Result<WebhookOutcome, AiError> {
+        let is_reopened = event.action == PullRequestAction::Reopened;
+        let is_merged = event.is_merged || event.action == PullRequestAction::Merged;
+        let include_closed = is_reopened || is_merged;
         let rows = self
-            .open_rows(repository.id, Some(event.number), None)
+            .fix_rows(repository.id, Some(event.number), None, include_closed)
             .await?;
         if rows.is_empty() {
             return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
+        }
+        if is_reopened {
+            self.reopen_rows(&rows).await?;
+            return Ok(WebhookOutcome::handled("fix-pull-request-reopened"));
         }
         if event.action == PullRequestAction::Synchronize {
             self.mark_due_for_read(&rows).await?;
             return Ok(WebhookOutcome::handled("fix-pull-request-due-for-read"));
         }
-        let state = if event.is_merged || event.action == PullRequestAction::Merged {
+        let state = if is_merged {
             PullRequestState::Merged
         } else {
             PullRequestState::Closed
@@ -1029,16 +1037,33 @@ impl CodeWebhooks {
         number: Option<i64>,
         branch: Option<&str>,
     ) -> Result<Vec<FixPullRequestRow>, AiError> {
+        self.fix_rows(repository_id, number, branch, false).await
+    }
+
+    /// OneUptime AI's rows of a pull request of the repository: open only, or open and closed
+    /// (for reopening a closed pull request or merging one whose reopening was missed).
+    async fn fix_rows(
+        &self,
+        repository_id: Uuid,
+        number: Option<i64>,
+        branch: Option<&str>,
+        include_closed: bool,
+    ) -> Result<Vec<FixPullRequestRow>, AiError> {
         let number = match number.map(i32::try_from) {
             Some(Ok(number)) => Some(number),
             Some(Err(_)) => return Ok(Vec::new()),
             None => None,
         };
+        let states: &[&str] = if include_closed {
+            &["open", "closed"]
+        } else {
+            &["open"]
+        };
         let rows = sqlx::query(
             r#"SELECT "_id", "projectId", "aiRunId", "pullRequestNumber", "ciStatus"
                FROM "AIAgentTaskPullRequest"
                WHERE "codeRepositoryId" = $1
-                 AND "pullRequestState" = 'open'
+                 AND "pullRequestState" = ANY($5)
                  AND "deletedAt" IS NULL
                  AND CASE WHEN $2::int IS NOT NULL THEN "pullRequestNumber" = $2
                           ELSE "headRefName" = $3 END
@@ -1049,6 +1074,7 @@ impl CodeWebhooks {
         .bind(number)
         .bind(branch)
         .bind(MAX_ROWS)
+        .bind(states)
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;

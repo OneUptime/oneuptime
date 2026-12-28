@@ -1430,6 +1430,7 @@ async fn a4_t6_12_github_webhook_fetches_api_repos_and_sets_production_review_an
         ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
             self.list_calls.fetch_add(1, Ordering::SeqCst);
             Ok(vec![GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "octo-org".to_string(),
                 repository_name: "payments".to_string(),
                 full_name: "octo-org/payments".to_string(),

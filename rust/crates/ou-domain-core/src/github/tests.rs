@@ -19,6 +19,7 @@ use uuid::Uuid;
 #[test]
 fn an_imported_repository_is_named_beside_the_projects_others() {
     let shop = GitHubInstallationRepository {
+        external_id: None,
         organization_name: "Acme".to_string(),
         repository_name: "Shop".to_string(),
         full_name: "Acme/Shop".to_string(),
@@ -680,6 +681,7 @@ mod live_client_tests {
         }
         let gh_mock = Arc::new(WebhookTestGitHubClient(std::sync::Mutex::new(vec![
             GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "acme".to_string(),
                 repository_name: "api".to_string(),
                 full_name: "acme/api".to_string(),
@@ -772,6 +774,7 @@ mod live_client_tests {
         // installation_repositories added & removed
         if let Ok(mut repos) = gh_mock.0.lock() {
             repos.push(GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "acme".to_string(),
                 repository_name: "web".to_string(),
                 full_name: "acme/web".to_string(),
@@ -831,6 +834,7 @@ mod live_client_tests {
             .bind_project_github_installation(&project_id, "777")
             .await?;
         let repository = GitHubInstallationRepository {
+            external_id: None,
             organization_name: "acme".to_string(),
             repository_name: "api".to_string(),
             full_name: "acme/api".to_string(),

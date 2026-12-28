@@ -136,6 +136,9 @@ pub struct GitHubUserInstallation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubInstallationRepository {
+    /// GitHub's own numeric repository id as text (`repository.id`), kept across renames and moves.
+    #[serde(default)]
+    pub external_id: Option<String>,
     pub organization_name: String,
     pub repository_name: String,
     pub full_name: String,
@@ -169,6 +172,9 @@ pub struct GitHubCodeRepositoryRecord {
     pub repository_name: String,
     pub main_branch_name: String,
     pub git_hub_app_installation_id: Option<String>,
+    /// GitHub's own repository id (`codeHostRepositoryId`), when known.
+    #[serde(default)]
+    pub external_id: Option<String>,
 }
 
 /// Pluggable GitHub App installation client.
@@ -262,6 +268,7 @@ impl GitHubClient for InMemoryGitHubClient {
         _installation_id: &str,
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
         Ok(vec![GitHubInstallationRepository {
+            external_id: None,
             organization_name: "acme-org".to_string(),
             repository_name: "web-app".to_string(),
             full_name: "acme-org/web-app".to_string(),

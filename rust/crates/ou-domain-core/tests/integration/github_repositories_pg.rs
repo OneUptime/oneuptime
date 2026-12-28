@@ -4,8 +4,17 @@
 use super::leaving_a_project_pg::TestResult;
 use super::openstack_status_pages_pg::every_hook;
 use super::team_memberships_pg::project_and_team;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderValue};
 use ou_db_pg::{PgService, PgServiceConfig, RecordingWorkflowEmitter, SqlxPgExecutor};
-use ou_domain_core::{GitHubInstallationRepository, PgCoreStore, SettingsStore};
+use ou_domain_core::github::{
+    compute_code_host_hmac_sha256, handle_code_host_webhook, handle_github_webhook,
+    CodeHostWebhookProvider,
+};
+use ou_domain_core::{
+    CoreDomainConfig, CoreDomainState, CoreStore, GitHubInstallationRepository, PgCoreStore,
+    SettingsStore,
+};
 use ou_testkit::or_skip;
 use serde_json::json;
 use sqlx::PgPool;
@@ -68,6 +77,7 @@ impl Acme {
         let repositories: Vec<_> = names
             .iter()
             .map(|name| GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "acme".to_string(),
                 repository_name: name.to_string(),
                 full_name: format!("acme/{name}"),
@@ -195,5 +205,258 @@ async fn a_repository_that_cannot_be_written_keeps_no_other_out() -> TestResult 
         on(acme.repositories().await?),
         [row("api", INSTALLATION), row("stuck", INSTALLATION)]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn renamed_and_transferred_github_and_forgejo_repositories_keep_settings_and_webhooks_pg(
+) -> TestResult<()> {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::start(pool.clone()).await?;
+    let project_str = acme.project.to_string();
+
+    // 1. Import acme/web with GitHub repository.id = 501 and turn off automatic reviews.
+    let initial = vec![GitHubInstallationRepository {
+        external_id: Some("501".to_string()),
+        organization_name: "acme".to_string(),
+        repository_name: "web".to_string(),
+        full_name: "acme/web".to_string(),
+        description: None,
+        default_branch: "main".to_string(),
+        html_url: "https://github.com/acme/web".to_string(),
+    }];
+    assert_eq!(
+        acme.store
+            .import_github_repositories_for_project(&project_str, INSTALLATION, &initial)
+            .await?,
+        (1, 0, 0)
+    );
+    let (repo_id, stored_ext): (Uuid, Option<String>) = sqlx::query_as(
+        r#"SELECT "_id", "codeHostRepositoryId" FROM "CodeRepository" WHERE "projectId" = $1"#,
+    )
+    .bind(acme.project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_ext.as_deref(), Some("501"));
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = FALSE WHERE "_id" = $1"#,
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await?;
+
+    let secret = "gh-rename-test-secret";
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            github_webhook_secret: Some(secret.to_string()),
+            encryption_secret: "0123456789abcdef0123456789abcdef".to_string(),
+            ..CoreDomainConfig::default()
+        },
+        Arc::new(ou_base_api::InMemoryAuthResolver::new("gh-rename-auth")),
+        Arc::new(acme.store.clone()) as Arc<dyn CoreStore>,
+    );
+    state.cache = Some(Arc::new(ou_cache::LocalCacheBackend::new(64)));
+
+    let sign_gh = |body: &[u8]| -> String {
+        let hex = compute_code_host_hmac_sha256(body, secret).unwrap_or_default();
+        format!("sha256={hex}")
+    };
+
+    // 2. GitHub `repository` renamed webhook updates the existing row without losing settings.
+    let renamed_payload = serde_json::to_vec(&json!({
+        "action": "renamed",
+        "installation": { "id": 10043 },
+        "repository": {
+            "id": 501,
+            "name": "web-shop",
+            "full_name": "acme/web-shop",
+            "html_url": "https://github.com/acme/web-shop",
+            "owner": { "login": "acme" }
+        },
+        "changes": { "repository": { "name": { "from": "web" } } }
+    }))?;
+    let mut h_rename = HeaderMap::new();
+    h_rename.insert("x-github-event", HeaderValue::from_static("repository"));
+    h_rename.insert("x-github-delivery", HeaderValue::from_static("dlv-ren-1"));
+    h_rename.insert(
+        "x-hub-signature-256",
+        HeaderValue::from_str(&sign_gh(&renamed_payload))?,
+    );
+    let axum::Json(rename_res) =
+        handle_github_webhook(&state, &h_rename, Bytes::from(renamed_payload)).await?;
+    assert_eq!(rename_res["handled"], json!(true));
+    assert_eq!(rename_res["outcome"], json!("repository-updated"));
+
+    let (org_after, name_after, url_after, review_after): (
+        String,
+        String,
+        Option<String>,
+        Option<bool>,
+    ) = sqlx::query_as(
+        r#"SELECT "organizationName", "repositoryName", "repositoryUrl", "isProductionReviewEnabled"
+               FROM "CodeRepository" WHERE "_id" = $1"#,
+    )
+    .bind(repo_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(org_after, "acme");
+    assert_eq!(name_after, "web-shop");
+    assert_eq!(
+        url_after.as_deref(),
+        Some("https://github.com/acme/web-shop")
+    );
+    assert_eq!(review_after, Some(false));
+
+    // 3. Re-importing installation repos does NOT duplicate the renamed repository and keeps its settings.
+    let reimport = vec![
+        GitHubInstallationRepository {
+            external_id: Some("501".to_string()),
+            organization_name: "acme".to_string(),
+            repository_name: "web-shop".to_string(),
+            full_name: "acme/web-shop".to_string(),
+            description: None,
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/acme/web-shop".to_string(),
+        },
+        GitHubInstallationRepository {
+            external_id: Some("502".to_string()),
+            organization_name: "acme".to_string(),
+            repository_name: "jobs".to_string(),
+            full_name: "acme/jobs".to_string(),
+            description: None,
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/acme/jobs".to_string(),
+        },
+    ];
+    assert_eq!(
+        acme.store
+            .import_github_repositories_for_project(&project_str, INSTALLATION, &reimport)
+            .await?,
+        (1, 0, 1)
+    );
+    let total_gh: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "CodeRepository" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(acme.project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(total_gh, 2);
+
+    // 4. Transferred webhook moves organizationName to beta while preserving row id and settings.
+    let transferred_payload = serde_json::to_vec(&json!({
+        "action": "transferred",
+        "installation": { "id": 10043 },
+        "repository": {
+            "id": 501,
+            "name": "web-shop",
+            "full_name": "beta/web-shop",
+            "html_url": "https://github.com/beta/web-shop",
+            "owner": { "login": "beta" }
+        },
+        "changes": { "owner": { "from": { "organization": { "login": "acme" } } } }
+    }))?;
+    let mut h_xfer = HeaderMap::new();
+    h_xfer.insert("x-github-event", HeaderValue::from_static("repository"));
+    h_xfer.insert("x-github-delivery", HeaderValue::from_static("dlv-xfer-1"));
+    h_xfer.insert(
+        "x-hub-signature-256",
+        HeaderValue::from_str(&sign_gh(&transferred_payload))?,
+    );
+    let axum::Json(xfer_res) =
+        handle_github_webhook(&state, &h_xfer, Bytes::from(transferred_payload)).await?;
+    assert_eq!(xfer_res["handled"], json!(true));
+    let found = acme
+        .store
+        .find_connected_github_repository(INSTALLATION, "beta", "web-shop")
+        .await?;
+    assert_eq!(
+        found.as_ref().map(|r| r.id.as_str()),
+        Some(repo_id.to_string().as_str())
+    );
+
+    // 5. Forgejo webhook: first delivery backfills codeHostRepositoryId, second delivery after
+    //    rename verifies cleanly instead of 400 Invalid webhook signature and updates the row.
+    let forgejo_id = Uuid::new_v4();
+    let forgejo_secret = "forgejo-rename-secret";
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository"
+               ("_id", "projectId", "name", "slug", "organizationName", "repositoryName",
+                "repositoryHostedAt", "repositoryUrl", "secretToken", "version")
+           VALUES ($1, $2, 'tea', 'tea', 'acme', 'tea', 'Forgejo', 'https://forgejo.test/acme/tea', $3, 1)"#,
+    )
+    .bind(forgejo_id)
+    .bind(acme.project)
+    .bind(forgejo_secret)
+    .execute(&pool)
+    .await?;
+
+    let fg_first = serde_json::to_vec(&json!({
+        "action": "opened",
+        "repository": {
+            "id": 88,
+            "full_name": "acme/tea",
+            "html_url": "https://forgejo.test/acme/tea"
+        },
+        "pull_request": { "number": 1, "state": "open" }
+    }))?;
+    let mut h_fg1 = HeaderMap::new();
+    h_fg1.insert("x-forgejo-event", HeaderValue::from_static("pull_request"));
+    h_fg1.insert("x-forgejo-delivery", HeaderValue::from_static("fg-dlv-1"));
+    h_fg1.insert(
+        "x-forgejo-signature",
+        HeaderValue::from_str(
+            &compute_code_host_hmac_sha256(&fg_first, forgejo_secret).unwrap_or_default(),
+        )?,
+    );
+    let axum::Json(fg1_res) = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &h_fg1,
+        Bytes::from(fg_first),
+    )
+    .await?;
+    assert_eq!(fg1_res["codeRepositoryId"], json!(forgejo_id.to_string()));
+
+    let fg_renamed = serde_json::to_vec(&json!({
+        "action": "opened",
+        "repository": {
+            "id": 88,
+            "full_name": "acme/tea2",
+            "html_url": "https://forgejo.test/acme/tea2"
+        },
+        "pull_request": { "number": 2, "state": "open" }
+    }))?;
+    let mut h_fg2 = HeaderMap::new();
+    h_fg2.insert("x-forgejo-event", HeaderValue::from_static("pull_request"));
+    h_fg2.insert("x-forgejo-delivery", HeaderValue::from_static("fg-dlv-2"));
+    h_fg2.insert(
+        "x-forgejo-signature",
+        HeaderValue::from_str(
+            &compute_code_host_hmac_sha256(&fg_renamed, forgejo_secret).unwrap_or_default(),
+        )?,
+    );
+    let axum::Json(fg2_res) = handle_code_host_webhook(
+        &state,
+        CodeHostWebhookProvider::Forgejo,
+        None,
+        &h_fg2,
+        Bytes::from(fg_renamed),
+    )
+    .await?;
+    assert_eq!(fg2_res["codeRepositoryId"], json!(forgejo_id.to_string()));
+
+    let (fg_org, fg_name, fg_url, fg_ext): (String, String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "organizationName", "repositoryName", "repositoryUrl", "codeHostRepositoryId"
+               FROM "CodeRepository" WHERE "_id" = $1"#,
+        )
+        .bind(forgejo_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(fg_org, "acme");
+    assert_eq!(fg_name, "tea2");
+    assert_eq!(fg_url.as_deref(), Some("https://forgejo.test/acme/tea2"));
+    assert_eq!(fg_ext.as_deref(), Some("88"));
     Ok(())
 }

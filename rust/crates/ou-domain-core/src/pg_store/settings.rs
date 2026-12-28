@@ -614,7 +614,8 @@ impl SettingsStore for PgCoreStore {
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         let row = sqlx::query(
             r#"SELECT cr."_id", cr."projectId", cr."name", cr."organizationName",
-                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId"
+                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId",
+                      cr."codeHostRepositoryId"
                FROM "CodeRepository" cr
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."gitHubAppInstallationId" = $1
@@ -648,7 +649,31 @@ impl SettingsStore for PgCoreStore {
                 .map_err(failed)?
                 .unwrap_or_else(|| "main".to_string()),
             git_hub_app_installation_id: row.try_get("gitHubAppInstallationId").map_err(failed)?,
+            external_id: row
+                .try_get::<Option<String>, _>("codeHostRepositoryId")
+                .map_err(failed)?
+                .filter(|id| !id.trim().is_empty()),
         }))
+    }
+
+    async fn sync_github_repository_identity(
+        &self,
+        installation_id: &str,
+        external_id: Option<&str>,
+        org: &str,
+        repo: &str,
+        repository_url: Option<&str>,
+        previous: Option<(&str, &str)>,
+    ) -> Result<bool, DomainError> {
+        self.sync_repository_identity(
+            installation_id,
+            external_id,
+            org,
+            repo,
+            repository_url,
+            previous,
+        )
+        .await
     }
 }
 

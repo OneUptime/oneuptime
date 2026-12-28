@@ -824,6 +824,19 @@ impl std::fmt::Debug for CiRepairs {
     }
 }
 
+/// GitHub repository identity from a failing `check_run` or `workflow_run` webhook.
+#[derive(Debug, Clone, Copy)]
+pub struct GitHubFailureRepository<'a> {
+    /// GitHub App installation ID that delivered the event.
+    pub installation_id: &'a str,
+    /// Stable GitHub numeric repository ID (`repository.id`), if present on the payload.
+    pub external_id: Option<&'a str>,
+    /// Repository owner login from the delivery.
+    pub organization_name: &'a str,
+    /// Repository name from the delivery.
+    pub repository_name: &'a str,
+}
+
 impl CiRepairs {
     /// Repairs queued over `pool`, whose runs' activity `store` writes.
     pub fn new(pool: PgPool, store: PgAiPipelinesStore) -> Self {
@@ -891,9 +904,7 @@ impl CiRepairs {
     pub async fn on_github_failure(
         &self,
         failure: &CheckFailure,
-        installation_id: &str,
-        organization_name: &str,
-        repository_name: &str,
+        repo: GitHubFailureRepository<'_>,
         delivery_id: Option<&str>,
         own_app_slug: Option<&str>,
     ) -> Result<CiRepairResult, AiError> {
@@ -914,18 +925,26 @@ impl CiRepairs {
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."gitHubAppInstallationId" = $1 AND p."gitHubAppInstallationId" = $1
                  AND cr."repositoryHostedAt" = 'GitHub'
-                 AND LOWER(cr."organizationName") = LOWER($2) AND LOWER(cr."repositoryName") = LOWER($3)
+                 AND (
+                   ($7::text IS NOT NULL AND cr."codeHostRepositoryId" = $7)
+                   OR (
+                     ($7::text IS NULL OR cr."codeHostRepositoryId" IS NULL)
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)
+                   )
+                 )
                  AND pr."pullRequestState" = 'open' AND pr."deletedAt" IS NULL
                  AND CASE WHEN cardinality($4::bigint[]) > 0 THEN pr."pullRequestNumber" = ANY($4)
                           ELSE $5 <> '' AND pr."headRefName" = $5 END
                ORDER BY pr."createdAt" ASC, pr."_id" ASC LIMIT $6"#,
         )
-        .bind(installation_id)
-        .bind(organization_name)
-        .bind(repository_name)
+        .bind(repo.installation_id)
+        .bind(repo.organization_name)
+        .bind(repo.repository_name)
         .bind(&failure.pull_request_numbers)
         .bind(failure.head_branch.as_deref().unwrap_or_default())
         .bind(MAX_CANDIDATES)
+        .bind(repo.external_id)
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;

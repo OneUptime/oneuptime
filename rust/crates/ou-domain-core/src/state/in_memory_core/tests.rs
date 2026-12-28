@@ -114,6 +114,7 @@ async fn in_memory_core_store_helpers_and_github_welcome_channel_paths_work(
         vec![pid.to_string()]
     );
     let repos = vec![GitHubInstallationRepository {
+        external_id: None,
         full_name: "acme/app".to_string(),
         description: None,
         organization_name: "acme".to_string(),

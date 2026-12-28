@@ -126,7 +126,7 @@ const MAX_CONNECTED_REPOSITORY_CANDIDATES: i64 = 10;
 
 /// What of a repository's row a delivery is verified with.
 const CANDIDATE_COLUMNS: &str = r#""_id", "organizationName", "repositoryName", "repositoryUrl",
-    "gitLabProjectId", "secretToken""#;
+    "gitLabProjectId", "codeHostRepositoryId", "secretToken""#;
 
 /// A repository with a webhook secret, which a delivery may be about.
 #[derive(Debug, Clone)]
@@ -136,6 +136,7 @@ struct CandidateCodeRepositoryRow {
     repository_name: String,
     repository_url: Option<String>,
     gitlab_project_id: Option<String>,
+    code_host_repository_id: Option<String>,
     secret_token: String,
 }
 
@@ -153,6 +154,9 @@ impl CandidateCodeRepositoryRow {
             repository_url: row.try_get("repositoryUrl")?,
             gitlab_project_id: row
                 .try_get::<Option<String>, _>("gitLabProjectId")?
+                .filter(|id| !id.trim().is_empty()),
+            code_host_repository_id: row
+                .try_get::<Option<String>, _>("codeHostRepositoryId")?
                 .filter(|id| !id.trim().is_empty()),
             secret_token: text("secretToken")?,
         })
@@ -214,6 +218,18 @@ async fn candidate_repositories(
             return read(by_project);
         }
     }
+    if let (CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea, Some(repo_id)) =
+        (provider, named.external_id.as_deref())
+    {
+        let by_host_id = sqlx::query(of(r#""codeHostRepositoryId" = $2"#))
+            .bind(hosts)
+            .bind(repo_id)
+            .fetch_all(pool)
+            .await?;
+        if !by_host_id.is_empty() {
+            return read(by_host_id);
+        }
+    }
     read(
         sqlx::query(of(
             r#"LOWER("organizationName") = LOWER($2) AND LOWER("repositoryName") = LOWER($3)"#,
@@ -254,6 +270,17 @@ fn code_repo_matches_payload(
     if let (CodeHostWebhookProvider::GitLab, Some(stored), Some(said)) = (
         provider,
         candidate.gitlab_project_id.as_deref(),
+        named.external_id.as_deref(),
+    ) {
+        return stored.trim() == said.trim();
+    }
+    if let (
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea,
+        Some(stored),
+        Some(said),
+    ) = (
+        provider,
+        candidate.code_host_repository_id.as_deref(),
         named.external_id.as_deref(),
     ) {
         return stored.trim() == said.trim();
@@ -365,7 +392,7 @@ pub async fn handle_code_host_webhook(
     let candidates = candidate_repositories(pool, provider, code_repository_id, named.as_ref())
         .await
         .map_err(|error| DomainError::Internal(error.to_string()))?;
-    let repository_id = candidates
+    let matched = candidates
         .into_iter()
         .filter(|candidate| {
             named
@@ -386,8 +413,11 @@ pub async fn handle_code_host_webhook(
                 }
             }
         })
-        .map(|candidate| candidate.id)
         .ok_or_else(refused)?;
+    let repository_id = matched.id;
+    if let Some(named) = named.as_ref() {
+        sync_verified_code_host_repository(pool, provider, &matched, named).await;
+    }
 
     let (event, delivery_id) = match provider {
         CodeHostWebhookProvider::GitLab => (
@@ -424,6 +454,97 @@ pub async fn handle_code_host_webhook(
         "handled": outcome.handled,
         "outcome": outcome.outcome,
     })))
+}
+
+/// Backfills `codeHostRepositoryId` (Forgejo/Gitea) on the first verified delivery and keeps
+/// `organizationName`, `repositoryName`, and `repositoryUrl` synced after a rename or move.
+async fn sync_verified_code_host_repository(
+    pool: &sqlx::PgPool,
+    provider: CodeHostWebhookProvider,
+    candidate: &CandidateCodeRepositoryRow,
+    named: &WebhookRepository,
+) {
+    let ext_id = named
+        .external_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let needs_host_id = matches!(
+        provider,
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea
+    ) && ext_id.is_some()
+        && candidate.code_host_repository_id.as_deref() != ext_id;
+    let renamed = !named.organization_name.trim().is_empty()
+        && !named.repository_name.trim().is_empty()
+        && (!candidate
+            .organization_name
+            .eq_ignore_ascii_case(named.organization_name.trim())
+            || !candidate
+                .repository_name
+                .eq_ignore_ascii_case(named.repository_name.trim()));
+    if !needs_host_id && !renamed {
+        return;
+    }
+    let next_org = if renamed {
+        named.organization_name.trim()
+    } else {
+        candidate.organization_name.as_str()
+    };
+    let next_repo = if renamed {
+        named.repository_name.trim()
+    } else {
+        candidate.repository_name.as_str()
+    };
+    let next_url = if renamed {
+        named
+            .web_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .or(candidate.repository_url.as_deref())
+    } else {
+        candidate.repository_url.as_deref()
+    };
+    let next_host_id = if needs_host_id {
+        ext_id
+    } else {
+        candidate.code_host_repository_id.as_deref()
+    };
+    match sqlx::query(
+        r#"UPDATE "CodeRepository"
+           SET "organizationName" = $2,
+               "repositoryName" = $3,
+               "repositoryUrl" = COALESCE($4, "repositoryUrl"),
+               "codeHostRepositoryId" = COALESCE($5, "codeHostRepositoryId"),
+               "updatedAt" = now(),
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(candidate.id)
+    .bind(next_org)
+    .bind(next_repo)
+    .bind(next_url)
+    .bind(next_host_id)
+    .execute(pool)
+    .await
+    {
+        Ok(res) if res.rows_affected() > 0 && renamed => {
+            ou_db_pg::announce_update(
+                "CodeRepository",
+                &[candidate.id],
+                &["organizationName", "repositoryName", "repositoryUrl"],
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                code_repository_id = %candidate.id,
+                %error,
+                "Could not sync renamed code-host repository metadata"
+            );
+        }
+    }
 }
 
 /// What a verified delivery comes to, read once (`CodeHostWebhookHandler.handleEvent`): a

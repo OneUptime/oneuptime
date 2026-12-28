@@ -309,6 +309,7 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     }
     let gh_client = Arc::new(DynamicGitHubClient {
         repos: Mutex::new(vec![GitHubInstallationRepository {
+            external_id: None,
             organization_name: "acme-org".to_string(),
             repository_name: "web-app".to_string(),
             full_name: "acme-org/web-app".to_string(),
@@ -497,6 +498,7 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     if let Ok(mut repos) = gh_client.repos.lock() {
         for (name, description) in [("api-server", None), ("web-app", Some("The shop"))] {
             repos.push(GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "beta-org".to_string(),
                 repository_name: name.to_string(),
                 full_name: format!("beta-org/{name}"),
