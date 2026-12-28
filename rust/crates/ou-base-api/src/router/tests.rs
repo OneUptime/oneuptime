@@ -1250,6 +1250,49 @@ fn a_csv_export_is_written_as_json_to_csv_writes_it() -> Result<(), Box<dyn std:
 }
 
 #[tokio::test]
+async fn a_csv_export_uses_the_models_field_order_not_alphabetical(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let incident_table = find_pg_table("Incident").ok_or("Incident table missing")?;
+    let row = json!({
+        "_id": "inc-1",
+        "description": "Details here",
+        "title": "Outage",
+        "slug": "outage",
+        "projectId": "proj-1",
+        "extraComputed": "kept"
+    })
+    .as_object()
+    .cloned()
+    .ok_or("object")?;
+    let rendered = render_rows_as_csv_for_table(incident_table, &[row]);
+    let header = rendered.lines().next().ok_or("missing csv header")?;
+    // Model field order puts `_id`, then `projectId`, `title`, `description`, `slug`, then any
+    // extra key (never alphabetical `description` before `title`).
+    assert_eq!(
+        header,
+        "\"_id\",\"projectId\",\"title\",\"description\",\"slug\",\"extraComputed\""
+    );
+
+    // End-to-end `/api/incident/get-list?output-type=csv` returns `"_id","title","description"`.
+    let (test_app, headers) = app_with_incidents(&["Disk full"]).await?;
+    let (status, _, raw) = send_req(
+        &test_app.app,
+        Method::POST,
+        "/api/incident/get-list?output-type=csv&skipCount=true",
+        &borrowed(&headers),
+        Some(json!({"select": {"description": true, "title": true}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let csv_text = std::str::from_utf8(&raw)?;
+    assert_eq!(
+        csv_text.lines().next(),
+        Some("\"_id\",\"title\",\"description\"")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_csv_export_is_answered_as_node_answers_it() -> Result<(), Box<dyn std::error::Error>> {
     let (test_app, headers) = app_with_incidents(&["=HYPERLINK(\"http://x\")"]).await?;
     let (status, answer_headers, raw) = send_req(
