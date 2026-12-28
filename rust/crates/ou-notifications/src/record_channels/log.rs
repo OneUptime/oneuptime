@@ -319,6 +319,12 @@ pub(crate) async fn write_test(pool: &PgPool, entry: TestEntry<'_>) {
     }
 }
 
+/// Status message logged when channel creation waited too long for another update on the same
+/// record and was queued to retry on `WorkspacePostsOwed` (#21687). Excluded by
+/// [`was_channel_refused`] so retries are never blocked by this deferral row.
+pub(crate) const CHANNEL_OPEN_DEFERRED_STATUS_MESSAGE: &str =
+    "Channel creation waited for another update on this record and was queued to retry.";
+
 /// Whether a workspace refused to open a channel of this name for the record before: the refusal
 /// stands, so it is not asked again with every message about the record
 /// (`withoutChannelsRefusedBefore`).
@@ -339,6 +345,7 @@ pub(crate) async fn was_channel_refused(
                SELECT 1 FROM "WorkspaceNotificationLog"
                WHERE "projectId" = $1 AND "workspaceType" = $3 AND "channelName" = $4
                  AND "actionType" = 'CreateChannel' AND "status" = 'Error'
+                 AND "statusMessage" IS DISTINCT FROM $5
                  AND $2 IN ("incidentId", "alertId", "incidentEpisodeId", "alertEpisodeId",
                             "scheduledMaintenanceId", "monitorId", "onCallDutyPolicyId")
                  AND "deletedAt" IS NULL)"#,
@@ -347,6 +354,7 @@ pub(crate) async fn was_channel_refused(
     .bind(record_id)
     .bind(workspace.as_str())
     .bind(cut_to_length(channel_name, MAX_TEXT_LENGTH))
+    .bind(CHANNEL_OPEN_DEFERRED_STATUS_MESSAGE)
     .fetch_one(pool)
     .await
 }

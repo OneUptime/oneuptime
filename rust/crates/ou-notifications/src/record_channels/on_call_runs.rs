@@ -83,7 +83,7 @@ impl RecordChannels {
             return Ok(());
         }
         let key = live::on_call_run_key(run_id);
-        let Some(_lock) = self.lock_run(&key).await else {
+        let Some(_lock) = self.lock_run(project_id, &key).await else {
             return Err("another change of its messages takes too long".to_string());
         };
         let kept = live::find(&self.pool, id, &key, None)

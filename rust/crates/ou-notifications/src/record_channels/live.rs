@@ -485,7 +485,13 @@ impl RecordChannels {
         if new.is_empty() {
             return;
         }
-        let Some(_lock) = self.lock(&key).await else {
+        let Some(_lock) = self.lock_for_project(&record.project_id, &key).await else {
+            tracing::warn!(
+                record_id = %record.id,
+                project_id = %record.project_id,
+                key = %key,
+                "timed out waiting for record lock to save thread roots"
+            );
             return;
         };
         let remember = async {
@@ -726,7 +732,9 @@ impl RecordChannels {
         ) else {
             return Ok(());
         };
-        let _lock = self.lock_or_again(&key).await?;
+        let _lock = self
+            .lock_for_project_or_again(&record.project_id, &key)
+            .await?;
         let kept: Vec<Kept> = find(&self.pool, project_id, &key, None)
             .await?
             .into_iter()

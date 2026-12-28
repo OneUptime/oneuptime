@@ -281,7 +281,9 @@ impl RecordChannels {
         };
         let facts = self.topic_facts(record, &reads.facts).await;
         let facts = facts.map_err(Unread::of(RECORD))?;
-        let _lock = self.lock_or_again(&key).await?;
+        let _lock = self
+            .lock_for_project_or_again(&record.project_id, &key)
+            .await?;
         let kept = live::find(&self.pool, project_id, &key, None).await?;
         for channel in reads.facts.channels() {
             let workspace = channel.workspace_type;

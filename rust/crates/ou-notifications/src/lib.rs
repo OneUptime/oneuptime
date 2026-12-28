@@ -82,6 +82,10 @@ pub mod push_receipts;
 pub mod push_support;
 pub mod push_switch;
 pub(crate) mod record_channels;
+#[cfg(any(test, feature = "testkit"))]
+pub use record_channels::channel_lock::{
+    test_lease_name as record_channel_lease_name, with_lock_wait as with_record_channel_lock_wait,
+};
 pub use record_channels::notification_text::notification_line;
 pub use record_channels::record::ComingRecord;
 pub use record_channels::rule_test::{test_rule, RuleTestError};

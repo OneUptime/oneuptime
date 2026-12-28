@@ -20,6 +20,7 @@
 
 pub(crate) mod card;
 pub(crate) mod card_lines;
+pub(crate) mod channel_lock;
 pub(crate) mod channel_name;
 pub(crate) mod destination;
 pub(crate) mod held;
@@ -53,17 +54,19 @@ use ou_db_pg::PgService;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
-use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::workspace_bot_posts::{ChannelRefused, NewChannel, WorkspaceBotPosts};
 use ou_runtime::again::until_it_works;
 use reads::{Connection, Reads, Unread};
 
-/// How many records' locks one server holds at once. Each holds a database connection while a
-/// workspace answers, so they never take the pool from everything else.
-const LOCKS_AT_ONCE: usize = 2;
+/// How many records' locks one server holds at once. Locks use PostgreSQL lease rows
+/// (`ou_cron_leases`) instead of holding a database connection across workspace requests, and
+/// each project is capped independently in [`channel_lock`] so one project cannot starve others
+/// (#21687).
+const LOCKS_AT_ONCE: usize = 256;
 
 /// How long a change waits for another that is changing the same record's channels.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -112,8 +115,7 @@ impl fmt::Debug for RecordChannels {
 
 /// A record's channels, held against every other change of them on any server until it is dropped.
 pub(crate) struct Lock {
-    _transaction: Transaction<'static, Postgres>,
-    _permit: OwnedSemaphorePermit,
+    _held: channel_lock::HeldLock,
 }
 
 impl RecordChannels {
@@ -268,59 +270,61 @@ impl RecordChannels {
         Reads::read(&self.pool, record, connections).await
     }
 
-    /// Holds what `key` names against other changes of it, on any server. None when another change
-    /// still holds it after [`LOCK_WAIT`].
+    /// Holds what `key` names against other changes of it, on any server, using a PostgreSQL
+    /// lease lock (`ou_cron_leases`) without holding a database connection across workspace calls
+    /// (#21687).
     pub(crate) async fn lock(&self, key: &str) -> Option<Lock> {
-        self.lock_among(&self.locks, LOCK_WAIT, key).await
+        self.lock_among(&self.locks, None, LOCK_WAIT, key).await
     }
 
-    /// [`Self::lock`] for what is done again later when it cannot be held now.
-    async fn lock_or_again(&self, key: &str) -> Result<Lock, Unread> {
-        let lock = self.lock(key).await;
+    /// Holds what `key` names against other changes of it, on any server, bounded per project so
+    /// one project's slow workspace never consumes another project's turns (#21687).
+    pub(crate) async fn lock_for_project(&self, project_id: &str, key: &str) -> Option<Lock> {
+        self.lock_among(&self.locks, Some(project_id), LOCK_WAIT, key)
+            .await
+    }
+
+    /// [`Self::lock_for_project`] for what is done again later when it cannot be held now.
+    async fn lock_for_project_or_again(&self, project_id: &str, key: &str) -> Result<Lock, Unread> {
+        let lock = self.lock_for_project(project_id, key).await;
         lock.ok_or_else(|| Unread::of("a record's messages")("another change still holds them"))
     }
 
     /// Holds an on-call run's messages. Posting them changes what a record's lock holds too, so
     /// these are counted on their own: a run never waits for a place another one has.
-    async fn lock_run(&self, key: &str) -> Option<Lock> {
-        self.lock_among(&self.run_locks, RUN_LOCK_WAIT, key).await
+    async fn lock_run(&self, project_id: &str, key: &str) -> Option<Lock> {
+        self.lock_among(&self.run_locks, Some(project_id), RUN_LOCK_WAIT, key)
+            .await
     }
 
-    async fn lock_among(&self, locks: &Arc<Semaphore>, wait: Duration, key: &str) -> Option<Lock> {
+    async fn lock_among(
+        &self,
+        locks: &Arc<Semaphore>,
+        project_id: Option<&str>,
+        wait: Duration,
+        key: &str,
+    ) -> Option<Lock> {
+        let wait = channel_lock::effective_wait(wait);
         let permit = match Arc::clone(locks).try_acquire_owned() {
             Ok(permit) => permit,
-            Err(_) => tokio::time::timeout(wait, Arc::clone(locks).acquire_owned())
+            Err(_) => match tokio::time::timeout(wait, Arc::clone(locks).acquire_owned())
                 .outside()
                 .await
-                .ok()?
-                .ok()?,
+            {
+                Ok(Ok(permit)) => permit,
+                _ => {
+                    tracing::warn!(
+                        project_id,
+                        key,
+                        wait_ms = wait.as_millis(),
+                        "record channel lock waited too long for a server concurrency slot"
+                    );
+                    return None;
+                }
+            },
         };
-        let held = async {
-            let mut transaction = self.pool.begin().await?;
-            sqlx::query("SELECT set_config('lock_timeout', $1, TRUE)")
-                .bind(format!("{}ms", wait.as_millis()))
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("workspace-record-channels:{key}"))
-                .execute(&mut *transaction)
-                .await?;
-            Ok::<_, sqlx::Error>(transaction)
-        };
-        match held.await {
-            Ok(transaction) => Some(Lock {
-                _transaction: transaction,
-                _permit: permit,
-            }),
-            Err(error) => {
-                tracing::warn!(
-                    key,
-                    error = %error,
-                    "a record's channels are being changed by another change; they are left to it"
-                );
-                None
-            }
-        }
+        let held = channel_lock::acquire(&self.pool, permit, project_id, wait, key).await?;
+        Some(Lock { _held: held })
     }
 
     /// Opens one channel in a workspace.
