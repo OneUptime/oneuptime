@@ -8,8 +8,30 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 /// it does in the database's own client.
 const LEFT_TO_THE_SERVER: [&[u8]; 2] = [b"DateStyle\0", b"TimeZone\0"];
 
-/// Reads the driver's: what goes on to the server, without [`LEFT_TO_THE_SERVER`].
-pub(crate) async fn from(driver: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
+/// Removes a leading `inherited` `PGOPTIONS` prefix from a NUL-terminated `options` startup
+/// value, returning `None` when nothing remains so the `options` parameter is omitted.
+fn strip_inherited_options<'a>(value: &'a [u8], inherited: Option<&str>) -> Option<&'a [u8]> {
+    let Some(inherited) = inherited.filter(|value| !value.is_empty()) else {
+        return Some(value);
+    };
+    let raw = value.strip_suffix(b"\0").unwrap_or(value);
+    let prefix = inherited.as_bytes();
+    if raw == prefix {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix(prefix).and_then(|r| r.strip_prefix(b" ")) {
+        let start = value.len() - rest.len() - usize::from(value.ends_with(b"\0"));
+        return Some(&value[start..]);
+    }
+    Some(value)
+}
+
+/// Reads the driver's: what goes on to the server, without [`LEFT_TO_THE_SERVER`] and without
+/// any `inherited_options` prefix carried from the process environment.
+pub(crate) async fn from(
+    driver: &mut (impl AsyncRead + Unpin),
+    inherited_options: Option<&str>,
+) -> Result<Vec<u8>> {
     // Its length counts itself, and the version of the protocol after it.
     let length = u64::from(driver.read_u32().await?).saturating_sub(8);
     let version = driver.read_u32().await?;
@@ -24,10 +46,18 @@ pub(crate) async fn from(driver: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8
     while let Some(name) = texts.next() {
         // The byte that ends the message has no other after it.
         let value = texts.next().unwrap_or_default();
-        if !LEFT_TO_THE_SERVER.contains(&name) {
-            kept.extend_from_slice(name);
-            kept.extend_from_slice(value);
+        if LEFT_TO_THE_SERVER.contains(&name) {
+            continue;
         }
+        if name == b"options\0" {
+            if let Some(remaining) = strip_inherited_options(value, inherited_options) {
+                kept.extend_from_slice(name);
+                kept.extend_from_slice(remaining);
+            }
+            continue;
+        }
+        kept.extend_from_slice(name);
+        kept.extend_from_slice(value);
     }
     let length = u32::try_from(kept.len() + 4).map_err(Error::other)?;
     Ok([&length.to_be_bytes(), kept.as_slice()].concat())
@@ -39,7 +69,10 @@ mod tests {
     use std::io::Result;
 
     fn greeting(settings: &str) -> Vec<u8> {
-        let mut message = vec![0, 0, 0, settings.len() as u8 + 8, 0, 3, 0, 0];
+        let length = u32::try_from(settings.len() + 8).unwrap_or(u32::MAX);
+        let mut message = Vec::with_capacity(settings.len() + 8);
+        message.extend_from_slice(&length.to_be_bytes());
+        message.extend_from_slice(&[0, 3, 0, 0]);
         message.extend_from_slice(settings.as_bytes());
         message
     }
@@ -52,8 +85,50 @@ mod tests {
                     application_name\0DateStyle\0options\0-c TimeZone=UTC\0\0";
         // What the driver says after it is not read.
         let mut driver: &[u8] = &[greeting(said), b"p\0".to_vec()].concat();
-        assert_eq!(from(&mut driver).await?, greeting(kept));
+        assert_eq!(from(&mut driver, None).await?, greeting(kept));
         assert_eq!(driver, b"p\0");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn inherited_pgoptions_prefix_is_stripped_while_explicit_options_stay() -> Result<()> {
+        let env_opts = "-c role=host_admin -c work_mem=64MB";
+        let only_inherited = format!("user\0reader\0options\0{env_opts}\0\0");
+        let driver = greeting(&only_inherited);
+        assert_eq!(
+            from(&mut driver.as_slice(), Some(env_opts)).await?,
+            greeting("user\0reader\0\0")
+        );
+
+        let with_explicit = format!(
+            "user\0reader\0options\0{env_opts} -c default_transaction_read_only=on -c statement_timeout=30000\0\0"
+        );
+        let expected =
+            "user\0reader\0options\0-c default_transaction_read_only=on -c statement_timeout=30000\0\0";
+        let driver = greeting(&with_explicit);
+        assert_eq!(
+            from(&mut driver.as_slice(), Some(env_opts)).await?,
+            greeting(expected)
+        );
+
+        let with_router_tag = format!("user\0reader\0options\0{env_opts} endpoint=ep-123\0\0");
+        let driver = greeting(&with_router_tag);
+        assert_eq!(
+            from(&mut driver.as_slice(), Some(env_opts)).await?,
+            greeting("user\0reader\0options\0endpoint=ep-123\0\0")
+        );
+
+        // Unrelated options are never altered.
+        let unrelated = "user\0reader\0options\0endpoint=ep-123\0\0";
+        let driver = greeting(unrelated);
+        assert_eq!(
+            from(&mut driver.as_slice(), Some(env_opts)).await?,
+            greeting(unrelated)
+        );
+        assert_eq!(
+            from(&mut driver.as_slice(), Some("")).await?,
+            greeting(unrelated)
+        );
         Ok(())
     }
 
@@ -62,7 +137,7 @@ mod tests {
         let whole = greeting("user\0shop\0database\0orders\0\0");
         for end in 0..whole.len() {
             let mut driver = &whole[..end];
-            assert!(from(&mut driver).await.is_err(), "{end}");
+            assert!(from(&mut driver, None).await.is_err(), "{end}");
         }
     }
 }

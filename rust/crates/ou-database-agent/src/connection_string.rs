@@ -63,20 +63,69 @@ pub async fn postgres_options(connection_string: &str) -> Result<PgConnectOption
     Ok(options)
 }
 
-/// As [`postgres_options`], of a string that a project gave OneUptime's own servers: they sign in
-/// with what it holds. A password it lacks is none, and not one that the machine has for databases
-/// of its own (`PGPASSWORD`, a password file).
+/// As [`postgres_options`], of a string that a project gave OneUptime's own servers: they connect
+/// with what the string holds alone, never inheriting host `PG*` environment variables, password
+/// files (`.pgpass` / `PGPASSFILE`), or local certificate/key files from disk.
 pub async fn project_postgres_options(
     connection_string: &str,
 ) -> Result<PgConnectOptions, SessionError> {
-    let options = postgres_options(connection_string).await?;
     let url = parse(connection_string)?;
+    let mode = postgres_mode(&url, None);
+    let mode = as_the_installation_checks(mode, Check::of_process());
+    let ca = inline_pem_of(&url, POSTGRES_CA)?;
+    let certificate = inline_pem_of(&url, POSTGRES_CERTIFICATE)?;
+    let key = inline_pem_of(&url, POSTGRES_KEY)?;
+    let has_host =
+        url.host_str().is_some_and(|host| !host.is_empty()) || last(&url, &["host"]).is_some();
+    let has_port = url.port().is_some() || last(&url, &["port"]).is_some();
+    let has_user = !url.username().is_empty() || last(&url, &["user"]).is_some();
     let has_password = url.password().is_some() || last(&url, &["password"]).is_some();
-    Ok(if has_password {
-        options
-    } else {
-        options.password("")
-    })
+    let has_database =
+        !url.path().trim_start_matches('/').is_empty() || last(&url, &["dbname"]).is_some();
+    let has_app_name = last(&url, &["application_name"]).is_some();
+    let of_tls = [
+        POSTGRES_MODE,
+        POSTGRES_CA,
+        POSTGRES_CERTIFICATE,
+        POSTGRES_KEY,
+        &["ssl", "uselibpqcompat", "passfile"],
+    ];
+    let mut sanitized = without(url, &of_tls.concat());
+    if !has_password {
+        // An explicit password keeps `PgConnectOptions::from_url` from calling `pgpass::load_password`.
+        sanitized.query_pairs_mut().append_pair("password", "");
+    }
+    let mut options = PgConnectOptions::from_url(&sanitized)?.ssl_mode(mode);
+    if !has_host {
+        options = options.host("");
+    }
+    if !has_port {
+        options = options.port(5432);
+    }
+    if !has_user {
+        options = options.username("");
+    }
+    if !has_password {
+        options = options.password("");
+    }
+    if !has_database {
+        let fallback_db = if options.get_username().is_empty() {
+            "postgres".to_string()
+        } else {
+            options.get_username().to_string()
+        };
+        options = options.database(&fallback_db);
+    }
+    if !has_app_name {
+        options = options.application_name("");
+    }
+    // Empty inline placeholders overwrite any `PGSSLROOTCERT`, `PGSSLCERT`, or `PGSSLKEY`
+    // inherited from the process environment; `ou-postgres-relay` treats empty inline data as unset.
+    options = options
+        .ssl_root_cert_from_pem(ca.unwrap_or_default())
+        .ssl_client_cert_from_pem(certificate.unwrap_or_default())
+        .ssl_client_key_from_pem(key.unwrap_or_default());
+    Ok(options)
 }
 
 /// The TLS `url` asks for or, where it says nothing, `environment`: `PGSSLMODE`. Whoever asks for
@@ -300,6 +349,21 @@ fn without(mut url: Url, names: &[&str]) -> Url {
     url
 }
 
+/// Inline PEM certificates or keys `url` sets under one of `names`; rejects local file paths so
+/// project-supplied connection strings cannot read files from OneUptime's servers.
+fn inline_pem_of(url: &Url, names: &[&str]) -> Result<Option<Vec<u8>>, SessionError> {
+    let Some(set) = last(url, names) else {
+        return Ok(None);
+    };
+    if set.trim_start().starts_with("-----BEGIN") {
+        return Ok(Some(set.into_bytes()));
+    }
+    let name = names.first().copied().unwrap_or_default();
+    Err(SessionError(format!(
+        "The {name} setting cannot read a local file on OneUptime's servers."
+    )))
+}
+
 /// The certificates or the key `url` sets under one of `names`: the text itself, or that of the
 /// file it names.
 async fn pem_of(url: &Url, names: &[&str]) -> Result<Option<Vec<u8>>, SessionError> {
@@ -501,6 +565,93 @@ mod tests {
             assert!(told.contains(&expected), "{login}: {told}");
             assert_eq!(options.get_username(), "reader", "{login}");
         }
+        // Local certificate/key files are refused; inline PEMs are accepted.
+        let refused =
+            project_postgres_options("postgres://db.example.com/shop?sslrootcert=/etc/ca.pem")
+                .await
+                .err()
+                .ok_or("local file path should be refused")?;
+        assert!(refused.0.contains("cannot read a local file"), "{refused}");
+        let encoded_pem: String = url::form_urlencoded::byte_serialize(PEM.as_bytes()).collect();
+        let inline = project_postgres_options(&format!(
+            "postgres://db.example.com/shop?sslrootcert={encoded_pem}"
+        ))
+        .await?;
+        assert_eq!(
+            last(&inline.to_url_lossy(), &["sslrootcert"]).as_deref(),
+            Some(PEM)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_postgres_options_ignores_process_pg_env_and_pgpass() -> TestResult {
+        const CHILD_ENV: &str = "OU_TEST_PROJECT_PG_ENV_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let dir = tempfile::tempdir()?;
+            let pgpass = dir.path().join("pgpass");
+            let cert_file = dir.path().join("cert.pem");
+            std::fs::write(&pgpass, "*:*:*:*:pgpass_secret\n")?;
+            std::fs::write(&cert_file, PEM)?;
+            let exe = std::env::current_exe()?;
+            let output = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "connection_string::tests::project_postgres_options_ignores_process_pg_env_and_pgpass",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("PGHOST", "host-from-env.invalid")
+                .env("PGPORT", "65432")
+                .env("PGHOSTADDR", "127.0.0.2")
+                .env("PGUSER", "env_admin")
+                .env("PGPASSWORD", "env_secret")
+                .env("PGDATABASE", "env_db")
+                .env("PGAPPNAME", "env_app")
+                .env("PGSSLMODE", "disable")
+                .env("PGSSLROOTCERT", &cert_file)
+                .env("PGSSLCERT", &cert_file)
+                .env("PGSSLKEY", &cert_file)
+                .env("PGOPTIONS", "-c role=env_admin")
+                .env("PGPASSFILE", &pgpass)
+                .output()?;
+            assert!(
+                output.status.success(),
+                "child failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        let bare = project_postgres_options("postgres://db.example.com").await?;
+        let bare_dbg = format!("{bare:?}");
+        assert_eq!(bare.get_host(), "db.example.com");
+        assert_eq!(bare.get_port(), 5432);
+        assert_eq!(bare.get_username(), "");
+        assert!(bare_dbg.contains(r#"password: Some("")"#), "{bare_dbg}");
+        assert_eq!(bare.get_database(), Some("postgres"));
+        assert_eq!(bare.get_application_name(), Some(""));
+        assert_eq!(told(bare.get_ssl_mode()), "Prefer");
+        let bare_url = bare.to_url_lossy();
+        for key in ["sslrootcert", "sslcert", "sslkey"] {
+            assert_eq!(last(&bare_url, &[key]), None, "{key} leaked: {bare_url}");
+        }
+
+        // User-only URL defaults database to username (not PGDATABASE) and keeps router options.
+        let with_router = project_postgres_options(
+            "postgres://tenant@ep-123.example.com?options=endpoint%3Dep-123",
+        )
+        .await?;
+        let router_dbg = format!("{with_router:?}");
+        assert_eq!(with_router.get_username(), "tenant");
+        assert_eq!(with_router.get_database(), Some("tenant"));
+        assert_eq!(with_router.get_port(), 5432);
+        assert!(router_dbg.contains(r#"password: Some("")"#), "{router_dbg}");
+        assert!(
+            router_dbg.contains("endpoint=ep-123"),
+            "router option should be preserved: {router_dbg}"
+        );
         Ok(())
     }
 

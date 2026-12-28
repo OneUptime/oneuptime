@@ -39,12 +39,7 @@ pub(crate) async fn connect(
     let timeout = config.connection_timeout();
     let options = connect_options(config, port, application_name, read_only_default);
     let approved = config.pinned_ips.as_deref();
-    let connecting = async {
-        match approved {
-            Some(approved) => ou_postgres_relay::connect_at(&options, approved).await,
-            None => ou_postgres_relay::connect(&options).await,
-        }
-    };
+    let connecting = ou_postgres_relay::connect_without_env(&options, approved);
     let connection = tokio::time::timeout(timeout, connecting)
         .await
         .map_err(|_| DbError::timed_out("Connection terminated due to connection timeout"))?
@@ -65,7 +60,8 @@ pub(crate) async fn connect(
 
 /// What a session asks the server for: the statement timeout (and read-only transactions)
 /// as settings of the session, TLS when the step wants it (checking the server's
-/// certificate unless the step says not to), and no password file.
+/// certificate unless the step says not to), and nothing from process `PG*` environment
+/// variables or password files.
 fn connect_options(
     config: &SqlConnectionConfig,
     port: u16,
@@ -82,20 +78,23 @@ fn connect_options(
         (true, true) => PgSslMode::VerifyFull,
         (true, false) => PgSslMode::Require,
     };
-    let options = PgConnectOptions::new_without_pgpass()
+    let database = if !config.database_name.is_empty() {
+        config.database_name.as_str()
+    } else if !config.username.is_empty() {
+        config.username.as_str()
+    } else {
+        "postgres"
+    };
+    ou_postgres_relay::clean_options()
         .host(&config.host)
         .port(port)
         .username(&config.username)
         .password(&config.password)
+        .database(database)
         .application_name(application_name)
         .options(settings)
         .statement_cache_capacity(0)
-        .ssl_mode(ssl_mode);
-    if config.database_name.is_empty() {
-        options
-    } else {
-        options.database(&config.database_name)
-    }
+        .ssl_mode(ssl_mode)
 }
 
 impl PgSession {
@@ -411,6 +410,7 @@ mod tests {
     use crate::monitors::sql::DEFAULT_STATEMENT_TIMEOUT_MS;
     use ou_testkit::{or_skip, CancelledOrders};
     use serde_json::json;
+    use sqlx::ConnectOptions as _;
     use std::net::SocketAddr;
     use std::time::Instant;
 
@@ -450,7 +450,8 @@ mod tests {
         config.use_ssl = true;
         let options = connect_options(&config, 5432, "app", false);
         assert_eq!(options.get_options(), Some("-c statement_timeout=1"));
-        assert_eq!(options.get_database(), None);
+        // Without a database name, PostgreSQL defaults to the username rather than PGDATABASE.
+        assert_eq!(options.get_database(), Some("monitor"));
         assert!(matches!(options.get_ssl_mode(), PgSslMode::VerifyFull));
         config.reject_unauthorized_ssl = false;
         let options = connect_options(&config, 5432, "app", false);
@@ -851,5 +852,48 @@ mod tests {
         assert_eq!(rows.len(), 1);
         session.close().await;
         Ok(())
+    }
+
+    #[test]
+    fn connect_options_sets_explicit_database_credentials_and_clears_tls_files() {
+        for (username, database_name, expected_db) in [
+            ("monitor", "app", "app"),
+            ("monitor", "", "monitor"),
+            ("", "", "postgres"),
+        ] {
+            let config = SqlConnectionConfig::from_json(
+                &serde_json::json!({
+                    "host": "db.example.com",
+                    "port": 5432,
+                    "databaseName": database_name,
+                    "username": username,
+                    "password": "",
+                    "useSsl": true,
+                    "rejectUnauthorizedSsl": true,
+                    "connectionTimeoutInMs": 1000,
+                }),
+                1_000.0,
+            );
+            let opts = connect_options(&config, 5432, "probe-app", true);
+            let dbg = format!("{opts:?}");
+            assert_eq!(opts.get_host(), "db.example.com");
+            assert_eq!(opts.get_port(), 5432);
+            assert_eq!(opts.get_username(), username);
+            assert!(dbg.contains(r#"password: Some("")"#), "{dbg}");
+            assert_eq!(opts.get_database(), Some(expected_db));
+            assert_eq!(opts.get_application_name(), Some("probe-app"));
+            let url = opts.to_url_lossy();
+            for key in ["sslrootcert", "sslcert", "sslkey"] {
+                let value = url
+                    .query_pairs()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                assert!(
+                    value.is_empty(),
+                    "{key} must not inherit process TLS files: {value:?}"
+                );
+            }
+        }
     }
 }

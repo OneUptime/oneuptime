@@ -2,7 +2,7 @@
 
 use ou_http_kit::testing::{SilentAddress, TestCa};
 use ou_postgres_relay::testing::serve;
-use ou_postgres_relay::{connect, connect_at};
+use ou_postgres_relay::{clean_options, connect, connect_at, connect_without_env};
 use ou_testkit::{block_on_a_server_thread, or_skip, CancelledOrders};
 #[cfg(feature = "openssl")]
 use ou_testkit::{DatabaseProtocol, TlsDatabase};
@@ -10,14 +10,14 @@ use ou_tls::testing::{
     cases, postgres_over_tls, Certificate, Speaks, TestError, Wanted, NO_USER_IS_LET_IN,
     RSA_KEY_EXCHANGE,
 };
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::RootCertStore;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgSslMode, PgTypeInfo, PgTypeKind};
 use sqlx::types::chrono::{DateTime, Utc};
-use sqlx::{Column, Connection, Executor, SqlSafeStr, Statement, TypeInfo};
+use sqlx::{Column, ConnectOptions as _, Connection, Executor, SqlSafeStr, Statement, TypeInfo};
 use std::io::Error;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
@@ -570,5 +570,250 @@ async fn connect_at_refuses_unix_domain_socket_from_url_authority_or_socket_opti
         );
     }
 
+    Ok(())
+}
+
+/// Captures the StartupMessage bytes received from the relay on one plaintext connection.
+async fn capture_startup(
+    dial: impl AsyncFnOnce(u16) -> Result<PgConnection, sqlx::Error>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = async {
+        let (mut socket, _) = listener.accept().await?;
+        let length = socket.read_u32().await?.saturating_sub(4);
+        let mut startup = vec![0; usize::try_from(length).map_err(Error::other)?];
+        socket.read_exact(&mut startup).await?;
+        socket.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").await?;
+        Ok::<_, Error>(startup)
+    };
+    let client = async {
+        let conn = dial(port).await?;
+        let _ = conn.close().await;
+        Ok::<_, sqlx::Error>(())
+    };
+    let (startup, client_res) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(server, client)
+    })
+    .await?;
+    client_res?;
+    Ok(startup?)
+}
+
+/// Isolated connections (`connect_at` and `connect_without_env`) ignore file-based TLS certs,
+/// `hostaddr`, and process `PG*` / `.pgpass` settings, while still honoring inline PEM certs.
+#[tokio::test]
+async fn isolated_connections_ignore_file_tls_certs_hostaddr_and_process_pg_env() -> TestResult {
+    const CHILD_ENV: &str = "OU_TEST_PG_RELAY_ENV_CHILD";
+
+    let mut authority = CertificateParams::new(Vec::<String>::new())?;
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    authority
+        .distinguished_name
+        .push(DnType::CommonName, "OneUptime Relay Test CA");
+    let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate()?)?;
+    let (server_key, client_key) = (KeyPair::generate()?, KeyPair::generate()?);
+    let mut server_params = CertificateParams::new(vec!["db.example.com".to_string()])?;
+    server_params
+        .distinguished_name
+        .push(DnType::CommonName, "db.example.com");
+    let server_cert = server_params.signed_by(&server_key, &authority)?;
+    let mut client_params = CertificateParams::new(vec!["shop".to_string()])?;
+    client_params
+        .distinguished_name
+        .push(DnType::CommonName, "shop");
+    let client_cert = client_params.signed_by(&client_key, &authority)?;
+
+    let dir = tempfile::tempdir()?;
+    let ca_file = dir.path().join("ca.pem");
+    let cert_file = dir.path().join("client.crt");
+    let key_file = dir.path().join("client.key");
+    let pgpass_file = dir.path().join("pgpass");
+    std::fs::write(&ca_file, authority.pem())?;
+    std::fs::write(&cert_file, client_cert.pem())?;
+    std::fs::write(&key_file, client_key.serialize_pem())?;
+    std::fs::write(&pgpass_file, "*:*:*:*:pgpass_secret\n")?;
+
+    if std::env::var_os(CHILD_ENV).is_none() {
+        // In-process checks: file-based certs and hostaddr are ignored by isolated connects.
+        let mut clients = RootCertStore::empty();
+        clients.add(authority.der().clone())?;
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let mtls_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()?
+            .with_client_cert_verifier(
+                WebPkiClientVerifier::builder_with_provider(Arc::new(clients), provider).build()?,
+            )
+            .with_single_cert(
+                vec![server_cert.der().clone()],
+                PrivateKeyDer::from(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+            )?;
+        let mtls_port = serve(1, Some(TlsAcceptor::from(Arc::new(mtls_cfg)))).await?;
+        let approved = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
+
+        let with_file_identity = options(mtls_port)
+            .ssl_mode(PgSslMode::Require)
+            .ssl_client_cert(&cert_file)
+            .ssl_client_key(&key_file);
+        for result in [
+            connect_at(&with_file_identity, &approved).await,
+            connect_without_env(&with_file_identity, Some(&approved)).await,
+        ] {
+            let err = result
+                .err()
+                .ok_or("file-based client cert must be ignored")?;
+            assert!(
+                err.to_string().contains("certificate required"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Inline PEM client cert and CA continue working over connect_at / connect_without_env.
+        let with_inline_identity = clean_options()
+            .host("db.example.com")
+            .port(mtls_port)
+            .username("shop")
+            .password("secret")
+            .database("shop")
+            .ssl_mode(PgSslMode::VerifyFull)
+            .ssl_root_cert_from_pem(authority.pem().into_bytes())
+            .ssl_client_cert_from_pem(client_cert.pem())
+            .ssl_client_key_from_pem(client_key.serialize_pem());
+        connect_at(&with_inline_identity, &approved).await?;
+        connect_without_env(&with_inline_identity, Some(&approved)).await?;
+
+        // Unpinned connect_without_env ignores hostaddr (e.g., inherited PGHOSTADDR).
+        let plain_port = serve(1, None).await?;
+        let dead_addr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        let by_host = clean_options()
+            .host("localhost")
+            .hostaddr(dead_addr)
+            .port(plain_port)
+            .username("shop")
+            .password("secret")
+            .database("shop")
+            .ssl_mode(PgSslMode::Disable);
+        connect_without_env(&by_host, None).await?;
+
+        // Spawn child process with all PG* env vars and PGPASSFILE poisoned.
+        let exe = std::env::current_exe()?;
+        let output = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "isolated_connections_ignore_file_tls_certs_hostaddr_and_process_pg_env",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("PGHOST", "env-host.invalid")
+            .env("PGPORT", "65432")
+            .env("PGHOSTADDR", "127.0.0.2")
+            .env("PGUSER", "env_admin")
+            .env("PGPASSWORD", "env_secret")
+            .env("PGDATABASE", "env_db")
+            .env("PGAPPNAME", "env_app")
+            .env("PGSSLMODE", "disable")
+            .env("PGSSLROOTCERT", &ca_file)
+            .env("PGSSLCERT", &cert_file)
+            .env("PGSSLKEY", &key_file)
+            .env("PGOPTIONS", "-c role=env_admin")
+            .env("PGPASSFILE", &pgpass_file)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "child failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
+    // Child process: every PG* env var and PGPASSFILE is active.
+    let base = clean_options();
+    let base_dbg = format!("{base:?}");
+    assert_eq!(base.get_host(), "");
+    assert_eq!(base.get_port(), 5432);
+    assert_eq!(base.get_username(), "");
+    assert!(base_dbg.contains(r#"password: Some("")"#), "{base_dbg}");
+    assert_eq!(base.get_database(), Some(""));
+    assert_eq!(base.get_application_name(), Some(""));
+    assert!(matches!(base.get_ssl_mode(), PgSslMode::Prefer));
+    let base_url = base
+        .clone()
+        .host("localhost")
+        .username("postgres")
+        .to_url_lossy();
+    for key in ["sslrootcert", "sslcert", "sslkey"] {
+        let val = base_url
+            .query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        assert!(val.is_empty(), "{key} leaked from env: {val:?}");
+    }
+
+    // StartupMessage over connect_at and connect_without_env strips PGOPTIONS while keeping
+    // explicit session options and never sends env user/db/app_name.
+    let approved = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    for use_pinned in [true, false] {
+        let startup = capture_startup(async |port| {
+            let opts = clean_options()
+                .host("localhost")
+                .port(port)
+                .username("tenant_user")
+                .password("tenant_pass")
+                .database("tenant_db")
+                .application_name("tenant_app")
+                .options([("statement_timeout", "5000")])
+                .ssl_mode(PgSslMode::Disable);
+            if use_pinned {
+                connect_at(&opts, &approved).await
+            } else {
+                connect_without_env(&opts, None).await
+            }
+        })
+        .await?;
+        let text = String::from_utf8_lossy(&startup);
+        assert!(text.contains("user\0tenant_user\0"), "{text:?}");
+        assert!(text.contains("database\0tenant_db\0"), "{text:?}");
+        assert!(text.contains("application_name\0tenant_app\0"), "{text:?}");
+        assert!(
+            text.contains("options\0-c statement_timeout=5000\0"),
+            "{text:?}"
+        );
+        assert!(
+            !text.contains("env_admin") && !text.contains("env_db") && !text.contains("env_app"),
+            "process PG* env leaked into StartupMessage: {text:?}"
+        );
+    }
+
+    // mTLS server rejects connection because process PGSSLCERT/PGSSLKEY are ignored.
+    let mut clients = RootCertStore::empty();
+    clients.add(authority.der().clone())?;
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let mtls_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(
+            WebPkiClientVerifier::builder_with_provider(Arc::new(clients), provider).build()?,
+        )
+        .with_single_cert(
+            vec![server_cert.der().clone()],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+        )?;
+    let mtls_port = serve(1, Some(TlsAcceptor::from(Arc::new(mtls_cfg)))).await?;
+    let opts = clean_options()
+        .host("db.example.com")
+        .port(mtls_port)
+        .username("shop")
+        .password("secret")
+        .database("shop")
+        .ssl_mode(PgSslMode::Require);
+    let refused = connect_at(&opts, &approved)
+        .await
+        .err()
+        .ok_or("PGSSLCERT/PGSSLKEY from env must not authenticate")?;
+    assert!(
+        refused.to_string().contains("certificate required"),
+        "unexpected error: {refused}"
+    );
     Ok(())
 }

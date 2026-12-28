@@ -33,7 +33,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_http_kit::tls_error;
 use ou_resource_policy::database::DatabaseEngine;
 use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::postgres::PgSslMode;
 use std::collections::{HashMap, HashSet};
 
 /// What a replica cannot say, as the agent words it.
@@ -141,19 +141,22 @@ pub async fn open_session(
     };
     match settings.engine {
         DatabaseAgentEngine::Postgresql => {
-            let mut options = PgConnectOptions::new()
+            let fallback_db = if login.username.is_empty() {
+                "postgres"
+            } else {
+                login.username.as_str()
+            };
+            let mut options = ou_postgres_relay::clean_options()
                 .host(&settings.host)
                 .port(settings.port)
                 .username(&login.username)
                 .password(&login.password)
+                .database(database_name.unwrap_or(fallback_db))
                 .ssl_mode(match settings.tls {
                     DatabaseTlsMode::Off => PgSslMode::Disable,
                     DatabaseTlsMode::Verify => PgSslMode::VerifyFull,
                     DatabaseTlsMode::NoVerify => PgSslMode::Require,
                 });
-            if let Some(name) = database_name {
-                options = options.database(name);
-            }
             if let (DatabaseTlsMode::Verify, Some(ca)) = (settings.tls, &settings.ca_pem) {
                 options = options.ssl_root_cert_from_pem(ca.clone());
             }
