@@ -151,48 +151,6 @@ async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() 
 }
 
 #[test]
-fn a_governance_error_becomes_the_api_error_node_throws() {
-    let mapped = |error: GovernanceError| {
-        let error = AiError::from(error);
-        (error.exception_code(), error.to_string())
-    };
-    assert_eq!(
-        mapped(GovernanceError::AiDisabled),
-        (
-            ExceptionCode::BadDataException,
-            AI_DISABLED_MESSAGE.to_string()
-        )
-    );
-    assert_eq!(
-        mapped(GovernanceError::InsufficientBalance("top up".into())),
-        (
-            ExceptionCode::PaymentRequiredException,
-            "top up".to_string()
-        )
-    );
-    assert_eq!(
-        mapped(GovernanceError::ProjectNotFound("p1".into())),
-        (ExceptionCode::NotFoundException, "p1".to_string())
-    );
-    assert_eq!(
-        mapped(GovernanceError::RechargePaymentFailed(
-            "card declined".into()
-        )),
-        (
-            ExceptionCode::PaymentRequiredException,
-            "card declined".to_string()
-        )
-    );
-    let (code, message) = mapped(GovernanceError::DailyLimitExceeded {
-        lane: AiDailyUsageLane::Incident,
-        used: 10,
-        limit: 5,
-    });
-    assert_eq!(code, ExceptionCode::TooManyRequestsException);
-    assert!(message.contains("(10/5)"), "{message}");
-}
-
-#[test]
 fn an_llm_error_becomes_the_api_error_node_throws() {
     let mapped = |error: LlmError| {
         let error = AiError::from(error);

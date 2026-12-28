@@ -19,9 +19,8 @@ use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::telemetry_ai::lanes::TelemetryAiLane;
 use ou_ai::{
-    execute_queued_ai_run, AIBillingService, AlwaysSucceedCharger, LLMCompletionRequest,
-    LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError, LlmType,
-    QueuedRunServices, StopReason,
+    execute_queued_ai_run, LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig,
+    LlmCompletionBackend, LlmError, LlmType, QueuedRunServices, StopReason,
 };
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
@@ -120,7 +119,7 @@ fn app(f: &Fixture, llm: Arc<Answering>) -> Result<App, Failure> {
         is_master_admin: false,
         exp: None,
     })?;
-    let state = AiState::with_pipeline_store(
+    let state = AiState::over_store(
         LLMProviderConfig {
             llm_type: LlmType::OpenAI,
             api_key: Some("static".to_string()),
@@ -130,10 +129,6 @@ fn app(f: &Fixture, llm: Arc<Answering>) -> Result<App, Failure> {
             request_timeout_in_seconds: None,
             azure_api_version: None,
         },
-        Arc::new(AIBillingService::new(
-            Arc::new(ou_cache::LocalCacheBackend::new(100)),
-            Arc::new(AlwaysSucceedCharger),
-        )),
         Arc::new(Unasked),
         // The routes read investigations through the model service, as the server's store does.
         Arc::new(PgAiPipelinesStore::with_service(

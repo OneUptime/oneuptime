@@ -16,7 +16,6 @@ use crate::auto_remediation::round::{
 };
 use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
 use crate::fix_rules::{try_again_for_subject, RemediationTryAgainOutcome};
-use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::insights_api::{
     INSIGHT_ALREADY_DISMISSED, INSIGHT_ALREADY_RESOLVED, INSIGHT_NOT_FOUND_OR_NO_ACCESS,
 };
@@ -418,9 +417,7 @@ pub(super) async fn auto_remediation_approve(
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
     let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    state
-        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
-        .await?;
+    state.assert_ai_enabled(&project_id).await?;
 
     // NEVER invent a UUID or insert an unrelated row! Require an existing suggestionId (`#14463` #2).
     let suggestion_id_str = require_suggestion_id(&body)?;
@@ -581,9 +578,7 @@ pub(super) async fn auto_remediation_dry_run(
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let access = member_or(&state, caller.as_ref(), PipelineAccess::Write);
     let project_id = require_authorized_project_id(&body, caller.as_ref(), access)?;
-    state
-        .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
-        .await?;
+    state.assert_ai_enabled(&project_id).await?;
 
     let suggestion_id = require_suggestion_id(&body)?;
     let existing = state
@@ -1466,14 +1461,7 @@ pub(super) async fn auto_remediation_round_try_again(
         };
         return Err(AiError::BadData(refusal.message().to_string()));
     }
-    state
-        .gate_ai_call(
-            &project_id,
-            AI_REMEDIATION_EXECUTION_FEATURE,
-            existing.incident_id.as_deref(),
-            existing.alert_id.as_deref(),
-        )
-        .await?;
+    state.assert_ai_enabled(&project_id).await?;
 
     let new_run_id = Uuid::new_v4();
     if let (Some(pool), Ok(pid), Ok(sid)) = (

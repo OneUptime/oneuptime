@@ -11,15 +11,12 @@
 //!   asks.
 //! - Constant-time AI agent key verification (plaintext and SHA-256 hash) and
 //!   project scoping on `/api/ai-agent/*`, `/api/ai-agent-task/*`, `/api/ai-agent-data/*`.
-//! - Real billing charger (`LiveAiBillingCharger`) failing closed when billing
-//!   is enabled without a payment provider.
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
-use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::{
     ExternalMcpServerStore, McpProxyJob, McpProxyRunner, RunnerJobState, StoredMcpServer,
@@ -411,12 +408,9 @@ fn fixture_with_gate(trial_gate: Arc<dyn TrialFeatureGate>) -> SecurityFixture {
     let mut mcp_settings = ExternalMcpSettings::default();
     mcp_settings.egress.block_private = true;
 
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
-        AiState::with_pipeline_store(
+        AiState::over_store(
             default_provider(),
-            billing,
             Arc::new(EchoLlm),
             Arc::clone(&store) as Arc<dyn AiPipelineStore>,
         )
@@ -429,8 +423,6 @@ fn fixture_with_gate(trial_gate: Arc<dyn TrialFeatureGate>) -> SecurityFixture {
             mcp_settings,
         ),
     );
-    state.register_project(project_a.clone(), 10_000);
-    state.register_project(project_b.clone(), 10_000);
 
     let app = build_app_pipelines_router(Arc::clone(&state));
     SecurityFixture {
@@ -1233,26 +1225,6 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         "Project A agent must not claim Project B task"
     );
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_ai_billing_charger_refuses_charges_without_payment_provider() -> TestResult {
-    let store = Arc::new(InMemoryAiStore::new());
-    let pid = Uuid::new_v4();
-    store.put_project(pid, ou_ai::store::memory::InMemoryProject::default());
-    let billing = AiBilling::new(
-        store,
-        RechargeGuard::without_valkey(),
-        true, // billing enabled
-        None, // no payment provider wired
-    );
-    let charger = LiveAiBillingCharger::new(billing);
-    let result = charger.charge(&pid.to_string(), 2_000).await;
-    assert!(
-        result.is_err(),
-        "LiveAiBillingCharger must never silently succeed when billing is enabled with no payment provider"
-    );
     Ok(())
 }
 

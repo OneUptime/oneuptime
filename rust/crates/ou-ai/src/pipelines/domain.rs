@@ -2,7 +2,8 @@
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::agentic::InMemoryObservabilityExecutor;
-use crate::agentic::{AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor};
+use crate::agentic::{LlmCompletionBackend, ObservabilityToolExecutor};
+use crate::ask_ai::routes::NEEDS_AI_SERVICE;
 use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::billing::AiBilling;
 use crate::code_fix::pull_request_opener::{self};
@@ -12,26 +13,19 @@ use crate::code_task::RepositoryReaders;
 use crate::external_mcp::check::ExternalMcpSettings;
 use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
-#[cfg(any(test, feature = "testkit"))]
-use crate::governance::AlwaysSucceedCharger;
-use crate::governance::{
-    get_daily_usage_lanes, untrusted_line, AIBillingService, AiDailyUsageCounter,
-    AutoRechargeCharger, LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState,
-    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_DISABLED_MESSAGE,
-};
+use crate::governance::untrusted_line;
 #[cfg(any(test, feature = "testkit"))]
 use crate::llm::LLMClient;
-use crate::llm::{DnsLookup, LLMProviderConfig, LlmType, SystemDnsLookup};
-use crate::notifications::AiCreditsUsedUpOwnerNotice;
+#[cfg(any(test, feature = "testkit"))]
+use crate::llm::LLMProviderConfig;
+use crate::llm::{DnsLookup, LlmType, SystemDnsLookup};
+#[cfg(any(test, feature = "testkit"))]
+use crate::pipelines::StandInProjectLlm;
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::service::ProjectLlm;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::InMemoryAiPipelinesStore;
-use crate::store::{
-    is_unowned_global_provider, AiLogStore, AiPipelineStore, LlmLogRecord,
-    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore,
-};
-use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
+use crate::store::{AiLogStore, AiPipelineStore, LlmProviderStore, ProjectAiStore};
 use crate::toolbox::{ClickHouseQueryClient, ProjectScopedToolExecutor};
 use crate::AiError;
 use async_trait::async_trait;
@@ -39,23 +33,20 @@ use chrono::{DateTime, Utc};
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::AtomicCacheBackend;
-#[cfg(any(test, feature = "testkit"))]
-use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::GitHubApp;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_security::{ClientIpResolver, WrongComponentKeyLimit};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Domain Services: Confidence, TL;DR, CAS Handoff, Subject Lock, Code-Fix Gates
+// 1. Domain Services: Confidence, TL;DR, Code-Fix Gates
 // ============================================================================
 
 /// Confidence classification tier assigned to an SRE investigation.
@@ -84,33 +75,6 @@ pub struct ConfidenceSignal {
     pub evidence_count: usize,
 }
 
-impl ConfidenceSignal {
-    /// Computes a deterministic confidence signal from evidence count and root cause text.
-    pub fn classify(root_cause: &str, evidence_count: usize, budget_exhausted: bool) -> Self {
-        if budget_exhausted {
-            return Self {
-                level: ConfidenceLevel::ClassificationFailed,
-                rationale: "Confidence classification skipped due to daily budget limit."
-                    .to_string(),
-                evidence_count,
-            };
-        }
-        let has_cause = !root_cause.trim().is_empty();
-        let level = match (has_cause, evidence_count) {
-            (true, n) if n >= 3 => ConfidenceLevel::High,
-            (true, 1..=2) => ConfidenceLevel::Medium,
-            _ => ConfidenceLevel::Low,
-        };
-        Self {
-            level,
-            rationale: format!(
-                "Classified as {level:?} based on {evidence_count} evidence signal(s)."
-            ),
-            evidence_count,
-        }
-    }
-}
-
 /// Concise TL;DR summary distilled from an investigation report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,89 +96,6 @@ impl InvestigationTldr {
             summary: cleaned,
             next_step: "Verify root cause evidence and apply the suggested mitigation.".to_string(),
         })
-    }
-}
-
-/// Lifecycle state of an RCA-first `RemediationHandoff`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RemediationHandoffState {
-    /// Waiting for RCA investigation to finish before proposing remediation.
-    PendingRca,
-    /// Settled once into a remediation action/plan.
-    HandedOff,
-    /// Settled once as skipped (no safe remediation needed).
-    Skipped,
-}
-
-/// CAS settle-once handoff from SRE investigation to Auto-Remediation (RCA-first).
-#[derive(Debug)]
-pub struct RemediationHandoff {
-    pub(super) state: RwLock<(RemediationHandoffState, Option<String>)>,
-}
-
-impl Default for RemediationHandoff {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl RemediationHandoff {
-    /// Creates an unsettled handoff waiting on RCA.
-    pub fn new() -> Self {
-        Self {
-            state: RwLock::new((RemediationHandoffState::PendingRca, None)),
-        }
-    }
-
-    /// Atomically transitions `PendingRca -> target` exactly once. Returns `true` for the winning
-    /// caller and `false` for any subsequent duplicate settlement attempt.
-    pub fn try_settle(
-        &self,
-        target: RemediationHandoffState,
-        remediation_id: Option<String>,
-    ) -> bool {
-        if target == RemediationHandoffState::PendingRca {
-            return false;
-        }
-        let mut guard = self.state.write();
-        if guard.0 != RemediationHandoffState::PendingRca {
-            return false;
-        }
-        *guard = (target, remediation_id);
-        true
-    }
-
-    /// Returns the current settled state and optional remediation ID.
-    pub fn snapshot(&self) -> (RemediationHandoffState, Option<String>) {
-        self.state.read().clone()
-    }
-}
-
-/// Per-subject investigation lock preventing duplicate concurrent investigations on the same incident/alert.
-#[derive(Debug, Default)]
-pub struct InvestigationSubjectLock {
-    pub(super) held: RwLock<HashSet<String>>,
-}
-
-impl InvestigationSubjectLock {
-    /// Creates an empty subject lock registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Acquires exclusive ownership for `(subject_kind, subject_id)`.
-    pub fn try_acquire(&self, subject_kind: &str, subject_id: &str) -> bool {
-        self.held
-            .write()
-            .insert(format!("{subject_kind}:{subject_id}"))
-    }
-
-    /// Releases the lock for `(subject_kind, subject_id)`.
-    pub fn release(&self, subject_kind: &str, subject_id: &str) -> bool {
-        self.held
-            .write()
-            .remove(&format!("{subject_kind}:{subject_id}"))
     }
 }
 
@@ -376,38 +257,6 @@ pub struct CodeFixTaskRecord {
     pub pull_request_url: Option<String>,
 }
 
-/// Production [`AutoRechargeCharger`] backed by [`AiBilling`] (real payment
-/// provider via `EnterpriseModule::billing_provider` when billing is enabled,
-/// failing closed if no payment provider is configured).
-#[derive(Debug, Clone)]
-pub struct LiveAiBillingCharger {
-    pub(super) billing: AiBilling,
-}
-
-impl LiveAiBillingCharger {
-    /// Creates a production charger delegating to `billing`.
-    pub fn new(billing: AiBilling) -> Self {
-        Self { billing }
-    }
-}
-
-#[async_trait]
-impl AutoRechargeCharger for LiveAiBillingCharger {
-    async fn charge(&self, project_id: &str, amount_cents: i64) -> Result<(), String> {
-        if !self.billing.is_billing_enabled() {
-            return Ok(());
-        }
-        let project_uuid = Uuid::parse_str(project_id.trim())
-            .map_err(|e| format!("invalid projectId for AI credit charge: {e}"))?;
-        let amount_in_usd = (amount_cents as f64) / 100.0;
-        self.billing
-            .recharge_balance(project_uuid, amount_in_usd)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-}
-
 /// Closed-loop event payload emitted by AI pipelines (insight triage, deploy regression,
 /// code-fix production verification / CI failure) so an attached [`ClosedLoopEventPublisher`]
 /// (e.g. `ou_mcp::McpEventBroadcaster`) can fan it out over SSE and signed agent webhooks.
@@ -451,22 +300,10 @@ pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
 /// Shared application state for `ou-ai` HTTP pipelines.
 #[derive(Clone)]
 pub struct AiState {
-    /// Project kill switch & billing manager.
-    pub billing: Arc<AIBillingService>,
-    /// Daily UTC-midnight token usage counter.
-    pub daily_usage: Arc<AiDailyUsageCounter>,
-    /// `LlmLog` ledger with stable `feature` labels.
-    pub llm_logs: Arc<LlmLogStore>,
-    /// Pluggable LLM completion backend.
+    /// What a provider's test asks its model through.
     pub llm_backend: Arc<dyn LlmCompletionBackend>,
     /// Read-only observability tool executor backing agentic runs and `/api/ai-agent-data/run-telemetry-tool`.
     pub observability_executor: Arc<dyn ObservabilityToolExecutor>,
-    /// Reusable bounded 22-tool agentic runner.
-    pub agentic_runner: Arc<AgenticStepRunner>,
-    /// Subject-level investigation concurrency lock.
-    pub subject_lock: Arc<InvestigationSubjectLock>,
-    /// Default provider configuration used when a request omits one.
-    pub default_provider: LLMProviderConfig,
     /// Pluggable persistence backend for AI pipelines (in-memory for tests, PostgreSQL for production).
     pub pipeline_store: Arc<dyn AiPipelineStore>,
     /// Caller authentication & RBAC resolver (required in production via `build_app_pipelines_router`).
@@ -499,7 +336,8 @@ pub struct AiState {
     /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
     /// call of these pipelines goes through it, so it uses the provider set for the project (or
     /// the server's), the daily limits and lane budgets, AI credits only for OneUptime's own
-    /// provider, and an AI Log row; the server's composition always sets it.
+    /// provider, and an AI Log row; the server's composition always sets it, and without it no
+    /// model is called.
     pub(crate) project_llm: Option<Arc<dyn ProjectLlm>>,
     /// The LLM providers with their keys, for `POST /llm-provider/test`.
     pub(crate) llm_provider_store: Option<Arc<dyn LlmProviderStore>>,
@@ -584,8 +422,6 @@ pub struct AiState {
 impl std::fmt::Debug for AiState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AiState")
-            .field("billing", &self.billing)
-            .field("default_provider", &self.default_provider)
             .field("pipeline_store", &self.pipeline_store)
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_github_app", &self.github_app.is_some())
@@ -660,52 +496,40 @@ pub(super) fn build_default_telemetry_scope(
     ))
 }
 
-/// The agentic runner of these pipelines, which keeps each run to its project's limits.
-pub(super) fn agentic_runner_for(
-    llm_backend: &Arc<dyn LlmCompletionBackend>,
-    observability: &Arc<dyn ObservabilityToolExecutor>,
-    run_limits: Option<&Arc<dyn AiRunLimitsSource>>,
-) -> AgenticStepRunner {
-    let runner = AgenticStepRunner::new(Arc::clone(llm_backend), Arc::clone(observability));
-    match run_limits {
-        Some(source) => runner.with_run_limits_source(Arc::clone(source)),
-        None => runner,
-    }
-}
-
 impl AiState {
-    /// Creates an `AiState` with in-process lock, default billing charger, default LLM client,
-    /// and an in-memory pipeline store (test-only; production builds use
-    /// [`Self::with_pipeline_store`]).
+    /// A state over a store in memory, whose projects have AI on and whose models are asked with
+    /// `default_provider` over HTTP.
     #[cfg(any(test, feature = "testkit"))]
     pub fn new(default_provider: LLMProviderConfig) -> Self {
-        let cache = Arc::new(LocalCacheBackend::new(1_000));
-        let lock: Arc<dyn DistributedLock> = cache;
-        let billing = Arc::new(AIBillingService::new(lock, Arc::new(AlwaysSucceedCharger)));
-        let llm_client: Arc<dyn LlmCompletionBackend> = Arc::new(LLMClient::new());
-        Self::with_backends(default_provider, billing, llm_client)
+        Self::with_backends(default_provider, Arc::new(LLMClient::new()))
     }
 
-    /// Creates an `AiState` with custom billing service and LLM completion backend,
-    /// using an in-memory pipeline store (test-only; production builds use
-    /// [`Self::with_pipeline_store`]).
+    /// The same, whose models `llm_backend` answers for.
     #[cfg(any(test, feature = "testkit"))]
     pub fn with_backends(
         default_provider: LLMProviderConfig,
-        billing: Arc<AIBillingService>,
         llm_backend: Arc<dyn LlmCompletionBackend>,
     ) -> Self {
         let store: Arc<dyn AiPipelineStore> = Arc::new(
             InMemoryAiPipelinesStore::with_default_global_llm(&default_provider),
         );
-        Self::with_pipeline_store(default_provider, billing, llm_backend, store)
+        Self::over_store(default_provider, llm_backend, store)
+    }
+
+    /// The same over `pipeline_store`.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn over_store(
+        default_provider: LLMProviderConfig,
+        llm_backend: Arc<dyn LlmCompletionBackend>,
+        pipeline_store: Arc<dyn AiPipelineStore>,
+    ) -> Self {
+        let ai = StandInProjectLlm::new(default_provider, Arc::clone(&llm_backend));
+        Self::with_pipeline_store(llm_backend, pipeline_store).with_project_llm(Arc::new(ai))
     }
 
     /// Creates an `AiState` backed by an explicit [`AiPipelineStore`] (e.g. [`crate::PgAiPipelinesStore`])
     /// with zero in-memory pipeline state.
     pub fn with_pipeline_store(
-        default_provider: LLMProviderConfig,
-        billing: Arc<AIBillingService>,
         llm_backend: Arc<dyn LlmCompletionBackend>,
         pipeline_store: Arc<dyn AiPipelineStore>,
     ) -> Self {
@@ -716,17 +540,10 @@ impl AiState {
             None => observability_executor_without_postgres(),
         };
         let run_limits = run_limits_on(pipeline_store.as_ref(), None);
-        let agentic_runner = Arc::new(agentic_runner_for(&llm_backend, &obs, run_limits.as_ref()));
         let telemetry_scope = build_default_telemetry_scope(pipeline_store.as_ref(), None);
         Self {
-            billing,
-            daily_usage: Arc::new(AiDailyUsageCounter::new()),
-            llm_logs: Arc::new(LlmLogStore::new()),
             llm_backend,
             observability_executor: obs,
-            agentic_runner,
-            subject_lock: Arc::new(InvestigationSubjectLock::new()),
-            default_provider,
             pipeline_store,
             auth_resolver: None,
             require_auth: false,
@@ -785,13 +602,7 @@ impl AiState {
         if let Some(scopes) = &self.telemetry_read_scopes {
             executor = executor.with_telemetry_read_scopes(Arc::clone(scopes));
         }
-        let executor: Arc<dyn ObservabilityToolExecutor> = Arc::new(executor);
-        self.agentic_runner = Arc::new(agentic_runner_for(
-            &self.llm_backend,
-            &executor,
-            self.run_limits.as_ref(),
-        ));
-        self.observability_executor = executor;
+        self.observability_executor = Arc::new(executor);
     }
 
     /// Attaches a commit-history reader so `get_change_details` fetches shipped commits, PRs,
@@ -959,12 +770,8 @@ impl AiState {
         self
     }
 
-    /// Whether model calls go through the project's AI service.
-    pub fn has_project_llm(&self) -> bool {
-        self.project_llm.is_some()
-    }
-
     /// Replaces the pipeline persistence store on this `AiState`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_store(mut self, pipeline_store: Arc<dyn AiPipelineStore>) -> Self {
         self.pipeline_store = pipeline_store;
         self.read_run_limits_from_the_store();
@@ -975,24 +782,14 @@ impl AiState {
     /// linking the Dashboard when its address is known; none without PostgreSQL.
     pub(super) fn read_run_limits_from_the_store(&mut self) {
         self.run_limits = run_limits_on(self.pipeline_store.as_ref(), self.dashboard_url.clone());
-        self.agentic_runner = Arc::new(agentic_runner_for(
-            &self.llm_backend,
-            &self.observability_executor,
-            self.run_limits.as_ref(),
-        ));
     }
 
-    /// Replaces the read-only observability tool executor used by both `AgenticStepRunner`
-    /// and `/api/ai-agent-data/run-telemetry-tool`.
+    /// The same, whose tools `executor` runs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_observability_executor(
         mut self,
         executor: Arc<dyn ObservabilityToolExecutor>,
     ) -> Self {
-        self.agentic_runner = Arc::new(agentic_runner_for(
-            &self.llm_backend,
-            &executor,
-            self.run_limits.as_ref(),
-        ));
         self.observability_executor = executor;
         self
     }
@@ -1006,6 +803,7 @@ impl AiState {
     }
 
     /// Overrides the DNS resolver used for SSRF validation (production defaults to [`SystemDnsLookup`]).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_dns_lookup(mut self, dns_lookup: Arc<dyn DnsLookup>) -> Self {
         self.dns_lookup = dns_lookup;
         self
@@ -1222,256 +1020,23 @@ impl AiState {
         self.require_auth || self.auth_resolver.is_some()
     }
 
-    /// Registers an enabled project with balance so pipeline routes can run for it.
-    pub fn register_project(&self, project_id: impl Into<String>, balance_usd_cents: i64) {
-        self.billing
-            .upsert_project(ProjectBillingState::enabled(project_id, balance_usd_cents));
-    }
-
-    /// Checks `Project.enableAi`, balance, and daily budget lanes for `(project_id, feature)`.
-    pub(super) async fn gate_ai_call(
-        &self,
-        project_id: &str,
-        feature: &str,
-        incident_id: Option<&str>,
-        alert_id: Option<&str>,
-    ) -> Result<(), AiError> {
-        if let Some(project_llm) = &self.project_llm {
-            // Enable AI is checked before any work starts; credits, daily limits and lane
-            // budgets are checked by the AI service at each model call, where it knows the
-            // provider (credits only for OneUptime's own) and the call's lane (#14466).
-            let project_uuid = Uuid::parse_str(project_id.trim())
-                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
-            project_llm.assert_project_ai_enabled(project_uuid).await?;
-            return Ok(());
-        }
-        let now = Utc::now();
-        if let (Some(live_billing), Some(project_store)) = (&self.live_billing, &self.project_store)
-        {
-            let project_uuid = Uuid::parse_str(project_id.trim())
-                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
-            let row = project_store
-                .project_ai_row(project_uuid)
-                .await?
-                .ok_or_else(|| AiError::NotFound(format!("project '{project_id}' not found")))?;
-            if !row.enable_ai {
-                return Err(AiError::BadData(AI_DISABLED_MESSAGE.to_string()));
-            }
-            if live_billing.is_billing_enabled() {
-                let balance = live_billing
-                    .recharge_if_balance_is_low(project_uuid, None)
-                    .await
-                    .unwrap_or(row.ai_current_balance_in_usd_cents);
-                if balance <= 0 {
-                    let _ = AiCreditsUsedUpOwnerNotice::notify_if_first(
-                        project_store.as_ref(),
-                        project_uuid,
-                        row.low_ai_balance_notification_sent_to_owners,
-                    )
-                    .await;
-                    return Err(AiError::PaymentRequired(
-                        AI_BALANCE_INSUFFICIENT_MESSAGE.to_string(),
-                    ));
-                }
-            }
-        } else {
-            self.billing.ensure_can_run(project_id, 0, now).await?;
-        }
-        let lanes = get_daily_usage_lanes(feature, incident_id, alert_id);
-        self.daily_usage.check_budget(project_id, &lanes, now)?;
+    /// Refuses a project whose AI is off, before any work starts. Its credits, daily limits and
+    /// lane budgets are checked by the AI service at each model call, where it knows the provider
+    /// (credits only for OneUptime's own) and the call's lane (#14466).
+    pub(super) async fn assert_ai_enabled(&self, project_id: &str) -> Result<(), AiError> {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        self.ai_service()?
+            .assert_project_ai_enabled(project_uuid)
+            .await?;
         Ok(())
     }
 
-    /// Records token usage in the in-memory ledger and, when a PostgreSQL-backed
-    /// [`ProjectAiStore`] / [`AiBilling`] is attached, persists an `LlmLog` row, atomically
-    /// deducts billable global-provider cost from `Project.aiCurrentBalanceInUSDCents`, and runs
-    /// post-call Auto Recharge + once-per-refill owner notices.
-    pub async fn record_usage_and_log(
-        &self,
-        project_id: &str,
-        feature: &str,
-        model_name: &str,
-        usage: &crate::llm::LLMUsage,
-        incident_id: Option<&str>,
-        alert_id: Option<&str>,
-    ) {
-        self.record_usage_and_log_with_timing(
-            project_id,
-            feature,
-            model_name,
-            usage,
-            incident_id,
-            alert_id,
-            Utc::now(),
-        )
-        .await;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn record_usage_and_log_with_timing(
-        &self,
-        project_id: &str,
-        feature: &str,
-        model_name: &str,
-        usage: &crate::llm::LLMUsage,
-        incident_id: Option<&str>,
-        alert_id: Option<&str>,
-        started_at: DateTime<Utc>,
-    ) {
-        let now = Utc::now();
-        let total = if usage.total_tokens > 0 {
-            usage.total_tokens
-        } else {
-            usage.prompt_tokens.saturating_add(usage.completion_tokens)
-        };
-        let lanes = get_daily_usage_lanes(feature, incident_id, alert_id);
-        self.daily_usage.record(project_id, &lanes, total, now);
-        self.llm_logs.record(LlmLogEntry {
-            id: Uuid::new_v4().to_string(),
-            project_id: project_id.to_string(),
-            feature: feature.to_string(),
-            model_name: model_name.to_string(),
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: total,
-            cached_input_tokens: usage.cached_input_tokens,
-            cache_creation_tokens: usage.cache_creation_tokens,
-            incident_id: incident_id.map(ToString::to_string),
-            alert_id: alert_id.map(ToString::to_string),
-            status: LlmLogStatus::Success,
-            created_at: now,
-        });
-
-        let Some(project_store) = &self.project_store else {
-            return;
-        };
-        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-            return;
-        };
-
-        let provider = match project_store.resolve_pipeline_provider(project_uuid).await {
-            Ok(provider) => provider,
-            Err(error) => {
-                tracing::error!(
-                    %project_uuid,
-                    error = %error,
-                    "Failed to resolve LLM provider for pipeline usage persistence"
-                );
-                None
-            }
-        };
-
-        let is_global_provider = provider
-            .as_ref()
-            .map(is_unowned_global_provider)
-            .unwrap_or(self.default_provider.is_global_provider);
-        let cost_per_million_tokens = provider
-            .as_ref()
-            .and_then(|p| p.cost_per_million_tokens_in_usd_cents)
-            .unwrap_or(0);
-        let billing_enabled = self
-            .live_billing
-            .as_ref()
-            .is_some_and(AiBilling::is_billing_enabled);
-
-        let mut cost_in_usd_cents = 0i64;
-        let mut was_billed = false;
-        if billing_enabled && is_global_provider && cost_per_million_tokens > 0 {
-            let counted = count_ai_tokens(&AiTokenUsageSum {
-                model_name: Some(model_name.to_string()),
-                total_tokens: total,
-                cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
-                cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
-            });
-            cost_in_usd_cents =
-                ((counted as f64 / 1_000_000.0) * cost_per_million_tokens as f64).ceil() as i64;
-            was_billed = true;
-            if cost_in_usd_cents > 0 {
-                if let Err(error) = project_store
-                    .deduct_ai_balance(project_uuid, cost_in_usd_cents)
-                    .await
-                {
-                    tracing::error!(
-                        %project_uuid,
-                        cost_in_usd_cents,
-                        error = %error,
-                        "Failed to deduct pipeline AI balance in PostgreSQL"
-                    );
-                } else if let Some(live_billing) = &self.live_billing {
-                    let balance_after = match live_billing
-                        .recharge_if_balance_is_low(project_uuid, None)
-                        .await
-                    {
-                        Ok(balance) => Some(balance),
-                        Err(error) => {
-                            tracing::error!(
-                                %project_uuid,
-                                error = %error,
-                                "Error during post-pipeline AI balance auto-recharge check"
-                            );
-                            None
-                        }
-                    };
-                    if balance_after.is_none_or(|balance| balance <= 0) {
-                        let _ = AiCreditsUsedUpOwnerNotice::notify_if_used_up(
-                            project_store.as_ref(),
-                            project_uuid,
-                        )
-                        .await;
-                    }
-                }
-            }
-        }
-
-        let record = LlmLogRecord {
-            project_id: project_uuid,
-            llm_provider_id: provider.as_ref().map(|p| p.id),
-            llm_provider_name: provider.as_ref().and_then(|p| p.name.clone()),
-            llm_type: provider
-                .as_ref()
-                .and_then(|p| p.llm_type.clone())
-                .or_else(|| Some(format!("{:?}", self.default_provider.llm_type))),
-            model_name: Some(model_name.to_string()),
-            is_global_provider,
-            total_tokens: i64::try_from(total).unwrap_or(i64::MAX),
-            completion_tokens: i64::try_from(usage.completion_tokens).unwrap_or(i64::MAX),
-            cached_input_tokens: i64::try_from(usage.cached_input_tokens.unwrap_or(0))
-                .unwrap_or(i64::MAX),
-            cache_creation_tokens: i64::try_from(usage.cache_creation_tokens.unwrap_or(0))
-                .unwrap_or(i64::MAX),
-            cost_in_usd_cents,
-            cost_per_million_tokens_in_usd_cents: (was_billed && cost_per_million_tokens > 0)
-                .then_some(cost_per_million_tokens),
-            was_billed,
-            status: StoreLlmLogStatus::Success,
-            feature: Some(feature.to_string()),
-            incident_id: incident_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
-            alert_id: alert_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
-            request_started_at: Some(started_at),
-            request_completed_at: Some(now),
-            duration_ms: Some((now - started_at).num_milliseconds().max(0)),
-            ..LlmLogRecord::new(project_uuid, StoreLlmLogStatus::Success)
-        };
-
-        let persist_result = if let Some(log_store) = &self.log_store {
-            log_store.create_log(record).await.map(Some)
-        } else {
-            project_store.record_pipeline_llm_log(record).await
-        };
-        if let Err(error) = persist_result {
-            tracing::error!(
-                %project_uuid,
-                error = %error,
-                "Failed to persist pipeline LlmLog row"
-            );
-        }
-    }
-
-    /// Returns or creates the CAS settle-once `RemediationHandoff` for an investigation.
-    pub fn remediation_handoff_for(&self, investigation_id: &str) -> Arc<RemediationHandoff> {
-        self.pipeline_store
-            .local_remediation_handoff(investigation_id)
-            .unwrap_or_else(|| Arc::new(RemediationHandoff::new()))
+    /// The projects' AI service, or that this server has none.
+    pub(super) fn ai_service(&self) -> Result<&dyn ProjectLlm, AiError> {
+        self.project_llm
+            .as_deref()
+            .ok_or_else(|| AiError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))
     }
 }
 

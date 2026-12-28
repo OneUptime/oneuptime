@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
 use ou_base_api::auth::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -41,7 +40,7 @@ use crate::report_text::{flatten_summary, summary_section};
 use crate::store::pg::PgAiStore;
 use crate::store::{AiInsightHighlightRow, PgAiPipelinesStore};
 use crate::usage::AiUsage;
-use crate::{AIBillingService, AlwaysSucceedCharger, LLMClient, ObservabilityToolExecutor};
+use crate::{LLMClient, ObservabilityToolExecutor};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -66,12 +65,9 @@ fn build_pg_state(
     db: Arc<PgService>,
     auth: Arc<InMemoryAuthResolver>,
 ) -> AiState {
-    let lock = Arc::new(LocalCacheBackend::new(256));
-    let billing = Arc::new(AIBillingService::new(lock, Arc::new(AlwaysSucceedCharger)));
     let llm_client = Arc::new(LLMClient::new());
     let store = Arc::new(PgAiPipelinesStore::with_service(pool, db));
-    AiState::with_pipeline_store(default_provider(), billing, llm_client, store)
-        .with_auth_resolver(auth)
+    AiState::over_store(default_provider(), llm_client, store).with_auth_resolver(auth)
 }
 
 async fn post_json(

@@ -10,7 +10,6 @@ use axum::http::StatusCode;
 use axum::Router;
 use ou_ai::store::PgAiPipelinesStore;
 use ou_ai::*;
-use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -132,12 +131,8 @@ async fn runner_routes(
         billing.clone(),
         model.clone(),
     ));
-    let state = AiState::with_pipeline_store(
+    let state = AiState::over_store(
         default_provider(),
-        Arc::new(AIBillingService::new(
-            Arc::new(LocalCacheBackend::new(64)),
-            Arc::new(AlwaysSucceedCharger),
-        )),
         model.clone(),
         Arc::new(PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(SECRET, None)),
     )

@@ -452,13 +452,11 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     }
 
     let telemetry = Arc::new(WithStore(Telemetry, store));
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
         pool.clone(),
         Arc::clone(&service),
     ));
-    let state = AiState::with_pipeline_store(provider(), billing, Arc::new(Silent), store)
+    let state = AiState::over_store(provider(), Arc::new(Silent), store)
         .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
         .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
         .with_clickhouse_client(telemetry as Arc<dyn ClickHouseQueryClient>);

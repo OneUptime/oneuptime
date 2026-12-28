@@ -391,7 +391,6 @@ async fn helpers_debug_redaction_and_default_trait_methods_are_covered() -> Test
 
     // Exercise every default method on AiPipelineStore
     let store: Arc<dyn AiPipelineStore> = Arc::new(MinimalPipelineStore);
-    assert!(store.local_remediation_handoff("inv").is_none());
     assert!(store.repository_runner_decision("r1").await?.is_none());
     assert!(store.retry_code_fix_run("run1", "timeout").await?.is_none());
     assert!(!store.touch_run_heartbeat("run1", Utc::now()).await?);

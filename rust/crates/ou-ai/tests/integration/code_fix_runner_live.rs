@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::Router;
 use ou_ai::store::PgAiPipelinesStore;
-use ou_ai::{build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger};
+use ou_ai::{build_app_pipelines_router, AiState};
 use ou_cache::LocalCacheBackend;
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, ServerSecurityConfig,
@@ -34,9 +34,8 @@ fn routes(pool: &PgPool) -> [Router; 2] {
         "code-fix-runner:",
         cache.clone(),
     );
-    let code_fixes = AiState::with_pipeline_store(
+    let code_fixes = AiState::over_store(
         default_provider(),
-        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
         Arc::new(RecordingLlm::default()),
         Arc::new(PgAiPipelinesStore::new(pool.clone())),
     );

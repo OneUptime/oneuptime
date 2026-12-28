@@ -7,7 +7,6 @@
 //! `"AIAgent"`.
 
 use std::fmt;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -18,7 +17,7 @@ use serde_json::{json, Value};
 use crate::code_fix::run_outcome::CodeTaskOutcomeRead;
 use crate::pipelines::{
     CodeFixTaskRecord, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord, InvestigationTldr,
-    RemediationHandoff, SecurityCaseAiRecord,
+    SecurityCaseAiRecord,
 };
 
 /// Truncates `value` to at most `max_chars` Unicode scalar values so writes respect
@@ -1382,14 +1381,6 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         project_id: &str,
         entries: Option<Value>,
     ) -> Result<bool, DbError>;
-
-    /// Optional in-process handoff handle used only by the in-memory test store.
-    fn local_remediation_handoff(
-        &self,
-        _investigation_id: &str,
-    ) -> Option<Arc<RemediationHandoff>> {
-        None
-    }
 
     // --- Code-Fix Tasks & Pull Requests ---
 

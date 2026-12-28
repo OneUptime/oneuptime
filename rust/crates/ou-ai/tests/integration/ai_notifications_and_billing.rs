@@ -40,8 +40,7 @@ use ou_ai::pipelines::{
 use ou_ai::service::{AiLogRequest, AiService, ProjectLlm};
 use ou_ai::store::pg::{add_ai_credits, PgAiStore};
 use ou_ai::store::{
-    AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderStore, ProjectAiRow, ProjectAiStore,
-    ProjectBillingDetails,
+    AiLogStore, LlmLogRecord, LlmLogStatus, ProjectAiRow, ProjectAiStore, ProjectBillingDetails,
 };
 use ou_ai::usage::AiUsage;
 use ou_billing::BalanceRecharged;
@@ -1028,105 +1027,6 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     Ok(())
 }
 
-#[tokio::test]
-async fn pg_pipelines_record_usage_persists_llm_logs_and_deducts_balance_atomically() -> TestResult
-{
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let store = pg_store_on(&pool);
-    let owner_id = Uuid::new_v4();
-    insert_user(&pool, owner_id, "owner@acme.test", "Ada").await?;
-
-    let provider_id = Uuid::new_v4();
-    // 200 cents ($2) per million tokens -> 500,000 tokens = 100 cents ($1.00) per call.
-    insert_global_billable_provider(&pool, provider_id, 200).await?;
-
-    let project_id = Uuid::new_v4();
-    insert_project_with_owner(
-        &pool,
-        project_id,
-        "Pipeline Co",
-        &ProjectAiRow {
-            enable_ai: true,
-            ai_current_balance_in_usd_cents: 200, // enough for 2 calls of 100 cents each
-            enable_auto_recharge_ai_balance: false,
-            ..ProjectAiRow::default()
-        },
-        &ProjectBillingDetails {
-            name: Some("Pipeline Co".to_string()),
-            ..ProjectBillingDetails::default()
-        },
-        owner_id,
-    )
-    .await?;
-
-    let cache = Arc::new(LocalCacheBackend::new(1_000));
-    let guard = RechargeGuard::new(cache.clone(), cache.clone());
-    let live_billing = AiBilling::new(store.clone(), guard, true, None);
-    let state = AiState::new(LLMProviderConfig {
-        llm_type: LlmType::OpenAI,
-        api_key: None,
-        base_url: None,
-        model_name: Some("gpt-4o".to_string()),
-        is_global_provider: true,
-        azure_api_version: None,
-        request_timeout_in_seconds: None,
-    })
-    .with_live_billing(live_billing, store.clone());
-
-    let usage = LLMUsage {
-        prompt_tokens: 400_000,
-        completion_tokens: 100_000,
-        total_tokens: 500_000,
-        cached_input_tokens: None,
-        cache_creation_tokens: None,
-    };
-
-    // Two concurrent pipeline calls each spend 100 cents -> balance drops from 200 -> 0 atomically.
-    let project_id_str = project_id.to_string();
-    tokio::join!(
-        state.record_usage_and_log(&project_id_str, "Ask AI Chat", "gpt-4o", &usage, None, None,),
-        state.record_usage_and_log(&project_id_str, "Ask AI Chat", "gpt-4o", &usage, None, None,),
-    );
-
-    let row = store
-        .project_ai_row(project_id)
-        .await?
-        .ok_or("project row missing")?;
-    assert_eq!(
-        row.ai_current_balance_in_usd_cents, 0,
-        "concurrent pipeline deductions must both subtract atomically"
-    );
-    assert!(
-        row.low_ai_balance_notification_sent_to_owners,
-        "draining balance to 0 must claim lowAiBalanceNotificationSentToOwners"
-    );
-
-    let log_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "LlmLog" WHERE "projectId" = $1 AND "wasBilled" = true AND "costInUSDCents" = 100"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        log_count, 2,
-        "both pipeline LlmLog rows must persist in PostgreSQL"
-    );
-
-    let workers = Workers::on(&pool);
-    assert_eq!(workers.tell_owners().await?, 0);
-    assert_eq!(
-        workers.told(),
-        ["AI credits used up for Pipeline Co"],
-        "exhausting credits via concurrent pipeline calls must email owners once"
-    );
-
-    assert!(!store.global_providers().await?.is_empty());
-
-    Ok(())
-}
-
 #[derive(Debug, Default)]
 struct RecordingClosedLoopPublisher {
     events: Mutex<Vec<ClosedLoopEventNotification>>,
@@ -1151,11 +1051,6 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
             cache_creation_tokens: None,
         },
     });
-    let cache = Arc::new(LocalCacheBackend::new(100));
-    let billing = Arc::new(ou_ai::governance::AIBillingService::new(
-        cache,
-        Arc::new(ou_ai::governance::AlwaysSucceedCharger),
-    ));
     let state = Arc::new(
         AiState::with_backends(
             LLMProviderConfig {
@@ -1167,13 +1062,11 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
                 azure_api_version: None,
                 request_timeout_in_seconds: None,
             },
-            billing,
             llm,
         )
         .with_closed_loop_publisher(publisher.clone()),
     );
     let project_id = Uuid::new_v4().to_string();
-    state.register_project(&project_id, 1_000);
 
     let task = state
         .pipeline_store

@@ -286,6 +286,15 @@ impl ou_ai::auto_remediation::pull_request_notes::PullRequestOpened for OpenedPu
     }
 }
 
+/// A confidence of `evidence_count` pieces of evidence.
+fn medium_confidence(evidence_count: usize) -> ConfidenceSignal {
+    ConfidenceSignal {
+        level: ConfidenceLevel::Medium,
+        rationale: "The evidence agrees.".to_string(),
+        evidence_count,
+    }
+}
+
 #[tokio::test]
 async fn pg_conversations_messages_runs_events_and_approvals() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -634,7 +643,7 @@ async fn pg_investigations_locks_evidence_verdicts_and_remediation_cas() -> Test
             &started.id,
             CompleteInvestigationInput {
                 analysis: analysis.to_string(),
-                confidence: ConfidenceSignal::classify(analysis, 2, false),
+                confidence: medium_confidence(2),
                 tldr: InvestigationTldr::summarize(analysis),
                 evidence: vec![
                     json!({"kind": "log", "message": "pool exhausted"}),
@@ -1799,10 +1808,8 @@ async fn pg_a_run_ends_once_and_a_passing_failure_is_tried_again_while_nothing_w
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let state = Arc::new(AiState::with_pipeline_store(
+    let state = Arc::new(AiState::over_store(
         default_provider(),
-        Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger))),
         Arc::new(StaticLlm {
             reply: String::new(),
         }),
@@ -1997,8 +2004,6 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
 
     let pg_store = Arc::new(PgAiPipelinesStore::new(pool.clone()));
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let llm = Arc::new(StaticLlm {
         reply: "- Connection pool limit hit on primary DB".to_string(),
     });
@@ -2011,11 +2016,10 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     );
     let opened = Arc::new(OpenedPullRequests::default());
     let state = Arc::new(
-        AiState::with_pipeline_store(default_provider(), billing, llm, pg_store.clone())
+        AiState::over_store(default_provider(), llm, pg_store.clone())
             .with_dns_lookup(dns)
             .with_pull_request_opened(opened.clone()),
     );
-    state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state));
 
     // 2. The investigation card and its buttons are read and pressed by a signed-in person
@@ -2795,7 +2799,7 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
             subject_id: alert_id.to_string(),
             status: "Completed".to_string(),
             analysis: "CPU throttling observed.".to_string(),
-            confidence: ConfidenceSignal::classify("CPU throttling observed.", 1, false),
+            confidence: medium_confidence(1),
             tldr: InvestigationTldr::summarize("CPU throttling observed."),
             evidence: vec![json!({"kind": "metric", "cpu": 0.99})],
             verdict: None,

@@ -92,8 +92,6 @@ struct Fixture {
 fn fixture(project_llm: RecordingProjectLlm) -> Fixture {
     let project_llm = Arc::new(project_llm);
     let fallback = Arc::new(CountingBackend::default());
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
         AiState::with_backends(
             LLMProviderConfig {
@@ -105,13 +103,11 @@ fn fixture(project_llm: RecordingProjectLlm) -> Fixture {
                 request_timeout_in_seconds: None,
                 azure_api_version: None,
             },
-            billing,
             Arc::clone(&fallback) as Arc<dyn LlmCompletionBackend>,
         )
         .with_project_llm(Arc::clone(&project_llm) as Arc<dyn ProjectLlm>),
     );
     let project_id = Uuid::new_v4().to_string();
-    state.register_project(&project_id, 5_000);
     Fixture {
         app: pipelines::build_test_pipelines_router_without_auth(Arc::clone(&state)),
         state,

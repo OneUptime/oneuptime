@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::GitHubApp;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
@@ -28,7 +27,6 @@ use crate::auto_remediation::pull_request_notes::PullRequestOpened;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::code_fix::telemetry_scope::TelemetryScope;
 use crate::code_task::access::table;
-use crate::governance::ProjectBillingState;
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LLMToolCall, LLMUsage,
     LlmError, LlmType,
@@ -39,7 +37,7 @@ use crate::store::{
     AiAgentRecord, AiPipelineStore, AiRunRecord, CodeFixAgentSource, CodeFixRepositoryRecord,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus,
 };
-use crate::{AIBillingService, AlwaysSucceedCharger, PgAiPipelinesStore};
+use crate::PgAiPipelinesStore;
 
 #[derive(Debug, Default)]
 struct RecordingPrOpened {
@@ -427,12 +425,8 @@ async fn covers_repo_token_open_record_pr_github_review_llm_and_telemetry_routes
     }));
     store.create_run(rev_run).await?;
 
-    let lock: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(lock, Arc::new(AlwaysSucceedCharger)));
-    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
-    let state = Arc::new(AiState::with_pipeline_store(
+    let state = Arc::new(AiState::over_store(
         test_provider(),
-        billing,
         Arc::new(MockLlmBackend {
             with_tool_call: true,
         }),

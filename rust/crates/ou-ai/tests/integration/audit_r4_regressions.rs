@@ -11,6 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::apply_rules_to_new_record;
 use ou_ai::ask_ai::actions::PermissionMode;
 use ou_ai::ask_ai::page_context::RequestedPageContext;
 use ou_ai::ask_ai::page_infrastructure::{
@@ -20,14 +21,13 @@ use ou_ai::ask_ai::store::{AskAiStore, FinishedAnswer, RunCounts};
 use ou_ai::ask_ai::turn::{run_turn, ActionDeps, TurnDeps, TurnRequest, CHAT_TITLE_FEATURE};
 use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
-use ou_ai::llm::{LLMProviderConfig, LLMToolCall, LlmType, StopReason};
-use ou_ai::pipelines::{build_app_pipelines_router, AiState};
+use ou_ai::llm::{LLMClient, LLMProviderConfig, LLMToolCall, LlmType, StopReason};
+use ou_ai::pipelines::{build_app_pipelines_router, AiState, StandInProjectLlm};
 use ou_ai::remediation::approve_and_execute_suggestion_pg;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::setup_actions::plan_limits::PlanLimits;
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::toolbox::{PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext};
-use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
@@ -376,7 +376,6 @@ async fn a4_t8_03_triage_try_again_refuses_read_only_credential() -> TestResult 
             .with_store(pg_store)
             .with_auth_resolver(auth),
     );
-    state.register_project(project_id.to_string(), 10_000);
     let app = build_app_pipelines_router(state);
 
     let pid_str = project_id.to_string();
@@ -504,15 +503,15 @@ async fn a4_t8_04_round_try_again_enforces_ai_gate_and_rolls_back_on_queue_failu
     let bearer = format!("Bearer {token}");
     let hdrs = [("authorization", bearer.as_str()), ("tenantid", &pid_str)];
 
-    // 1. Project AI disabled in billing state -> rejected BEFORE mutating suggestion or inserting AIRun.
+    // 1. A project whose AI is off is refused before a suggestion or an AI run is written.
+    let without_ai = StandInProjectLlm::new(test_provider(), Arc::new(LLMClient::new()))
+        .without_ai_in(project_id);
     let disabled_state = Arc::new(
         AiState::new(test_provider())
+            .with_project_llm(Arc::new(without_ai))
             .with_store(pg_store.clone())
             .with_auth_resolver(auth.clone()),
     );
-    let mut disabled_billing = ProjectBillingState::enabled(pid_str.clone(), 10_000);
-    disabled_billing.enable_ai = false;
-    disabled_state.billing.upsert_project(disabled_billing);
     let disabled_app = build_app_pipelines_router(disabled_state);
     let (st_dis, body_dis) = post_json(
         &disabled_app,
@@ -557,7 +556,6 @@ async fn a4_t8_04_round_try_again_enforces_ai_gate_and_rolls_back_on_queue_failu
             .with_store(pg_store)
             .with_auth_resolver(auth),
     );
-    enabled_state.register_project(pid_str.clone(), 10_000);
     let enabled_app = build_app_pipelines_router(enabled_state);
 
     let (st_qerr, body_qerr) = post_json(
@@ -624,7 +622,6 @@ async fn a4_t8_05_server_products_enforced_on_first_responder_insights_and_remed
                     false,
                 )),
         );
-        state.register_project(project_id.to_string(), 10_000);
         build_app_pipelines_router(state)
     };
 

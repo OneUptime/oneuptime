@@ -436,8 +436,6 @@ async fn fixture_of(
     let llm = Arc::new(llm);
     let tools = Arc::new(RecordingTools::default());
     let static_provider = Arc::new(StaticProvider::default());
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let mut hooks = PgHookRegistry::new();
     if hooked {
         ou_model_hooks::register_model_hooks(
@@ -461,9 +459,8 @@ async fn fixture_of(
     let mut mcp_settings = ExternalMcpSettings::default();
     let this_machine = AllowlistEntry::Ipv4Cidr(u32::from(Ipv4Addr::LOCALHOST), 32);
     mcp_settings.egress.allowlist.push(this_machine);
-    let mut state = AiState::with_pipeline_store(
+    let mut state = AiState::over_store(
         static_provider_config(),
-        billing,
         Arc::clone(&static_provider) as Arc<dyn LlmCompletionBackend>,
         Arc::new(pipelines) as Arc<dyn AiPipelineStore>,
     )
@@ -3821,12 +3818,8 @@ async fn billing_plan_unpaid_provider_switch_and_concurrent_race_on_send() -> Te
         true,
         None,
     );
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
         AiState::with_pipeline_store(
-            static_provider_config(),
-            billing,
             Arc::clone(&static_provider) as Arc<dyn LlmCompletionBackend>,
             Arc::new(pipelines) as Arc<dyn AiPipelineStore>,
         )

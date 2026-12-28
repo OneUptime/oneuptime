@@ -37,7 +37,7 @@ use crate::code_fix::telemetry_scope::{
     CodeAgentTelemetryOffer, CodeAgentTelemetryRun, CODE_AGENT_TELEMETRY_TASK_TYPES,
 };
 use crate::governance::AI_CODE_FIX_FEATURE;
-use crate::llm::{LLMCompletionRequest, LLMMessage, LLMToolCall, LLMToolDefinition, StopReason};
+use crate::llm::{LLMMessage, LLMToolCall, LLMToolDefinition, StopReason};
 use crate::llm_context_window;
 use crate::run_attempts::classify_failure;
 use crate::run_transcript::{clamp_payload, new_messages};
@@ -839,10 +839,7 @@ pub(super) async fn code_fix_llm_answer(
         CodeAgentLimitDecision::Allowed => false,
     };
 
-    state
-        .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
-        .await?;
-    let started_at = Utc::now();
+    state.assert_ai_enabled(&project_id).await?;
     let mut messages = parse_runner_llm_messages(&body);
     let asked = new_messages(&messages);
     let notes_tokens =
@@ -853,160 +850,74 @@ pub(super) async fn code_fix_llm_answer(
     } else {
         parse_runner_llm_tools(&body, agent.as_ref())
     };
-    if let Some(project_llm) = &state.project_llm {
-        // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
-        // service, logged against the run and its incident or alert, the prompt kept out of the
-        // AI Log, embedded files kept for the coding agent, at most 16,384 output tokens a call.
-        let project_uuid = Uuid::parse_str(project_id.trim())
-            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
-        let mut request = AiLogRequest::new(project_uuid, AI_CODE_FIX_FEATURE, messages);
-        request.tools = tools;
-        request.max_tokens = Some(
-            body.get("maxTokens")
-                .and_then(Value::as_u64)
-                .filter(|max| *max > 0)
-                .map_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL, |max| {
-                    u32::try_from(max)
-                        .unwrap_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
-                        .min(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
-                }),
-        );
-        request.store_content_previews = false;
-        request.keep_embedded_data = true;
-        request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
-        request.llm_provider_id = code_fix_run_provider(
-            &state,
-            project_llm.as_ref(),
-            project_uuid,
-            &run,
-            Some(&hold),
-        )
-        .await?;
-        request.incident_id = run
-            .triggered_by_incident_id
+    let project_llm = state.ai_service()?;
+    // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
+    // service, logged against the run and its incident or alert, the prompt kept out of the
+    // AI Log, embedded files kept for the coding agent, at most 16,384 output tokens a call.
+    let project_uuid = Uuid::parse_str(project_id.trim())
+        .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+    let mut request = AiLogRequest::new(project_uuid, AI_CODE_FIX_FEATURE, messages);
+    request.tools = tools;
+    request.max_tokens = Some(
+        body.get("maxTokens")
+            .and_then(Value::as_u64)
+            .filter(|max| *max > 0)
+            .map_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL, |max| {
+                u32::try_from(max)
+                    .unwrap_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+                    .min(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+            }),
+    );
+    request.store_content_previews = false;
+    request.keep_embedded_data = true;
+    request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
+    request.llm_provider_id =
+        code_fix_run_provider(&state, project_llm, project_uuid, &run, Some(&hold)).await?;
+    request.incident_id = run
+        .triggered_by_incident_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    if request.incident_id.is_none() {
+        request.alert_id = run
+            .triggered_by_alert_id
             .as_deref()
             .and_then(|id| Uuid::parse_str(id.trim()).ok());
-        if request.incident_id.is_none() {
-            request.alert_id = run
-                .triggered_by_alert_id
-                .as_deref()
-                .and_then(|id| Uuid::parse_str(id.trim()).ok());
-        }
-        let answer = project_llm.execute_with_logging(request).await?;
-        let _ = state
-            .pipeline_store
-            .touch_run_heartbeat(&run.id, Utc::now())
-            .await;
-        let log = &answer.llm_log;
-        let total_tokens = u64::try_from(log.total_tokens).unwrap_or(0);
-        let call_tokens = count_ai_tokens(&AiTokenUsageSum {
-            model_name: log.model_name.clone(),
-            total_tokens,
-            cached_input_tokens: u64::try_from(log.cached_input_tokens).unwrap_or(0),
-            cache_creation_tokens: u64::try_from(log.cache_creation_tokens).unwrap_or(0),
-        });
-        let output_tokens = u64::try_from(log.completion_tokens).unwrap_or(0);
-        let tool_calls = if answer_only {
-            Vec::new()
-        } else {
-            answer.tool_calls.unwrap_or_default()
-        };
-        let call = ModelCall {
-            asked,
-            content: &answer.content,
-            tool_calls: &tool_calls,
-            stop_reason: answer.stop_reason,
-            model_name: log.model_name.as_deref(),
-            duration_ms: log.duration_ms,
-            output_tokens,
-            total_tokens,
-        };
-        call.keep(&state, &run, &hold).await;
-        let context_window_tokens = code_fix_context_window(&state, &answer.llm_log)
-            .await
-            .map(|tokens| tokens.saturating_sub(notes_tokens));
-        let mut reply =
-            code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
-        hold.tell(&mut reply, call_tokens, output_tokens);
-        return Ok(Json(reply));
     }
-    let req = LLMCompletionRequest {
-        messages,
-        temperature: body
-            .get("temperature")
-            .and_then(Value::as_f64)
-            .or(Some(0.2)),
-        max_tokens: body
-            .get("maxTokens")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .or(Some(2_048)),
-        additional_params: None,
-        tools,
-        request_timeout_in_ms: None,
-        request_retries: Some(0),
-        protect_request_parameters: true,
-        include_provider_error_details: false,
-        prompt_cache_key: None,
-        llm_provider_config: state.default_provider.clone(),
-    }
-    .into_interactive();
-    let resp = state.llm_backend.complete(&req).await?;
-    let usage = resp.usage.unwrap_or_default();
-    state
-        .record_usage_and_log_with_timing(
-            &project_id,
-            AI_CODE_FIX_FEATURE,
-            resp.model_name
-                .as_deref()
-                .unwrap_or_else(|| state.default_provider.llm_type.default_model()),
-            &usage,
-            None,
-            None,
-            started_at,
-        )
-        .await;
+    let answer = project_llm.execute_with_logging(request).await?;
     let _ = state
         .pipeline_store
         .touch_run_heartbeat(&run.id, Utc::now())
         .await;
+    let log = &answer.llm_log;
+    let total_tokens = u64::try_from(log.total_tokens).unwrap_or(0);
     let call_tokens = count_ai_tokens(&AiTokenUsageSum {
-        model_name: resp.model_name.clone(),
-        total_tokens: usage.total_tokens,
-        cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
-        cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+        model_name: log.model_name.clone(),
+        total_tokens,
+        cached_input_tokens: u64::try_from(log.cached_input_tokens).unwrap_or(0),
+        cache_creation_tokens: u64::try_from(log.cache_creation_tokens).unwrap_or(0),
     });
+    let output_tokens = u64::try_from(log.completion_tokens).unwrap_or(0);
     let tool_calls = if answer_only {
         Vec::new()
     } else {
-        resp.tool_calls.unwrap_or_default()
+        answer.tool_calls.unwrap_or_default()
     };
     let call = ModelCall {
         asked,
-        content: &resp.content,
+        content: &answer.content,
         tool_calls: &tool_calls,
-        stop_reason: resp.stop_reason,
-        model_name: resp
-            .model_name
-            .as_deref()
-            .or(state.default_provider.model_name.as_deref()),
-        duration_ms: Some((Utc::now() - started_at).num_milliseconds()),
-        output_tokens: usage.completion_tokens,
-        total_tokens: usage.total_tokens,
+        stop_reason: answer.stop_reason,
+        model_name: log.model_name.as_deref(),
+        duration_ms: log.duration_ms,
+        output_tokens,
+        total_tokens,
     };
     call.keep(&state, &run, &hold).await;
-    let context_window_tokens = llm_context_window::context_window_tokens(
-        Some(llm_context_window::llm_type_name(
-            state.default_provider.llm_type,
-        )),
-        resp.model_name
-            .as_deref()
-            .or(state.default_provider.model_name.as_deref()),
-        None,
-    )
-    .map(|tokens| tokens.saturating_sub(notes_tokens));
-    let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
-    hold.tell(&mut reply, call_tokens, usage.completion_tokens);
+    let context_window_tokens = code_fix_context_window(&state, &answer.llm_log)
+        .await
+        .map(|tokens| tokens.saturating_sub(notes_tokens));
+    let mut reply = code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
+    hold.tell(&mut reply, call_tokens, output_tokens);
     Ok(Json(reply))
 }
 

@@ -487,7 +487,6 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
         .update_remediation_decision("dec-1", "Evaluated", Some(json!(["updated"])))
         .await?
         .is_some());
-    assert!(store.local_remediation_handoff("inv-1").is_some());
 
     // Code fix tasks, claiming, heartbeat, tool reservation, repo linking, finish
     let task_exc = CodeFixTaskRecord {
