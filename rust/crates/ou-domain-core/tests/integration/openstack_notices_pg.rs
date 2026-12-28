@@ -839,3 +839,52 @@ async fn a_host_is_covered_by_what_is_in_progress_on_it_its_zone_or_its_cloud() 
     assert_eq!(titles(&answer), r#""", "", """#);
     Ok(())
 }
+
+#[tokio::test]
+async fn who_would_be_told_by_part_computes_blast_radius_and_checks_errors() -> Res<()> {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    let route = format!("who-would-be-told/{}", cloud.cloud);
+
+    // Missing kind / externalId -> 400 BadData
+    let (status, _) = cloud.post(&route, json!({ "kind": "Hypervisor" })).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Unknown part -> 404 NotFound
+    let (status, _) = cloud
+        .post(
+            &route,
+            json!({ "kind": "Hypervisor", "externalId": "hv-none" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Known Hypervisor with no armed notice -> reports 1 instance with No Recipient
+    let (status, answer) = cloud
+        .post(
+            &route,
+            json!({ "kind": "Hypervisor", "externalId": "hv-1" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["summary"], json!("1 instance in 1 project"));
+    assert_eq!(answer["notTold"][0]["reason"], json!("No Recipient"));
+
+    // Once a notice is armed for os-proj-1 -> blast radius resolves "Billing Team" in told
+    let notice = cloud.notice(json!({ "webhookUrl": WEBHOOK })).await?;
+    cloud.turn_on(notice).await?;
+    let (status, answer) = cloud
+        .post(
+            &route,
+            json!({ "kind": "Hypervisor", "externalId": "hv-1" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(
+        answer.to_string().contains("Billing Team"),
+        "expected Billing Team in who-would-be-told response: {answer}"
+    );
+    Ok(())
+}

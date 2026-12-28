@@ -1529,6 +1529,21 @@ mod coverage_push_tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(last_err.as_deref(), Some(READ_NOT_IN_PLAN_MESSAGE));
+
+        // EventHubsAdmission::is_admitted: delegates when telemetry is enabled, refuses when disabled
+        let importer = NoopImporter;
+        let adm_on = EventHubsAdmission {
+            pool: &pool,
+            deps: &deps_imp,
+            importer: &importer,
+        };
+        assert!(adm_on.is_admitted(pid).await?);
+        let adm_off = EventHubsAdmission {
+            pool: &pool,
+            deps: &deps_imp_off,
+            importer: &importer,
+        };
+        assert!(!adm_off.is_admitted(pid).await?);
         Ok(())
     }
 }

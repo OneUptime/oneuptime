@@ -922,4 +922,88 @@ mod master_api_key_tests {
             None,
         ));
     }
+
+    #[test]
+    fn domain_error_from_db_error_preserves_refusal_codes_and_statuses() {
+        let reauth = DomainError::from(DbError::ReauthenticationRequired {
+            message: "Confirm password".to_string(),
+            purpose: "DeleteProject".to_string(),
+        });
+        assert!(matches!(
+            reauth,
+            DomainError::Refused { ref message, ref details }
+            if message == "Confirm password"
+                && details.get(REFUSAL_CODE_FIELD) == Some(&Value::from("reauthentication_required"))
+                && details.get("reauthenticationPurpose") == Some(&Value::from("DeleteProject"))
+        ));
+
+        let name_taken = DomainError::from(DbError::NameTaken {
+            message: "Duplicate name".to_string(),
+            key_columns: vec!["name".to_string()],
+            constraint: Some("uniq_name".to_string()),
+            taken_by: None,
+        });
+        assert!(matches!(
+            name_taken,
+            DomainError::Refused { ref details, .. }
+            if details.get(REFUSAL_CODE_FIELD) == Some(&Value::from("name_taken"))
+        ));
+
+        let val_taken = DomainError::from(DbError::ValueTaken {
+            message: "Duplicate slug".to_string(),
+            key_columns: vec!["slug".to_string()],
+            field: Some("slug".to_string()),
+            constraint: None,
+            taken_by: None,
+        });
+        assert!(matches!(
+            val_taken,
+            DomainError::Refused { ref details, .. }
+            if details.get(REFUSAL_CODE_FIELD) == Some(&Value::from("value_taken"))
+                && details.get("field") == Some(&Value::from("slug"))
+        ));
+
+        let val_no_field = DomainError::from(DbError::ValueTaken {
+            message: "Dup".to_string(),
+            key_columns: Vec::new(),
+            field: None,
+            constraint: None,
+            taken_by: None,
+        });
+        assert!(matches!(
+            val_no_field,
+            DomainError::Refused { ref details, .. } if !details.contains_key("field")
+        ));
+
+        assert!(matches!(
+            DomainError::from(DbError::PaymentRequired("pay".to_string())),
+            DomainError::PaymentRequired(_)
+        ));
+        assert!(matches!(
+            DomainError::from(DbError::TenantNotFound("missing".to_string())),
+            DomainError::TenantNotFound(_)
+        ));
+        assert!(matches!(
+            DomainError::from(DbError::SsoRequired("sso".to_string())),
+            DomainError::SsoRequired(_)
+        ));
+        assert!(matches!(
+            DomainError::from(DbError::TooManyRequestsWithRetryAfter {
+                message: "slow".to_string(),
+                retry_after_secs: 30,
+            }),
+            DomainError::TooManyRequestsWithRetryAfter {
+                retry_after_secs: 30,
+                ..
+            }
+        ));
+        assert!(matches!(
+            DomainError::from(DbError::QueryTimeout("timeout".to_string())),
+            DomainError::QueryTimeout(_)
+        ));
+        assert!(matches!(
+            DomainError::from(DbError::ServiceUnavailable("down".to_string())),
+            DomainError::ServiceUnavailable(_)
+        ));
+    }
 }

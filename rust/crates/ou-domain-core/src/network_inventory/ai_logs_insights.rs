@@ -656,3 +656,52 @@ pub(super) async fn resource_ai_insights(
     let target = ScopeTarget::Resource { kind, id };
     ai_insights(&state, &project_id, target, &props).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_as_maps_every_ai_resource_kind() {
+        assert_eq!(
+            linked_as(AiResourceKind::DockerHost),
+            Some(ResourceKind::DockerHost)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::PodmanHost),
+            Some(ResourceKind::PodmanHost)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::DockerSwarmCluster),
+            Some(ResourceKind::DockerSwarmCluster)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::ProxmoxCluster),
+            Some(ResourceKind::ProxmoxCluster)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::VMwareVCenter),
+            Some(ResourceKind::VMwareVCenter)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::CephCluster),
+            Some(ResourceKind::CephCluster)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::DatabaseServer),
+            Some(ResourceKind::DatabaseServer)
+        );
+        assert_eq!(linked_as(AiResourceKind::Host), Some(ResourceKind::Host));
+        assert_eq!(
+            linked_as(AiResourceKind::OpenStackCloud),
+            Some(ResourceKind::OpenStackCloud)
+        );
+        assert_eq!(
+            linked_as(AiResourceKind::XcpNgPool),
+            Some(ResourceKind::XcpNgPool)
+        );
+        assert_eq!(linked_as(AiResourceKind::AwsAccount), None);
+        assert_eq!(linked_as(AiResourceKind::AzureSubscription), None);
+        assert_eq!(linked_as(AiResourceKind::GoogleCloudProject), None);
+    }
+}

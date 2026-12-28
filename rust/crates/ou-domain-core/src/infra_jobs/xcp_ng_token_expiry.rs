@@ -1591,8 +1591,19 @@ mod coverage_push_tests {
         // Run full job: resumes pending deliveries (ok, gone, expired, exhausted, ghost) AND warns conn_due!
         let told = run_warn_expiring_xcp_ng_tokens(&deps, now).await?;
         assert_eq!(told, 1);
-        // Second run skips already-warned connection
-        assert_eq!(run_warn_expiring_xcp_ng_tokens(&deps, now).await?, 0);
+        // Second run through registered DomainJobExecutor skips already-warned connection
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_executors(&mut registry, &deps);
+        let spec = ou_workers::catalog::find_job_spec(XCP_NG_WARN_EXPIRING_TOKENS_JOB, false)
+            .ok_or("missing XCP-ng token expiry job spec")?;
+        let ctx = WorkerJobContext::new(
+            spec.name,
+            spec.queue,
+            serde_json::json!({}),
+            ou_workers::execution::JobDeadline::none(),
+        );
+        let exec_res = registry.resolve(spec).execute(spec, &ctx).await?;
+        assert_eq!(exec_res.records_processed, 0);
 
         // Closed pool covers plan/tell error logging paths + empty give_up_telling
         give_up_telling(&pool, &[], now).await?;

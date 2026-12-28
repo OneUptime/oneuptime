@@ -865,6 +865,16 @@ async fn send_email(
     email: &str,
     message: &NoticeMessage,
 ) -> Outcome {
+    send_email_with_timeout(deps, row, email, message, EMAIL_TIMEOUT).await
+}
+
+async fn send_email_with_timeout(
+    deps: &ExecutorDeps,
+    row: &Delivery,
+    email: &str,
+    message: &NoticeMessage,
+    timeout: Duration,
+) -> Outcome {
     let mut vars = Map::new();
     vars.insert("subject".to_string(), json!(message.subject));
     vars.insert(
@@ -884,7 +894,7 @@ async fn send_email(
     };
     let mut options = EmailSendOptions {
         project_id: Some(row.project_id.to_string()),
-        timeout: Some(EMAIL_TIMEOUT),
+        timeout: Some(timeout),
         ..EmailSendOptions::default()
     };
     options.about.incident_id = row.incident_id.map(|id| id.to_string());
@@ -898,7 +908,7 @@ async fn send_email(
                 .map_or(500, ou_wire::ExceptionCode::http_status)
         })
     });
-    match tokio::time::timeout(EMAIL_TIMEOUT, sending).await {
+    match tokio::time::timeout(timeout, sending).await {
         Ok(Ok(Ok(()))) => Outcome::sent(),
         // The mail service answered that it did not take it: nothing went, so it is tried again.
         Ok(Ok(Err(status))) => Outcome::not_sent(
@@ -910,7 +920,7 @@ async fn send_email(
         Err(_) => Outcome::not_sent(
             format!(
                 "Request failed to /api/notification/email/send: timeout of {}ms exceeded.",
-                EMAIL_TIMEOUT.as_millis()
+                timeout.as_millis()
             ),
             false,
         ),
@@ -2100,6 +2110,122 @@ mod tests {
         assert!(resolve_target(&strict, "http://localhost/hook")
             .await
             .is_err());
+
+        // send_email_with_timeout covers both immediate delivery and timeout outcomes
+        #[derive(Debug)]
+        struct StubTransport {
+            delay: Duration,
+        }
+
+        #[async_trait::async_trait]
+        impl ou_notifications::email::MailTransport for StubTransport {
+            fn provider_name(&self) -> &'static str {
+                "Stub"
+            }
+
+            async fn send_mail(
+                &self,
+                _message: &ou_notifications::email::EmailMessage,
+            ) -> Result<Option<String>, ou_notifications::email::EmailError> {
+                if !self.delay.is_zero() {
+                    tokio::time::sleep(self.delay).await;
+                }
+                Ok(Some("stub-msg-id".to_string()))
+            }
+        }
+
+        #[derive(Debug)]
+        struct StubTransports {
+            delay: Duration,
+        }
+
+        #[async_trait::async_trait]
+        impl ou_notifications::email_service::MailTransports for StubTransports {
+            async fn transport(
+                &self,
+                _server: &ou_notifications::email_settings::EmailServer,
+                _timeout: Option<Duration>,
+            ) -> Result<
+                Box<dyn ou_notifications::email::MailTransport>,
+                ou_notifications::email_service::EmailSendError,
+            > {
+                Ok(Box::new(StubTransport { delay: self.delay }))
+            }
+
+            fn server_sendgrid(
+                &self,
+                _config: &ou_notifications::email_settings::SendGridConfig,
+            ) -> Box<dyn ou_notifications::email::MailTransport> {
+                Box::new(StubTransport { delay: self.delay })
+            }
+        }
+
+        let make_mail_deps = |delay: Duration| {
+            let mail = Arc::new(ou_notifications::email_service::MailService::new(
+                Arc::new(ou_notifications::email_store::PgEmailStore::new(
+                    Arc::clone(&deps.service),
+                )),
+                Arc::new(StubTransports { delay }),
+                ou_notifications::email_settings::ServerEmailEnvironmentReading {
+                    is_set: true,
+                    server_type: Some(ou_notifications::email_settings::EmailServerType::Sendgrid),
+                    settings: Some(ou_notifications::email_settings::ServerEmailSettings {
+                        email_server_type: Some("Sendgrid".to_string()),
+                        sendgrid_api_key: Some("SG.notice-test".to_string()),
+                        sendgrid_from_email: Some("notices@oneuptime.test".to_string()),
+                        sendgrid_from_name: Some("OneUptime".to_string()),
+                        ..ou_notifications::email_settings::ServerEmailSettings::default()
+                    }),
+                    ..ou_notifications::email_settings::ServerEmailEnvironmentReading::default()
+                },
+                ou_notifications::email_templates::EmailRenderSettings::default(),
+                "https://oneuptime.test/admin".to_string(),
+            ));
+            deps.clone().with_mail_service(mail)
+        };
+        let sample_delivery = Delivery {
+            id: Uuid::new_v4(),
+            project_id: pid,
+            cloud_id,
+            notice_id: n_email,
+            open_stack_project_id: os_proj_id.to_string(),
+            event: "Incident Opened".to_string(),
+            dedupe_key: "dk-email-unit".to_string(),
+            part_key: "part-email-unit".to_string(),
+            incident_id: Some(inc_open),
+            scheduled_maintenance_id: None,
+            facts: facts_open,
+            attempts: 0,
+            closed_at: None,
+        };
+        let sample_msg = NoticeMessage {
+            subject: "Compute notice".to_string(),
+            markdown: "Hypervisor down".to_string(),
+            webhook: json!({}),
+        };
+        let ok_outcome = send_email_with_timeout(
+            &make_mail_deps(Duration::ZERO),
+            &sample_delivery,
+            "tenant@example.com",
+            &sample_msg,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(ok_outcome.is_sent);
+        let timed_out = send_email_with_timeout(
+            &make_mail_deps(Duration::from_millis(120)),
+            &sample_delivery,
+            "tenant@example.com",
+            &sample_msg,
+            Duration::from_millis(15),
+        )
+        .await;
+        assert!(!timed_out.is_sent);
+        assert!(!timed_out.can_try_again);
+        assert!(timed_out
+            .message
+            .as_deref()
+            .is_some_and(|e| e.contains("timeout of 15ms exceeded")));
 
         srv.abort();
         Ok(())

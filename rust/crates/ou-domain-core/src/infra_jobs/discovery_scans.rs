@@ -572,5 +572,8 @@ mod tests {
         assert_eq!(scan_label(None, Some("10.0.0.0/24")), "10.0.0.0/24");
         assert_eq!(scan_label(Some("Routers"), None), "Routers");
         assert_eq!(scan_label(Some(" "), None), "");
+        assert!(
+            matches!(job_error(std::io::Error::other("db failure")), HandlerError::Failed(msg) if msg == "db failure")
+        );
     }
 }

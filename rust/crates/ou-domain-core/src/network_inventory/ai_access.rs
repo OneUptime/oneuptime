@@ -250,9 +250,33 @@ async fn enqueue_and_wait_test_job(
     command: &str,
     step_id: &str,
 ) -> Result<TestCommandOutcome, DomainError> {
+    enqueue_and_wait_test_job_with_timeouts(
+        state,
+        pool,
+        project_id,
+        target,
+        command,
+        step_id,
+        ACCESS_TEST_CLAIM_TIMEOUT_MS,
+        ACCESS_TEST_CMD_TIMEOUT_MS,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_and_wait_test_job_with_timeouts(
+    state: &CoreDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+    target: &EnqueueTarget,
+    command: &str,
+    step_id: &str,
+    claim_timeout_ms: i64,
+    cmd_timeout_ms: i32,
+) -> Result<TestCommandOutcome, DomainError> {
     let job_id = Uuid::new_v4();
     let now = Utc::now();
-    let claim_deadline = now + Duration::milliseconds(ACCESS_TEST_CLAIM_TIMEOUT_MS);
+    let claim_deadline = now + Duration::milliseconds(claim_timeout_ms);
 
     let (
         step_type,
@@ -337,7 +361,7 @@ async fn enqueue_and_wait_test_job(
     .bind(step_id)
     .bind(step_type)
     .bind(payload)
-    .bind(ACCESS_TEST_CMD_TIMEOUT_MS)
+    .bind(cmd_timeout_ms)
     .bind(claim_deadline)
     .bind(k8s_cluster_id)
     .bind(target_agent_id)
@@ -351,10 +375,8 @@ async fn enqueue_and_wait_test_job(
 
     notify_runner_job_pending(state, &wake_scope).await;
 
-    let hard_deadline = Utc::now()
-        + Duration::milliseconds(
-            ACCESS_TEST_CLAIM_TIMEOUT_MS + i64::from(ACCESS_TEST_CMD_TIMEOUT_MS),
-        );
+    let hard_deadline =
+        Utc::now() + Duration::milliseconds(claim_timeout_ms + i64::from(cmd_timeout_ms));
     let mut poll_ms = ACCESS_TEST_POLL_INITIAL_MS;
 
     let ended = loop {
@@ -1480,4 +1502,238 @@ pub(super) async fn resource_ai_reset_agent(
         "message": reset_message,
         "status": status,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::InMemoryCoreStore;
+    use crate::CoreDomainConfig;
+    use async_trait::async_trait;
+    use ou_base_api::InMemoryAuthResolver;
+    use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
+    use parking_lot::Mutex;
+    use std::collections::HashMap as StdHashMap;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Default)]
+    struct TestAtomicCache {
+        entries: Mutex<StdHashMap<String, String>>,
+        fail_set: bool,
+    }
+
+    #[async_trait]
+    impl CacheBackend for TestAtomicCache {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+            Ok(self.entries.lock().get(key).cloned())
+        }
+
+        async fn set(&self, key: &str, value: String, _ttl: StdDuration) -> Result<(), CacheError> {
+            self.entries.lock().insert(key.to_string(), value);
+            Ok(())
+        }
+
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
+            self.entries.lock().remove(key);
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl AtomicCacheBackend for TestAtomicCache {
+        async fn set_if_absent(
+            &self,
+            key: &str,
+            value: String,
+            _ttl: StdDuration,
+        ) -> Result<bool, CacheError> {
+            if self.fail_set {
+                return Err(CacheError::Backend("atomic cache down".to_string()));
+            }
+            let mut map = self.entries.lock();
+            if map.contains_key(key) {
+                return Ok(false);
+            }
+            map.insert(key.to_string(), value);
+            Ok(true)
+        }
+
+        async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+            Ok(self.entries.lock().remove(key))
+        }
+
+        async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+            let mut map = self.entries.lock();
+            if map.get(key).map(String::as_str) == Some(expected) {
+                map.remove(key);
+                return Ok(true);
+            }
+            Ok(false)
+        }
+    }
+
+    fn base_state() -> CoreDomainState {
+        CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::new(InMemoryAuthResolver::new("ai-access-unit-secret")),
+            Arc::new(InMemoryCoreStore::new()),
+        )
+    }
+
+    #[tokio::test]
+    async fn acquire_target_reservation_covers_atomic_cache_and_monitor_locks_fallback(
+    ) -> TestResult {
+        // 1. Atomic cache path: acquire, contend -> 429, release, re-acquire
+        let cache = Arc::new(TestAtomicCache::default());
+        let state_atomic = base_state().with_atomic_cache(cache);
+        let first = acquire_target_reservation(&state_atomic, "ai-test:target-1", "busy").await?;
+        let second = acquire_target_reservation(&state_atomic, "ai-test:target-1", "busy").await;
+        assert!(matches!(second, Err(DomainError::TooManyRequests(ref m)) if m == "busy"));
+        release_target_reservation(&state_atomic, first).await;
+        let third = acquire_target_reservation(&state_atomic, "ai-test:target-1", "busy").await?;
+        release_target_reservation(&state_atomic, third).await;
+
+        // 2. Atomic cache backend error -> 503 ServiceUnavailable
+        let failing = Arc::new(TestAtomicCache {
+            entries: Mutex::new(StdHashMap::new()),
+            fail_set: true,
+        });
+        let state_fail = base_state().with_atomic_cache(failing);
+        let err = acquire_target_reservation(&state_fail, "ai-test:target-2", "busy").await;
+        assert!(matches!(err, Err(DomainError::ServiceUnavailable(_))));
+
+        // 3. Fallback without atomic cache -> monitor_locks lease acquire/contend/release
+        let state_lock = base_state();
+        let lease = acquire_target_reservation(&state_lock, "ai-test:target-3", "busy").await?;
+        let contended = acquire_target_reservation(&state_lock, "ai-test:target-3", "busy").await;
+        assert!(matches!(contended, Err(DomainError::TooManyRequests(ref m)) if m == "busy"));
+        release_target_reservation(&state_lock, lease).await;
+        let reacquired =
+            acquire_target_reservation(&state_lock, "ai-test:target-3", "busy").await?;
+        release_target_reservation(&state_lock, reacquired).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enqueue_and_wait_test_job_handles_claim_and_hard_execution_timeouts_pg() -> TestResult
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let cluster_id = Uuid::new_v4();
+        let agent_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'AiTimeout', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("at-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version")
+               VALUES ($1, $2, 'c1', $3, 'c1-id', 1)"#,
+        )
+        .bind(cluster_id)
+        .bind(pid)
+        .bind(format!("kc-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent" ("_id", "projectId", "kubernetesClusterId", "connectionStatus", "keyHash", "version")
+               VALUES ($1, $2, $3, 'connected', 'sha256:k', 1)"#,
+        )
+        .bind(agent_id)
+        .bind(pid)
+        .bind(cluster_id)
+        .execute(&pool)
+        .await?;
+
+        let state = base_state();
+        let target = EnqueueTarget::K8sAiAgent {
+            cluster: TestedCluster {
+                id: cluster_id,
+                identifier: Some("c1-id".to_string()),
+            },
+            agent_id,
+        };
+
+        // 1. Unclaimed Pending job hits claim_deadline -> TimedOut ("Nothing was run.")
+        let step_claim = format!("ai-access-test-claim-{sfx}");
+        let claim_out = enqueue_and_wait_test_job_with_timeouts(
+            &state,
+            &pool,
+            pid,
+            &target,
+            "kubectl version",
+            &step_claim,
+            10,
+            200,
+        )
+        .await?;
+        assert!(!claim_out.succeeded);
+        assert!(claim_out
+            .error_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Nothing was run")));
+        let claim_status: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "RunnerJob" WHERE "projectId" = $1 AND "stepId" = $2"#,
+        )
+        .bind(pid)
+        .bind(&step_claim)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(claim_status, "TimedOut");
+
+        // 2. Claimed Running job hits hard_deadline -> TimedOut ("what the command did is unknown")
+        let step_hard = format!("ai-access-test-hard-{sfx}");
+        let pool_bg = pool.clone();
+        let step_hard_bg = step_hard.clone();
+        let claimer = tokio::spawn(async move {
+            for _ in 0..40 {
+                let res = sqlx::query(
+                    r#"UPDATE "RunnerJob"
+                       SET "status" = 'Running', "claimedAt" = now()
+                       WHERE "projectId" = $1 AND "stepId" = $2 AND "status" = 'Pending'"#,
+                )
+                .bind(pid)
+                .bind(&step_hard_bg)
+                .execute(&pool_bg)
+                .await;
+                if res.is_ok_and(|r| r.rows_affected() > 0) {
+                    break;
+                }
+                tokio::time::sleep(StdDuration::from_millis(5)).await;
+            }
+        });
+        let hard_out = enqueue_and_wait_test_job_with_timeouts(
+            &state,
+            &pool,
+            pid,
+            &target,
+            "kubectl version",
+            &step_hard,
+            200,
+            50,
+        )
+        .await?;
+        let _ = claimer.await;
+        assert!(!hard_out.succeeded);
+        assert!(hard_out
+            .error_message
+            .as_deref()
+            .is_some_and(|m| m.contains("what the command did is unknown")));
+        let hard_status: String = sqlx::query_scalar(
+            r#"SELECT "status" FROM "RunnerJob" WHERE "projectId" = $1 AND "stepId" = $2"#,
+        )
+        .bind(pid)
+        .bind(&step_hard)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(hard_status, "TimedOut");
+
+        Ok(())
+    }
 }
