@@ -6,6 +6,7 @@
 //! - [`secrets`]: what a connection string holds that no message may say.
 //! - [`dataverse`]: a Microsoft Dataverse environment.
 //! - [`entra`]: the access tokens of Microsoft Entra ID.
+//! - [`search_cluster`]: an Elasticsearch or OpenSearch cluster, read with GET requests alone.
 //! - [`skipped_tables`]: the tables a data source keeps refusing, left alone until their next try.
 //! - [`snowflake`]: the connection to a Snowflake account.
 //! - [`sql_server`]: the connection to a SQL Server, and the rows of what speaks its protocol.
@@ -13,6 +14,7 @@
 pub mod dataverse;
 pub mod entra;
 pub mod http;
+pub mod search_cluster;
 pub mod secrets;
 mod settings;
 pub mod skipped_tables;
