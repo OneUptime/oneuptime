@@ -177,6 +177,90 @@ pub struct EmailMessage {
     pub idempotency_key: Option<String>,
 }
 
+/// RFC 8058 one-click unsubscribe headers (`List-Unsubscribe` and `List-Unsubscribe-Post`)
+/// for a status page subscriber email. Returns an empty map when `one_click_url` is blank,
+/// uses a non-HTTP(S) scheme, or contains control characters or angle brackets.
+pub fn list_unsubscribe_headers(one_click_url: &str) -> BTreeMap<String, String> {
+    let trimmed = one_click_url.trim();
+    let is_http = trimmed.starts_with("https://") || trimmed.starts_with("http://");
+    let has_unsafe = trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '<' || c == '>');
+    if !is_http || has_unsafe {
+        return BTreeMap::new();
+    }
+    BTreeMap::from([
+        ("List-Unsubscribe".to_owned(), format!("<{trimmed}>")),
+        (
+            "List-Unsubscribe-Post".to_owned(),
+            "List-Unsubscribe=One-Click".to_owned(),
+        ),
+    ])
+}
+
+/// Builds the RFC 8058 POST endpoint URL for one-click status page unsubscription.
+///
+/// Uses `{base_url}/api/status-page/unsubscribe/{page_id}/{subscriber_id}/{token}` when the
+/// page is served on the installation's own host, and
+/// `{page_url}/status-page-api/unsubscribe/{page_id}/{subscriber_id}/{token}` when served on a
+/// custom domain (where nginx rewrites `/status-page-api/` to `/api/status-page/`).
+pub fn status_page_one_click_unsubscribe_url(
+    base_url: &str,
+    page_url: &str,
+    page_id: &str,
+    subscriber_id: &str,
+    token: &str,
+) -> String {
+    let (page_id, subscriber_id, token) = (page_id.trim(), subscriber_id.trim(), token.trim());
+    if page_id.is_empty() || subscriber_id.is_empty() || token.is_empty() {
+        return String::new();
+    }
+    let base = base_url.trim().trim_end_matches('/');
+    let page = page_url.trim().trim_end_matches('/');
+    let is_default_host = !base.is_empty()
+        && (page.is_empty()
+            || page == base
+            || page
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('/')));
+    if is_default_host {
+        format!("{base}/api/status-page/unsubscribe/{page_id}/{subscriber_id}/{token}")
+    } else if !page.is_empty() {
+        format!("{page}/status-page-api/unsubscribe/{page_id}/{subscriber_id}/{token}")
+    } else {
+        String::new()
+    }
+}
+
+/// Derives the RFC 8058 one-click POST URL from a subscriber's web unsubscribe link
+/// (`{statusPageUrl}/unsubscribe/{subscriberId}-{token}`).
+pub fn one_click_unsubscribe_url_from_page_link(
+    page_url: &str,
+    page_id: &str,
+    subscriber_id: &str,
+    page_unsubscribe_url: &str,
+) -> String {
+    let (page_id, subscriber_id) = (page_id.trim(), subscriber_id.trim());
+    if page_id.is_empty() || subscriber_id.is_empty() {
+        return String::new();
+    }
+    let marker = format!("/unsubscribe/{subscriber_id}-");
+    let Some((_, token)) = page_unsubscribe_url.trim().split_once(&marker) else {
+        return String::new();
+    };
+    let token = token.trim();
+    if token.is_empty() {
+        return String::new();
+    }
+    let page = page_url.trim().trim_end_matches('/');
+    let default_suffix = format!("/status-page/{page_id}");
+    if let Some(base) = page.strip_suffix(&default_suffix) {
+        status_page_one_click_unsubscribe_url(base, page, page_id, subscriber_id, token)
+    } else {
+        status_page_one_click_unsubscribe_url("", page, page_id, subscriber_id, token)
+    }
+}
+
 /// Non-inline file attachment carried by an email.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFileAttachment {

@@ -7,6 +7,7 @@ use crate::creator_owner::is_owned_by_creator_first;
 use crate::empty_values::read_empty_lists;
 use crate::file_references;
 use crate::heap_future::boxed;
+use crate::hooks::create_limit::TotalItemsByLimit;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
 use crate::id_values::refuse_values_that_are_no_id;
 use crate::job_with_record::JobWithRecord;
@@ -495,6 +496,10 @@ impl PgService {
         refuse_longer_texts(table, &create_by.data, &create_by.props)?;
         store_typed_values(table, &mut create_by.data, false, create_by.props.is_root)?;
 
+        // Enforce @TotalItemsBy (e.g. StatusPageHeaderLink / StatusPageFooterLink max 3 per
+        // status page), serialized under a transactional lock so concurrent creates cannot pass it.
+        boxed(|| self.check_total_items_by_of_create(table, create_by)).await?;
+
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1).
         let name = boxed(|| self.check_unique_values_of_create(table, create_by)).await?;
@@ -681,6 +686,31 @@ impl PgService {
             }
             (inserted, _) => Ok(Ok(inserted?)),
         }
+    }
+
+    /// Enforces a table's `@TotalItemsBy` per-scope row limit (e.g. at most 3 header or footer
+    /// links per status page) and attaches a transactional lock check so concurrent creates cannot
+    /// race past the cap.
+    async fn check_total_items_by_of_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        if create_by.props.ignore_hooks {
+            return Ok(());
+        }
+        let Some(spec) = table.total_items_by() else {
+            return Ok(());
+        };
+        let Some(value) = create_by.data.get(spec.column) else {
+            return Ok(());
+        };
+        if value.is_null() {
+            return Ok(());
+        }
+        TotalItemsByLimit::new(table, spec, value.clone())
+            .hold(self, create_by)
+            .await
     }
 
     /// Holds the values of a new record to the unique rules of its table. A name OneUptime picked

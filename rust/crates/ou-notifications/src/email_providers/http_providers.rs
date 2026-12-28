@@ -301,6 +301,15 @@ pub(super) struct PostmarkRequest {
     pub(super) text_body: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<PostmarkAttachment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) headers: Vec<PostmarkHeader>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct PostmarkHeader {
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 #[derive(Serialize)]
@@ -438,6 +447,14 @@ impl PostmarkTransport {
             html_body: message.html.clone(),
             text_body: (!text.is_empty()).then_some(text),
             attachments: inline.chain(files).collect(),
+            headers: message
+                .headers
+                .iter()
+                .map(|(name, value)| PostmarkHeader {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
         };
         Ok(MailApiRequest {
             url: format!("{}/email", self.base_url.trim_end_matches('/')),
@@ -512,6 +529,8 @@ pub(super) struct ResendRequest {
     pub(super) text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<ResendAttachment>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) headers: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -657,6 +676,7 @@ impl ResendTransport {
             html: message.html.clone(),
             text: text_of(message),
             attachments: inline.chain(files).collect(),
+            headers: message.headers.clone(),
         };
         let key = message
             .idempotency_key
@@ -730,6 +750,8 @@ pub(super) struct SendGridRequest {
     pub(super) content: Vec<SendGridContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reply_to: Option<SendGridAddress>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) headers: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -944,6 +966,7 @@ impl SendGridTransport {
             attachments: inline.chain(files).collect(),
             content,
             reply_to: reply_to_address(message.reply_to.as_deref()).map(sendgrid_address),
+            headers: message.headers.clone(),
         };
         Ok(MailApiRequest {
             url: format!("{}/v3/mail/send", self.base_url.trim_end_matches('/')),

@@ -15,7 +15,7 @@ use crate::query::{compile_capped_count, CompiledSql};
 use crate::rbac::RbacEngine;
 use crate::service::{bind_sqlx_params, PostgresErrorTranslator};
 use async_trait::async_trait;
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{PgTableDescriptor, PgTotalItemsByDescriptor};
 use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, PgConnection, Row as _};
 use std::fmt;
@@ -141,6 +141,106 @@ impl ProjectCountLimit {
 
 #[async_trait]
 impl CreateLimit for ProjectCountLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let CompiledSql { sql, params } = self.statement()?;
+        let count: i64 = bind_sqlx_params(sqlx::query(AssertSqlSafe(sql.as_str())), &params)
+            .fetch_one(connection)
+            .await
+            .and_then(|row| row.try_get("count"))
+            .map_err(|error| {
+                PostgresErrorTranslator::translate_sqlx(&error, Some(self.table.table_name))
+            })?;
+        self.refuse_when_reached(count.unsigned_abs())
+    }
+}
+
+/// At most `max_count` non-deleted rows of `table` per value of `column` (`@TotalItemsBy`),
+/// enforced atomically with the `INSERT` under a transaction-scoped advisory lock so concurrent
+/// creates for the same parent/scope value cannot exceed the limit.
+#[derive(Debug, Clone)]
+pub struct TotalItemsByLimit {
+    lock_key: String,
+    table: &'static PgTableDescriptor,
+    counted: Map<String, Value>,
+    max_count: u64,
+    error_message: &'static str,
+}
+
+impl TotalItemsByLimit {
+    /// Builds a `@TotalItemsBy` limit for `table` and `spec` scoped to `value`.
+    pub fn new(
+        table: &'static PgTableDescriptor,
+        spec: PgTotalItemsByDescriptor,
+        value: Value,
+    ) -> Self {
+        let key_value = match &value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let lock_key = format!(
+            "total-items-by:{}:{}:{}",
+            table.table_name, spec.column, key_value
+        );
+        Self {
+            lock_key,
+            table,
+            counted: Map::from_iter([(spec.column.to_string(), value)]),
+            max_count: spec.max_count,
+            error_message: spec.error_message,
+        }
+    }
+
+    /// Checks the current count before preparing the insert and attaches the transactional lock
+    /// check to `create_by.limits` so concurrent creates are serialized and re-checked atomically
+    /// with the `INSERT`.
+    pub async fn hold(
+        self,
+        service: &crate::service::PgService,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        let root = InteractionProps::root_no_hooks();
+        let found = service
+            .count_by(self.table, self.counted.clone(), None, &root, false)
+            .await?;
+        self.refuse_when_reached(found.count)?;
+        create_by.limits.push(Arc::new(self));
+        Ok(())
+    }
+
+    fn refuse_when_reached(&self, count: u64) -> Result<(), DbError> {
+        if count < self.max_count {
+            return Ok(());
+        }
+        Err(DbError::BadData(self.error_message.to_string()))
+    }
+
+    fn statement(&self) -> Result<CompiledSql, DbError> {
+        let root = InteractionProps::root_no_hooks();
+        let found = RbacEngine::new().check_query_permissions(
+            self.table,
+            &self.counted,
+            None,
+            None,
+            &root,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        compile_capped_count(
+            self.table,
+            &found.branches,
+            Some(self.max_count),
+            &root,
+            false,
+        )
+    }
+}
+
+#[async_trait]
+impl CreateLimit for TotalItemsByLimit {
     fn lock_key(&self) -> &str {
         &self.lock_key
     }

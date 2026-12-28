@@ -1220,7 +1220,27 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         email_server: Option<ou_notifications::email_settings::EmailServer>,
     ) -> ChannelDeliveryOutcome {
-        self.send_email_with_attachments(to_email, envelope, Vec::new(), about, email_server)
+        self.send_email_inner(
+            to_email,
+            envelope,
+            Vec::new(),
+            std::collections::BTreeMap::new(),
+            about,
+            email_server,
+        )
+        .await
+    }
+
+    /// [`Self::send_email`], with custom MIME `headers` (e.g. RFC 8058 `List-Unsubscribe`).
+    pub async fn send_email_with_headers(
+        &self,
+        to_email: &str,
+        envelope: EmailEnvelope,
+        about: &NotificationAbout,
+        email_server: Option<ou_notifications::email_settings::EmailServer>,
+        headers: std::collections::BTreeMap<String, String>,
+    ) -> ChannelDeliveryOutcome {
+        self.send_email_inner(to_email, envelope, Vec::new(), headers, about, email_server)
             .await
     }
 
@@ -1230,6 +1250,26 @@ impl ChannelDispatcher {
         to_email: &str,
         envelope: EmailEnvelope,
         attachments: Vec<EmailFileAttachment>,
+        about: &NotificationAbout,
+        email_server: Option<ou_notifications::email_settings::EmailServer>,
+    ) -> ChannelDeliveryOutcome {
+        self.send_email_inner(
+            to_email,
+            envelope,
+            attachments,
+            std::collections::BTreeMap::new(),
+            about,
+            email_server,
+        )
+        .await
+    }
+
+    async fn send_email_inner(
+        &self,
+        to_email: &str,
+        envelope: EmailEnvelope,
+        attachments: Vec<EmailFileAttachment>,
+        headers: std::collections::BTreeMap<String, String>,
         about: &NotificationAbout,
         email_server: Option<ou_notifications::email_settings::EmailServer>,
     ) -> ChannelDeliveryOutcome {
@@ -1269,7 +1309,7 @@ impl ChannelDispatcher {
         };
         // The mail service writes the page's notification itself, and counts the email for
         // OneUptime Health > Delivery as it sends it.
-        match mail.send(&outgoing, &options).await {
+        match mail.send_with_headers(&outgoing, &options, &headers).await {
             Ok(()) => ChannelDeliveryOutcome::taken(
                 "Success",
                 "Email sent successfully.".to_string(),

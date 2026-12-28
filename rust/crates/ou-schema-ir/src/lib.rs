@@ -22,9 +22,9 @@ pub use document::{
     OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,
     SchemaIrColumnBillingAccessControl, SchemaIrDocument, SchemaIrError, SchemaIrListOrder,
     SchemaIrPgColumn, SchemaIrPgIndex, SchemaIrPgModel, SchemaIrPgRelation,
-    SchemaIrTableAccessControl, SchemaIrTableBillingAccessControl, SchemaIrUniqueByEntry,
-    SchemaIrWorkflowFlags, UnpackSummary, UnpackedSchemaManifest, CANONICAL_SCHEMA_VERSION,
-    DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
+    SchemaIrTableAccessControl, SchemaIrTableBillingAccessControl, SchemaIrTotalItemsBy,
+    SchemaIrUniqueByEntry, SchemaIrWorkflowFlags, UnpackSummary, UnpackedSchemaManifest,
+    CANONICAL_SCHEMA_VERSION, DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
 };
 pub use refused_requests::{made_without_a_create, removed_without_a_delete};
 pub use shared_lists::{COUNT_BY_GROUP_REFUSED_TABLES, TELEMETRY_RETENTION_RESOURCE_TABLES};
@@ -484,6 +484,30 @@ impl PgTableDescriptor {
             delete: self.titled_delete_permissions(),
         }
     }
+
+    /// `@TotalItemsBy` per-scope row limit declared on this table, if any.
+    pub fn total_items_by(&self) -> Option<PgTotalItemsByDescriptor> {
+        pg_total_items_by(self.table_name)
+    }
+}
+
+/// Compile-time `@TotalItemsBy` limit descriptor for a PostgreSQL table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PgTotalItemsByDescriptor {
+    /// Column scoping the row count (e.g. `"statusPageId"`).
+    pub column: &'static str,
+    /// Maximum allowed active rows per value of `column`.
+    pub max_count: u64,
+    /// User-facing `BadData` error message when the limit is reached.
+    pub error_message: &'static str,
+}
+
+/// Looks up the `@TotalItemsBy` rule declared for `table_name`, if any.
+pub fn pg_total_items_by(table_name: &str) -> Option<PgTotalItemsByDescriptor> {
+    PG_TOTAL_ITEMS_BY
+        .iter()
+        .find(|(name, _)| *name == table_name)
+        .map(|(_, desc)| *desc)
 }
 
 /// Static metadata descriptor for a ClickHouse analytics column.

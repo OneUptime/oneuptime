@@ -251,6 +251,18 @@ pub struct SchemaIrListOrder {
     pub keeps_in_order: Vec<String>,
 }
 
+/// Maximum number of records allowed per parent/scope column (`@TotalItemsBy`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaIrTotalItemsBy {
+    /// Column scoping the count (e.g. `"statusPageId"`).
+    pub column: String,
+    /// Maximum allowed active rows per value of `column` (e.g. `3`).
+    pub max_count: u64,
+    /// BadData refusal message returned when creating a row beyond `max_count`.
+    pub error_message: String,
+}
+
 /// Editable PostgreSQL column definition in the canonical Schema IR.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -479,6 +491,9 @@ pub struct SchemaIrPgModel {
     /// keeps the declared order. Empty means none was recorded: name order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_order: Vec<String>,
+    /// Maximum number of rows allowed per parent/scope column (`@TotalItemsBy`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_items_by: Option<SchemaIrTotalItemsBy>,
 }
 
 /// Editable ClickHouse column definition in the canonical Schema IR.

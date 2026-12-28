@@ -1,4 +1,12 @@
 use super::*;
+use crate::aws_sign_in::AwsSignIn;
+use crate::aws_sts::AwsCredentials;
+use crate::email_mime::MimeIds;
+use crate::email_providers::{
+    AmazonSesTransport, MailgunRegion, MailgunTransport, MicrosoftGraphTransport,
+    PostmarkTransport, ResendTransport, SendDraw, SendGridTransport,
+};
+use chrono::TimeZone;
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_http_kit::{node_tls_config_with, TrustRoots};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -216,4 +224,217 @@ fn smtp_auth_and_oauth_grant_redact_secrets_in_debug() {
     let xoauth_dbg = format!("{xoauth:?}");
     assert!(xoauth_dbg.contains("[REDACTED]"));
     assert!(!xoauth_dbg.contains("ya29.secret-access-token"));
+}
+
+#[test]
+fn list_unsubscribe_headers_build_rfc_8058_headers_and_emit_on_all_seven_transports() -> TestResult
+{
+    let default_url = status_page_one_click_unsubscribe_url(
+        "https://status.oneuptime.test/",
+        "https://status.oneuptime.test/status-page/page-1",
+        "page-1",
+        "sub-1",
+        "tok-abc",
+    );
+    assert_eq!(
+        default_url,
+        "https://status.oneuptime.test/api/status-page/unsubscribe/page-1/sub-1/tok-abc"
+    );
+    let custom_url = status_page_one_click_unsubscribe_url(
+        "https://oneuptime.test",
+        "https://status.acme.example/",
+        "page-1",
+        "sub-1",
+        "tok-abc",
+    );
+    assert_eq!(
+        custom_url,
+        "https://status.acme.example/status-page-api/unsubscribe/page-1/sub-1/tok-abc"
+    );
+    assert_eq!(
+        one_click_unsubscribe_url_from_page_link(
+            "https://status.oneuptime.test/status-page/page-1",
+            "page-1",
+            "sub-1",
+            "https://status.oneuptime.test/status-page/page-1/unsubscribe/sub-1-tok-abc",
+        ),
+        default_url
+    );
+    assert_eq!(
+        one_click_unsubscribe_url_from_page_link(
+            "https://status.acme.example",
+            "page-1",
+            "sub-1",
+            "https://status.acme.example/unsubscribe/sub-1-tok-abc",
+        ),
+        custom_url
+    );
+    // Reject blank, non-HTTP(S), or header-injection values.
+    assert!(list_unsubscribe_headers("").is_empty());
+    assert!(list_unsubscribe_headers("javascript:alert(1)").is_empty());
+    assert!(list_unsubscribe_headers("https://a.test/x\r\nBcc: evil@test").is_empty());
+    assert!(list_unsubscribe_headers("https://a.test/<bad>").is_empty());
+
+    let headers = list_unsubscribe_headers(&default_url);
+    assert_eq!(
+        headers.get("List-Unsubscribe").map(String::as_str),
+        Some("<https://status.oneuptime.test/api/status-page/unsubscribe/page-1/sub-1/tok-abc>")
+    );
+    assert_eq!(
+        headers.get("List-Unsubscribe-Post").map(String::as_str),
+        Some("List-Unsubscribe=One-Click")
+    );
+
+    let message = EmailMessage {
+        to: "subscriber@example.com".to_owned(),
+        cc: Vec::new(),
+        from_email: "status@example.com".to_owned(),
+        from_name: Some("Acme Status".to_owned()),
+        reply_to: None,
+        subject: "Incident update".to_owned(),
+        html: "<p>Update</p>".to_owned(),
+        text: Some("Update".to_owned()),
+        inline_images: Vec::new(),
+        attachments: Vec::new(),
+        headers,
+        idempotency_key: None,
+    };
+    let draw = SendDraw {
+        now: Utc
+            .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+            .single()
+            .ok_or("timestamp")?,
+        mime: MimeIds {
+            base_boundary: "0123456789abcdef".to_owned(),
+            message_id_local: "11111111-2222-3333-4444-555555555555".to_owned(),
+        },
+        form_boundary: "----formdata-test-0001".to_owned(),
+        idempotency_key: "idem-1".to_owned(),
+    };
+    let expected_unsub = format!("<{default_url}>");
+    let expected_post = "List-Unsubscribe=One-Click";
+    let api = HttpMailApi::new(Duration::from_secs(30));
+
+    let unfold_rfc5322 = |raw: &str| {
+        raw.replace("\r\n ", " ")
+            .replace("\r\n\t", " ")
+            .replace("\n ", " ")
+            .replace("\n\t", " ")
+    };
+
+    // 1. SMTP MIME (RFC 5322 folds long header values across CRLF + SP)
+    let smtp_mime = unfold_rfc5322(&smtp::compose_for_api(&message, draw.now, &draw.mime).message);
+    assert!(
+        smtp_mime.contains(&format!("List-Unsubscribe: {expected_unsub}")),
+        "SMTP MIME missing List-Unsubscribe:\n{smtp_mime}"
+    );
+    assert!(
+        smtp_mime.contains(&format!("List-Unsubscribe-Post: {expected_post}")),
+        "SMTP MIME missing List-Unsubscribe-Post:\n{smtp_mime}"
+    );
+
+    // 2. Amazon SES v2 Simple Headers
+    let ses_creds = AwsCredentials {
+        access_key_id: "AKIAEXAMPLE".to_owned(),
+        secret_access_key: "secret".to_owned(),
+        session_token: None,
+        expires_at: None,
+    };
+    let ses = AmazonSesTransport {
+        region: "us-east-1".to_owned(),
+        sign_in: AwsSignIn::AccessKey(ses_creds.clone()),
+        base_url: None,
+        api: api.clone(),
+    };
+    let ses_req = ses.build_request(&ses_creds, &message, &draw)?;
+    let ses_json: serde_json::Value = serde_json::from_slice(&ses_req.body)?;
+    assert_eq!(
+        ses_json["Content"]["Simple"]["Headers"],
+        serde_json::json!([
+            { "Name": "List-Unsubscribe", "Value": expected_unsub },
+            { "Name": "List-Unsubscribe-Post", "Value": expected_post },
+        ])
+    );
+
+    // 3. SendGrid v3 headers
+    let sg = SendGridTransport {
+        api_key: "SG.key".to_owned(),
+        base_url: "https://api.sendgrid.com".to_owned(),
+        is_project_config: false,
+        api: api.clone(),
+    };
+    let sg_json: serde_json::Value = serde_json::from_slice(&sg.build_request(&message)?.body)?;
+    assert_eq!(sg_json["headers"]["List-Unsubscribe"], expected_unsub);
+    assert_eq!(sg_json["headers"]["List-Unsubscribe-Post"], expected_post);
+
+    // 4. Postmark Headers array
+    let pm = PostmarkTransport {
+        server_token: "pm-token".to_owned(),
+        base_url: "https://api.postmarkapp.com".to_owned(),
+        api: api.clone(),
+    };
+    let pm_json: serde_json::Value = serde_json::from_slice(&pm.build_request(&message)?.body)?;
+    assert_eq!(
+        pm_json["Headers"],
+        serde_json::json!([
+            { "Name": "List-Unsubscribe", "Value": expected_unsub },
+            { "Name": "List-Unsubscribe-Post", "Value": expected_post },
+        ])
+    );
+
+    // 5. Resend headers map
+    let resend = ResendTransport {
+        api_key: "re_key".to_owned(),
+        base_url: "https://api.resend.com".to_owned(),
+        api: api.clone(),
+    };
+    let resend_json: serde_json::Value =
+        serde_json::from_slice(&resend.build_request(&message, &draw)?.body)?;
+    assert_eq!(resend_json["headers"]["List-Unsubscribe"], expected_unsub);
+    assert_eq!(
+        resend_json["headers"]["List-Unsubscribe-Post"],
+        expected_post
+    );
+
+    // 6. Mailgun MIME
+    let mg = MailgunTransport {
+        domain: "mg.example.com".to_owned(),
+        api_key: "key-123".to_owned(),
+        region: MailgunRegion::Us,
+        base_url: "https://api.mailgun.net".to_owned(),
+        api: api.clone(),
+    };
+    let mg_body = unfold_rfc5322(&String::from_utf8(mg.build_request(&message, &draw)?.body)?);
+    assert!(
+        mg_body.contains(&format!("List-Unsubscribe: {expected_unsub}")),
+        "Mailgun MIME missing List-Unsubscribe:\n{mg_body}"
+    );
+    assert!(
+        mg_body.contains(&format!("List-Unsubscribe-Post: {expected_post}")),
+        "Mailgun MIME missing List-Unsubscribe-Post:\n{mg_body}"
+    );
+
+    // 7. Microsoft Graph (raw base64 MIME with Content-Type: text/plain for standard headers)
+    let graph = MicrosoftGraphTransport {
+        access_token: "graph-token".to_owned(),
+        oauth: None,
+        base_url: "https://graph.microsoft.com".to_owned(),
+        api,
+    };
+    let graph_req = graph.build_request_with_draw(&message, "graph-token", &draw)?;
+    assert!(graph_req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "Content-Type" && v == "text/plain"));
+    let decoded_mime = unfold_rfc5322(&String::from_utf8(STANDARD.decode(&graph_req.body)?)?);
+    assert!(
+        decoded_mime.contains(&format!("List-Unsubscribe: {expected_unsub}")),
+        "Graph MIME missing List-Unsubscribe:\n{decoded_mime}"
+    );
+    assert!(
+        decoded_mime.contains(&format!("List-Unsubscribe-Post: {expected_post}")),
+        "Graph MIME missing List-Unsubscribe-Post:\n{decoded_mime}"
+    );
+
+    Ok(())
 }

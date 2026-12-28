@@ -18,11 +18,13 @@ use ou_i18n::dates::write_digits;
 use ou_i18n::ServerTranslator;
 use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::email::{list_unsubscribe_headers, one_click_unsubscribe_url_from_page_link};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_senders::{
-    send_confirm_status_page_subscription, send_manage_status_page_subscription,
-    send_subscribed_to_status_page, subscription_email_subject, StatusPageSubscriptionEmail,
-    CONFIRM_SUBSCRIPTION_SUBJECT, MANAGE_SUBSCRIPTION_SUBJECT, SUBSCRIBED_SUBJECT,
+    send_confirm_status_page_subscription_with_headers,
+    send_manage_status_page_subscription_with_headers, send_subscribed_to_status_page_with_headers,
+    subscription_email_subject, StatusPageSubscriptionEmail, CONFIRM_SUBSCRIPTION_SUBJECT,
+    MANAGE_SUBSCRIPTION_SUBJECT, SUBSCRIBED_SUBJECT,
 };
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
@@ -551,6 +553,13 @@ impl LiveSubscriberNotifier {
             }
             _ => None,
         };
+        let one_click_url = one_click_unsubscribe_url_from_page_link(
+            &message.status_page_url,
+            &message.status_page_id,
+            &message.subscriber_id,
+            &message.unsubscribe_url,
+        );
+        let headers = list_unsubscribe_headers(&one_click_url);
         let options = EmailSendOptions {
             project_id: Some(message.project_id.clone()),
             email_server,
@@ -574,17 +583,21 @@ impl LiveSubscriberNotifier {
         };
         let sent = match (&message.template, message.kind) {
             (Some(template), _) => {
-                mail.send(&page_template_email(message, template), &options)
+                mail.send_with_headers(&page_template_email(message, template), &options, &headers)
                     .await
             }
             (None, SubscriberNotificationKind::Confirmation) => {
-                send_confirm_status_page_subscription(mail, &params, &options).await
+                send_confirm_status_page_subscription_with_headers(
+                    mail, &params, &options, &headers,
+                )
+                .await
             }
             (None, SubscriberNotificationKind::Subscribed) => {
-                send_subscribed_to_status_page(mail, &params, &options).await
+                send_subscribed_to_status_page_with_headers(mail, &params, &options, &headers).await
             }
             (None, SubscriberNotificationKind::ManageSubscriptionLink) => {
-                send_manage_status_page_subscription(mail, &params, &options).await
+                send_manage_status_page_subscription_with_headers(mail, &params, &options, &headers)
+                    .await
             }
         };
         if let Err(err) = &sent {
