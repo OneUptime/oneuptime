@@ -15,6 +15,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 #[cfg(any(test, feature = "testkit"))]
 use ou_http_kit::client::send_pinned_request_direct;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
+use ou_http_kit::proxy::{routes_domain_through_outbound_proxy, send_through_outbound_proxy};
 #[cfg(any(test, feature = "testkit"))]
 use ou_http_kit::ssrf::AllowlistEntry;
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -727,22 +728,35 @@ impl ToolImportTransport for CatalogTransport {
         if url.scheme() != "https" || !self.allowed_hosts.contains(&host) {
             return Err(refused());
         }
-        let ips = resolve(&url).await.map_err(TransportError::Failed)?;
         let policy = SsrfPolicy {
             allowed_protocols: vec!["https".to_string()],
             ..SsrfPolicy::default()
         };
-        let response = send_pinned_request(
-            &policy,
-            &one_try(request.timeout_ms),
-            Method::GET,
-            url.as_str(),
-            ips,
-            header_map(&request.headers),
-            None,
-        )
-        .await
-        .map_err(|error| TransportError::Failed(error.to_string()))?;
+        let response = if routes_domain_through_outbound_proxy(url.as_str()) {
+            send_through_outbound_proxy(
+                &policy,
+                &one_try(request.timeout_ms),
+                Method::GET,
+                url.as_str(),
+                header_map(&request.headers),
+                None,
+            )
+            .await
+            .map_err(|error| TransportError::Failed(error.to_string()))?
+        } else {
+            let ips = resolve(&url).await.map_err(TransportError::Failed)?;
+            send_pinned_request(
+                &policy,
+                &one_try(request.timeout_ms),
+                Method::GET,
+                url.as_str(),
+                ips,
+                header_map(&request.headers),
+                None,
+            )
+            .await
+            .map_err(|error| TransportError::Failed(error.to_string()))?
+        };
         Ok(response_of(response))
     }
 }

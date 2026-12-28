@@ -37,6 +37,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_crypto::read_stored_value;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
+use ou_http_kit::proxy::{routes_domain_through_outbound_proxy, send_through_outbound_proxy};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::smtp_egress::SystemResolver;
 use ou_notifications::webhook_target::allowed_webhook_target;
@@ -211,18 +212,7 @@ pub(crate) fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) ->
     .unwrap_or_default()
 }
 
-/// Asks the server of a project's workspace, whose address is `called` this when `policy` refuses
-/// it.
-pub(crate) async fn pinned_json_call(
-    policy: &SsrfPolicy,
-    called: &str,
-    method: Method,
-    url: &str,
-    bearer_token: Option<&str>,
-    content_type: Option<&str>,
-    body: Option<Bytes>,
-) -> Result<(StatusCode, Value), String> {
-    let (_, ips) = allowed_webhook_target(policy, &SystemResolver, called, url).await?;
+fn workspace_json_headers(bearer_token: Option<&str>, content_type: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
     if let Some(ct) = content_type {
@@ -235,6 +225,22 @@ pub(crate) async fn pinned_json_call(
             headers.insert(header::AUTHORIZATION, v);
         }
     }
+    headers
+}
+
+/// Asks the server of a project's workspace, whose address is `called` this when `policy` refuses
+/// it.
+pub(crate) async fn pinned_json_call(
+    policy: &SsrfPolicy,
+    called: &str,
+    method: Method,
+    url: &str,
+    bearer_token: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Bytes>,
+) -> Result<(StatusCode, Value), String> {
+    let (_, ips) = allowed_webhook_target(policy, &SystemResolver, called, url).await?;
+    let headers = workspace_json_headers(bearer_token, content_type);
     let retry = RetryConfig {
         max_attempts: 1,
         ..RetryConfig::default()
@@ -242,6 +248,51 @@ pub(crate) async fn pinned_json_call(
     let resp = tokio::time::timeout(
         WORKSPACE_HTTP_TIMEOUT,
         send_pinned_request(policy, &retry, method, url, ips, headers, body),
+    )
+    .await
+    .map_err(|_| {
+        let waited = WORKSPACE_HTTP_TIMEOUT.as_secs();
+        format!("No answer came within {waited} seconds.")
+    })?
+    .map_err(|e| e.to_string())?;
+    let json_val = serde_json::from_slice::<Value>(&resp.body).unwrap_or_else(|_| json!({}));
+    Ok((resp.status, json_val))
+}
+
+/// Asks a fixed cloud provider endpoint (Slack Web API, Microsoft Entra/Graph).
+///
+/// When an outbound proxy is configured for the URL's domain host, skips local
+/// DNS resolution so the proxy looks the name up itself (#21680); otherwise
+/// runs the same DNS-pinned SSRF check as [`pinned_json_call`].
+pub(crate) async fn fixed_provider_json_call(
+    policy: &SsrfPolicy,
+    called: &str,
+    method: Method,
+    url: &str,
+    bearer_token: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Bytes>,
+) -> Result<(StatusCode, Value), String> {
+    if !routes_domain_through_outbound_proxy(url) {
+        return pinned_json_call(
+            policy,
+            called,
+            method,
+            url,
+            bearer_token,
+            content_type,
+            body,
+        )
+        .await;
+    }
+    let headers = workspace_json_headers(bearer_token, content_type);
+    let retry = RetryConfig {
+        max_attempts: 1,
+        ..RetryConfig::default()
+    };
+    let resp = tokio::time::timeout(
+        WORKSPACE_HTTP_TIMEOUT,
+        send_through_outbound_proxy(policy, &retry, method, url, headers, body),
     )
     .await
     .map_err(|_| {

@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
+use ou_http_kit::proxy::{routes_domain_through_outbound_proxy, through_the_outbound_proxy};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_jobs::lock::SharedLock;
 use serde_json::{Map, Value};
@@ -945,18 +946,27 @@ impl UnifiedVideoCallTokenStore {
         step_label: &str,
     ) -> Result<ProviderHttpResponse, VideoCallTokenError> {
         let client = if let Some(ref policy) = self.ssrf_policy {
-            let ips = resolve_url_ips(url)
-                .await
-                .map_err(VideoCallTokenError::Network)?;
-            let validated = policy
-                .validate_url_and_ips(url, &ips)
-                .map_err(|err| VideoCallTokenError::Network(err.to_string()))?;
             let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(VIDEO_CALL_HTTP_TIMEOUT);
-            pinned_client(builder, &validated, ips)
-                .build()
-                .map_err(|e| VideoCallTokenError::Network(e.to_string()))?
+            if routes_domain_through_outbound_proxy(url) {
+                policy
+                    .validate_url(url)
+                    .map_err(|err| VideoCallTokenError::Network(err.to_string()))?;
+                through_the_outbound_proxy(builder)
+                    .build()
+                    .map_err(|e| VideoCallTokenError::Network(e.to_string()))?
+            } else {
+                let ips = resolve_url_ips(url)
+                    .await
+                    .map_err(VideoCallTokenError::Network)?;
+                let validated = policy
+                    .validate_url_and_ips(url, &ips)
+                    .map_err(|err| VideoCallTokenError::Network(err.to_string()))?;
+                pinned_client(builder, &validated, ips)
+                    .build()
+                    .map_err(|e| VideoCallTokenError::Network(e.to_string()))?
+            }
         } else {
             http_client().map_err(VideoCallTokenError::Network)?
         };

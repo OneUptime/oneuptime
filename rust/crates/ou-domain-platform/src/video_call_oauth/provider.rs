@@ -13,6 +13,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
+use ou_http_kit::proxy::{routes_domain_through_outbound_proxy, send_through_outbound_proxy};
 use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
@@ -434,34 +435,50 @@ impl LiveVideoCallOAuthProvider {
         })
     }
 
-    pub(super) async fn post_json(
+    pub(crate) async fn post_json(
         &self,
         url: &str,
         headers: HeaderMap,
         body: String,
     ) -> Result<Value, ExchangeFailure> {
-        let (_parsed, ips) = resolve_and_validate_url(url, &self.config.ssrf_policy)
-            .await
-            .map_err(ExchangeFailure::CouldNotFinish)?;
         let retry = RetryConfig {
             max_attempts: 1,
             ..RetryConfig::default()
         };
-        let resp = tokio::time::timeout(
-            HTTP_TIMEOUT,
-            send_pinned_request(
-                &self.config.ssrf_policy,
-                &retry,
-                Method::POST,
-                url,
-                ips,
-                headers,
-                Some(Bytes::from(body)),
-            ),
-        )
-        .await
-        .map_err(|_| ExchangeFailure::CouldNotFinish("OAuth provider request timed out.".into()))?
-        .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))?;
+        let send = async {
+            if routes_domain_through_outbound_proxy(url) {
+                send_through_outbound_proxy(
+                    &self.config.ssrf_policy,
+                    &retry,
+                    Method::POST,
+                    url,
+                    headers,
+                    Some(Bytes::from(body)),
+                )
+                .await
+                .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))
+            } else {
+                let (_parsed, ips) = resolve_and_validate_url(url, &self.config.ssrf_policy)
+                    .await
+                    .map_err(ExchangeFailure::CouldNotFinish)?;
+                send_pinned_request(
+                    &self.config.ssrf_policy,
+                    &retry,
+                    Method::POST,
+                    url,
+                    ips,
+                    headers,
+                    Some(Bytes::from(body)),
+                )
+                .await
+                .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))
+            }
+        };
+        let resp = tokio::time::timeout(HTTP_TIMEOUT, send)
+            .await
+            .map_err(|_| {
+                ExchangeFailure::CouldNotFinish("OAuth provider request timed out.".into())
+            })??;
         if !resp.status.is_success() {
             return Err(ExchangeFailure::CouldNotFinish(format!(
                 "OAuth provider returned HTTP {}",
@@ -472,33 +489,49 @@ impl LiveVideoCallOAuthProvider {
             .map_err(|err| ExchangeFailure::CouldNotFinish(format!("Invalid JSON response: {err}")))
     }
 
-    pub(super) async fn get_json(
+    pub(crate) async fn get_json(
         &self,
         url: &str,
         headers: HeaderMap,
     ) -> Result<Value, ExchangeFailure> {
-        let (_parsed, ips) = resolve_and_validate_url(url, &self.config.ssrf_policy)
-            .await
-            .map_err(ExchangeFailure::CouldNotFinish)?;
         let retry = RetryConfig {
             max_attempts: 1,
             ..RetryConfig::default()
         };
-        let resp = tokio::time::timeout(
-            HTTP_TIMEOUT,
-            send_pinned_request(
-                &self.config.ssrf_policy,
-                &retry,
-                Method::GET,
-                url,
-                ips,
-                headers,
-                None,
-            ),
-        )
-        .await
-        .map_err(|_| ExchangeFailure::CouldNotFinish("OAuth userinfo request timed out.".into()))?
-        .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))?;
+        let send = async {
+            if routes_domain_through_outbound_proxy(url) {
+                send_through_outbound_proxy(
+                    &self.config.ssrf_policy,
+                    &retry,
+                    Method::GET,
+                    url,
+                    headers,
+                    None,
+                )
+                .await
+                .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))
+            } else {
+                let (_parsed, ips) = resolve_and_validate_url(url, &self.config.ssrf_policy)
+                    .await
+                    .map_err(ExchangeFailure::CouldNotFinish)?;
+                send_pinned_request(
+                    &self.config.ssrf_policy,
+                    &retry,
+                    Method::GET,
+                    url,
+                    ips,
+                    headers,
+                    None,
+                )
+                .await
+                .map_err(|err| ExchangeFailure::CouldNotFinish(err.to_string()))
+            }
+        };
+        let resp = tokio::time::timeout(HTTP_TIMEOUT, send)
+            .await
+            .map_err(|_| {
+                ExchangeFailure::CouldNotFinish("OAuth userinfo request timed out.".into())
+            })??;
         if !resp.status.is_success() {
             return Err(ExchangeFailure::CouldNotFinish(format!(
                 "OAuth userinfo returned HTTP {}",
@@ -590,7 +623,7 @@ pub(super) struct VideoCallOAuthGrant {
 }
 
 #[derive(Debug)]
-pub(super) enum ExchangeFailure {
+pub(crate) enum ExchangeFailure {
     NotConfigured,
     PermissionNotGranted,
     WorkAccountRequired,

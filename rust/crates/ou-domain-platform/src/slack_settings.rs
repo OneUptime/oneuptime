@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::connect_callback::caller_ids;
 use crate::dashboards_integrations::{
-    decrypt_platform_secret, json_error_response, pinned_json_call,
+    decrypt_platform_secret, fixed_provider_json_call, json_error_response,
 };
 use crate::state::PlatformDomainState;
 use crate::{PlatformError, RequestHeaders};
@@ -658,7 +658,7 @@ async fn enterprise_id_of_workspace(
         "{}/auth.test",
         state.slack_connect.api_origin.trim_end_matches('/')
     );
-    let answer = pinned_json_call(
+    let answer = fixed_provider_json_call(
         &state.slack_connect.ssrf_policy,
         "Slack address",
         Method::POST,

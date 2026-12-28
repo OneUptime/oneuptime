@@ -21,6 +21,7 @@ pub use token_store::*;
 use crate::oauth_state::{ConnectProvider, WorkspaceOAuthFlow};
 use ou_config::{js, EnvSource};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::teams::{MicrosoftTeamsCloud, TeamsError};
 use std::time::Duration;
 
@@ -295,6 +296,7 @@ impl VideoCallOAuthConfig {
             microsoft_sign_in_origin,
             microsoft_graph_origin,
             microsoft_cloud_error,
+            ssrf_policy: webhook_ssrf_policy(env),
             ..Self::default()
         }
     }
