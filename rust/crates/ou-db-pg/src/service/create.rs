@@ -488,7 +488,7 @@ impl PgService {
         let create_by = &mut on_create.create_by;
         refuse_unknown_choices(&unknown_choices, &create_by.data)?;
         refuse_longer_texts(table, &create_by.data, &create_by.props)?;
-        store_typed_values(table, &mut create_by.data, false)?;
+        store_typed_values(table, &mut create_by.data, false, create_by.props.is_root)?;
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
         // (#14405 Finding 1).
@@ -694,7 +694,7 @@ impl PgService {
             stamp_create_defaults(table, data);
             stamp_creator(table, data, &root);
             let mut row = data.clone();
-            store_typed_values(table, &mut row, false)?;
+            store_typed_values(table, &mut row, false, true)?;
             self.protect_write_columns(table, &mut row, false, true)?;
             normalize_bytea_for_wire(table, &mut row);
             if self.executor.enforces_required_fields() {

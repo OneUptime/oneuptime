@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -967,5 +968,104 @@ async fn delete_filtered_by_label_restricted_column_only_deletes_matching_label_
     )
     .await?;
     assert_eq!(remaining, json!([{ "_id": INCIDENT_OF_SECRET }]));
+    Ok(())
+}
+
+/// Filtering an update or delete on a column kept to owners must narrow the write to records
+/// owned by the caller or their grant's teams, even when the caller holds project-wide Delete
+/// or Update on the table.
+#[tokio::test]
+async fn owned_scoped_column_filter_narrows_update_and_delete_to_owned_records() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+
+    let owned_monitor = object(json!({
+        "_id": INCIDENT_OF_PAYMENTS,
+        "version": 1,
+        "projectId": PROJECT,
+        "name": "Owned Monitor",
+        "slug": "owned-monitor",
+        "monitorType": "Manual",
+        "currentMonitorStatusId": STATE,
+        "incomingEmailCustomLocalPart": "secret-owned",
+    }));
+    let unowned_monitor = object(json!({
+        "_id": INCIDENT_OF_SECRET,
+        "version": 1,
+        "projectId": PROJECT,
+        "name": "Unowned Monitor",
+        "slug": "unowned-monitor",
+        "monitorType": "Manual",
+        "currentMonitorStatusId": STATE,
+        "incomingEmailCustomLocalPart": "secret-unowned",
+    }));
+    store_record(&pool, "Monitor", &owned_monitor).await?;
+    store_record(&pool, "Monitor", &unowned_monitor).await?;
+    run(
+        &pool,
+        vec![format!(
+            "INSERT INTO \"MonitorOwnerUser\" (_id, version, \"projectId\", \"userId\", \"monitorId\") VALUES ('{}', 1, '{PROJECT}', '{CALLER}', '{INCIDENT_OF_PAYMENTS}')",
+            Uuid::new_v4()
+        )],
+    )
+    .await?;
+
+    let writer = caller(vec![
+        UserPermission::allow("Viewer"),
+        UserPermission::allow("DeleteProjectMonitor"),
+        UserPermission::allow("EditProjectMonitor").with_scope(PermissionScope::Owned),
+    ]);
+    let monitor_table = table("Monitor")?;
+
+    // Filtering an update by the unowned monitor's owner-kept column value must match 0 rows.
+    let missed_update = service
+        .update_by(
+            monitor_table,
+            UpdateBy::new(
+                object(json!({ "incomingEmailCustomLocalPart": "secret-unowned" })),
+                object(json!({ "name": "Changed" })),
+                writer.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(missed_update, 0);
+
+    // Filtering a delete by the unowned monitor's owner-kept column value must match 0 rows.
+    let missed_delete = service
+        .delete_by(
+            monitor_table,
+            DeleteBy::new(
+                object(json!({ "incomingEmailCustomLocalPart": "secret-unowned" })),
+                writer.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(missed_delete, 0);
+
+    // Prefix filter matching both rows must only delete the owned monitor.
+    let matched_delete = service
+        .delete_by(
+            monitor_table,
+            DeleteBy::new(
+                object(json!({
+                    "incomingEmailCustomLocalPart": { "_type": "Search", "value": "secret-" }
+                })),
+                writer,
+            ),
+        )
+        .await?;
+    assert_eq!(matched_delete, 1);
+
+    let remaining = rows(
+        &service,
+        "Monitor",
+        (json!({}), json!({ "_id": true, "name": true })),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(
+        remaining,
+        json!([{ "_id": INCIDENT_OF_SECRET, "name": "Unowned Monitor" }])
+    );
     Ok(())
 }

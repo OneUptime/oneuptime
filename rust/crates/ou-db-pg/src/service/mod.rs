@@ -4,7 +4,9 @@
 //! (`read_replica`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::AccessChangeRelay;
-use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
+use crate::encrypted_json::{
+    decrypt_json, encrypt_json_for_write, encrypted_fields, is_encrypted_json,
+};
 use crate::file_references;
 use crate::hooks::{CreateBy, FindBy, ModelHooks, PgHookRegistry};
 use crate::metadata::{
@@ -703,10 +705,11 @@ impl PgService {
             // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
             // An empty text is read below as any secret's is.
             if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
-                let stored = encrypt_json(
+                let stored = encrypt_json_for_write(
                     &val,
                     encrypted_fields(table.table_name, col.name),
                     self.key_of(table, col.name)?,
+                    is_root,
                 );
                 row.insert(col.name.to_string(), stored);
                 continue;
@@ -747,7 +750,7 @@ impl PgService {
             };
 
             if let Some((_, _, hash_col, is_object_id)) = lookup_hash {
-                if !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                if !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
                     let normalized = if is_object_id {
                         raw_str.trim().to_ascii_lowercase()
                     } else {
@@ -762,7 +765,7 @@ impl PgService {
                 }
             }
 
-            if col.encrypted && !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            if col.encrypted && !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
                 let cipher = encrypt(raw_str, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), Value::String(cipher));
             } else if col.hashed && !(is_root && raw_str.starts_with("scrypt$")) {

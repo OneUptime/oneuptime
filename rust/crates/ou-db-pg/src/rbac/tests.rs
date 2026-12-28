@@ -4806,3 +4806,113 @@ fn a_relation_kept_to_labels_or_owners_is_withheld_and_narrows_linked_to_queries
     );
     Ok(())
 }
+
+#[test]
+fn multi_tenant_and_self_reads_enforce_unpaid_subscription_and_unknown_plan_fail_closed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let hosted = RbacEngine::new().with_billing_enabled(true);
+    let self_hosted = RbacEngine::new().with_billing_enabled(false);
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let project = find_table("Project").ok_or("Project")?;
+    let notification_rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let user_email = find_table("UserEmail").ok_or("UserEmail")?;
+    let read = DatabaseRequestType::Read;
+
+    // Billing enabled: tables locked when unpaid require project plan lookup even on Free plan.
+    assert!(hosted.is_held_to_a_plan(incident, read));
+    assert!(hosted.is_held_to_a_plan(notification_rule, read));
+    // Tables allowed when unpaid with no non-Free read gate are not held to a plan.
+    assert!(!hosted.is_held_to_a_plan(project, read));
+    assert!(!hosted.is_held_to_a_plan(user_email, read));
+    // Billing disabled: never held to a plan.
+    assert!(!self_hosted.is_held_to_a_plan(incident, read));
+
+    let p3 = "99999999-9999-4999-8999-999999999999";
+    let mut mt = InteractionProps::for_user(U1, None::<String>);
+    mt.is_multi_tenant_request = true;
+    mt.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![P1.into(), P2.into(), p3.into()],
+        global_permissions: vec!["CurrentUser".into()],
+    });
+    for pid in [P1, P2, p3] {
+        mt.user_tenant_access_permission.insert(
+            pid.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+    }
+    // P1 is paid, P2 is unpaid, p3 is missing from `project_plans` (failed lookup).
+    mt.project_plans.insert(
+        P1.to_string(),
+        crate::props::ProjectPlan {
+            plan: PlanType::Free,
+            is_subscription_unpaid: false,
+        },
+    );
+    mt.project_plans.insert(
+        P2.to_string(),
+        crate::props::ProjectPlan {
+            plan: PlanType::Growth,
+            is_subscription_unpaid: true,
+        },
+    );
+
+    // Multi-tenant read on Incident keeps ONLY P1 (drops unpaid P2 and unknown-plan p3).
+    let res = hosted.check_query_permissions(incident, &Map::new(), None, None, &mt, read, None)?;
+    let reached: Vec<&str> = res
+        .branches
+        .iter()
+        .filter_map(|b| b.query.get("projectId").and_then(Value::as_str))
+        .collect();
+    assert_eq!(reached, vec![P1]);
+
+    // When all projects are unpaid or unknown-plan, multi-tenant read is refused.
+    let mut all_blocked = mt.clone();
+    all_blocked.project_plans.remove(P1);
+    all_blocked.user_tenant_access_permission.remove(P1);
+    let err = hosted
+        .check_query_permissions(incident, &Map::new(), None, None, &all_blocked, read, None)
+        .err()
+        .ok_or("expected refusal when no project is paid/known")?;
+    assert!(matches!(err, DbError::NotAuthorized(_)), "{err:?}");
+
+    // Project itself (`allow_access_if_subscription_is_unpaid = true`) still lists all 3 projects.
+    let proj_res =
+        hosted.check_query_permissions(project, &Map::new(), None, None, &mt, read, None)?;
+    assert_eq!(proj_res.branches.len(), 3);
+
+    // Tenantless `reads_as_oneself` on an unpaid-locked table keeps ONLY P1.
+    let mut self_read = mt.clone();
+    self_read.is_multi_tenant_request = false;
+    let self_res = hosted.check_query_permissions(
+        notification_rule,
+        &Map::new(),
+        None,
+        None,
+        &self_read,
+        read,
+        None,
+    )?;
+    let self_reached: Vec<&str> = self_res
+        .branches
+        .iter()
+        .filter_map(|b| b.query.get("projectId").and_then(Value::as_str))
+        .collect();
+    assert_eq!(self_reached, vec![P1]);
+
+    // Tenantless `reads_as_oneself` on `UserEmail` (`allow_access_if_subscription_is_unpaid = true`)
+    // keeps all 3 projects.
+    let email_res = hosted.check_query_permissions(
+        user_email,
+        &Map::new(),
+        None,
+        None,
+        &self_read,
+        read,
+        None,
+    )?;
+    assert_eq!(email_res.branches.len(), 3);
+    Ok(())
+}

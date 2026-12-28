@@ -270,16 +270,25 @@ async fn reader_of(
     let is_held = props.tenant_id.is_none()
         && !props.is_master_admin
         && (state.service.rbac()).is_held_to_a_plan(table, DatabaseRequestType::Read);
-    let projects = match &props.user_global_access_permission {
-        Some(caller) if is_held => caller.project_ids.clone(),
-        _ => Vec::new(),
-    };
+    let mut projects = Vec::new();
+    if is_held {
+        let mut seen = std::collections::HashSet::new();
+        let global_projects = props
+            .user_global_access_permission
+            .as_ref()
+            .into_iter()
+            .flat_map(|caller| caller.project_ids.iter());
+        for project in global_projects.chain(props.user_tenant_access_permission.keys()) {
+            let normalized = project.trim().to_ascii_lowercase();
+            if !normalized.is_empty() && seen.insert(normalized.clone()) {
+                projects.push(normalized);
+            }
+        }
+    }
     for project in projects {
         match state.auth_resolver.get_current_plan(&project).await {
             Ok(Some(plan)) => {
-                props
-                    .project_plans
-                    .insert(project.to_ascii_lowercase(), plan);
+                props.project_plans.insert(project, plan);
             }
             Ok(None) => {}
             Err(error) => {
@@ -913,7 +922,7 @@ pub(super) async fn handle_markdown_files(
     qp: HashMap<String, String>,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let props = match auth_for(state, headers, qp, None).await {
+    let props = match reader_of(state, table, headers, qp, Map::new()).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };

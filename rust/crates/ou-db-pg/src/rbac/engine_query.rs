@@ -593,6 +593,14 @@ impl RbacEngine {
             if is_awaited && table.table_name != "Project" {
                 continue;
             }
+            if self.is_held_to_a_plan(table, DatabaseRequestType::Read)
+                && !props
+                    .project_plans
+                    .contains_key(&tid.trim().to_ascii_lowercase())
+            {
+                last_refusal = Some(DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+                continue;
+            }
             let pinned = props.pinned_to_tenant(tid);
             match self.check_single_tenant_query(SingleTenantQueryCheck {
                 table,
@@ -771,15 +779,17 @@ impl RbacEngine {
             && table.read_permissions().contains(&"CurrentUser")
     }
 
-    /// Whether a project's plan decides who may do `op` on `table`: billing is on, and the table
-    /// names a plan for it that not every project is on (Node's `PlanGates.isPlanAtStake`).
+    /// Whether a project's billing state decides who may do `op` on `table`: billing is on, and
+    /// either an unpaid subscription locks the table or the table names a plan for `op` that not
+    /// every project is on (Node's `PlanGates.isPlanAtStake`).
     pub fn is_held_to_a_plan(&self, table: &PgTableDescriptor, op: DatabaseRequestType) -> bool {
         self.is_billing_enabled
-            && self
-                .billing_gates
-                .get(table.table_name)
-                .and_then(|gate| gate.required_for(op))
-                .is_some_and(|required| !PlanType::Free.satisfies(required))
+            && (!table.allow_access_if_subscription_is_unpaid
+                || self
+                    .billing_gates
+                    .get(table.table_name)
+                    .and_then(|gate| gate.required_for(op))
+                    .is_some_and(|required| !PlanType::Free.satisfies(required)))
     }
 
     /// Node's `TenantPermission.isAccessGrantedOnlyByCurrentUser`: `CurrentUser` is what lets

@@ -404,11 +404,28 @@ async fn a_picture_is_handed_only_to_who_may_read_the_record_and_open_its_projec
     let answer = files.hand_out(shown(), PROJECT, &theirs).await?;
     assert_eq!(left_out(&answer), [(None, NotFound)]);
     assert!(answer.files.is_empty());
+
+    // A member whose SSO sign-in is still awaited for the project cannot open its private files.
+    let mut sso_awaited = InteractionProps::for_user(Uuid::new_v4().to_string(), None::<String>);
+    sso_awaited.user_tenant_access_permission = HashMap::from([(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: true,
+        },
+    )]);
+    let answer = files.hand_out(shown(), PROJECT, &sso_awaited).await?;
+    assert_eq!(left_out(&answer), [(None, NotFound)]);
+    assert!(answer.files.is_empty());
+
     sqlx::query(r#"UPDATE "File" SET "isPublic" = true WHERE "_id" = $1"#)
         .bind(file)
         .execute(&pool)
         .await?;
     let answer = files.hand_out(shown(), PROJECT, &theirs).await?;
+    assert_eq!(answer.files.len(), 1);
+    assert_eq!(answer.left_out, []);
+    let answer = files.hand_out(shown(), PROJECT, &sso_awaited).await?;
     assert_eq!(answer.files.len(), 1);
     assert_eq!(answer.left_out, []);
     Ok(())

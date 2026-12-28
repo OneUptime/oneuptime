@@ -5455,3 +5455,196 @@ async fn a_probe_relation_kept_to_labels_or_owners_is_withheld_and_narrowed_end_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let config = PgServiceConfig::default();
+    let secret = config.encryption_secret.clone();
+    let svc = PgService::new(exec.clone(), config);
+    let root = InteractionProps::root();
+    let mut owner = InteractionProps::for_user(U1, Some(P1));
+    owner.current_plan = Some(PlanType::Enterprise);
+    owner.is_enterprise_edition = true;
+    owner.user_tenant_access_permission.insert(
+        P1.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let victim_cipher = encrypt("victim-secret-value", &secret);
+    assert!(victim_cipher.starts_with(ENCRYPTED_VALUE_PREFIX));
+
+    // 1. Scalar encrypted column: non-root create & update re-encrypt ciphertext-prefixed strings
+    // so reading back yields the literal submitted string rather than the inner plaintext.
+    let xcp = find_table("XcpNgConnection").ok_or("XcpNgConnection")?;
+    let created = svc
+        .create(
+            xcp,
+            row_of(json!({
+                "projectId": P1,
+                "name": "non-root-xcp",
+                "apiToken": victim_cipher,
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created.record["apiToken"], json!(victim_cipher));
+    let created_id = validate_uuid(created.record["_id"].as_str().ok_or("_id")?)?;
+    let stored_raw = exec
+        .all_rows("XcpNgConnection")
+        .into_iter()
+        .find(|row| row.get("_id").and_then(Value::as_str) == Some(&created_id.to_string()))
+        .ok_or("stored XcpNgConnection")?;
+    let stored_token = stored_raw["apiToken"].as_str().ok_or("stored apiToken")?;
+    assert!(stored_token.starts_with(ENCRYPTED_VALUE_PREFIX));
+    assert_ne!(stored_token, victim_cipher);
+
+    let read_back = svc
+        .find_one_by_id(xcp, created_id, None, &root)
+        .await?
+        .ok_or("read back")?;
+    assert_eq!(read_back["apiToken"], json!(victim_cipher));
+
+    let victim_cipher_2 = encrypt("second-victim-secret", &secret);
+    svc.update_one_by_id(
+        xcp,
+        created_id,
+        row_of(json!({ "apiToken": victim_cipher_2 })),
+        None,
+        &owner,
+    )
+    .await?;
+    let updated_back = svc
+        .find_one_by_id(xcp, created_id, None, &root)
+        .await?
+        .ok_or("updated back")?;
+    assert_eq!(updated_back["apiToken"], json!(victim_cipher_2));
+
+    // Root create keeps already-encrypted ciphertext as-is.
+    let root_created = svc
+        .create(
+            xcp,
+            row_of(json!({
+                "projectId": P1,
+                "name": "root-xcp",
+                "apiToken": victim_cipher,
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        root_created.record["apiToken"],
+        json!("victim-secret-value")
+    );
+
+    // 2. Lookup-hash companion column: non-root write with ciphertext-prefixed value still
+    // computes the lookup hash and encrypts the stored column, while root write leaves it alone.
+    let ingestion_key = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
+    let mut non_root_key_row = row_of(json!({ "secretKey": victim_cipher }));
+    svc.protect_write_columns(ingestion_key, &mut non_root_key_row, false, false)?;
+    assert_ne!(
+        non_root_key_row.get("secretKey"),
+        Some(&json!(victim_cipher))
+    );
+    assert!(non_root_key_row
+        .get("secretKey")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.starts_with(ENCRYPTED_VALUE_PREFIX)));
+    assert_eq!(
+        non_root_key_row.get("secretKeyHash"),
+        Some(&json!(legacy_hash_bare(
+            &victim_cipher.to_ascii_lowercase(),
+            &secret
+        )))
+    );
+
+    let mut root_key_row = row_of(json!({ "secretKey": victim_cipher }));
+    svc.protect_write_columns(ingestion_key, &mut root_key_row, false, true)?;
+    assert_eq!(root_key_row.get("secretKey"), Some(&json!(victim_cipher)));
+    assert_eq!(root_key_row.get("secretKeyHash"), None);
+
+    let workflow = find_table("Workflow").ok_or("Workflow")?;
+    let mut wf_row = row_of(json!({ "webhookSecretKey": victim_cipher }));
+    svc.protect_write_columns(workflow, &mut wf_row, true, false)?;
+    assert_ne!(wf_row.get("webhookSecretKey"), Some(&json!(victim_cipher)));
+    assert_eq!(
+        wf_row.get("webhookSecretKeyHash"),
+        Some(&json!(legacy_hash_bare(&victim_cipher, &secret)))
+    );
+
+    // 3. Encrypted JSON columns (named fields + free-form): non-root create & update re-encrypt
+    // ciphertext-prefixed entries so reading never reveals the inner plaintext.
+    let devices = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let device = svc
+        .create(
+            devices,
+            row_of(json!({
+                "projectId": P1,
+                "name": "dev-1",
+                "hostname": "10.0.0.2",
+                "snmpV3Auth": { "username": "netops", "authKey": victim_cipher, "privKey": victim_cipher_2 },
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(device.record["snmpV3Auth"]["authKey"], json!(victim_cipher));
+    assert_eq!(
+        device.record["snmpV3Auth"]["privKey"],
+        json!(victim_cipher_2)
+    );
+    let device_id = validate_uuid(device.record["_id"].as_str().ok_or("_id")?)?;
+    let stored_device = exec
+        .all_rows("NetworkDevice")
+        .into_iter()
+        .find(|row| row.get("_id").and_then(Value::as_str) == Some(&device_id.to_string()))
+        .ok_or("stored NetworkDevice")?;
+    assert_ne!(stored_device["snmpV3Auth"]["authKey"], json!(victim_cipher));
+    assert_ne!(
+        stored_device["snmpV3Auth"]["privKey"],
+        json!(victim_cipher_2)
+    );
+
+    let sources = find_table("DataSource").ok_or("DataSource")?;
+    let source = svc
+        .create(
+            sources,
+            row_of(json!({
+                "projectId": P1,
+                "name": "src-1",
+                "dataSourceType": "Prometheus",
+                "customHeaders": { "Authorization": victim_cipher },
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        source.record["customHeaders"]["Authorization"],
+        json!(victim_cipher)
+    );
+    let source_id = validate_uuid(source.record["_id"].as_str().ok_or("_id")?)?;
+    svc.update_one_by_id(
+        sources,
+        source_id,
+        row_of(json!({ "customHeaders": { "Authorization": victim_cipher_2 } })),
+        None,
+        &owner,
+    )
+    .await?;
+    let source_after = svc
+        .find_one_by_id(sources, source_id, None, &root)
+        .await?
+        .ok_or("source after update")?;
+    assert_eq!(
+        source_after["customHeaders"]["Authorization"],
+        json!(victim_cipher_2)
+    );
+    Ok(())
+}
