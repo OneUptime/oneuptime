@@ -540,11 +540,16 @@ impl BackupRunner<'_> {
         // ClickHouse can read the backup: its tables, without their data, beside the live ones.
         let check_id = Uuid::new_v4().to_string();
         self.clickhouse.drop_database(&check).await?;
-        self.clickhouse
-            .start_restore(&engine, &check_id, &clickhouse.database, &check, true)
-            .await?;
-        self.clickhouse.wait(&check_id).done().await?;
-        self.clickhouse.drop_database(&check).await?;
+        let precheck = async {
+            self.clickhouse
+                .start_restore(&engine, &check_id, &clickhouse.database, &check, true)
+                .await?;
+            self.clickhouse.wait(&check_id).done().await
+        }
+        .await;
+        let dropped = self.clickhouse.drop_database(&check).await;
+        precheck?;
+        dropped?;
 
         restore.state.clickhouse_set_aside_database = Some(set_aside.clone());
         restore.save_state().await;

@@ -14,7 +14,7 @@
 use crate::admin_health::{iso, js_number, parse_time};
 use chrono::NaiveDate;
 use fred::interfaces::ClientLike;
-use fred::types::{ClusterHash, CustomCommand, Value as Reply};
+use fred::types::{ClusterHash, ConnectHandle, CustomCommand, Value as Reply};
 use futures::TryStreamExt;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
@@ -713,19 +713,42 @@ pub fn valkey_reply_json(reply: &Reply) -> Value {
     }
 }
 
+struct ConsoleValkeyClient {
+    client: fred::clients::Client,
+    connection: ConnectHandle,
+}
+
+impl ConsoleValkeyClient {
+    async fn quit_cleanly(mut self, within: Duration) {
+        let _ = tokio::time::timeout(within, async {
+            let _ = self.client.quit().await;
+            let _ = (&mut self.connection).await;
+        })
+        .await;
+    }
+}
+
+impl Drop for ConsoleValkeyClient {
+    fn drop(&mut self) {
+        self.connection.abort();
+    }
+}
+
 /// The console's own connection to the instance's Valkey, made in at most
 /// `within`: in Node the console's first command waited for it, under the same
 /// timeout as the command.
 async fn valkey_console_client(
     valkey: &ValkeyCacheBackend,
     within: Duration,
-) -> Result<fred::clients::Client, String> {
+) -> Result<ConsoleValkeyClient, String> {
     let client = valkey.client().clone_new();
+    let connection = client.connect();
+    let console = ConsoleValkeyClient { client, connection };
     let late = "Valkey did not accept a connection for the query console in time.";
-    let connected = tokio::time::timeout(within, client.init()).await;
+    let connected = tokio::time::timeout(within, console.client.wait_for_connect()).await;
     let initialized = connected.map_err(|_| late.to_string())?;
     initialized.map_err(|err| err.to_string())?;
-    Ok(client)
+    Ok(console)
 }
 
 /// Node's `runRedisCommands`: each command line in turn, on a connection of
@@ -768,11 +791,14 @@ pub async fn run_valkey_commands_within(
             "Too many commands — a maximum of {QUERY_REDIS_MAX_COMMANDS} commands can be run at once."
         ));
     }
-    let started = Instant::now();
-    let mut client = valkey_console_client(valkey, command_timeout).await?;
-    let mut results = Vec::new();
+    let mut parsed = Vec::with_capacity(lines.len());
     for line in lines {
-        let tokens = parse_valkey_command_line(line)?;
+        parsed.push((line, parse_valkey_command_line(line)?));
+    }
+    let started = Instant::now();
+    let mut console: Option<ConsoleValkeyClient> = None;
+    let mut results = Vec::new();
+    for (line, tokens) in parsed {
         let command = tokens
             .first()
             .map(|first| first.to_uppercase())
@@ -782,7 +808,11 @@ pub async fn run_valkey_commands_within(
             results.push(json!({ "command": line, "ok": false, "error": error }));
             continue;
         }
-        let call = client.custom::<fred::types::Value, String>(
+        let active = match console.as_ref() {
+            Some(active) => active,
+            None => console.insert(valkey_console_client(valkey, command_timeout).await?),
+        };
+        let call = active.client.custom::<fred::types::Value, String>(
             CustomCommand::new(command.as_str(), ClusterHash::FirstKey, false),
             args.to_vec(),
         );
@@ -803,12 +833,15 @@ pub async fn run_valkey_commands_within(
                     "ok": false,
                     "error": format!("Valkey command timed out after {}ms", command_timeout.as_millis()),
                 }));
-                let _ = client.quit().await;
-                client = valkey_console_client(valkey, command_timeout).await?;
+                // Drop and abort the wedged connection handle immediately rather than
+                // blocking on `QUIT` over a stalled socket.
+                console = None;
             }
         }
     }
-    let _ = client.quit().await;
+    if let Some(active) = console {
+        active.quit_cleanly(command_timeout).await;
+    }
     Ok(json!({
         "engine": "redis",
         "commandsRun": results.len(),
