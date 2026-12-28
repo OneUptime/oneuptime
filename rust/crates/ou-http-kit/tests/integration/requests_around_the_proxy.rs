@@ -20,12 +20,13 @@ const NOT_THE_SERVERS: [&str; 5] = [
 ];
 
 /// What sends a request around the proxy, or makes a client that does.
-const AROUND: [&str; 5] = [
+const AROUND: [&str; 6] = [
     ".no_proxy()",
     "pinned_client_direct(",
     "send_pinned_request_direct(",
     ".send_direct(",
     ".send_direct_trusting(",
+    ".send_direct_trusting_with_decompress(",
 ];
 
 /// The files that do so, and why.

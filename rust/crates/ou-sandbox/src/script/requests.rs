@@ -136,7 +136,11 @@ pub(super) fn prepared(given: Given<'_>, host: &HostRuntime) -> Result<Prepared,
     let mut sanitized = validate_and_strip_config(config)?;
     let (address, mut target) = resolve_request_target(&method, url.as_deref(), config)?;
     let answer_config = answer_config(&method, config, &target, &sanitized);
-    let query = query_of_params(params.as_ref(), &host.http_budget)?;
+    let query = query_of_params(
+        params.as_ref(),
+        sanitized.params_serializer,
+        &host.http_budget,
+    )?;
     let address = if query.is_empty() {
         address
     } else {
@@ -187,6 +191,7 @@ pub(super) fn prepared(given: Given<'_>, host: &HostRuntime) -> Result<Prepared,
         reject_unauthorized: sanitized.reject_unauthorized,
         tls_options: sanitized.tls_options.clone(),
         connect_within_ms: timeout_ms.unwrap_or(left_ms),
+        decompress: sanitized.decompress,
     };
     Ok(Prepared {
         request,

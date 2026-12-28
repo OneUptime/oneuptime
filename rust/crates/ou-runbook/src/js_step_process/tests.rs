@@ -299,6 +299,7 @@ fn request_to(path: &str) -> HttpBridgeRequest {
         reject_unauthorized: None,
         tls_options: AgentTlsOptions::default(),
         connect_within_ms: 30_000,
+        decompress: true,
     }
 }
 

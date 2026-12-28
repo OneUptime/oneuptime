@@ -10,9 +10,9 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_config::js::parse_int;
 use ou_config::js_json::{self, js_to_string};
 use ou_http_kit::{
-    given_up_after, script_fields, BodyBudget, BodyMemory, CertificateCheck, FormTooLarge,
-    MultipartForm, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
-    TlsOptions, TrustRoots,
+    given_up_after, script_fields_with_options, BodyBudget, BodyMemory, CertificateCheck,
+    FormOptions, FormTooLarge, MultipartForm, OutboundTarget, PinnedRequest, PinnedRequestError,
+    RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use ou_js_values::number::number_to_js_string;
 use parking_lot::Mutex;
@@ -53,7 +53,6 @@ const FORBIDDEN_CONFIG_KEYS: &[&str] = &[
     "transformRequest",
     "transformResponse",
     "validateStatus",
-    "paramsSerializer",
     "onUploadProgress",
     "onDownloadProgress",
     "socketPath",
@@ -176,6 +175,14 @@ pub struct HttpBridgeRequest {
     /// How long the server's addresses may take in all, in milliseconds: as long as the script
     /// waits for the request.
     pub connect_within_ms: u64,
+    /// Whether compressed responses are transparently decompressed (`axios` `decompress`
+    /// option; defaults to `true`).
+    #[serde(default = "default_decompress")]
+    pub decompress: bool,
+}
+
+fn default_decompress() -> bool {
+    true
 }
 
 /// Bounded HTTP response returned to sandboxed code, as it came: the script's
@@ -485,8 +492,13 @@ impl HttpBridge for PinnedHttpBridge {
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
         // would look the name up again, past the addresses checked above (#13957).
-        let sending =
-            pinned.send_direct_trusting(&self.policy, &retry, &self.trust_roots, Some(budget));
+        let sending = pinned.send_direct_trusting_with_decompress(
+            &self.policy,
+            &retry,
+            &self.trust_roots,
+            Some(budget),
+            request.decompress,
+        );
         let left = Duration::from_millis(request.connect_within_ms).saturating_sub(began.elapsed());
         let sent = given_up_after(left, sending).await;
         let (status, headers, body, failure) = match sent {
@@ -753,6 +765,8 @@ pub fn validate_and_strip_config(
         response_encoding: None,
         forced_json_parsing: true,
         silent_json_parsing: true,
+        params_serializer: FormOptions::default(),
+        decompress: true,
         clean_config: Map::new(),
     };
     let Some(map) = raw else {
@@ -784,6 +798,8 @@ pub fn validate_and_strip_config(
     let text_of = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_string);
     sanitized.response_type = text_of("responseType");
     sanitized.response_encoding = text_of("responseEncoding");
+    sanitized.params_serializer = parse_params_serializer(map.get("paramsSerializer"))?;
+    sanitized.decompress = map.get("decompress") != Some(&Value::Bool(false));
     if let Some(transitional) = map.get("transitional").and_then(Value::as_object) {
         let flag = |key: &str| transitional.get(key).and_then(Value::as_bool);
         sanitized.forced_json_parsing = flag("forcedJSONParsing").unwrap_or(true);
@@ -1016,10 +1032,58 @@ fn value_to_header_string(val: &Value) -> Option<String> {
     }
 }
 
-/// What the `params` of an axios config add to its address, with the names that axios gives the
-/// values of a list or an object (`ids[]=1&ids[]=2`, `filter[status]=open`). Counted in `budget`.
+/// Parses axios `paramsSerializer` option object (`indexes` and `dots`) and refuses unsupported
+/// settings by name instead of silently dropping them (#21676).
+fn parse_params_serializer(raw: Option<&Value>) -> Result<FormOptions, SandboxError> {
+    let mut opts = FormOptions::default();
+    let Some(val) = raw else {
+        return Ok(opts);
+    };
+    if val.is_null() {
+        return Ok(opts);
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(SandboxError::HttpError(
+            "Unsupported axios option \"paramsSerializer\": expected an object with \"indexes\" and/or \"dots\"."
+                .to_string(),
+        ));
+    };
+    for (key, value) in obj {
+        match key.as_str() {
+            "indexes" => match value {
+                Value::Null => opts.indexes = None,
+                Value::Bool(b) => opts.indexes = Some(*b),
+                _ => {
+                    return Err(SandboxError::HttpError(
+                        "Unsupported axios option \"paramsSerializer.indexes\": expected true, false, or null."
+                            .to_string(),
+                    ));
+                }
+            },
+            "dots" => match value {
+                Value::Bool(b) => opts.dots = *b,
+                _ => {
+                    return Err(SandboxError::HttpError(
+                        "Unsupported axios option \"paramsSerializer.dots\": expected a boolean."
+                            .to_string(),
+                    ));
+                }
+            },
+            other => {
+                return Err(SandboxError::HttpError(format!(
+                    "Unsupported axios option \"paramsSerializer.{other}\"."
+                )));
+            }
+        }
+    }
+    Ok(opts)
+}
+
+/// What the `params` of an axios config add to its address, formatted per `options`
+/// (`paramsSerializer.indexes` and `paramsSerializer.dots`). Counted in `budget`.
 pub(crate) fn query_of_params(
     params: Option<&js_json::JsValue>,
+    options: FormOptions,
     budget: &HttpBudgetTracker,
 ) -> Result<Vec<(String, String)>, SandboxError> {
     let mut query = Vec::new();
@@ -1035,7 +1099,7 @@ pub(crate) fn query_of_params(
                 add(&name, &value)?;
             }
         }
-        Some(params) => script_fields(params, add)?,
+        Some(params) => script_fields_with_options(params, options, add)?,
         None => {}
     }
     Ok(query)
@@ -1112,6 +1176,11 @@ pub struct SanitizedAxiosConfig {
     /// `transitional.silentJSONParsing` (default true): with `responseType`
     /// 'json', keep text that is not JSON instead of rejecting.
     pub silent_json_parsing: bool,
+    /// `paramsSerializer` formatting options (`indexes`, `dots`).
+    pub params_serializer: FormOptions,
+    /// Whether compressed response bodies are transparently decompressed (`decompress`,
+    /// defaults to `true`; `false` keeps raw compressed bytes and `content-encoding`).
+    pub decompress: bool,
     /// Cleaned config map (stripped of forbidden keys).
     pub clean_config: Map<String, Value>,
 }
@@ -1435,7 +1504,11 @@ mod tests {
         // The names axios 1.20.0 gives them: of a list that holds a list or an object, each
         // value's place is told.
         let params = json!({ "filter": [{ "k": "v" }, [1, 2], "s", null, true] });
-        let query = query_of_params(Some(&params.into()), &HttpBudgetTracker::default())?;
+        let query = query_of_params(
+            Some(&params.into()),
+            FormOptions::default(),
+            &HttpBudgetTracker::default(),
+        )?;
         assert_eq!(
             query,
             vec![
@@ -1468,5 +1541,86 @@ mod tests {
         assert!(!rendered.contains("SECRET_KEY_21434"));
         assert!(!rendered.contains("tls-passphrase-21434"));
         assert!(!rendered.contains("222, 173"));
+    }
+
+    /// Issue #21676: `paramsSerializer` (`indexes`, `dots`) and `decompress: false` are parsed,
+    /// while unsupported `paramsSerializer` keys or shapes fail naming the setting.
+    #[test]
+    fn params_serializer_options_and_decompress_validation() -> Result<(), SandboxError> {
+        let cfg = |val: Value| -> Result<SanitizedAxiosConfig, SandboxError> {
+            validate_and_strip_config(val.as_object())
+        };
+
+        let def = cfg(json!({}))?;
+        assert_eq!(def.params_serializer, FormOptions::default());
+        assert!(def.decompress);
+
+        let bare = cfg(json!({ "paramsSerializer": { "indexes": null }, "decompress": false }))?;
+        assert_eq!(
+            bare.params_serializer,
+            FormOptions {
+                dots: false,
+                indexes: None,
+            }
+        );
+        assert!(!bare.decompress);
+
+        let indexed = cfg(json!({ "paramsSerializer": { "indexes": true, "dots": true } }))?;
+        assert_eq!(
+            indexed.params_serializer,
+            FormOptions {
+                dots: true,
+                indexes: Some(true),
+            }
+        );
+
+        let params = json!({ "status": ["open", "new"], "filter": { "a": 1 } });
+        assert_eq!(
+            query_of_params(
+                Some(&params.clone().into()),
+                bare.params_serializer,
+                &HttpBudgetTracker::default(),
+            )?,
+            vec![
+                ("filter[a]".to_string(), "1".to_string()),
+                ("status".to_string(), "open".to_string()),
+                ("status".to_string(), "new".to_string()),
+            ]
+        );
+        assert_eq!(
+            query_of_params(
+                Some(&params.into()),
+                indexed.params_serializer,
+                &HttpBudgetTracker::default(),
+            )?,
+            vec![
+                ("filter.a".to_string(), "1".to_string()),
+                ("status.0".to_string(), "open".to_string()),
+                ("status.1".to_string(), "new".to_string()),
+            ]
+        );
+
+        for (bad_cfg, expected_name) in [
+            (
+                json!({ "paramsSerializer": { "metaTokens": false } }),
+                "paramsSerializer.metaTokens",
+            ),
+            (
+                json!({ "paramsSerializer": { "indexes": "none" } }),
+                "paramsSerializer.indexes",
+            ),
+            (
+                json!({ "paramsSerializer": { "dots": 1 } }),
+                "paramsSerializer.dots",
+            ),
+            (json!({ "paramsSerializer": "raw" }), "paramsSerializer"),
+        ] {
+            let err = cfg(bad_cfg.clone()).err();
+            assert!(
+                matches!(&err, Some(SandboxError::HttpError(msg)) if msg.contains(expected_name)),
+                "expected error naming {expected_name} for {bad_cfg}, got {err:?}"
+            );
+        }
+        Ok(())
     }
 }

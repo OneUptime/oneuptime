@@ -844,3 +844,95 @@ async fn http_monitor_handles_raw_deflate_multimember_gzip_case_headers_150_head
     }
     Ok(())
 }
+
+/// Issue #21674: lowercase/whitespace-padded `requestType` on API monitors is sent in uppercase
+/// HTTP method form, and DNSSEC steps with missing config or empty `domainName` fail with Node's
+/// messages without querying the root zone.
+#[tokio::test]
+async fn api_step_uppercases_request_type_and_dnssec_rejects_missing_domain() -> Result<(), BoxError>
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let seen_methods: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen_methods);
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = conn.read(&mut buf).await {
+                if let Some(first_line) = String::from_utf8_lossy(&buf[..n]).lines().next() {
+                    if let Some(verb) = first_line.split_whitespace().next() {
+                        if let Ok(mut guard) = seen_srv.lock() {
+                            guard.push(verb.to_string());
+                        }
+                        // Mimic strict Node/nginx servers: 400 if method is not uppercase.
+                        let ok = verb.bytes().all(|b| !b.is_ascii_lowercase());
+                        let reply = if ok && verb == "HEAD" {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else if ok {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        } else {
+                            "HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad"
+                        };
+                        let _ = conn.write_all(reply.as_bytes()).await;
+                    }
+                }
+            }
+            let _ = conn.shutdown().await;
+        }
+    });
+
+    let exec = executor()?;
+    for (written, expected) in [
+        ("post", "POST"),
+        ("Post", "POST"),
+        (" put ", "PUT"),
+        ("patch", "PATCH"),
+        ("delete", "DELETE"),
+        ("get", "GET"),
+        ("head", "HEAD"),
+        ("options", "OPTIONS"),
+    ] {
+        let res = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/"),
+                "requestType": written,
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "requestType={written:?}");
+        assert_eq!(res.response_code, Some(200), "requestType={written:?}");
+        let last = seen_methods
+            .lock()
+            .ok()
+            .and_then(|g| g.last().cloned())
+            .unwrap_or_default();
+        assert_eq!(last, expected, "wire method for requestType={written:?}");
+    }
+
+    // DNSSEC without dnssecMonitor config or with empty/blank domainName must leave `is_online`
+    // as `None` and report Node's exact failureCause instead of validating the root zone.
+    for (step, expected_cause) in [
+        (json!({}), "DNSSEC configuration not specified"),
+        (
+            json!({ "dnssecMonitor": {} }),
+            "DNSSEC domain name not specified",
+        ),
+        (
+            json!({ "dnssecMonitor": { "domainName": "" } }),
+            "DNSSEC domain name not specified",
+        ),
+        (
+            json!({ "dnssecMonitor": { "domainName": "   " } }),
+            "DNSSEC domain name not specified",
+        ),
+    ] {
+        let res = run_step(&exec, "DNSSEC", step.clone()).await?;
+        assert_eq!(res.is_online, None, "step={step}");
+        assert!(res.dnssec_response.is_none(), "step={step}");
+        assert_eq!(res.failure_cause, expected_cause, "step={step}");
+    }
+    Ok(())
+}

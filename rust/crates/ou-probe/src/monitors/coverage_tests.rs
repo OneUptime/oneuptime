@@ -486,7 +486,7 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
                         "value": {
                             "id": "s-dnssec",
                             "monitorDestination": {"_type": "Hostname", "value": "example.com"},
-                            "dnssecMonitor": {"resolvers": resolvers, "timeout": 300}
+                            "dnssecMonitor": {"domainName": "example.com", "resolvers": resolvers, "timeout": 300}
                         }
                     }]
                 }
