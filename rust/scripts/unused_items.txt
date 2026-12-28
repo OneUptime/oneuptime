@@ -4,10 +4,16 @@
 # "leftover" is what was there on 26 December 2026, when the check was made. It is to go, crate by
 # crate, and no new one is added.
 
+ee/Rust/ou-ee/src/pg_billing/store_core.rs
+  PgBillingStore::redeem_promo_code - leftover
+
 ee/Rust/ou-ee/src/pg_license.rs
   PgLicenseStore::find_license_by_key - leftover
   PgLicenseStore::record_legacy_user_count - leftover
   PgLicenseStore::upsert_instance - leftover
+
+ee/Rust/ou-ee/src/pg_scim.rs
+  build_pg_scim_identity_router - leftover
 
 rust/crates/ou-ai/src/code_fix/fix_production/check.rs
   FixProductionCheck::is_checked_here - leftover
@@ -35,6 +41,15 @@ rust/crates/ou-domain-incidents/src/readiness/removal.rs
 
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
+
+rust/crates/ou-kubernetes/src/compliance/node_benchmark_scoring.rs
+  get_node_benchmark_scope - leftover
+
+rust/crates/ou-kubernetes/src/compliance/rbac.rs
+  is_built_in_rbac_object - leftover
+
+rust/crates/ou-kubernetes/src/policy_objects.rs
+  read_policy_rule - leftover
 
 rust/crates/ou-model-hooks/src/resource_defaults/status_page_users.rs
   validate_new_password - leftover

@@ -17,37 +17,11 @@ set:
   criticalWorker.enabled: true
   telemetryWriter.enabled: true
 tests:
-  - it: stays in the container by default
+  - it: lies on the node's disk by default for as long as the pod lives
     documentSelector:
       path: kind
       value: Deployment
       matchMany: true
-    asserts:
-      - notContains:
-          path: spec.template.spec.volumes
-          content:
-            name: telemetry-wal
-          any: true
-      - notContains:
-          path: spec.template.spec.containers[0].volumeMounts
-          content:
-            name: telemetry-wal
-          any: true
-      - notContains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: TELEMETRY_WAL_DIR
-          any: true
-      - notExists:
-          path: spec.template.spec.securityContext
-
-  - it: lies on the node's disk for as long as the pod lives
-    documentSelector:
-      path: kind
-      value: Deployment
-      matchMany: true
-    set:
-      telemetryWal.volume: disk
     asserts:
       - contains:
           path: spec.template.spec.volumes
@@ -68,6 +42,32 @@ tests:
             name: TELEMETRY_WAL_DIR
             value: /var/lib/oneuptime/telemetry-wal
           count: 1
+      - notExists:
+          path: spec.template.spec.securityContext
+
+  - it: stays in the container when telemetryWal.volume is empty
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      telemetryWal.volume: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-wal
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: telemetry-wal
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_WAL_DIR
+          any: true
       - notExists:
           path: spec.template.spec.securityContext
 

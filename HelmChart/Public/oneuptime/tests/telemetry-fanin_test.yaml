@@ -81,6 +81,7 @@ tests:
     templates:
       - templates/app.yaml
     set:
+      telemetryWal.size: 2Gi
       app.telemetryFanInMaxBatchRows: 1000000
       app.telemetryFanInMaxBatchBytes: 67108864
       app.telemetryFanInMaxPendingBytes: 268435456

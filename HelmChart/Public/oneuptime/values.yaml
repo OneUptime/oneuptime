@@ -3835,15 +3835,15 @@ telemetryWaitForAsyncInsert: true
 # log. It is written all the time. On a busy install, keep it off the disk its
 # node runs from: see "Telemetry's write-ahead log" in docs/configuration.md.
 telemetryWal:
+  # disk      (default) a volume on the node's disk. It lives as long as the
+  #           pod, so a container that restarts goes on with its log.
   # ""        in the container, on its node's disk. A container that restarts
-  #           begins an empty log.
-  # disk      a volume on the node's disk. It lives as long as the pod, so a
-  #           container that restarts goes on with its log.
+  #           begins an empty log, losing what ClickHouse has not stored yet.
   # memory    a volume in the node's memory: the log writes to no disk. What it
   #           holds counts towards the pod's memory limit.
   # claim     a volume of storageClass for each pod, made with the pod and
   #           deleted with it (Kubernetes 1.23 or later).
-  volume: ""
+  volume: "disk"
   # The size of the volume. The log takes up to four times the service's
   # telemetryFanInMaxPendingBytes (512 MiB), and 96 MiB beside it.
   size: 1Gi

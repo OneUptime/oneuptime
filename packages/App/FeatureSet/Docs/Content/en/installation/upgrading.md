@@ -639,10 +639,14 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   (`externalValkey.queue.host`), add `deployment.updateStrategy.type: Recreate`
   for that upgrade: there the new servers do not see the old ones.
 - **From 19.0.0, the app keeps the telemetry it accepts on disk until
-  ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
-  container whose file system is read-only, as with
-  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, set
-  `telemetryWal.volume` to `disk`, or mount a volume of your own at the
+  ClickHouse has stored it.** Docker Compose gives it a volume for that, and
+  on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by
+  default (an `emptyDir` on the node's disk that survives a container restart),
+  `memory`, `claim`, or `""` (inside the container, where a restart begins an
+  empty log and loses what ClickHouse has not stored yet). In a container whose
+  file system is read-only, as with
+  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a
+  volume (`disk`, `memory` or `claim`) or mount one of your own at the
   directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
   24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
   stored when the container stops.
