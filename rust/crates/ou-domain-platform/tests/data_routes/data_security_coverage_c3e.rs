@@ -350,7 +350,7 @@ async fn aws_reader_deep_iam_s3_stores_and_org_matrix() -> TestResult {
                     return (StatusCode::FORBIDDEN, "<Error><Code>AccessDenied</Code><Message>Denied</Message></Error>").into_response();
                 }
                 if q.contains_key("location") {
-                    return (StatusCode::OK, "<LocationConstraint>us-east-1</LocationConstraint>").into_response();
+                    return (StatusCode::OK, r#"<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>"#).into_response();
                 }
                 if q.contains_key("publicAccessBlock") {
                     return (StatusCode::OK, "<PublicAccessBlockConfiguration><BlockPublicAcls>false</BlockPublicAcls><IgnorePublicAcls>false</IgnorePublicAcls><BlockPublicPolicy>false</BlockPublicPolicy><RestrictPublicBuckets>false</RestrictPublicBuckets></PublicAccessBlockConfiguration>").into_response();
@@ -359,10 +359,10 @@ async fn aws_reader_deep_iam_s3_stores_and_org_matrix() -> TestResult {
                     return (StatusCode::OK, r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*","arn:aws:iam::999988887777:root","arn:aws:iam::111122223333:user/alice"]},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::bkt-open/*"}]}"#).into_response();
                 }
                 if q.contains_key("acl") {
-                    return (StatusCode::OK, "<AccessControlPolicy><AccessControlList>\
-                        <Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>\
-                        <Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI></Grantee><Permission>WRITE</Permission></Grant>\
-                        </AccessControlList></AccessControlPolicy>").into_response();
+                    return (StatusCode::OK, r#"<AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><AccessControlList>
+                        <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>
+                        <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI></Grantee><Permission>WRITE</Permission></Grant>
+                        </AccessControlList></AccessControlPolicy>"#).into_response();
                 }
                 if q.contains_key("encryption") {
                     return (StatusCode::OK, "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>arn:aws:kms:us-east-1:111122223333:key/k1</KMSMasterKeyID></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>").into_response();

@@ -113,17 +113,25 @@ pub fn decoded(text: &str) -> String {
     decode(text)
 }
 
-/// The text of the first `<tag>` element, decoded and trimmed: "" when there is none.
+/// The content of the first `<tag>` element (accepting attributes on the opening tag, as
+/// `read_tags` does), with leaf text XML-decoded and trimmed; "" when there is none.
 pub fn read_tag(xml: &str, tag: &str) -> String {
-    let open = format!("<{tag}>");
-    let Some(start) = xml.find(&open) else {
-        return String::new();
-    };
-    let value_start = start + open.len();
-    match find_from(xml, value_start, &format!("</{tag}>")) {
-        Some(end) => xml.get(value_start..end).map(decode).unwrap_or_default(),
-        None => String::new(),
+    let open = format!("<{tag}");
+    let mut cursor = 0usize;
+    while let Some(start) = find_from(xml, cursor, &open) {
+        if !is_name_end(xml.as_bytes().get(start + open.len()).copied()) {
+            cursor = start + open.len();
+            continue;
+        }
+        let Some(element) = find_element(xml, start, tag) else {
+            return String::new();
+        };
+        return xml
+            .get(element.content_start..element.content_end)
+            .map(content)
+            .unwrap_or_default();
     }
+    String::new()
 }
 
 /// Every `<tag>` element of the text, at any depth, in document order.
@@ -267,5 +275,19 @@ mod tests {
         assert_eq!(read_children(children_xml, "foo"), vec!["1", "2"]);
         assert_eq!(read_child(children_xml, "foo"), "1");
         assert_eq!(read_child(children_xml, "missing"), "");
+    }
+
+    #[test]
+    fn read_tag_accepts_attributes_self_closing_and_skips_prefix_names() {
+        let grant = r#"<Grant><GranteeExtra><URI>wrong</URI></GranteeExtra><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>"#;
+        let grantee = read_tag(grant, "Grantee");
+        assert_eq!(
+            read_tag(&grantee, "URI"),
+            "http://acs.amazonaws.com/groups/global/AllUsers"
+        );
+        let location = r#"<?xml version="1.0" encoding="UTF-8"?><LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">eu-west-1</LocationConstraint>"#;
+        assert_eq!(read_tag(location, "LocationConstraint"), "eu-west-1");
+        let us_east_1 = r#"<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>"#;
+        assert_eq!(read_tag(us_east_1, "LocationConstraint"), "");
     }
 }
