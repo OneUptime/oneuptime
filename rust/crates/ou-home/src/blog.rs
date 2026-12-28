@@ -17,8 +17,14 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
+use std::time::Duration;
+use tokio::process::Command as AsyncCommand;
 use unicode_normalization::UnicodeNormalization;
+
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Number of blog posts rendered per list page.
 pub const BLOG_PAGE_SIZE: usize = 25;
@@ -1179,11 +1185,15 @@ impl BlogStore {
         indexnow_sender: Option<&IndexNowSender>,
     ) -> Result<usize, String> {
         let git = self.git_program.as_path();
-        let before = git_rev_parse_head(git, &self.blog_root);
-        let pull = Command::new(git)
-            .args(["-C", &self.blog_root.to_string_lossy(), "pull", "--ff-only"])
-            .output()
-            .map_err(|e| format!("failed to spawn git pull: {e}"))?;
+        let before = git_rev_parse_head(git, &self.blog_root).await;
+        let pull = run_git_command(
+            git,
+            &self.blog_root,
+            &["pull", "--ff-only"],
+            GIT_SYNC_TIMEOUT,
+        )
+        .await
+        .map_err(|e| format!("failed to spawn git pull: {e}"))?;
         if !pull.status.success() {
             return Err(format!(
                 "git pull exited {}: {}",
@@ -1191,10 +1201,10 @@ impl BlogStore {
                 String::from_utf8_lossy(&pull.stderr)
             ));
         }
-        let after = git_rev_parse_head(git, &self.blog_root);
+        let after = git_rev_parse_head(git, &self.blog_root).await;
         let pulled = match (before, after) {
             (Some(from), Some(to)) if from != to => {
-                if let Some(commits) = git_log_range(git, &self.blog_root, &from, &to) {
+                if let Some(commits) = git_log_range(git, &self.blog_root, &from, &to).await {
                     self.cache.write().history.add_commits(&commits, &to);
                 }
                 Some((from, to))
@@ -1206,7 +1216,7 @@ impl BlogStore {
         let Some((from, to)) = pulled else {
             return Ok(0);
         };
-        let changed = git_diff_names(git, &self.blog_root, &from, &to);
+        let changed = git_diff_names(git, &self.blog_root, &from, &to).await;
         Ok(notify_indexnow_of_changed_posts(host, &changed, indexnow_sender).await)
     }
 
@@ -1314,7 +1324,13 @@ fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> 
 }
 
 fn is_safe_segment(seg: &str) -> bool {
-    if seg.is_empty() || seg.contains('/') || seg.contains('\\') || seg == "." || seg == ".." {
+    if seg.is_empty()
+        || seg.starts_with('.')
+        || seg.contains('/')
+        || seg.contains('\\')
+        || seg == "."
+        || seg == ".."
+    {
         return false;
     }
     let mut comps = Path::new(seg).components();
@@ -1376,10 +1392,28 @@ fn read_validation_metadata(path: &Path) -> (Option<String>, Option<String>) {
     (parsed.status, formatted_date)
 }
 
-fn git_rev_parse_head(git: &Path, repo: &Path) -> Option<String> {
-    let out = Command::new(git)
-        .args(["-C", &repo.to_string_lossy(), "rev-parse", "HEAD"])
-        .output()
+async fn run_git_command(
+    git: &Path,
+    repo: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = AsyncCommand::new(git);
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .kill_on_drop(true);
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err(format!("timed out after {}s", timeout.as_secs())),
+    }
+}
+
+async fn git_rev_parse_head(git: &Path, repo: &Path) -> Option<String> {
+    let out = run_git_command(git, repo, &["rev-parse", "HEAD"], GIT_READ_TIMEOUT)
+        .await
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1388,18 +1422,15 @@ fn git_rev_parse_head(git: &Path, repo: &Path) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-fn git_diff_names(git: &Path, repo: &Path, from: &str, to: &str) -> Vec<String> {
-    let out = Command::new(git)
-        .args([
-            "-C",
-            &repo.to_string_lossy(),
-            "diff",
-            "--name-only",
-            &format!("{from}..{to}"),
-            "--",
-            "posts",
-        ])
-        .output();
+async fn git_diff_names(git: &Path, repo: &Path, from: &str, to: &str) -> Vec<String> {
+    let range = format!("{from}..{to}");
+    let out = run_git_command(
+        git,
+        repo,
+        &["diff", "--name-only", &range, "--", "posts"],
+        GIT_READ_TIMEOUT,
+    )
+    .await;
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -1411,12 +1442,20 @@ fn git_diff_names(git: &Path, repo: &Path, from: &str, to: &str) -> Vec<String> 
     }
 }
 
-fn git_log_range(git: &Path, repo: &Path, from: &str, to: &str) -> Option<Vec<BlogHistoryCommit>> {
-    let out = Command::new(git)
-        .args(["-C", &repo.to_string_lossy()])
-        .args(BLOG_HISTORY_LOG_ARGUMENTS)
-        .args([&format!("{from}..{to}"), "--", BLOG_HISTORY_PATHSPEC])
-        .output()
+async fn git_log_range(
+    git: &Path,
+    repo: &Path,
+    from: &str,
+    to: &str,
+) -> Option<Vec<BlogHistoryCommit>> {
+    let range = format!("{from}..{to}");
+    let mut args = Vec::with_capacity(BLOG_HISTORY_LOG_ARGUMENTS.len() + 3);
+    args.extend_from_slice(&BLOG_HISTORY_LOG_ARGUMENTS);
+    args.push(range.as_str());
+    args.push("--");
+    args.push(BLOG_HISTORY_PATHSPEC);
+    let out = run_git_command(git, repo, &args, GIT_READ_TIMEOUT)
+        .await
         .ok()?;
     if !out.status.success() {
         return None;
@@ -2061,8 +2100,22 @@ mod tests {
         );
         no_hist_store.clear_caches_after_pull();
         assert!(no_hist_store.get_blog_post("2026-10-01-bare").is_some());
-        assert!(git_diff_names(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_empty());
-        assert!(git_log_range(Path::new("git"), no_hist_dir.path(), "HEAD", "HEAD").is_none());
+        assert!(rt
+            .block_on(git_diff_names(
+                Path::new("git"),
+                no_hist_dir.path(),
+                "HEAD",
+                "HEAD"
+            ))
+            .is_empty());
+        assert!(rt
+            .block_on(git_log_range(
+                Path::new("git"),
+                no_hist_dir.path(),
+                "HEAD",
+                "HEAD"
+            ))
+            .is_none());
         Ok(())
     }
 
@@ -2541,6 +2594,61 @@ mod tests {
 
         assert!(empty.join("posts/2026-10-02-b/README.md").is_file());
         assert_eq!(urls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn blog_store_rejects_dotfile_segments() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let post_dir = dir.path().join("posts/2026-10-01-post");
+        std::fs::create_dir_all(&post_dir)?;
+        std::fs::write(post_dir.join(".env"), "SECRET=1")?;
+        std::fs::write(post_dir.join("cover.png"), b"png")?;
+
+        let store = BlogStore::new(
+            dir.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        );
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", ".env")
+            .is_none());
+        assert!(store.resolve_post_asset(".hidden", "cover.png").is_none());
+        assert!(store
+            .resolve_post_asset("2026-10-01-post", "cover.png")
+            .is_some());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sync_from_git_sets_non_interactive_prompt_env(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir()?;
+        let fake_git = dir.path().join("fake-git.sh");
+        let captured = dir.path().join("captured-env");
+        let script = format!(
+            "#!/bin/sh\necho \"$GIT_TERMINAL_PROMPT\" >> \"{}\"\nexit 0\n",
+            captured.display()
+        );
+        std::fs::write(&fake_git, script)?;
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755))?;
+
+        let store = BlogStore::new(
+            dir.path().to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        )
+        .with_git_program(&fake_git);
+        let notified = store.sync_from_git("oneuptime.com", None).await?;
+        assert_eq!(notified, 0);
+        let seen = std::fs::read_to_string(&captured)?;
+        assert!(
+            seen.lines().all(|line| line == "0") && !seen.trim().is_empty(),
+            "expected GIT_TERMINAL_PROMPT=0, got: {seen:?}"
+        );
         Ok(())
     }
 }

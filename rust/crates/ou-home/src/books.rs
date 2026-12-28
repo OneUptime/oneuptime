@@ -20,6 +20,7 @@ use std::io::Read;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 pub const BOOK_PAYLOAD_VERSION: u32 = 1;
 pub const CONTENTS_SECTION_ID: &str = "contents";
@@ -949,15 +950,18 @@ pub type BookArchiveFetcher = Arc<
         + Sync,
 >;
 
+type InflightResult = Result<LoadedBook, String>;
+
 #[derive(Debug, Default)]
 struct BookCacheEntry {
     loaded: Option<LoadedBook>,
     /// When the last load failed and why, until a load succeeds.
     last_failure: Option<(u64, String)>,
+    /// Single in-flight download/parse shared by concurrent readers for this slug.
+    inflight: Option<watch::Receiver<Option<InflightResult>>>,
 }
 
-/// In-memory SWR cache for parsed books.
-pub struct BookStore {
+struct BookStoreInner {
     fetcher: BookArchiveFetcher,
     limits: EpubLimits,
     fresh_for_ms: u64,
@@ -965,10 +969,15 @@ pub struct BookStore {
     cache: Mutex<HashMap<String, BookCacheEntry>>,
 }
 
+/// In-memory SWR cache for parsed books.
+pub struct BookStore {
+    inner: Arc<BookStoreInner>,
+}
+
 impl std::fmt::Debug for BookStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BookStore")
-            .field("fresh_for_ms", &self.fresh_for_ms)
+            .field("fresh_for_ms", &self.inner.fresh_for_ms)
             .finish()
     }
 }
@@ -991,7 +1000,7 @@ pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
                 .timeout(Duration::from_secs(20))
                 .build()
                 .map_err(map_book_net_err)?;
-            let resp = client
+            let mut resp = client
                 .get(&url)
                 .header(
                     header::ACCEPT,
@@ -1018,15 +1027,62 @@ pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
                     "The book exceeds the maximum allowed byte limit.".to_string(),
                 ));
             }
-            let bytes = resp.bytes().await.map_err(map_book_net_err)?;
-            if bytes.len() > max_bytes {
-                return Err(BookError::Unavailable(
-                    "The book exceeded the byte limit while downloading.".to_string(),
-                ));
+            let initial_cap = resp
+                .content_length()
+                .and_then(|len| usize::try_from(len).ok())
+                .unwrap_or(0)
+                .min(max_bytes)
+                .min(64 * 1024);
+            let mut bytes = Vec::with_capacity(initial_cap);
+            while let Some(chunk) = resp.chunk().await.map_err(map_book_net_err)? {
+                if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(BookError::Unavailable(
+                        "The book exceeded the byte limit while downloading.".to_string(),
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
             }
-            Ok(bytes.to_vec())
+            Ok(bytes)
         })
     })
+}
+
+impl BookStoreInner {
+    async fn fetch_and_store(&self, slug: &str, book: &BookDefinition) -> InflightResult {
+        let fetched = (self.fetcher)(book.epub_url.clone()).await;
+        let result: Result<LoadedBook, String> = match fetched {
+            Ok(bytes) => parse_epub(bytes, self.limits)
+                .map(|parsed| {
+                    let payload = build_book_payload(book, parsed);
+                    // Strings, numbers and lists of them always serialize.
+                    let json = serde_json::to_string(&payload).unwrap_or_default();
+                    let digest = Sha256::digest(json.as_bytes());
+                    let etag = format!("\"{}\"", &URL_SAFE_NO_PAD.encode(digest)[..32]);
+                    LoadedBook {
+                        payload,
+                        json,
+                        etag,
+                        loaded_at_ms: now_ms(),
+                    }
+                })
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+
+        let mut guard = self.cache.lock();
+        let entry = guard.entry(slug.to_string()).or_default();
+        entry.inflight = None;
+        match &result {
+            Ok(loaded) => {
+                entry.loaded = Some(loaded.clone());
+                entry.last_failure = None;
+            }
+            Err(err) => {
+                entry.last_failure = Some((now_ms(), err.clone()));
+            }
+        }
+        result
+    }
 }
 
 impl BookStore {
@@ -1048,11 +1104,13 @@ impl BookStore {
         retry_after_failure_ms: u64,
     ) -> Self {
         Self {
-            fetcher,
-            limits,
-            fresh_for_ms,
-            retry_after_failure_ms,
-            cache: Mutex::new(HashMap::new()),
+            inner: Arc::new(BookStoreInner {
+                fetcher,
+                limits,
+                fresh_for_ms,
+                retry_after_failure_ms,
+                cache: Mutex::new(HashMap::new()),
+            }),
         }
     }
 
@@ -1062,55 +1120,63 @@ impl BookStore {
             return Ok(None);
         };
         let now = now_ms();
+        let waiter_or_leader: Option<watch::Receiver<Option<InflightResult>>>;
+        let leader_tx: Option<watch::Sender<Option<InflightResult>>>;
         {
-            let guard = self.cache.lock();
-            if let Some(entry) = guard.get(slug) {
-                let backing_off = entry.last_failure.as_ref().filter(|(failed_at, _)| {
-                    now.saturating_sub(*failed_at) < self.retry_after_failure_ms
-                });
-                if let Some(ref loaded) = entry.loaded {
-                    if now.saturating_sub(loaded.loaded_at_ms) < self.fresh_for_ms {
-                        return Ok(Some(loaded.clone()));
-                    }
-                    // Stale copy: serve immediately if within failure backoff.
-                    if backing_off.is_some() {
-                        return Ok(Some(loaded.clone()));
-                    }
-                } else if let Some((_, error)) = backing_off {
-                    return Err(BookError::Unavailable(error.clone()));
+            let mut guard = self.inner.cache.lock();
+            let entry = guard.entry(slug.to_string()).or_default();
+            let backing_off = entry.last_failure.as_ref().filter(|(failed_at, _)| {
+                now.saturating_sub(*failed_at) < self.inner.retry_after_failure_ms
+            });
+            if let Some(ref loaded) = entry.loaded {
+                let stale = now.saturating_sub(loaded.loaded_at_ms) >= self.inner.fresh_for_ms;
+                if stale && backing_off.is_none() && entry.inflight.is_none() {
+                    // Serve stale immediately while a single background refresh runs.
+                    let (tx, rx) = watch::channel(None);
+                    entry.inflight = Some(rx);
+                    let inner = Arc::clone(&self.inner);
+                    let slug_owned = slug.to_string();
+                    tokio::spawn(async move {
+                        let outcome = inner.fetch_and_store(&slug_owned, book).await;
+                        let _ = tx.send(Some(outcome));
+                    });
                 }
+                return Ok(Some(loaded.clone()));
+            }
+            if let Some(ref rx) = entry.inflight {
+                waiter_or_leader = Some(rx.clone());
+                leader_tx = None;
+            } else if let Some((_, error)) = backing_off {
+                return Err(BookError::Unavailable(error.clone()));
+            } else {
+                let (tx, rx) = watch::channel(None);
+                entry.inflight = Some(rx);
+                waiter_or_leader = None;
+                leader_tx = Some(tx);
             }
         }
 
-        match (self.fetcher)(book.epub_url.clone()).await {
-            Ok(bytes) => {
-                let parsed = parse_epub(bytes, self.limits)?;
-                let payload = build_book_payload(book, parsed);
-                // Strings, numbers and lists of them always serialize.
-                let json = serde_json::to_string(&payload).unwrap_or_default();
-                let digest = Sha256::digest(json.as_bytes());
-                let etag = format!("\"{}\"", &URL_SAFE_NO_PAD.encode(digest)[..32]);
-                let loaded = LoadedBook {
-                    payload,
-                    json,
-                    etag,
-                    loaded_at_ms: now_ms(),
-                };
-                let mut guard = self.cache.lock();
-                let entry = guard.entry(slug.to_string()).or_default();
-                entry.loaded = Some(loaded.clone());
-                entry.last_failure = None;
-                Ok(Some(loaded))
-            }
-            Err(err) => {
-                let mut guard = self.cache.lock();
-                let entry = guard.entry(slug.to_string()).or_default();
-                entry.last_failure = Some((now_ms(), err.to_string()));
-                if let Some(ref stale) = entry.loaded {
-                    return Ok(Some(stale.clone()));
-                }
-                Err(BookError::Unavailable(err.to_string()))
-            }
+        if let Some(mut rx) = waiter_or_leader {
+            let outcome = match rx.wait_for(Option::is_some).await {
+                Ok(guard) => guard.clone(),
+                Err(_) => None,
+            };
+            return match outcome {
+                Some(Ok(loaded)) => Ok(Some(loaded)),
+                Some(Err(err)) => Err(BookError::Unavailable(err)),
+                None => Err(BookError::Unavailable(
+                    "In-flight book load ended unexpectedly.".to_string(),
+                )),
+            };
+        }
+
+        let outcome = self.inner.fetch_and_store(slug, book).await;
+        if let Some(tx) = leader_tx {
+            let _ = tx.send(Some(outcome.clone()));
+        }
+        match outcome {
+            Ok(loaded) => Ok(Some(loaded)),
+            Err(err) => Err(BookError::Unavailable(err)),
         }
     }
 
@@ -1838,6 +1904,97 @@ mod tests {
 
         assert_eq!(book.payload.title, "Back to Metal");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn book_store_coalesces_concurrent_cold_fetches() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let epub = minimal_epub_bytes();
+
+        let fetcher: BookArchiveFetcher = {
+            let calls = Arc::clone(&calls);
+            let gate = Arc::clone(&gate);
+            let started = Arc::clone(&started);
+            Arc::new(move |_| {
+                let calls = Arc::clone(&calls);
+                let gate = Arc::clone(&gate);
+                let started = Arc::clone(&started);
+                let data = epub.clone();
+                Box::pin(async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_waiters();
+                    gate.notified().await;
+                    Ok(data)
+                })
+            })
+        };
+        let store = Arc::new(BookStore::with_fetcher(
+            fetcher,
+            EpubLimits::default(),
+            60_000,
+            60_000,
+        ));
+
+        let s1 = Arc::clone(&store);
+        let t1 = tokio::spawn(async move { s1.get_book("back-to-metal").await });
+        started.notified().await;
+        let s2 = Arc::clone(&store);
+        let t2 = tokio::spawn(async move { s2.get_book("back-to-metal").await });
+        tokio::task::yield_now().await;
+        gate.notify_waiters();
+
+        let b1 = joined(t1).await??.ok_or("first caller got none")?;
+        let b2 = joined(t2).await??.ok_or("second caller got none")?;
+        assert_eq!(b1.etag, b2.etag);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn book_store_serves_stale_immediately_while_refreshing_in_background(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release_refresh = Arc::new(tokio::sync::Notify::new());
+        let refresh_started = Arc::new(tokio::sync::Notify::new());
+        let epub = minimal_epub_bytes();
+
+        let fetcher: BookArchiveFetcher = {
+            let calls = Arc::clone(&calls);
+            let release_refresh = Arc::clone(&release_refresh);
+            let refresh_started = Arc::clone(&refresh_started);
+            Arc::new(move |_| {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let release_refresh = Arc::clone(&release_refresh);
+                let refresh_started = Arc::clone(&refresh_started);
+                let data = epub.clone();
+                Box::pin(async move {
+                    if n > 0 {
+                        refresh_started.notify_waiters();
+                        release_refresh.notified().await;
+                    }
+                    Ok(data)
+                })
+            })
+        };
+        let store = BookStore::with_fetcher(fetcher, EpubLimits::default(), 0, 60_000);
+        let first = store
+            .get_book("back-to-metal")
+            .await?
+            .ok_or("initial book missing")?;
+        // Second call sees a stale copy and returns immediately without waiting for release_refresh.
+        let second = tokio::time::timeout(Duration::from_secs(1), store.get_book("back-to-metal"))
+            .await??
+            .ok_or("stale book missing")?;
+        assert_eq!(first.etag, second.etag);
+        refresh_started.notified().await;
+        // Concurrent third call does not spawn a second refresh.
+        let _ = store.get_book("back-to-metal").await?;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        release_refresh.notify_waiters();
         Ok(())
     }
 }

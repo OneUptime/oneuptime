@@ -287,11 +287,16 @@ async fn build_app_server_with_context(
     fatal_tx: Option<watch::Sender<Option<String>>>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
     if config.role == AppRole::Home {
-        let home_cfg = ou_home::HomeServerConfig {
-            host: config.host.clone(),
-            home_url: format!("{}://{}", config.http_protocol, config.host),
-            ..ou_home::HomeServerConfig::default()
-        };
+        let mut home_warnings = Vec::new();
+        let home_cfg = ou_home::HomeServerConfig::from_env(
+            config,
+            env,
+            ou_home::HomeServerConfigOverrides::default(),
+            &mut home_warnings,
+        );
+        for warning in &home_warnings {
+            tracing::warn!("{}: {}", warning.key, warning.message);
+        }
         let home_state = ou_home::HomeState::new(home_cfg)?;
         return Ok((ou_home::build_home_router(home_state, state), None));
     }

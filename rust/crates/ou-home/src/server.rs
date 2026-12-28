@@ -35,6 +35,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
+use ou_config::{AppConfig, ConfigWarning, EnvSource};
 use ou_runtime::{build_runtime_router, RuntimeState};
 #[cfg(test)]
 use ou_security::client_ip::MAX_IP_CANDIDATE_LENGTH;
@@ -153,6 +154,181 @@ impl Default for HomeServerConfig {
             cluster_key: None,
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
             hsts_max_age_seconds: DEFAULT_HSTS_MAX_AGE_SECONDS,
+        }
+    }
+}
+
+/// Optional CLI directory overrides when constructing [`HomeServerConfig::from_env`].
+#[derive(Debug, Clone, Default)]
+pub struct HomeServerConfigOverrides {
+    /// Override for `HOME_STATIC_DIR`.
+    pub static_dir: Option<PathBuf>,
+    /// Override for `HOME_TAILWIND_DIR`.
+    pub tailwind_dir: Option<PathBuf>,
+    /// Override for `BLOG_ROOT_PATH`.
+    pub blog_dir: Option<PathBuf>,
+}
+
+fn first_existing_dir(candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| p.is_dir())
+}
+
+fn first_existing_file(candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+fn resolve_opt_dir(
+    cli_val: Option<PathBuf>,
+    env: &EnvSource,
+    env_key: &str,
+    defaults: &[&str],
+) -> Option<PathBuf> {
+    cli_val
+        .or_else(|| env.get_non_empty(env_key).map(PathBuf::from))
+        .or_else(|| first_existing_dir(defaults))
+}
+
+fn resolve_opt_file(env: &EnvSource, env_key: &str, defaults: &[&str]) -> Option<PathBuf> {
+    env.get_non_empty(env_key)
+        .map(PathBuf::from)
+        .or_else(|| first_existing_file(defaults))
+}
+
+impl HomeServerConfig {
+    /// Builds `HomeServerConfig` from validated `AppConfig`, `EnvSource`, and optional CLI path
+    /// overrides, auto-discovering standard container paths (`/usr/src/...`) when present on disk.
+    /// Any setting that falls back to its default is appended to `warnings`.
+    pub fn from_env(
+        app_config: &AppConfig,
+        env: &EnvSource,
+        overrides: HomeServerConfigOverrides,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Self {
+        let host = app_config.host.clone();
+        let home_url = format!("{}://{host}", app_config.http_protocol);
+        // As `GoogleTagManagerEnabled` in EnvironmentConfig.ts: only where billing is on (exactly
+        // "true"), so a self-hosted install never loads googletagmanager.com; on there by default.
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
+        let enable_gtm = billing_enabled
+            && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
+        let disable_mcp_oauth = env.parse_switch("DISABLE_MCP_OAUTH", false, false, warnings);
+        let app_port = env.parse_port("APP_PORT", 3002, warnings);
+        let api_host = env
+            .get_non_empty("SERVER_APP_HOSTNAME")
+            .map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.starts_with('[') {
+                    if trimmed.contains("]:") {
+                        trimmed.to_string()
+                    } else {
+                        format!("{trimmed}:{app_port}")
+                    }
+                } else if trimmed.contains(':') {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed}:{app_port}")
+                }
+            })
+            .or_else(|| env.get_non_empty("APP_API_HOSTNAME"))
+            .unwrap_or_else(|| format!("app:{app_port}"));
+
+        let blog_root = overrides
+            .blog_dir
+            .or_else(|| env.get_non_empty("BLOG_ROOT_PATH").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/usr/src/blog"));
+
+        // Said when it falls back, as `TrustedProxyHops` in EnvironmentConfig.ts is.
+        let trusted_proxy_hops = env.get_non_empty("TRUSTED_PROXY_HOPS").map_or(
+            DEFAULT_TRUSTED_PROXY_HOPS,
+            |raw| {
+                raw.parse::<usize>().unwrap_or_else(|_| {
+                    warnings.push(ConfigWarning {
+                        key: "TRUSTED_PROXY_HOPS".to_string(),
+                        message: format!(
+                            "invalid proxy hop count '{raw}' (expected a whole number, 0 or more), falling back to {DEFAULT_TRUSTED_PROXY_HOPS}"
+                        ),
+                    });
+                    DEFAULT_TRUSTED_PROXY_HOPS
+                })
+            },
+        );
+        let hsts_max_age_seconds = env
+            .get_non_empty("HSTS_MAX_AGE_SECONDS")
+            .and_then(|raw| {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    trimmed.parse::<u64>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(DEFAULT_HSTS_MAX_AGE_SECONDS);
+
+        Self {
+            host,
+            home_url,
+            enable_google_tag_manager: enable_gtm,
+            mcp_oauth_enabled: !disable_mcp_oauth,
+            static_dir: resolve_opt_dir(
+                overrides.static_dir,
+                env,
+                "HOME_STATIC_DIR",
+                &["/usr/src/app/Static", "Static"],
+            ),
+            tailwind_dir: resolve_opt_dir(
+                overrides.tailwind_dir,
+                env,
+                "HOME_TAILWIND_DIR",
+                &["/usr/src/app/build/tailwind", "build/tailwind"],
+            ),
+            blog_root,
+            blog_history_root: resolve_opt_dir(
+                None,
+                env,
+                "BLOG_HISTORY_PATH",
+                &["/usr/src/blog-history"],
+            ),
+            install_script_path: resolve_opt_file(
+                env,
+                "INSTALL_SCRIPT_PATH",
+                &["/usr/src/app/Scripts/Install.sh", "Scripts/Install.sh"],
+            ),
+            compose_quickstart_path: resolve_opt_file(
+                env,
+                "COMPOSE_QUICKSTART_PATH",
+                &["/usr/src/compose.quickstart.yml", "compose.quickstart.yml"],
+            ),
+            compose_seccomp_path: resolve_opt_file(
+                env,
+                "COMPOSE_SECCOMP_PATH",
+                &[
+                    "/usr/src/compose.quickstart.seccomp.json",
+                    "compose.quickstart.seccomp.json",
+                ],
+            ),
+            vendor_assets_dir: resolve_opt_dir(
+                None,
+                env,
+                "VENDOR_ASSETS_DIR",
+                &["/usr/src/Common/Static/Vendor"],
+            ),
+            brand_assets_dir: resolve_opt_dir(
+                None,
+                env,
+                "BRAND_ASSETS_DIR",
+                &["/usr/src/Common/Static/Brand"],
+            ),
+            mermaid_assets_dir: resolve_opt_dir(
+                None,
+                env,
+                "MERMAID_ASSETS_DIR",
+                &["/usr/src/Common/build/mermaid-browser"],
+            ),
+            reseller_inquiry_email: env.get_non_empty("RESELLER_INQUIRY_EMAIL"),
+            notification_email_url: format!("http://{api_host}/api/notification/email/send"),
+            cluster_key: env.get_non_empty("ONEUPTIME_SECRET"),
+            trusted_proxy_hops,
+            hsts_max_age_seconds,
         }
     }
 }
@@ -1670,8 +1846,13 @@ async fn handle_fallback(
         let ver_query = uri
             .query()
             .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("v=")));
-        if let Some(resp) = st.static_assets.try_serve(path, ver_query, &headers) {
-            return resp;
+        if let Ok(decoded_path) = percent_decode_str(path).decode_utf8() {
+            if let Some(resp) = st
+                .static_assets
+                .try_serve(&decoded_path, ver_query, &headers)
+            {
+                return resp;
+            }
         }
     }
 
@@ -3675,6 +3856,37 @@ mod tests {
         assert_eq!(oss_status, StatusCode::OK);
         assert!(oss_html.contains(r#"href="/legal/contact""#));
         assert!(!oss_html.contains(r#"href="/contact""#));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn static_fallback_percent_decodes_names_while_blocking_encoded_traversal_and_dotfiles(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let static_root = dir.path().join("static");
+        std::fs::create_dir_all(&static_root)?;
+        std::fs::write(static_root.join("my file.txt"), "hello world")?;
+        std::fs::write(static_root.join(".env"), "SECRET=1")?;
+        std::fs::write(dir.path().join("outside.txt"), "outside")?;
+
+        let cfg = HomeServerConfig {
+            static_dir: Some(static_root),
+            ..HomeServerConfig::default()
+        };
+        let state = HomeState::new(cfg)?;
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "static-decode");
+        runtime.gate().open();
+        let app = build_home_router(state, runtime);
+
+        let (ok_status, _, ok_body) = get_text(&app, "/my%20file.txt").await?;
+        assert_eq!(ok_status, StatusCode::OK);
+        assert_eq!(ok_body, "hello world");
+
+        let (dot_status, _, _) = get_text(&app, "/%2eenv").await?;
+        assert_eq!(dot_status, StatusCode::NOT_FOUND);
+
+        let (trav_status, _, _) = get_text(&app, "/%2e%2e/outside.txt").await?;
+        assert_eq!(trav_status, StatusCode::NOT_FOUND);
         Ok(())
     }
 }

@@ -5,12 +5,12 @@
 use crate::templates::encode_uri_component;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ou_security::client_ip::RateLimitClient;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -150,6 +150,16 @@ impl FixedWindowRateLimiter {
         if needs_reset {
             let LimiterInner { windows, order, .. } = &mut *inner;
             windows.remove(key);
+            // Drop stale tombstones at the head so repeated key expirations do not leak memory.
+            while let Some((head_key, head_gen)) = order.front() {
+                let is_live = windows
+                    .get(head_key)
+                    .is_some_and(|w| w.generation == *head_gen);
+                if is_live {
+                    break;
+                }
+                order.pop_front();
+            }
             // Evict oldest keys until there is room. Every tracked key has its own entry in
             // `order`; entries whose key was since reset or evicted are skipped.
             while let Some((oldest_key, oldest_gen)) =
@@ -161,6 +171,13 @@ impl FixedWindowRateLimiter {
                 {
                     windows.remove(&oldest_key);
                 }
+            }
+            if order.len() > self.max_keys.saturating_mul(2) {
+                order.retain(|(entry_key, entry_gen)| {
+                    windows
+                        .get(entry_key)
+                        .is_some_and(|w| w.generation == *entry_gen)
+                });
             }
             inner.next_gen = inner.next_gen.wrapping_add(1);
             let gen = inner.next_gen;
@@ -201,27 +218,16 @@ impl FixedWindowRateLimiter {
     }
 }
 
-/// Maps a sender IP to its rate-limit key: IPv4 verbatim, IPv6 collapsed to its `/64` prefix.
+/// Maps a sender IP to its rate-limit key: IPv4 (and embedded IPv4 such as IPv4-mapped,
+/// NAT64, 6to4, Teredo) verbatim, native IPv6 collapsed to its `/64` prefix.
 pub fn sender_rate_limit_key(client_ip: Option<&str>) -> String {
     let raw = client_ip
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(UNKNOWN_SENDER);
     let cleaned = raw.split('%').next().unwrap_or(raw);
-    let Ok(ip) = cleaned.parse::<IpAddr>() else {
-        return raw.to_string();
-    };
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => {
-            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
-                return mapped_v4.to_string();
-            }
-            let segs = v6.segments();
-            let prefix = Ipv6Addr::new(segs[0], segs[1], segs[2], segs[3], 0, 0, 0, 0);
-            format!("{prefix}/64")
-        }
-    }
+    let client = RateLimitClient::from_client_ip(cleaned);
+    client.ipv6_network_64.unwrap_or(client.address)
 }
 
 // ============================================================================
@@ -1363,5 +1369,47 @@ mod tests {
         );
         assert_eq!(logged, [OVERALL_LIMIT_WARNING]);
         Ok(())
+    }
+
+    #[test]
+    fn fixed_window_rate_limiter_compacts_expired_order_entries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+        let clock_now = Arc::clone(&now);
+        let limiter = FixedWindowRateLimiter::new(
+            5,
+            100,
+            10,
+            Some(Arc::new(move || {
+                clock_now.load(std::sync::atomic::Ordering::SeqCst)
+            })),
+        )?;
+        for step in 0..500u64 {
+            now.store(1_000 + step * 200, std::sync::atomic::Ordering::SeqCst);
+            assert!(limiter.consume("same-sender").allowed);
+        }
+        assert_eq!(limiter.size(), 1);
+        assert!(
+            limiter.state.lock().order.len() <= 20,
+            "order queue grew unbounded: {}",
+            limiter.state.lock().order.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sender_rate_limit_key_unwraps_nat64_6to4_and_teredo_ipv4() {
+        assert_eq!(
+            sender_rate_limit_key(Some("64:ff9b::198.51.100.7")),
+            "198.51.100.7"
+        );
+        assert_eq!(
+            sender_rate_limit_key(Some("2002:cb00:710a::1")),
+            "203.0.113.10"
+        );
+        assert_eq!(
+            sender_rate_limit_key(Some("2001:db8:abcd:1234::1%eth0")),
+            "2001:db8:abcd:1234::/64"
+        );
     }
 }
