@@ -410,7 +410,7 @@ describe("NUMBER_PREFIX_COLUMNS", () => {
  * previews is what the next incident, alert, episode or event gets.
  */
 describe("the Rust server numbers new records with NumberPrefixUtil::format_number", () => {
-  const INCIDENTS_SRC_DIR: string = path.resolve(
+  const RUST_CRATES_DIR: string = path.resolve(
     __dirname,
     "..",
     "..",
@@ -419,38 +419,71 @@ describe("the Rust server numbers new records with NumberPrefixUtil::format_numb
     "..",
     "rust",
     "crates",
+  );
+  const INCIDENTS_SRC_DIR: string = path.join(
+    RUST_CRATES_DIR,
     "ou-domain-incidents",
     "src",
   );
 
-  test("NumberKind covers all six record kinds and take_next_number formats through NumberPrefixUtil::format_number", () => {
-    const stateSource: string = readRustModuleSource(
-      path.join(INCIDENTS_SRC_DIR, "state"),
+  test("project defaults list all six prefix columns and NumberPrefixUtil formats with # as fallback", () => {
+    const projectDefaultsSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-domain-core",
+        "src",
+        "project_defaults",
+        "settings_rules.rs",
+      ),
+      "utf8",
     );
     const timelineSource: string = fs.readFileSync(
       path.join(INCIDENTS_SRC_DIR, "state_timeline.rs"),
       "utf8",
     );
 
-    for (const variant of [
-      "Incident",
-      "Alert",
-      "ScheduledMaintenance",
-      "IncidentEpisode",
-      "AlertEpisode",
-      "SecurityCase",
+    for (const column of [
+      "incidentNumberPrefix",
+      "incidentEpisodeNumberPrefix",
+      "alertNumberPrefix",
+      "alertEpisodeNumberPrefix",
+      "scheduledMaintenanceNumberPrefix",
+      "securityCaseNumberPrefix",
     ]) {
-      expect(stateSource).toContain(variant);
+      expect(projectDefaultsSource).toContain(`"${column}"`);
     }
 
     expect(timelineSource).toContain(
-      "NumberPrefixUtil::format_number(prefix.as_deref(), counter)",
+      'pub const DEFAULT_PREFIX: &\'static str = "#";',
+    );
+    expect(timelineSource).toContain(
+      "pub fn format_number(prefix: Option<&str>, number: i64) -> String",
     );
   });
 
-  test("RecordHooks writes incidentNumberWithPrefix and alertNumberWithPrefix through NumberPrefixUtil::format_number", () => {
+  test("creation hooks format all six numbered record kinds from their project prefix columns", () => {
     const recordsSource: string = readRustModuleSource(
       path.join(INCIDENTS_SRC_DIR, "hooks", "records"),
+    );
+    const maintSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-model-hooks",
+        "src",
+        "resource_defaults",
+        "domain_monitor_maint.rs",
+      ),
+      "utf8",
+    );
+    const securityCaseSource: string = fs.readFileSync(
+      path.join(
+        RUST_CRATES_DIR,
+        "ou-domain-platform",
+        "src",
+        "security_data_hooks",
+        "security_case.rs",
+      ),
+      "utf8",
     );
 
     expect(recordsSource).toContain(
@@ -460,7 +493,27 @@ describe("the Rust server numbers new records with NumberPrefixUtil::format_numb
       'number_with_prefix_column: "alertNumberWithPrefix"',
     );
     expect(recordsSource).toContain(
+      'prefix_column: "incidentEpisodeNumberPrefix"',
+    );
+    expect(recordsSource).toContain(
+      'prefix_column: "alertEpisodeNumberPrefix"',
+    );
+    expect(recordsSource).toContain(
       "NumberPrefixUtil::format_number(prefix, number)",
+    );
+    expect(recordsSource).toContain(
+      "NumberPrefixUtil::format_number(prefix.as_deref(), number)",
+    );
+
+    expect(maintSource).toContain('"scheduledMaintenanceNumberPrefix"');
+    expect(maintSource).toContain('"scheduledMaintenanceNumberWithPrefix"');
+    expect(maintSource).toContain(
+      "format_number_with_prefix(prefix.as_deref(), counter)",
+    );
+
+    expect(securityCaseSource).toContain('"securityCaseNumberPrefix"');
+    expect(securityCaseSource).toContain(
+      "format_case_number_with_prefix(prefix.as_deref(), c)",
     );
   });
 });

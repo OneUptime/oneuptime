@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "Gebruikers automatisch provisioneren",
   "Auto Recharge": "Automatisch bijvullen",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "Automatisch opwaarderen ingeschakeld",
   "Auto Recharge could not bill {{marketplace}}.": "Automatisch bijvullen kon niet via {{marketplace}} worden gefactureerd.",
   "Auto Recharge could not charge the card.": "Automatisch bijvullen kon de kaart niet belasten.",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

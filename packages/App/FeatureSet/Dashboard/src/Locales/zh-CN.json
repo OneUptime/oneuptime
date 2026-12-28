@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "自动预配用户",
   "Auto Recharge": "自动充值",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "已启用自动充值",
   "Auto Recharge could not bill {{marketplace}}.": "自动充值未能通过 {{marketplace}} 计费。",
   "Auto Recharge could not charge the card.": "自动充值未能从银行卡扣款。",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

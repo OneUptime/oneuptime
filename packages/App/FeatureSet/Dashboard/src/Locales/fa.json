@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "تأمین خودکار کاربران",
   "Auto Recharge": "شارژ خودکار",
   "Auto Recharge Amount": "مبلغ شارژ خودکار",
-  "Auto Recharge Enabled": "شارژ خودکار فعال است",
   "Auto Recharge could not bill {{marketplace}}.": "شارژ خودکار نتوانست هزینه را از طریق {{marketplace}} دریافت کند.",
   "Auto Recharge could not charge the card.": "شارژ خودکار نتوانست مبلغ را از کارت کسر کند.",
   "Auto Recharge when current balance falls to": "شارژ خودکار وقتی موجودی فعلی می‌رسد به",

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
 import path from "path";
-import { readRustModuleSource } from "../../Helpers/RustSource";
 import OneUptimeDate from "../../../Types/Date";
 import RunnerLiveStatus, {
   RUNNER_ALIVE_WINDOW_IN_MINUTES,
@@ -257,7 +257,7 @@ describe("getRunnerLiveStatusLabel", () => {
 });
 
 describe("the alive window is shared with the server", () => {
-  const RUNBOOK_ENGINE: string = path.join(
+  const RUNNER_STATUS_WORKER: string = path.join(
     __dirname,
     "..",
     "..",
@@ -266,35 +266,44 @@ describe("the alive window is shared with the server", () => {
     "..",
     "rust",
     "crates",
-    "ou-runbook",
+    "ou-workers",
     "src",
-    "engine",
+    "executors",
+    "runner_status.rs",
   );
+  const ALIVE_WINDOW_PATTERN: RegExp =
+    /pub const RUNNER_ALIVE_WINDOW_IN_MINUTES: i64 = (\d+);/;
 
   test("the UI alive window is five minutes", () => {
     expect(RUNNER_ALIVE_WINDOW_IN_MINUTES).toBe(5);
   });
 
-  test("the Rust runbook engine defines RUNNER_ALIVE_WINDOW_MS and uses it in Runner:UpdateLiveStatus", () => {
-    const source: string = readRustModuleSource(RUNBOOK_ENGINE);
+  test("the Rust worker defines RUNNER_ALIVE_WINDOW_IN_MINUTES and uses it in Runner:UpdateLiveStatus", () => {
+    const source: string = fs.readFileSync(RUNNER_STATUS_WORKER, "utf8");
+    const match: RegExpExecArray | null = ALIVE_WINDOW_PATTERN.exec(source);
 
-    expect(source).toContain("pub const RUNNER_ALIVE_WINDOW_MS: i64 =");
-    expect(source).toContain("pub fn sweep_update_live_status(");
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBe(RUNNER_ALIVE_WINDOW_IN_MINUTES);
     expect(source).toContain(
-      "let cutoff = now - ChronoDuration::milliseconds(RUNNER_ALIVE_WINDOW_MS);",
+      'pub const RUNNER_LIVE_STATUS_JOB_NAME: &str = "Runner:UpdateLiveStatus";',
+    );
+    expect(source).toContain(
+      ".get_heartbeat_cutoff(RUNNER_ALIVE_WINDOW_IN_MINUTES, now, ComesBack::SOON)",
     );
   });
 
   test("Runner:UpdateLiveStatus only transitions stale Connected runners to Disconnected", () => {
-    const source: string = readRustModuleSource(RUNBOOK_ENGINE);
-    const fnStart: number = source.indexOf("pub fn sweep_update_live_status(");
-    const fnEnd: number = source.indexOf("\n    }", fnStart);
-    const body: string = source.slice(fnStart, fnEnd);
+    const source: string = fs.readFileSync(RUNNER_STATUS_WORKER, "utf8");
 
-    expect(body).toContain(
-      "if *status == RunnerConnectionStatus::Connected && *last_alive < cutoff",
+    expect(source).toContain(
+      'r."connectionStatus" = \'connected\' AND r."lastAlive" <= $2',
     );
-    expect(body).toContain("*status = RunnerConnectionStatus::Disconnected;");
-    expect(body).not.toContain("*status = RunnerConnectionStatus::Connected;");
+    expect(source).toContain(
+      'UPDATE "Runner" SET "connectionStatus" = \'disconnected\'',
+    );
+    expect(source).toContain(
+      'WHERE "_id" = $1 AND "connectionStatus" = \'connected\' AND "lastAlive" = $2',
+    );
+    expect(source).not.toContain("SET \"connectionStatus\" = 'connected'");
   });
 });

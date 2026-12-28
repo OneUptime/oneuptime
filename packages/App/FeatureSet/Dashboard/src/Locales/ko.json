@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "사용자 자동 프로비저닝",
   "Auto Recharge": "자동 충전",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "자동 충전 활성화됨",
   "Auto Recharge could not bill {{marketplace}}.": "자동 충전이 {{marketplace}}를 통해 청구하지 못했습니다.",
   "Auto Recharge could not charge the card.": "자동 충전이 카드에 결제하지 못했습니다.",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

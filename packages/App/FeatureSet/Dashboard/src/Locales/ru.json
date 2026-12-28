@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "Автоматическое предоставление пользователей",
   "Auto Recharge": "Автопополнение",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "Автопополнение включено",
   "Auto Recharge could not bill {{marketplace}}.": "Автопополнению не удалось выставить счёт через {{marketplace}}.",
   "Auto Recharge could not charge the card.": "Автопополнению не удалось списать оплату с карты.",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

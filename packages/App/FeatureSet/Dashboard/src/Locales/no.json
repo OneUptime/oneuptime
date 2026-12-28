@@ -6267,7 +6267,6 @@
   "Auto Provision Users": "Automatisk klargjøring av brukere",
   "Auto Recharge": "Automatisk påfylling",
   "Auto Recharge Amount": "Auto Recharge Amount",
-  "Auto Recharge Enabled": "Automatisk gjenoppladning aktivert",
   "Auto Recharge could not bill {{marketplace}}.": "Automatisk påfylling kunne ikke faktureres via {{marketplace}}.",
   "Auto Recharge could not charge the card.": "Automatisk påfylling kunne ikke belaste kortet.",
   "Auto Recharge when current balance falls to": "Auto Recharge when current balance falls to",

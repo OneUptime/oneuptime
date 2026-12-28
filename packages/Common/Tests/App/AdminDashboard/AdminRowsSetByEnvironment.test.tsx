@@ -99,6 +99,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import { JSONObject } from "../../../Types/JSON";
 import LlmType from "../../../Types/LLM/LlmType";
+import { BILLING_ENABLED } from "../../../UI/Config";
 import API from "../../../UI/Utils/API/API";
 import { withoutIsolates } from "../../../UI/Utils/CodeReadsAsWritten";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -144,9 +145,27 @@ const LLM_PROVIDERS: List = {
   mark: "Set by GLOBAL_LLM_PROVIDER_*",
   sentence:
     "Set by GLOBAL_LLM_PROVIDER_* in config.env (vllm.globalProvider, extraEnv in the Helm chart's values). Change it there and restart OneUptime.",
-  labels: ["Additional Parameters", "Response Timeout (Seconds)"],
+  labels: [
+    "Additional Parameters",
+    "Response Timeout (Seconds)",
+    ...(BILLING_ENABLED
+      ? [
+          "Cost Per Million Tokens (USD Cents)",
+          "Fast Model Cost Per Million Tokens (USD Cents)",
+        ]
+      : []),
+  ],
   firstLabelInFull: "LLM Provider",
-  sent: ["additionalParams", "requestTimeoutInSeconds"],
+  sent: [
+    "additionalParams",
+    "requestTimeoutInSeconds",
+    ...(BILLING_ENABLED
+      ? [
+          "costPerMillionTokensInUSDCents",
+          "fastModelCostPerMillionTokensInUSDCents",
+        ]
+      : []),
+  ],
   isDeletedHere: false,
 };
 
