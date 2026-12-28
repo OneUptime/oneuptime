@@ -48,50 +48,6 @@ const EVERY_MONTH: Recurring = Recurring {
     interval_count: 1.0,
 };
 
-/// Computes the earliest reminder time strictly after `now` from `starts_at` minus
-/// each `Recurring` interval entry (`sendSubscriberNotificationsOnBeforeTheEvent`).
-pub fn compute_next_reminder_time(
-    starts_at: DateTime<Utc>,
-    reminders_json: Option<&Value>,
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let arr = reminders_json?.as_array()?;
-    let mut best: Option<DateTime<Utc>> = None;
-    for entry in arr {
-        let Some(delta) = parse_recurring_duration(entry) else {
-            continue;
-        };
-        let candidate = ou_tz::earlier(starts_at, Some(delta));
-        if candidate > now && best.is_none_or(|b| candidate < b) {
-            best = Some(candidate);
-        }
-    }
-    best
-}
-
-pub(super) fn parse_recurring_duration(entry: &Value) -> Option<ChronoDuration> {
-    let val_obj = entry.get("value").unwrap_or(entry);
-    let interval_type = val_obj
-        .get("intervalType")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let count = val_obj
-        .get("intervalCount")
-        .and_then(|c| c.get("value").or(Some(c)))
-        .and_then(Value::as_i64)
-        .unwrap_or(1)
-        .max(1);
-    match interval_type {
-        "Minute" | "Minutes" => ChronoDuration::try_minutes(count),
-        "Hour" | "Hours" => ChronoDuration::try_hours(count),
-        "Day" | "Days" => ChronoDuration::try_days(count),
-        "Week" | "Weeks" => ChronoDuration::try_weeks(count),
-        "Month" | "Months" => ChronoDuration::try_days(count.checked_mul(30)?),
-        "Year" | "Years" => ChronoDuration::try_days(count.checked_mul(365)?),
-        _ => None,
-    }
-}
-
 /// Adds `days` whole calendar days in `tz` while keeping local wall-clock time
 /// across DST transitions (matching Node's `Recurring.getOccurrence`).
 pub(super) fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
@@ -1381,11 +1337,14 @@ pub(super) async fn build_status_page_report_data(
     .collect();
 
     let resource_rows = sqlx::query(
-        r#"SELECT "_id", "displayName", "monitorId", "monitorGroupId",
-                  "statusPageGroupId", "uptimePercentPrecision"
-           FROM "StatusPageResource"
-           WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "_id" ASC"#,
+        r#"SELECT r."_id", r."displayName", r."monitorId", r."monitorGroupId",
+                  r."statusPageGroupId", r."uptimePercentPrecision"
+           FROM "StatusPageResource" r
+           LEFT JOIN "Monitor" m ON m."_id" = r."monitorId" AND m."deletedAt" IS NULL
+           WHERE r."statusPageId" = $1
+             AND r."deletedAt" IS NULL
+             AND COALESCE(m."isArchived", false) = false
+           ORDER BY r."order" ASC, r."_id" ASC"#,
     )
     .bind(page.id)
     .fetch_all(pool)
@@ -1436,10 +1395,14 @@ pub(super) async fn build_status_page_report_data(
     let mut monitors_in_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     if !monitor_group_ids.is_empty() {
         let mgr_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "monitorGroupId", "monitorId"
-               FROM "MonitorGroupResource"
-               WHERE "monitorGroupId" = ANY($1::uuid[])
-                 AND "deletedAt" IS NULL"#,
+            r#"SELECT mgr."monitorGroupId", mgr."monitorId"
+               FROM "MonitorGroupResource" mgr
+               JOIN "Monitor" m
+                 ON m."_id" = mgr."monitorId"
+                AND m."deletedAt" IS NULL
+                AND COALESCE(m."isArchived", false) = false
+               WHERE mgr."monitorGroupId" = ANY($1::uuid[])
+                 AND mgr."deletedAt" IS NULL"#,
         )
         .bind(&monitor_group_ids)
         .fetch_all(pool)

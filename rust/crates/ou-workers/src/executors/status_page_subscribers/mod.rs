@@ -92,11 +92,10 @@ pub use public_note_reach::{
 };
 pub use reminders::send_scheduled_maintenance_subscriber_reminders;
 pub use reports::{
-    build_test_status_page_report, compute_next_reminder_time, merge_time_intervals_secs,
-    resolve_status_page_report_period, send_status_page_reports, StatusPageReportPeriod,
-    StatusPageReportPeriodTexts, TestReportRefusal, TestStatusPageReport,
-    STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE, STATUS_PAGE_GONE_MESSAGE,
-    STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
+    build_test_status_page_report, merge_time_intervals_secs, resolve_status_page_report_period,
+    send_status_page_reports, StatusPageReportPeriod, StatusPageReportPeriodTexts,
+    TestReportRefusal, TestStatusPageReport, STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
+    STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
 pub use rollups::flush_due_email_rollups;
 pub(crate) use sending::remove_old_sendings;
