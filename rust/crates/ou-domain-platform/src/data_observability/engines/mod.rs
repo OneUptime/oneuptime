@@ -168,7 +168,7 @@ pub trait CatalogSession: Send {
 pub async fn open_engine_catalog(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
     transport: Arc<dyn ConnectorTransport>,
 ) -> Result<Box<dyn CatalogSession>, EngineError> {
     match engine {
@@ -201,7 +201,7 @@ pub async fn open_engine_catalog(
         )),
         "dataverse" => Ok(Box::new(dataverse::DataverseCatalog::open(
             connection_string,
-            approved.clone(),
+            approved,
             transport,
         )?)),
         other => Err(EngineError::plain(format!(

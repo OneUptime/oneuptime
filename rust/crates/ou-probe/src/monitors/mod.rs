@@ -59,8 +59,8 @@ use crate::monitors::retry_hints::{criteria_array, resolve_step_retry_hints, ret
 use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::smtp_egress::{SmtpEgress, SMTP_PORT};
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
-use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
+use crate::monitors::sql::{js_truthy, Onward};
 use crate::monitors::ssl::{check_certificate_with_resolver, no_certificate_seen, SslCheckRequest};
 use crate::monitors::status_page::{
     check_external_status_page, ExternalStatusPageConfig, PageScope,
@@ -88,9 +88,10 @@ use crate::wire::{
     NtpMonitorResponse, PingMonitorResponse, ProbeMonitorResponse, SnmpMonitorResponse,
     SqlMonitorResponse, SslMonitorResponse, TaggedDestination, TaggedPort, TraceRoute,
 };
+use async_trait::async_trait;
 use chrono::Utc;
 use http::Method;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{Hosts, SsrfPolicy};
 use ou_runtime::app_metrics::probe as metrics;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -1659,6 +1660,17 @@ fn outcome_of(response: &Option<ProbeMonitorResponse>) -> &'static str {
     }
 }
 
+/// Where a server may send a check on to: to the hosts that the check could name itself.
+#[async_trait]
+impl Hosts for MonitorExecutor {
+    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+        let timeout = Duration::from_millis(LOOKUP_REQUEST_TIMEOUT_MS);
+        let found = self.resolve_monitor_target_host(host, port, timeout, 0);
+        let found = found.await.map_err(|refusal| refusal.failure_cause)?;
+        Ok(self.filter_approved_ips(&found))
+    }
+}
+
 /// Counts a step's check and how long it took.
 fn record_check(monitor_type: &str, outcome: &str, took: Duration) {
     let attributes = [("monitor.type", monitor_type), ("outcome", outcome)];
@@ -1679,7 +1691,6 @@ mod tests {
         write_script, FakeDns, FakeResolver, TestCa, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
-    use async_trait::async_trait;
     use axum::body::Bytes;
     use axum::extract::RawQuery;
     use axum::http::{HeaderMap, Method as AxumMethod};
@@ -4840,6 +4851,49 @@ mod tests {
         assert_eq!(logins(), 1);
         run_step(&exec, "Database", json!({ "databaseMonitor": connection })).await?;
         assert_eq!(logins(), 2);
+        Ok(())
+    }
+
+    /// A database server may send its client on to another one. The check follows it to the hosts
+    /// that a check may name, and to no other.
+    #[tokio::test]
+    async fn a_server_sends_a_check_on_only_to_where_checks_may_go() -> TestResult {
+        let node = sql::fakes::sql_server(sql::fakes::script(Vec::new())).await?;
+        let port = node.addr.port();
+        for (onward, why) in [
+            ("127.0.0.1", ""),
+            ("127.0.0.2", "Monitor target host 127.0.0.2 is not allowed"),
+        ] {
+            let listener = sql::fakes::sql_server_sending_on(onward, port).await?;
+            let exec = executor()?.with_ssrf_policy(SsrfPolicy {
+                allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
+                ..SsrfPolicy::default()
+            });
+            let connection = json!({
+                "databaseType": "Microsoft SQL Server",
+                "host": "127.0.0.1",
+                "port": listener.addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": "secret",
+                "query": "SELECT 1"
+            });
+            for (monitor_type, step) in [
+                ("SQL Query", json!({ "sqlMonitor": connection.clone() })),
+                ("Database", json!({ "databaseMonitor": connection })),
+            ] {
+                node.received.lock().clear();
+                let answered = run_step(&exec, monitor_type, step).await?;
+                assert!(
+                    answered.failure_cause.contains(why),
+                    "{}",
+                    answered.failure_cause
+                );
+                let is_followed = why.is_empty();
+                assert_eq!(answered.is_online, Some(is_followed), "{monitor_type}");
+                assert_eq!(!node.statements().is_empty(), is_followed, "{monitor_type}");
+            }
+        }
         Ok(())
     }
 

@@ -4405,7 +4405,6 @@ dependencies = [
  "thiserror",
  "tiberius",
  "tokio",
- "tokio-util",
  "tower",
  "tracing",
  "unicode-normalization",
@@ -4606,6 +4605,7 @@ dependencies = [
 name = "ou-http-kit"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
@@ -5113,12 +5113,20 @@ dependencies = [
 name = "ou-oracle-reader"
 version = "18.8.0"
 dependencies = [
+ "axum",
  "chrono",
+ "futures",
  "oracledb",
  "ou-database-agent",
+ "ou-http-kit",
+ "ou-tls",
+ "parking_lot",
+ "percent-encoding",
  "rustix",
  "serde",
  "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

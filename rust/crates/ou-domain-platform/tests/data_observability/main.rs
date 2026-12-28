@@ -13,6 +13,7 @@ mod js;
 mod last_collected;
 mod last_read;
 mod metric_rows;
+mod oracle_connection;
 mod owed_metrics;
 mod pipeline;
 mod probe_stores;

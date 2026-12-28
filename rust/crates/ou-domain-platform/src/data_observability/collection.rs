@@ -20,7 +20,6 @@ use crate::data_observability::engines::bigquery::{
     build_bigquery_connection_string, BigQueryConnection,
 };
 use crate::data_observability::engines::mongodb::read_mongo_uri;
-use crate::data_observability::engines::oracle::{read_oracle_connection, read_oracle_hosts};
 use crate::data_observability::metric_rows::MetricRowsWriter;
 use crate::data_observability::skipped_tables::read_skipped_tables;
 use crate::data_observability::storage_paths::{
@@ -48,8 +47,9 @@ use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::egress::{check_address, ip_literal};
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{Hosts, SsrfPolicy};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_oracle_reader::OracleSettings;
 use ou_runtime::job_places::WaitsOutside;
 use ou_security_connectors::ConnectorTransport;
 use serde_json::{json, Value};
@@ -355,21 +355,42 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
 
 /// The addresses the egress guard approved for each host a connection string reaches: what a
 /// session dials, never the host names again.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ApprovedHosts(BTreeMap<String, Vec<IpAddr>>);
+#[derive(Debug, Clone, Default)]
+pub struct ApprovedHosts<'a> {
+    addresses: BTreeMap<String, Vec<IpAddr>>,
+    /// Who approved them, to be asked about a host that a server sends its client on to.
+    guard: Option<&'a dyn DatabaseHostGuard>,
+}
 
-impl ApprovedHosts {
+impl ApprovedHosts<'_> {
     /// `host`'s approved addresses, `host` as a driver names it.
     pub fn addresses_of(&self, host: &str) -> Option<&[IpAddr]> {
-        self.0
+        self.addresses
             .get(&bare_host(host).to_ascii_lowercase())
             .map(Vec::as_slice)
     }
 
     /// Approves `addresses` for `host`.
     pub fn approve(&mut self, host: &str, addresses: Vec<IpAddr>) {
-        self.0
+        self.addresses
             .insert(bare_host(host).to_ascii_lowercase(), addresses);
+    }
+}
+
+/// The addresses approved for a host, or those the guard approves now for one that the connection
+/// string does not name.
+#[async_trait]
+impl Hosts for ApprovedHosts<'_> {
+    async fn addresses(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        let approved = match (self.addresses_of(host), self.guard) {
+            (Some(approved), _) => approved.to_vec(),
+            (None, Some(guard)) => guard.approved_addresses(host).await?,
+            (None, None) => Vec::new(),
+        };
+        if approved.is_empty() {
+            return Err(format!("Database host {host} could not be reached."));
+        }
+        Ok(approved)
     }
 }
 
@@ -405,6 +426,8 @@ const MYSQL_FILE_PARAMETERS: &[&str] = &[
 ];
 
 const MYSQL_FILE_REFUSAL: &str = "ssl-ca, ssl-cert and ssl-key name files on the machine that connects, so OneUptime's servers cannot use them. Use ssl-mode=VERIFY_IDENTITY to check the server against public certificate authorities, or connect it through a probe.";
+
+const ORACLE_WALLET_REFUSAL: &str = "An Oracle wallet_location names a folder on the machine that connects, so OneUptime's servers cannot use it. Connect it through a probe.";
 
 /// The options of a MongoDB connection string that name files on the machine that connects.
 const MONGO_FILE_PARAMETERS: &[&str] = &[
@@ -586,7 +609,7 @@ pub(crate) fn last_postgres_hostaddr(connection_string: &str) -> Result<Option<S
 pub(crate) fn verify_postgres_hosts_approved(
     engine: &str,
     connection_string: &str,
-    approved: &ApprovedHosts,
+    approved: &ApprovedHosts<'_>,
 ) -> Result<(), String> {
     let hosts = database_connection_hosts(engine, connection_string)?;
     for host in &hosts {
@@ -603,7 +626,7 @@ pub(crate) fn resolve_postgres_approved_addresses<'a>(
     engine: &str,
     connection_string: &str,
     options: &sqlx::postgres::PgConnectOptions,
-    approved: &'a ApprovedHosts,
+    approved: &'a ApprovedHosts<'_>,
 ) -> Result<&'a [IpAddr], String> {
     verify_postgres_hosts_approved(engine, connection_string, approved)?;
     if options.get_socket().is_some() {
@@ -753,12 +776,11 @@ pub fn database_connection_hosts(
             }
         }
         "oracle" => {
-            let attrs = read_oracle_connection(value).map_err(|e| e.into_message())?;
-            let hosts = read_oracle_hosts(&attrs.connect_string);
-            if hosts.is_empty() {
-                return Ok(vec![String::new()]);
+            let place = OracleSettings::read(value)?.connect_string;
+            if place.names_a_wallet() {
+                return Err(ORACLE_WALLET_REFUSAL.to_string());
             }
-            Ok(hosts)
+            Ok(place.addresses().map(|at| at.host.clone()).collect())
         }
         "mongodb" => {
             if let Some(refusal) = mongo_options_refusal(value) {
@@ -788,11 +810,11 @@ pub fn database_connection_hosts(
 
 /// `assertDatabaseConnectionAllowed`, with what it approved: every host the connection string
 /// can reach held to the guard, and the addresses each may be dialed at; or why one may not.
-pub async fn database_connection_approval(
-    guard: &dyn DatabaseHostGuard,
+pub async fn database_connection_approval<'a>(
+    guard: &'a dyn DatabaseHostGuard,
     engine: &str,
     connection_string: &str,
-) -> Result<ApprovedHosts, String> {
+) -> Result<ApprovedHosts<'a>, String> {
     let mut hosts = database_connection_hosts(engine, connection_string)?;
     // An SRV name says where it points only when asked.
     if engine == "mongodb" && read_mongo_uri(connection_string).is_some_and(|u| u.is_srv) {
@@ -818,7 +840,10 @@ pub async fn database_connection_approval(
             }
         }
     }
-    let mut approved = ApprovedHosts::default();
+    let mut approved = ApprovedHosts {
+        guard: Some(guard),
+        ..ApprovedHosts::default()
+    };
     for host in hosts {
         let addresses = guard.approved_addresses(&host).await?;
         if addresses.is_empty() {

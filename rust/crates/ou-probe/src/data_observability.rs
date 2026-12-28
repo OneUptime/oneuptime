@@ -95,9 +95,9 @@ pub use egress::default_data_observability_ssrf_policy;
 use egress::{resolve_and_pin_host, CollectCtx};
 use mongodb::collect_mongodb;
 pub use mongodb::{read_mongo_uri, MongoUri, MongoUriHost};
-use oracle::{collect_oracle, read_oracle_hosts};
-pub use oracle::{read_oracle_connection, OracleConnectAttributes};
+use oracle::collect_oracle;
 use ou_http_kit::SsrfPolicy;
+use ou_oracle_reader::OracleSettings;
 use redshift::collect_redshift;
 use snowflake::collect_snowflake;
 use sql_server::collect_sql_server;
@@ -407,14 +407,12 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
     }
 
     if engine == "oracle" {
-        let ora = read_oracle_connection(value).ok()?;
-        let first_host = read_oracle_hosts(&ora.connect_string).into_iter().next();
+        let place = OracleSettings::read(value).ok()?.connect_string;
+        let first = place.addresses().next()?;
         return Some(TableHealthTarget {
-            database_name: None,
-            host: first_host
-                .as_ref()
-                .and_then(|(h, _)| read_target_name(Some(h))),
-            port: first_host.map(|(_, p)| p),
+            database_name: read_target_name(place.service()),
+            host: read_target_name(Some(&first.host)),
+            port: Some(first.port),
         });
     }
 

@@ -804,6 +804,7 @@ impl MonitorExecutor {
             }
         };
         config.connection.pinned_ips = Some(self.filter_approved_ips(&approved_ips));
+        config.connection.onward = Onward(Some(Arc::new(self.clone())));
         let sql_res =
             execute_sql_query(&config, ctx.retries, &self.online_check, ctx.monitor_id).await?;
         resp.is_online = Some(sql_res.is_online);
@@ -864,6 +865,7 @@ impl MonitorExecutor {
             }
         };
         config.connection.pinned_ips = Some(self.filter_approved_ips(&approved_ips));
+        config.connection.onward = Onward(Some(Arc::new(self.clone())));
         let db_res = execute_database_monitor(
             &config,
             ctx.retries,

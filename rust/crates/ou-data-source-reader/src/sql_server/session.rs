@@ -1,9 +1,9 @@
 //! A session on the SQL Server that a connection string names.
 
-use super::instance::instance_port;
+use super::instance::{instance_port, server_and_instance};
 use super::target::{Place, SignIn, SqlServerTarget};
 use crate::entra::{EntraClient, PUBLIC_AUTHORITY};
-use ou_http_kit::{connect_to_one_of, AnswerSize, CountedAnswers};
+use ou_http_kit::{connect_to_one_of, AnswerSize, CountedAnswers, Hosts};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
@@ -18,46 +18,108 @@ const NO_USER: &str = "The connection string names no user.";
 /// A signed-in session, whose answers are counted.
 pub type SqlServerClient = Client<Compat<CountedAnswers<TcpStream>>>;
 
-/// Signs in to `target` at the first of its host's `addresses` that takes a connection, as
-/// `application`. `entra` gives the token of a string that signs in with one.
+/// Why there is no session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoSession {
+    /// The server is nowhere to be reached.
+    Unreached(String),
+    /// It took the connection, and no session came of it.
+    Refused(String),
+}
+
+impl NoSession {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Unreached(why) | Self::Refused(why) => why,
+        }
+    }
+}
+
+/// Signs in to `target`, as `application`. `hosts` says where its server is, and where another
+/// one is that this server sends its client on to. `entra` gives the token of a string that signs
+/// in with one.
 ///
 /// # Errors
 ///
 /// Why there is no session, without the string's credentials.
 pub async fn open(
     target: &SqlServerTarget,
-    addresses: &[IpAddr],
+    hosts: &dyn Hosts,
     application: &str,
     entra: &EntraClient,
 ) -> Result<SqlServerClient, String> {
     let sign_in = sign_in(target, entra).await?;
     let connect = async {
+        let host = target.host.as_str();
+        let named = target.port().unwrap_or_default();
+        let addresses = hosts.addresses(host, named).await?;
         let port = match &target.place {
             Place::Port(port) => *port,
-            Place::Instance(instance) => instance_port(&target.host, instance, addresses).await?,
+            Place::Instance(instance) => instance_port(host, instance, &addresses).await?,
         };
-        let addresses: Vec<SocketAddr> = addresses
-            .iter()
-            .map(|address| SocketAddr::new(*address, port))
-            .collect();
-        let connection = connect_to_one_of(&addresses)
+        let config = settings(target, application, sign_in);
+        let size = AnswerSize::of_an_answer();
+        sign_in_at(config, (host, port, addresses), hosts, &size)
             .await
-            .map_err(|error| error.to_string())?;
-        let connection = CountedAnswers::new(connection, AnswerSize::of_an_answer());
-        let config = settings(target, port, application, sign_in);
-        Client::connect(config, connection.compat_write())
-            .await
-            .map_err(|error| error.to_string())
+            .map_err(NoSession::into_message)
     };
     tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
         .unwrap_or_else(|_| Err("Connecting timed out.".to_string()))
 }
 
-fn settings(target: &SqlServerTarget, port: u16, application: &str, sign_in: AuthMethod) -> Config {
+/// Signs in as `config` says to the server at a host, a port and one of the host's addresses, and
+/// where that server sends its client on to another one, to that one: once, and where `hosts` says
+/// that it is. The answers are counted in `size`. The caller bounds the time.
+///
+/// # Errors
+///
+/// Why there is no session.
+pub async fn sign_in_at(
+    mut config: Config,
+    (host, mut port, mut addresses): (&str, u16, Vec<IpAddr>),
+    hosts: &dyn Hosts,
+    size: &AnswerSize,
+) -> Result<SqlServerClient, NoSession> {
+    config.host(host);
+    let mut is_sent_on = false;
+    loop {
+        config.port(port);
+        let at = |address: &IpAddr| SocketAddr::new(*address, port);
+        let addresses_and_port: Vec<SocketAddr> = addresses.iter().map(at).collect();
+        let connection = connect_to_one_of(&addresses_and_port)
+            .await
+            .map_err(|error| NoSession::Unreached(error.to_string()))?;
+        let connection = CountedAnswers::new(connection, size.clone());
+        let error = match Client::connect(config.clone(), connection.compat_write()).await {
+            Ok(client) => return Ok(client),
+            Err(error) => error,
+        };
+        let Some((host, onward)) = sent_on_to(&error).filter(|_| !is_sent_on) else {
+            return Err(NoSession::Refused(error.to_string()));
+        };
+        addresses = hosts
+            .addresses(&host, onward)
+            .await
+            .map_err(NoSession::Unreached)?;
+        config.host(host);
+        port = onward;
+        is_sent_on = true;
+    }
+}
+
+/// Where the server that answered a sign-in with `error` sends its client on to, if it does: a
+/// host, without the instance it may name, and a port.
+pub fn sent_on_to(error: &tiberius::error::Error) -> Option<(String, u16)> {
+    let tiberius::error::Error::Routing { host, port } = error else {
+        return None;
+    };
+    let (host, _) = server_and_instance(host);
+    Some((host.to_string(), *port))
+}
+
+fn settings(target: &SqlServerTarget, application: &str, sign_in: AuthMethod) -> Config {
     let mut config = Config::new();
-    config.host(&target.host);
-    config.port(port);
     if let Some(database) = &target.database {
         config.database(database);
     }

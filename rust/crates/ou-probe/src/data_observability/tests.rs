@@ -1,9 +1,8 @@
 use super::athena::*;
 use super::bigquery::*;
 use super::databricks::*;
-use super::egress::GuardedHttpClient;
+use super::egress::{AllowedHosts, GuardedHttpClient};
 use super::mongodb::*;
-use super::oracle::*;
 use super::redshift::*;
 use super::snowflake::*;
 use super::*;
@@ -20,7 +19,7 @@ use axum::{
 };
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use http::Method as HttpMethod;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{Hosts as _, SsrfPolicy};
 use ou_testkit::{or_skip, CancelledOrders, Deliveries, TestMySqlDatabase, TestPgDatabase};
 use parking_lot::Mutex;
 use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
@@ -28,6 +27,7 @@ use rustls::ServerConfig;
 use rustls_pki_types::CertificateDer;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::ConnectOptions as _;
+use std::net::IpAddr;
 use std::str::FromStr as _;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -1944,29 +1944,18 @@ async fn a_database_on_the_machine_that_runs_the_containers_is_looked_up() {
 #[tokio::test]
 async fn oracle_mongodb_and_all_engines_enforce_ssrf_ip_pinning_forbidden_stages_and_custom_ca(
 ) -> TestResult {
-    // 1. Oracle connection parser, TNS host pinning, and IMDS SSRF refusal.
-    let ora_url = read_oracle_connection("oracle://reader:OraSecret9@db.internal:1522/ORCLPDB1")?;
-    assert_eq!(ora_url.user, "reader");
-    assert_eq!(ora_url.connect_string, "db.internal:1522/ORCLPDB1");
-    let pinned_tns = pin_oracle_connect_string(
-        "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=localhost)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))",
-        &default_data_observability_ssrf_policy(),
-    )
-    .await?;
+    // 1. Every host of an Oracle database is held to the probe's policy.
+    let policy = default_data_observability_ssrf_policy();
+    let here = AllowedHosts(&policy).addresses("localhost", 1521).await?;
     assert!(
-        pinned_tns.contains("(HOST=127.0.0.1)") || pinned_tns.contains("(HOST=::1)"),
-        "expected pinned loopback IP in TNS: {pinned_tns}"
+        !here.is_empty() && here.iter().all(IpAddr::is_loopback),
+        "{here:?}"
     );
     let strict = SsrfPolicy::default();
-    assert!(pin_oracle_connect_string("127.0.0.1:1521/ORCL", &strict)
-        .await
-        .is_err());
-    assert!(pin_oracle_connect_string(
-        "169.254.169.254:1521/ORCL",
-        &default_data_observability_ssrf_policy()
-    )
-    .await
-    .is_err());
+    for (policy, host) in [(&strict, "127.0.0.1"), (&policy, "169.254.169.254")] {
+        let refused = AllowedHosts(policy).addresses(host, 1521).await;
+        assert!(refused.is_err(), "{host}: {refused:?}");
+    }
 
     // 2. MongoDB URI parsing, forbidden pipeline stage rejection, and IMDS SSRF refusal.
     let mongo = read_mongo_uri("mongodb+srv://user:pw@cluster0.example.net/shop?retryWrites=true")

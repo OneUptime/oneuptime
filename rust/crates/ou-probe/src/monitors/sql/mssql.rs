@@ -14,7 +14,7 @@ use crate::monitors::sql::{
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt;
-use ou_data_source_reader::sql_server::instance_port;
+use ou_data_source_reader::sql_server::{instance_port, sent_on_to};
 use ou_http_kit::{AnswerSize, CountedAnswers};
 #[cfg(ou_mssql_integrated_auth)]
 use ou_runtime::faults;
@@ -328,9 +328,11 @@ impl Visit for ErrorToken<'_> {
     }
 }
 
+type MsSqlClient = Client<Compat<CountedAnswers<PreloginInspectingStream>>>;
+
 /// An open connection.
 pub(crate) struct MsSqlSession {
-    client: Client<Compat<CountedAnswers<PreloginInspectingStream>>>,
+    client: MsSqlClient,
     size: AnswerSize,
     /// mssql's `requestTimeout`: the statement timeout, for every request.
     request_timeout: Duration,
@@ -401,78 +403,118 @@ fn driver_settings(config: &SqlConnectionConfig, port: u16, authentication: Auth
     tds
 }
 
-/// Opens a session as mssql's `ConnectionPool.connect` did. An instance that the host names
-/// answers at the port that its server says, whatever port the step names.
-pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
-    let authentication = authentication(config)?;
-    let (server, instance) = config.server_and_instance();
-    let place = match instance {
-        Some(_) => config.host.clone(),
-        None => format!("{server}:{}", config.port()?),
-    };
-    let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
-    let said = Arc::new(Mutex::new(Vec::new()));
-    let size = AnswerSize::of_a_row();
-    let open = async {
-        let port = match instance {
-            Some(instance) => instance_port(server, instance, &server_addresses(config).await?)
-                .await
-                .map_err(|unknown| DbError::coded(unknown, "EINSTLOOKUP"))?,
-            None => config.port()?,
-        };
-        let tcp = connect_tcp(config, port).await.map_err(|failure| {
-            DbError::coded(
-                format!("Failed to connect to {place} - {}", failure.message),
-                failure.code.as_deref().unwrap_or("ESOCKET"),
-            )
-        })?;
-        let inspected =
-            PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
-        let counted = CountedAnswers::new(inspected, size.clone());
-        let tds = driver_settings(config, port, authentication);
-        let sign_in = SERVER_ERRORS.scope(
-            Arc::clone(&said),
-            Client::connect(tds, counted.compat_write()).with_subscriber(SERVER_ERROR_LOG.clone()),
-        );
-        #[cfg(ou_mssql_integrated_auth)]
-        let sign_in = on_a_blocking_thread(sign_in, config);
-        match sign_in.await {
-            Ok(client) => Ok(client),
-            Err(error) => {
-                if let Some(eencrypt) = prelogin_error.lock().take() {
-                    return Err(eencrypt);
-                }
-                #[cfg(ou_mssql_integrated_auth)]
-                if let tiberius::error::Error::Gssapi(said) = &error {
-                    let closed = closed_to_the_probe(
-                        rustix::process::geteuid().as_raw(),
-                        |name| std::env::var(name).ok(),
-                        |file| std::fs::File::open(file).map(drop),
-                    );
-                    return Err(DbError::new(kerberos_error(said, &closed, server, port)));
-                }
-                let mapped = mssql_connect_error(error, config.use_ssl, &place);
-                Err(request_error(mapped, said.lock().split_off(0)))
-            }
+/// A sign-in that came to nothing: why, and where the server sends its client on to, if it does.
+struct NotSignedIn {
+    error: DbError,
+    sent_on_to: Option<(String, u16)>,
+}
+
+impl From<DbError> for NotSignedIn {
+    fn from(error: DbError) -> Self {
+        Self {
+            error,
+            sent_on_to: None,
         }
+    }
+}
+
+/// Opens a session as mssql's `ConnectionPool.connect` did. An instance that the host names
+/// answers at the port that its server says, whatever port the step names. A server that sends
+/// the probe on to another one is followed there, once, where the check may reach it.
+pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
+    let mut place = match config.server_and_instance() {
+        (_, Some(_)) => config.host.clone(),
+        (server, None) => format!("{server}:{}", config.port()?),
     };
-    let client = tokio::time::timeout(config.connection_timeout(), open)
-        .await
-        .map_err(|_| {
-            DbError::coded(
-                format!(
-                    "Failed to connect to {place} in {}ms",
-                    js_number_to_string(config.connection_timeout_ms)
-                ),
-                "ETIMEOUT",
-            )
-        })??;
+    let size = AnswerSize::of_a_row();
+    let opened = tokio::time::timeout(config.connection_timeout(), async {
+        let refused = match sign_in(config, &place, &size).await {
+            Ok(client) => return Ok(client),
+            Err(refused) => refused,
+        };
+        let (Some((host, port)), Some(hosts)) = (refused.sent_on_to, &config.onward.0) else {
+            return Err(refused.error);
+        };
+        place = format!("{host}:{port} (redirected from {place})");
+        let addresses = hosts.addresses(&host, port).await.map_err(DbError::new)?;
+        let onward = SqlConnectionConfig {
+            host,
+            port: Ok(port),
+            pinned_ips: Some(addresses),
+            ..config.clone()
+        };
+        let signed_in = sign_in(&onward, &place, &size).await;
+        signed_in.map_err(|refused| refused.error)
+    })
+    .await;
+    let client = opened.map_err(|_| {
+        DbError::coded(
+            format!(
+                "Failed to connect to {place} in {}ms",
+                js_number_to_string(config.connection_timeout_ms)
+            ),
+            "ETIMEOUT",
+        )
+    })??;
     Ok(MsSqlSession {
         client,
         size,
         request_timeout: config.statement_timeout(),
         request_timeout_ms: config.statement_timeout_ms,
     })
+}
+
+/// Signs in to the server that `config` names, which an error calls `place`.
+async fn sign_in(
+    config: &SqlConnectionConfig,
+    place: &str,
+    size: &AnswerSize,
+) -> Result<MsSqlClient, NotSignedIn> {
+    let authentication = authentication(config)?;
+    let (server, instance) = config.server_and_instance();
+    let port = match instance {
+        Some(instance) => instance_port(server, instance, &server_addresses(config).await?)
+            .await
+            .map_err(|unknown| DbError::coded(unknown, "EINSTLOOKUP"))?,
+        None => config.port()?,
+    };
+    let tcp = connect_tcp(config, port).await.map_err(|failure| {
+        DbError::coded(
+            format!("Failed to connect to {place} - {}", failure.message),
+            failure.code.as_deref().unwrap_or("ESOCKET"),
+        )
+    })?;
+    let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let inspected = PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
+    let counted = CountedAnswers::new(inspected, size.clone());
+    let tds = driver_settings(config, port, authentication);
+    let sign_in = SERVER_ERRORS.scope(
+        Arc::clone(&said),
+        Client::connect(tds, counted.compat_write()).with_subscriber(SERVER_ERROR_LOG.clone()),
+    );
+    #[cfg(ou_mssql_integrated_auth)]
+    let sign_in = on_a_blocking_thread(sign_in, config);
+    let error = match sign_in.await {
+        Ok(client) => return Ok(client),
+        Err(error) => error,
+    };
+    if let Some(eencrypt) = prelogin_error.lock().take() {
+        return Err(eencrypt.into());
+    }
+    #[cfg(ou_mssql_integrated_auth)]
+    if let tiberius::error::Error::Gssapi(said) = &error {
+        let closed = closed_to_the_probe(
+            rustix::process::geteuid().as_raw(),
+            |name| std::env::var(name).ok(),
+            |file| std::fs::File::open(file).map(drop),
+        );
+        return Err(DbError::new(kerberos_error(said, &closed, server, port)).into());
+    }
+    let sent_on_to = sent_on_to(&error);
+    let said = said.lock().split_off(0);
+    let error = request_error(mssql_connect_error(error, config.use_ssl, place), said);
+    Err(NotSignedIn { error, sent_on_to })
 }
 
 impl MsSqlSession {
@@ -731,10 +773,14 @@ fn mssql_cell(data: &ColumnData<'static>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn, TdsPreloginConfig};
+    use crate::monitors::sql::fakes::{
+        self, script, Answer, FakeColumn, KnownHosts, TdsPreloginConfig,
+    };
+    use crate::monitors::sql::Onward;
     use ou_tls::testing::{Certificate, Wanted, ECDHE_CBC};
     use serde_json::json;
     use std::borrow::Cow;
+    use std::net::IpAddr;
     use tiberius::numeric::Numeric;
     use tiberius::time::{Date, DateTime2, DateTimeOffset, SmallDateTime, Time};
     use tiberius::xml::XmlData;
@@ -1046,6 +1092,57 @@ mod tests {
             "{}",
             refused.message
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_sends_the_check_on_is_followed_once_to_a_host_it_may_reach(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let node = fakes::sql_server(script(Vec::new())).await?;
+        let (here, port) = (node.addr.ip(), node.addr.port());
+        let listener = fakes::sql_server_sending_on("node1.example.com\\SHOP", port).await?;
+        let known =
+            |hosts: Vec<(&'static str, Vec<IpAddr>)>| Onward(Some(Arc::new(KnownHosts(hosts))));
+        let mut config = SqlConnectionConfig {
+            onward: known(vec![("node1.example.com", vec![here])]),
+            ..config_for(listener.addr)
+        };
+        connect(&config).await.map_err(|e| e.message)?.close().await;
+        assert_eq!(
+            node.statements(),
+            ["<connect> user=monitor application=OneUptimeProbe-SQLMonitor server=node1.example.com database=app"]
+        );
+
+        // Neither a host that is refused, nor one that has no address, nor one that nobody can be
+        // asked about is connected to.
+        node.received.lock().clear();
+        for (onward, why) in [
+            (known(vec![]), "node1.example.com may not be connected to"),
+            (
+                known(vec![("node1.example.com", vec![])]),
+                "getaddrinfo ENOTFOUND node1.example.com",
+            ),
+            (Onward::default(), "node1.example.com"),
+        ] {
+            config.onward = onward;
+            let refused = connect(&config).await.err().unwrap_or_default().message;
+            assert!(refused.contains(why), "{refused}");
+        }
+
+        // The second server that sends it on is the last one asked.
+        let hosts = vec![
+            ("node1.example.com", vec![here]),
+            ("other.example.com", vec![here]),
+        ];
+        let twice = fakes::sql_server_sending_on("other.example.com", listener.addr.port()).await?;
+        config = SqlConnectionConfig {
+            onward: known(hosts),
+            ..config_for(twice.addr)
+        };
+        listener.received.lock().clear();
+        assert!(connect(&config).await.is_err());
+        assert_eq!(listener.statements().len(), 1);
+        assert_eq!(node.statements(), Vec::<String>::new());
         Ok(())
     }
 

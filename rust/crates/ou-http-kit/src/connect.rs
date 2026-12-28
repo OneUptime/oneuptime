@@ -8,12 +8,13 @@
 //! time a client has for connecting, and starts with both families at once.
 
 use crate::proxy::{ProxyConfig, ProxyNames};
+use async_trait::async_trait;
 use ou_connect::{addresses_for, most_telling, BoxError, Unreached, Whose};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::ClientBuilder;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -32,6 +33,14 @@ const HTTP_CONNECT_TIME: Duration = Duration::from_secs(30);
 /// How long a request that is sent to one address after the other waits for each but the last,
 /// at most, the TLS handshake included.
 pub(crate) const HTTP_ADDRESS_TIME: Duration = Duration::from_secs(2);
+
+/// Who says where the hosts of a server are that somebody names. It is asked again for each host
+/// that the server sends its client on to, and may refuse any.
+#[async_trait]
+pub trait Hosts: Send + Sync {
+    /// The addresses `host` may be connected to at, or why it may not be.
+    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String>;
+}
 
 /// Connects to the first of a server's `addresses`, all with one port, that answers. When none
 /// does, the error is the one that says the most. The caller bounds the whole. What is written to

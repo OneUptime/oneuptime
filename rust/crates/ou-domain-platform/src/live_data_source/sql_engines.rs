@@ -11,24 +11,23 @@ use super::sql_cells::{mysql_row, postgres_row, sql_server_row};
 use super::*;
 use crate::calendar_feed_urls::encode_uri_component;
 use crate::state::{DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord};
+use async_trait::async_trait;
 use axum::http::{HeaderName, HeaderValue, Method};
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use ou_data_source_reader::sql_server::{sign_in_at, NoSession, SqlServerClient};
 use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
-use ou_http_kit::{
-    behind_a_port, connect_to_one_of, AnswerSize, CertificateCheck, CountedAnswers, TlsOptions,
-};
+use ou_http_kit::{behind_a_port, AnswerSize, CertificateCheck, Hosts, SsrfPolicy, TlsOptions};
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{Connection as _, Executor as _};
-use std::net::SocketAddr;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
-use tiberius::{AuthMethod, Client, Config as TdsConfig, EncryptionLevel};
+use tiberius::{AuthMethod, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
-use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 
 // ============================================================================
 // External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
@@ -43,8 +42,15 @@ const CURSOR: &str = "oneuptime_data_source_cursor";
 /// How ClickHouse's refusal of a setting that the login's profile keeps to a range begins.
 const OUT_OF_RANGE: &str = "Code: 452";
 
-/// A connection to a project's Microsoft SQL Server.
-type SqlServerClient = Client<Compat<CountedAnswers<TcpStream>>>;
+/// The hosts that a data source may connect to.
+struct PermittedHosts<'a>(&'a SsrfPolicy);
+
+#[async_trait]
+impl Hosts for PermittedHosts<'_> {
+    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+        resolve_and_validate_host(host, port, self.0).await
+    }
+}
 
 pub(super) struct PinnedHttpRequest<'a> {
     pub(super) method: Method,
@@ -577,37 +583,12 @@ impl LiveDataSourceExecutor {
         if ips.is_empty() {
             return Err("Could not resolve host for PostgreSQL.".to_string());
         }
-        let ssl_mode = postgres_ssl_mode(source.additional_options.as_ref());
-
-        // Without a name PostgreSQL would look for a database that is called as the login.
-        let database = source.database_name.as_deref().map(str::trim);
-        let database = database.filter(|name| !name.is_empty());
-
+        let options = postgres_options_of(source, &host, port);
         // Dialed only at an address the egress guard approved (`hostaddr`), never by the host
         // name again: a name that resolves public for the check and internal a moment later
         // (DNS rebinding) is never reached. The name is still the one a checked certificate
         // must name, as Node's `pg`, connecting by name, checked it.
-        let mut opts = PgConnectOptions::new()
-            .host(&host)
-            .port(port)
-            .database(database.unwrap_or("postgres"))
-            .ssl_mode(ssl_mode)
-            .statement_cache_capacity(0)
-            .options([
-                ("default_transaction_read_only", "on"),
-                ("statement_timeout", "30000"),
-            ]);
-        if let Some(ref user) = source.username {
-            if !user.is_empty() {
-                opts = opts.username(user);
-            }
-        }
-        if let Some(ref pass) = source.password {
-            if !pass.is_empty() {
-                opts = opts.password(pass);
-            }
-        }
-        let connecting = ou_postgres_relay::connect_at(&opts, &ips);
+        let connecting = ou_postgres_relay::connect_at(&options, &ips);
         tokio::time::timeout(self.connect_timeout, connecting)
             .await
             .map_err(|_| "Connection to PostgreSQL timed out.".to_string())?
@@ -856,9 +837,8 @@ impl LiveDataSourceExecutor {
                     .to_string()
             })?;
         let port = source.database_port.unwrap_or(1433);
-        let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
-        let with_port = |ip| SocketAddr::new(ip, port);
-        let addresses: Vec<SocketAddr> = ips.into_iter().map(with_port).collect();
+        let hosts = PermittedHosts(&self.ssrf_policy);
+        let addresses = hosts.addresses(host, port).await?;
 
         let ssl_enabled = source
             .additional_options
@@ -874,8 +854,6 @@ impl LiveDataSourceExecutor {
             .unwrap_or(true);
 
         let mut tds = TdsConfig::new();
-        tds.host(host);
-        tds.port(port);
         if let Some(ref db) = source.database_name {
             if !db.trim().is_empty() {
                 tds.database(db.trim());
@@ -897,19 +875,16 @@ impl LiveDataSourceExecutor {
         }
 
         let size = AnswerSize::of_a_row();
-        let open_fut = async {
-            let tcp = connect_to_one_of(&addresses)
-                .await
-                .map_err(|err| format!("Could not reach Microsoft SQL Server: {err}"))?;
-            let _ = tcp.set_nodelay(true);
-            Client::connect(tds, CountedAnswers::new(tcp, size.clone()).compat_write())
-                .await
-                .map_err(|err| format!("Could not connect to Microsoft SQL Server: {err}"))
-        };
-
+        let open_fut = sign_in_at(tds, (host, port, addresses), &hosts, &size);
         let client = tokio::time::timeout(self.connect_timeout, open_fut)
             .await
             .map_err(|_| "Connection to Microsoft SQL Server timed out.".to_string())?
+            .map_err(|refused| match refused {
+                NoSession::Unreached(why) => format!("Could not reach Microsoft SQL Server: {why}"),
+                NoSession::Refused(why) => {
+                    format!("Could not connect to Microsoft SQL Server: {why}")
+                }
+            })
             .map_err(|msg| sanitize_sql_error(&msg, source))?;
         Ok((client, size))
     }
@@ -1022,6 +997,29 @@ impl LiveDataSourceExecutor {
             .execute_sql_server_readonly(source, final_sql.trim(), self.most_rows(req))
             .await?;
         answer_of_rows(req, rows)
+    }
+}
+
+/// How to connect to the PostgreSQL data source at `host`. A password it does not name is none, and
+/// not one that this server has for its own databases (`PGPASSWORD`, a password file).
+fn postgres_options_of(source: &DataSourceRecord, host: &str, port: u16) -> PgConnectOptions {
+    // Without a name PostgreSQL would look for a database that is called as the login.
+    let database = source.database_name.as_deref().map(str::trim);
+    let database = database.filter(|name| !name.is_empty());
+    let options = PgConnectOptions::new_without_pgpass()
+        .host(host)
+        .port(port)
+        .database(database.unwrap_or("postgres"))
+        .password(source.password.as_deref().unwrap_or_default())
+        .ssl_mode(postgres_ssl_mode(source.additional_options.as_ref()))
+        .statement_cache_capacity(0)
+        .options([
+            ("default_transaction_read_only", "on"),
+            ("statement_timeout", "30000"),
+        ]);
+    match source.username.as_deref() {
+        Some(user) if !user.is_empty() => options.username(user),
+        _ => options,
     }
 }
 
@@ -1237,6 +1235,24 @@ mod tests {
             service_ids: None,
             excluded_service_ids: None,
             series_labels: None,
+        }
+    }
+
+    #[test]
+    fn a_postgresql_source_signs_in_with_what_it_names_alone() {
+        let mut source = base_source("PostgreSQL", "");
+        for (password, sent) in [
+            (None, ""),
+            (Some(""), ""),
+            (Some("of-the-source"), "of-the-source"),
+        ] {
+            source.password = password.map(str::to_string);
+            let options = postgres_options_of(&source, "db.example.com", 5432);
+            let told = format!("{options:?}");
+            assert!(
+                told.contains(&format!("password: Some({sent:?})")),
+                "{told}"
+            );
         }
     }
 

@@ -40,7 +40,7 @@ pub use cluster_key::{
     post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
-pub use connect::{connect_in_turn, connect_to_one_of, connecting_within};
+pub use connect::{connect_in_turn, connect_to_one_of, connecting_within, Hosts};
 pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
 pub use form::{
     multipart_form, multipart_form_of_script, multipart_form_of_text, script_fields,

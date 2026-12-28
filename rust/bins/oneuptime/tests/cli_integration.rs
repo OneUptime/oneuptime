@@ -442,36 +442,84 @@ async fn a_refused_certificate_is_named_with_what_to_change(
     Ok(())
 }
 
-/// The server starts its own binary again to read an Oracle database.
+/// Every host is this machine, and which were asked for.
 #[cfg(target_os = "linux")]
-#[test]
-fn an_oracle_database_is_read_by_a_process_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
-    use ou_oracle_reader::{Login, OracleReader, READ_ORACLE_FLAG};
+#[derive(Default)]
+struct ThisMachine(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+#[async_trait::async_trait]
+impl ou_http_kit::Hosts for ThisMachine {
+    async fn addresses(&self, host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, String> {
+        let mut asked = self.0.lock().map_err(|error| error.to_string())?;
+        asked.push(host.to_string());
+        Ok(vec![std::net::Ipv4Addr::LOCALHOST.into()])
+    }
+}
+
+/// A listener of an Oracle database that answers its first client with a packet of type `kind`
+/// that says `words`: its port.
+#[cfg(target_os = "linux")]
+fn oracle_listener(kind: u8, words: &str) -> std::io::Result<u16> {
+    use std::io::{Read as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let length = words.len().to_be_bytes();
+    let mut answer = vec![0, 0, 0, 0, kind, 0, 0, 0];
+    // A refusal gives two reasons first.
+    answer.resize(if kind == 4 { 10 } else { 8 }, 0);
+    answer.extend_from_slice(&length[length.len() - 2..]);
+    answer.extend_from_slice(words.as_bytes());
+    let whole = answer.len().to_be_bytes();
+    answer[..2].copy_from_slice(&whole[whole.len() - 2..]);
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept()?;
+        let mut said = [0; 8192];
+        let _ = client.read(&mut said)?;
+        client.write_all(&answer)?;
+        // Until the client has gone.
+        std::io::copy(&mut client, &mut std::io::sink())
+    });
+    Ok(port)
+}
+
+/// The server starts its own binary again to read an Oracle database, and connects to its hosts
+/// itself.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_oracle_database_is_read_by_a_process_of_its_own(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_oracle_reader::{Limits, OracleDatabase, OracleSettings, READ_ORACLE_FLAG};
     use std::io::Write as _;
 
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let closed = free.local_addr()?;
-    drop(free);
     let reads = || {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
         command.arg(READ_ORACLE_FLAG);
         command
     };
-    let refused = OracleReader::connect_through(
-        reads(),
-        Login {
-            user: "reader".to_string(),
-            password: "secret".to_string(),
-            connect_string: format!("{closed}/ORCL"),
-            connect_timeout: Duration::from_secs(5),
-            statement_timeout: Duration::from_secs(5),
-        },
-    );
+    let refuses = oracle_listener(4, "(DESCRIPTION=(ERR=12514)(VSNNUM=318767104))")?;
+    let sends_on = oracle_listener(
+        5,
+        &format!(
+            "(ADDRESS=(PROTOCOL=tcp)(HOST=node1.example.com)(PORT={refuses}))\0(DESCRIPTION=)"
+        ),
+    )?;
+    let hosts = ThisMachine::default();
+    let saved = format!("oracle://reader:secret@db.example.com:{sends_on}/ORCLPDB1");
+    let limits = Limits {
+        connect: Duration::from_secs(20),
+        statement: Duration::from_secs(20),
+    };
+    let settings = OracleSettings::read(&saved)?;
+    let refused = OracleDatabase::open_through(reads(), &settings, &hosts, limits).await;
     let why = refused.err().ok_or("connected")?;
     assert!(
-        !why.is_empty() && !why.contains("ended") && !why.contains("too long"),
+        why.contains("ORCLPDB1") && why.contains(&format!("\"db.example.com\" port {sends_on}")),
         "the driver's own words: {why:?}"
     );
+    let asked = hosts.0.lock().map_err(|error| error.to_string())?.clone();
+    assert_eq!(asked, ["db.example.com", "node1.example.com"]);
 
     // It may use only so much memory, and leaves none of it on the disk.
     let mut process = reads()

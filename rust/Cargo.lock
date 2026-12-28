@@ -3524,6 +3524,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 name = "oneuptime"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
  "axum",
  "clap",
  "futures",
@@ -4734,7 +4735,6 @@ dependencies = [
  "tiberius",
  "tokio",
  "tokio-rustls",
- "tokio-util",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -4886,6 +4886,7 @@ dependencies = [
 name = "ou-http-kit"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
@@ -5499,12 +5500,22 @@ dependencies = [
 name = "ou-oracle-reader"
 version = "18.8.0"
 dependencies = [
+ "async-trait",
+ "axum",
  "chrono",
+ "futures",
  "oracledb",
  "ou-database-agent",
+ "ou-http-kit",
+ "ou-tls",
+ "parking_lot",
+ "percent-encoding",
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

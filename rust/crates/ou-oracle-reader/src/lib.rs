@@ -1,4 +1,4 @@
-//! Reads an Oracle database that a project named, in a process of its own.
+//! Reads an Oracle database that a project named, in a process of its own ([`OracleDatabase`]).
 //!
 //! An Oracle server says of what type each column is, and sends a JSON value as a tree whose
 //! parts name one another by their place. The driver (`oracledb`) follows those places by calling
@@ -6,19 +6,28 @@
 //! without end, or in a circle, uses up the stack of the thread that reads it, which ends the
 //! whole process. So the driver runs in a process started for the one connection, the server's
 //! own binary with [`READ_ORACLE_FLAG`], and an answer that ends that process is an error of the
-//! database it came from ([`OracleReader`]).
+//! database it came from.
 //!
 //! The two speak in lines of JSON (`channel`) on the process's standard input and output. It gets
-//! none of the server's settings, and ends when its standard input does.
+//! none of the server's settings, and ends when its standard input does. It connects to this
+//! machine alone: each connection is taken on to the database from here (`relay`).
 
 mod channel;
+mod connect_string;
+mod database;
+mod packet;
+mod relay;
 mod session;
+mod settings;
+
+pub use connect_string::{Address, ConnectString};
+pub use database::{Limits, OracleDatabase};
+pub use settings::OracleSettings;
 
 use channel::{Answer, Ask};
 use ou_database_agent::rows::{Cell, Row};
 use serde::{Deserialize, Serialize};
 use session::Session;
-use std::fmt;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -27,7 +36,7 @@ use std::time::Duration;
 pub const READ_ORACLE_FLAG: &str = "--read-oracle";
 
 /// What the driver reads of its process's environment. The process gets nothing else of it.
-const PASSED_ON: [&str; 4] = ["ORACLE_HOME", "ORA_SDTZ", "TNS_ADMIN", "TZ"];
+const PASSED_ON: [&str; 2] = ["ORA_SDTZ", "TZ"];
 
 /// The most a statement's rows may take on their way.
 const MAX_ANSWER_BYTES: u64 = 256 * 1024 * 1024;
@@ -39,28 +48,17 @@ const MAX_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 
 const ENDED: &str = "The process that reads this Oracle database ended before it had answered. The database may have sent something that cannot be read.";
 
-/// Where an Oracle database is, and as whom to read it.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Login {
-    /// The user.
-    pub user: String,
-    /// The user's password.
-    pub password: String,
-    /// `host:port/service` or a TNS descriptor.
-    pub connect_string: String,
+/// What the process gets to sign in with.
+#[derive(Serialize, Deserialize)]
+struct Login {
+    user: String,
+    password: String,
+    /// A descriptor that names ports of this machine alone.
+    connect_string: String,
     /// How long the connection may take to come about.
-    pub connect_timeout: Duration,
+    connect_timeout: Duration,
     /// How long the server may take for each answer.
-    pub statement_timeout: Duration,
-}
-
-impl fmt::Debug for Login {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Login")
-            .field("user", &self.user)
-            .field("connect_string", &self.connect_string)
-            .finish_non_exhaustive()
-    }
+    statement_timeout: Duration,
 }
 
 /// A value for one of a statement's places (`:1`).
@@ -75,23 +73,15 @@ pub enum Bind {
 /// A connection to an Oracle database, held by a process of its own. What it does blocks the
 /// thread.
 #[derive(Debug)]
-pub struct OracleReader {
+struct OracleReader {
     /// With its standard input.
     process: Child,
     answers: BufReader<ChildStdout>,
 }
 
 impl OracleReader {
-    /// Signs in, from a process of this program started with [`READ_ORACLE_FLAG`].
-    pub fn connect(login: Login) -> Result<Self, String> {
-        let program = std::env::current_exe().map_err(|error| not_started(&error))?;
-        let mut command = Command::new(program);
-        command.arg(READ_ORACLE_FLAG);
-        Self::connect_through(command, login)
-    }
-
     /// Signs in, from the process `command` starts.
-    pub fn connect_through(mut command: Command, login: Login) -> Result<Self, String> {
+    fn connect(mut command: Command, login: Login) -> Result<Self, String> {
         let passed_on =
             std::env::vars_os().filter(|(name, _)| PASSED_ON.iter().any(|on| name == on));
         let mut process = command
@@ -112,7 +102,7 @@ impl OracleReader {
 
     /// The rows of `sql`, at most `max_rows`, read in a transaction that can change nothing. Their
     /// columns' names are in lower case.
-    pub fn query(
+    fn query(
         &mut self,
         sql: String,
         binds: Vec<Bind>,
@@ -126,7 +116,7 @@ impl OracleReader {
     }
 
     /// Signs off, and waits for the process to end.
-    pub fn close(mut self) {
+    fn close(mut self) {
         // This closes its standard input first.
         let _ = self.process.wait();
     }
@@ -407,14 +397,5 @@ mod tests {
         let answered = answers(&FakeSession::default(), &[query("select")])?;
         assert!(answered[0].contains("Nobody has signed in"), "{answered:?}");
         Ok(())
-    }
-
-    #[test]
-    fn a_login_shows_no_password() {
-        let shown = format!("{:?}", login());
-        assert!(
-            shown.contains("reader") && !shown.contains("secret"),
-            "{shown}"
-        );
     }
 }

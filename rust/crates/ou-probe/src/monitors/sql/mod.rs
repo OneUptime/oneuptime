@@ -21,11 +21,12 @@ use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
 use ou_config::{js_json, TextRoom, TextTooLong};
 use ou_data_source_reader::sql_server::server_and_instance;
-use ou_http_kit::{connect_in_turn, most_telling};
+use ou_http_kit::{connect_in_turn, most_telling, Hosts};
 use serde_json::{Map, Value};
 use std::error::Error;
 use std::mem;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{lookup_host, TcpStream};
 
@@ -72,6 +73,23 @@ impl SqlDatabaseType {
 /// The engines the probe runs, as a refusal of another lists them.
 pub(crate) const SUPPORTED_DATABASE_TYPES: &str = "PostgreSQL, MySQL, Microsoft SQL Server";
 
+/// Who says where a host is that a server sends its client on to. With nobody to ask, a check
+/// goes no further than to the host its step names.
+#[derive(Clone, Default)]
+pub(crate) struct Onward(pub(crate) Option<Arc<dyn Hosts>>);
+
+impl std::fmt::Debug for Onward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Onward").field(&self.0.is_some()).finish()
+    }
+}
+
+impl PartialEq for Onward {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.is_some() == other.0.is_some()
+    }
+}
+
 /// The database a step connects to, read as `MonitorStepSqlMonitorUtil.fromJSON` and
 /// `MonitorStepDatabaseMonitorUtil.fromJSON` read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +100,7 @@ pub(crate) struct SqlConnectionConfig {
     /// SSRF-validated IP addresses pinned for TCP dialing across retries (preserving `host`
     /// for TLS SNI and certificate hostname verification).
     pub(crate) pinned_ips: Option<Vec<IpAddr>>,
+    pub(crate) onward: Onward,
     /// The port, or the number the step gave that is no port.
     pub(crate) port: Result<u16, f64>,
     pub(crate) database_name: String,
@@ -126,6 +145,7 @@ impl SqlConnectionConfig {
             database_type,
             host: js_string(config.get("host")),
             pinned_ips: None,
+            onward: Onward::default(),
             port,
             database_name: js_string(config.get("databaseName")),
             username: js_string(config.get("username")),
@@ -519,9 +539,10 @@ impl DbError {
     }
 }
 
-/// The server's addresses: those that were checked, or those its name has when none were.
+/// The server's addresses: those that were checked, be it that none may be reached, or those its
+/// name has where nobody checked any.
 async fn server_addresses(config: &SqlConnectionConfig) -> Result<Vec<IpAddr>, DbError> {
-    if let Some(checked) = config.pinned_ips.as_ref().filter(|ips| !ips.is_empty()) {
+    if let Some(checked) = &config.pinned_ips {
         return Ok(checked.clone());
     }
     let server = config.tls_server_name();
@@ -867,6 +888,7 @@ mod tests {
                 database_type: "PostgreSQL".to_string(),
                 host: String::new(),
                 pinned_ips: None,
+                onward: Onward::default(),
                 port: Ok(5432),
                 database_name: String::new(),
                 username: String::new(),

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::data_observability::open_sql_server;
+use async_trait::async_trait;
 use ou_data_source_reader::sql_server::{SqlServerClient, SqlServerTarget};
+use ou_http_kit::Hosts;
 use std::net::IpAddr;
 use tiberius::{ColumnData, Query as TdsQuery};
 use tokio::net::lookup_host;
@@ -10,6 +12,17 @@ use tokio::net::lookup_host;
 // ============================================================================
 // SQL Database Sampler (`DatabaseSampler.ts`)
 // ============================================================================
+
+/// A probe samples the databases of its owner, wherever they are.
+struct AnyHost;
+
+#[async_trait]
+impl Hosts for AnyHost {
+    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
+        let found = lookup_host((host, port)).await.map_err(|e| e.to_string())?;
+        Ok(found.map(|address| address.ip()).collect())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct TableToSample {
@@ -171,14 +184,8 @@ impl SqlSamplerSession {
             }
             "sqlserver" => {
                 let target = SqlServerTarget::read(connection_string)?;
-                let port = target.port().unwrap_or_default();
-                let addresses: Vec<IpAddr> = lookup_host((target.host.as_str(), port))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(|address| address.ip())
-                    .collect();
                 let client =
-                    open_sql_server(&target, &addresses, APPLICATION_NAME, trusted_cas).await?;
+                    open_sql_server(&target, &AnyHost, APPLICATION_NAME, trusted_cas).await?;
                 Ok(Self::SqlServer(Box::new(client)))
             }
             other => Err(format!("Data Security cannot sample {other} databases.")),
