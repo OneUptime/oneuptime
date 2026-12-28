@@ -7,6 +7,7 @@ mod identity;
 #[path = "support/logged.rs"]
 mod logged;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -3654,5 +3655,157 @@ async fn a_link_asked_for_on_the_license_page_says_who_asked() -> TestResult {
     let buyer = "buyer@cloud.test".to_string();
     let to = Some(json!([buyer]));
     assert_eq!(written, (Some(buyer), to, Some(DELIVERY_SENT.to_string())));
+    Ok(())
+}
+
+/// Regression test for `#21477`: `PgLicenseStore::decrypt_column` honors
+/// `ENCRYPTION_SECRET_PREVIOUS`, keeps legacy plaintext readable, and returns `None` instead of
+/// raw ciphertext when stored license values cannot be decrypted (so license refresh never sends
+/// raw ciphertext outbound).
+#[tokio::test]
+async fn pg_license_store_rejects_undecryptable_ciphertext_and_honors_previous_secret() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (_, _, ring) = make_keypair_and_ring()?;
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+
+    let current_secret = "license-current-secret-21477";
+    let previous_secret = "license-previous-secret-21477";
+    let wrong_secret = "license-unrelated-secret-21477";
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let mock_server = Router::new().route(
+        "/api/enterprise-license/validate",
+        post(move || {
+            let counter = Arc::clone(&hits_clone);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "unexpected" })),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_server).await;
+    });
+    let server_url = format!("http://{addr}");
+
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    store.configure_from_env(&EnvSource::from_pairs([
+        ("ENTERPRISE_LICENSE_SERVER_URL", server_url.as_str()),
+        ("ENVIRONMENT", "test"),
+        ("ENCRYPTION_SECRET", current_secret),
+        ("ENCRYPTION_SECRET_PREVIOUS", previous_secret),
+        ("HOST", "selfhosted.example"),
+        ("APP_VERSION", "18.8.0"),
+    ]));
+
+    // 1. Values encrypted with ENCRYPTION_SECRET_PREVIOUS decrypt cleanly across all readers.
+    let prev_key = ou_crypto::encrypt("rotated-license-key", previous_secret);
+    let prev_tok = ou_crypto::encrypt("rotated-license-token", previous_secret);
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseKey" = $1, "enterpriseLicenseToken" = $2
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&prev_key)
+    .bind(&prev_tok)
+    .execute(&pool)
+    .await?;
+
+    let (_, read_key, read_tok) = store.read_client_license().await?;
+    assert_eq!(read_key.as_deref(), Some("rotated-license-key"));
+    assert_eq!(read_tok.as_deref(), Some("rotated-license-token"));
+
+    let resp_cfg = store
+        .read_license_response_config()
+        .await?
+        .ok_or("missing GlobalConfig")?;
+    assert_eq!(resp_cfg.license_key.as_deref(), Some("rotated-license-key"));
+    assert_eq!(
+        resp_cfg.license_token.as_deref(),
+        Some("rotated-license-token")
+    );
+
+    let inputs = store.load_license_inputs_at(Utc::now()).await?;
+    assert_eq!(inputs.db_token.as_deref(), Some("rotated-license-token"));
+
+    // 2. Undecryptable ciphertext returns None everywhere and refresh never calls out to the server.
+    let wrong_key = ou_crypto::encrypt("unreadable-license-key", wrong_secret);
+    let wrong_tok = ou_crypto::encrypt("unreadable-license-token", wrong_secret);
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseKey" = $1, "enterpriseLicenseToken" = $2
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&wrong_key)
+    .bind(&wrong_tok)
+    .execute(&pool)
+    .await?;
+
+    let (_, bad_key, bad_tok) = store.read_client_license().await?;
+    assert_eq!(bad_key, None);
+    assert_eq!(bad_tok, None);
+
+    let bad_cfg = store
+        .read_license_response_config()
+        .await?
+        .ok_or("missing GlobalConfig")?;
+    assert_eq!(bad_cfg.license_key, None);
+    assert_eq!(bad_cfg.license_token, None);
+
+    let bad_inputs = store.load_license_inputs_at(Utc::now()).await?;
+    assert_eq!(bad_inputs.db_token, None);
+
+    let state = Arc::new(PgLicenseApiState {
+        is_billing_enabled: false,
+        store: store.clone(),
+        provider: Arc::new(LicenseProvider::new(store.clone(), ring)),
+        signing_key: None,
+        rate_limiter: Arc::new(LicenseServerRateLimiter::new(
+            Arc::new(LocalCacheBackend::new(64)),
+            60,
+        )),
+        captcha: CaptchaVerifier::new(false, None),
+        request_origins: RequestOriginReader::default(),
+    });
+    let app = build_pg_license_client_router(state, ids.auth());
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/global-config/license/refresh",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "refresh must not send undecryptable ciphertext to the license server"
+    );
+
+    // 3. Legacy plaintext values remain readable trimmed.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseKey" = '  legacy-plain-key  ',
+               "enterpriseLicenseToken" = '  legacy-plain-tok  '
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (_, plain_key, plain_tok) = store.read_client_license().await?;
+    assert_eq!(plain_key.as_deref(), Some("legacy-plain-key"));
+    assert_eq!(plain_tok.as_deref(), Some("legacy-plain-tok"));
+
+    server_task.abort();
     Ok(())
 }
