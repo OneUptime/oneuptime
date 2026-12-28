@@ -22,7 +22,7 @@ use frontend_trait::{verify_master_password_cookie, verify_status_page_session_c
 use sql_and_decoding::*;
 pub use sql_and_decoding::{PgFrontendResolver, PgFrontendSettings};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -937,6 +937,7 @@ struct StatusPageMonitors {
 #[cfg(test)]
 mod access_tests {
     use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
     fn ip_whitelist_handles_exact_cidr_mapped_ipv6_and_zero_prefix() {

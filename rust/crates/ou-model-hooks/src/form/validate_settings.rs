@@ -302,17 +302,29 @@ fn get_ip_entry_problem(entry: &str) -> Option<String> {
     }
 
     if let Some((address, prefix)) = entry.split_once('/') {
-        if !prefix.contains('/') {
-            if address.parse::<Ipv6Addr>().is_ok() {
-                return Some(
-                    "is an IPv6 range, and only IPv4 ranges are supported - list each IPv6 address on a line of its own"
-                        .to_string(),
-                );
+        if !prefix.contains('/') && !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit())
+        {
+            if let Ok(v6) = address.parse::<Ipv6Addr>() {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return Some(format!(
+                        "is an IPv4 address written as an IPv6 address - write it as {v4}"
+                    ));
+                }
+                if prefix.len() <= 3 {
+                    if let Ok(len) = prefix.parse::<u8>() {
+                        if len == 0 {
+                            return Some(
+                                "is a /0 range, which would match only its own address rather than every network - leave the list empty to allow every network"
+                                    .to_string(),
+                            );
+                        }
+                        if len <= 128 {
+                            return None;
+                        }
+                    }
+                }
             }
-            if address.parse::<Ipv4Addr>().is_ok()
-                && (1..=2).contains(&prefix.len())
-                && prefix.bytes().all(|b| b.is_ascii_digit())
-            {
+            if address.parse::<Ipv4Addr>().is_ok() && prefix.len() <= 2 {
                 if let Ok(len) = prefix.parse::<u8>() {
                     if len == 0 {
                         return Some(
@@ -328,7 +340,7 @@ fn get_ip_entry_problem(entry: &str) -> Option<String> {
         }
     }
 
-    Some("is not an IP address or an IPv4 range".to_string())
+    Some("is not an IP address or a CIDR range".to_string())
 }
 
 /// Validates `Form.ipWhitelist` (`validateFormIpAllowlist`).

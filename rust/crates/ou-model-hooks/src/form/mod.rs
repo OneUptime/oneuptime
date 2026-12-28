@@ -46,7 +46,7 @@ const FORM_TEMPLATE_MAX_CHOICES: usize = 100;
 const IP_ALLOWLIST_MAX_PROBLEMS: usize = 5;
 const IP_ALLOWLIST_MAX_QUOTED_LENGTH: usize = 80;
 const IP_ALLOWLIST_HINT: &str =
-    "Put one IPv4 or IPv6 address, or one IPv4 range such as 10.0.0.0/8, on each line.";
+    "Put one IPv4 or IPv6 address, or one IPv4 or IPv6 range (such as 10.0.0.0/8 or 2001:db8::/32), on each line.";
 
 const FORM_LOGO_MAX_BYTES: usize = 512 * 1024;
 const FORM_FAVICON_MAX_BYTES: usize = 128 * 1024;

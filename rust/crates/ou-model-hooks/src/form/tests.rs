@@ -67,18 +67,26 @@ fn duplicate_target_field_and_missing_required_fields_are_refused() {
 #[test]
 fn ip_allowlist_and_target_settings_and_templates_validation() {
     assert_eq!(
-        validate_form_ip_allowlist(&json!("10.0.0.0/8\n203.0.113.7\n2001:db8::1\n")),
+        validate_form_ip_allowlist(&json!(
+            "10.0.0.0/8\n203.0.113.7\n2001:db8::1\n2001:db8::/32\n2001:db8::1/128\n"
+        )),
         None
     );
     assert!(validate_form_ip_allowlist(&json!("::ffff:203.0.113.7"))
         .as_deref()
         .is_some_and(|m| m.contains("203.0.113.7")));
+    assert!(validate_form_ip_allowlist(&json!("::ffff:203.0.113.0/120"))
+        .as_deref()
+        .is_some_and(|m| m.contains("203.0.113.0")));
     assert!(validate_form_ip_allowlist(&json!("0.0.0.0/0"))
         .as_deref()
         .is_some_and(|m| m.contains("/0 range")));
-    assert!(validate_form_ip_allowlist(&json!("2001:db8::/32"))
+    assert!(validate_form_ip_allowlist(&json!("2001:db8::/0"))
         .as_deref()
-        .is_some_and(|m| m.contains("IPv6 range")));
+        .is_some_and(|m| m.contains("/0 range")));
+    assert!(validate_form_ip_allowlist(&json!("2001:db8::/129"))
+        .as_deref()
+        .is_some_and(|m| m.contains("CIDR range")));
 
     let valid_settings = json!({
         "incidentSeverityId": Uuid::new_v4().to_string(),

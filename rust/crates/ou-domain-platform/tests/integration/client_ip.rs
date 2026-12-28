@@ -47,8 +47,18 @@ fn an_ipv4_range_takes_the_addresses_in_it_as_node_reads_it() {
         ("10.0.0.0/33", "10.0.0.1", false),
         ("10.0.0.0/x", "10.0.0.1", false),
         ("not-a-network/8", "10.0.0.1", false),
-        // Ranges are IPv4 only.
-        ("2001:db8::/32", "2001:db8::1", false),
+        // IPv6 ranges (#21743): match visitors in the CIDR, reject outside, non-widening /0.
+        ("2001:db8::/32", "2001:db8::1", true),
+        ("2001:db8::/32", "2001:db8::5", true),
+        ("2001:DB8::/32", "2001:db8:abcd::1", true),
+        ("2001:db8::/32", "2001:db9::1", false),
+        ("2001:db8::1/128", "2001:db8::1", true),
+        ("2001:db8::1/128", "2001:db8::2", false),
+        ("2001:db8::1/0", "2001:db8::1", true),
+        ("2001:db8::1/0", "2001:db8::2", false),
+        ("2001:db8::/129", "2001:db8::1", false),
+        ("2001:db8::/32", "198.51.100.9", false),
+        ("198.51.100.0/24", "::ffff:198.51.100.9", true),
     ];
     for (entry, address, allowed) in cases {
         assert_eq!(

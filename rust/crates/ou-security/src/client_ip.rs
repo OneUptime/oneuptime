@@ -393,37 +393,52 @@ fn is_private_ipv4(v4: Ipv4Addr) -> bool {
         || (a == 169 && b == 254)
 }
 
-/// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
-/// over `IP.isInWhitelist`): an empty list lets everyone in, and an address
-/// that cannot be told no one. Entries and the address are compared in
-/// their canonical spelling, an IPv4 host written as IPv6 as its IPv4
-/// address, and an IPv4 `network/prefix` entry takes the addresses in it.
-pub fn ip_allowlist_allows(entries: &[String], client_ip: Option<&str>) -> bool {
-    let entries: Vec<String> = entries
+/// Normalizes a single IP string for allowlist comparison: IPv4-mapped IPv6 addresses
+/// (`::ffff:1.2.3.4`) normalize to their IPv4 form; other valid IPs normalize to canonical form.
+fn normalize_allowlist_entry(entry: &str) -> String {
+    if let Some(ipv4) = get_embedded_ipv4(entry) {
+        return ipv4.to_string();
+    }
+    match entry.parse::<IpAddr>() {
+        Ok(_) => canonicalize_ip(entry),
+        Err(_) => entry.to_string(),
+    }
+}
+
+/// Whether `client_ip` matches at least one non-empty entry in `entries` (exact IPv4/IPv6
+/// address or IPv4/IPv6 CIDR range; returns `false` when `entries` has no non-empty entry).
+pub fn ip_allowlist_matches(entries: &[String], client_ip: &str) -> bool {
+    let normalized_entries: Vec<String> = entries
         .iter()
         .map(|entry| entry.trim())
         .filter(|entry| !entry.is_empty())
-        .map(|entry| match entry.parse::<IpAddr>() {
-            Ok(_) => canonicalize_ip(entry),
-            Err(_) => entry.to_string(),
-        })
+        .map(normalize_allowlist_entry)
         .collect();
-    if entries.is_empty() {
-        return true;
-    }
-    let Some(client_ip) = client_ip else {
+    if normalized_entries.is_empty() {
         return false;
-    };
+    }
     let client_ip = match get_embedded_ipv4(client_ip) {
         Some(ipv4) => ipv4.to_string(),
         None => canonicalize_ip(client_ip),
     };
-    entries
-        .iter()
-        .any(|entry| *entry == client_ip || in_ipv4_range(entry, &client_ip))
+    normalized_entries.iter().any(|entry| {
+        *entry == client_ip || in_ipv4_range(entry, &client_ip) || in_ipv6_range(entry, &client_ip)
+    })
 }
 
-/// `IP.isInWhitelist`'s range check: an IPv4 `network/prefix` entry, its
+/// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
+/// over `IP.isInWhitelist`, `#21743`): an empty list lets everyone in, and an address
+/// that cannot be told no one. Entries and the address are compared in
+/// their canonical spelling, an IPv4 host written as IPv6 as its IPv4
+/// address, and IPv4 or IPv6 `network/prefix` entries take the addresses in them.
+pub fn ip_allowlist_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    if !entries.iter().any(|entry| !entry.trim().is_empty()) {
+        return true;
+    }
+    client_ip.is_some_and(|ip| ip_allowlist_matches(entries, ip))
+}
+
+/// `IP.isInWhitelist`'s IPv4 range check: an IPv4 `network/prefix` entry, its
 /// prefix read as `parseInt` reads it and from 0 to 32, takes the IPv4
 /// addresses in it. A `/0` takes only its own address, as Node's
 /// `1 << 32` leaves it.
@@ -431,8 +446,10 @@ fn in_ipv4_range(entry: &str, client_ip: &str) -> bool {
     let Some((network, prefix)) = entry.split_once('/') else {
         return false;
     };
-    let (Ok(network), Ok(address)) = (network.parse::<Ipv4Addr>(), client_ip.parse::<Ipv4Addr>())
-    else {
+    let (Ok(network), Ok(address)) = (
+        network.trim().parse::<Ipv4Addr>(),
+        client_ip.parse::<Ipv4Addr>(),
+    ) else {
         return false;
     };
     let digits: String = prefix
@@ -445,4 +462,28 @@ fn in_ipv4_range(entry: &str, client_ip: &str) -> bool {
     };
     let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(u32::MAX);
     u32::from(address) & mask == u32::from(network) & mask
+}
+
+/// IPv6 CIDR range check (`#21743`): an IPv6 `network/prefix` entry (`0..=128`) takes the IPv6
+/// addresses in it. A `/0` takes only its own address, matching the IPv4 `/0` non-widening rule.
+fn in_ipv6_range(entry: &str, client_ip: &str) -> bool {
+    let Some((network, prefix)) = entry.split_once('/') else {
+        return false;
+    };
+    let (Ok(network), Ok(address)) = (
+        network.trim().parse::<Ipv6Addr>(),
+        client_ip.parse::<Ipv6Addr>(),
+    ) else {
+        return false;
+    };
+    let digits: String = prefix
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let Some(prefix) = digits.parse::<u32>().ok().filter(|prefix| *prefix <= 128) else {
+        return false;
+    };
+    let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(u128::MAX);
+    u128::from(address) & mask == u128::from(network) & mask
 }

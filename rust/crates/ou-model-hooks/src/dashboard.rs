@@ -425,6 +425,12 @@ pub fn assert_dashboard_write_values(data: &PgRow) -> Result<(), DbError> {
         }
     }
 
+    if let Some(ip_whitelist) = data.get("ipWhitelist") {
+        if let Some(problem) = crate::form::validate_form_ip_allowlist(ip_whitelist) {
+            return Err(DbError::BadData(problem));
+        }
+    }
+
     Ok(())
 }
 
@@ -680,5 +686,45 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    /// Regression for #21743: dashboards and status pages validate `ipWhitelist` on save with
+    /// the same rules as forms, accepting IPv6 CIDR ranges and refusing invalid entries or /0.
+    #[test]
+    fn dashboard_and_status_page_validate_ip_allowlist_including_ipv6_ranges() {
+        let mut ok_dash = Map::new();
+        ok_dash.insert(
+            "ipWhitelist".to_string(),
+            json!("198.51.100.0/24\n2001:db8::/32\n2001:db8::1\n"),
+        );
+        assert_eq!(assert_dashboard_write_values(&ok_dash), Ok(()));
+
+        let mut bad_dash = Map::new();
+        bad_dash.insert("ipWhitelist".to_string(), json!("not-an-ip"));
+        assert!(matches!(
+            assert_dashboard_write_values(&bad_dash),
+            Err(DbError::BadData(msg)) if msg.contains("CIDR range")
+        ));
+
+        let mut zero_v6_dash = Map::new();
+        zero_v6_dash.insert("ipWhitelist".to_string(), json!("2001:db8::/0"));
+        assert!(matches!(
+            assert_dashboard_write_values(&zero_v6_dash),
+            Err(DbError::BadData(msg)) if msg.contains("/0 range")
+        ));
+
+        let mut ok_sp = Map::new();
+        ok_sp.insert("ipWhitelist".to_string(), json!("2001:db8::/32\n"));
+        assert_eq!(
+            crate::resource_defaults::validate_status_page_write(&mut ok_sp),
+            Ok(())
+        );
+
+        let mut bad_sp = Map::new();
+        bad_sp.insert("ipWhitelist".to_string(), json!("2001:db8::/129"));
+        assert!(matches!(
+            crate::resource_defaults::validate_status_page_write(&mut bad_sp),
+            Err(DbError::BadData(_))
+        ));
     }
 }
