@@ -429,11 +429,17 @@ async fn a_policy_and_its_rule_are_named_by_their_ids_or_as_records() -> TestRes
         }
         scene.added(owner, part, &policy, data).await?;
 
-        // No policy beside an ID is no other policy.
+        // A clear beside an ID disagrees with it (#21317, Node's `assertRelationNamesAgree`).
         let policy = scene.policy(&[]).await?;
         let mut data = scene.data(part, &policy.id, &policy.rule);
         data["onCallDutyPolicy"] = Value::Null;
-        scene.added(owner, part, &policy, data).await?;
+        let (status, reason) = scene.refused(owner, part, data).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{} {reason}", part.path);
+        assert!(
+            reason.contains("onCallDutyPolicyId and onCallDutyPolicy"),
+            "{} {reason}",
+            part.path
+        );
     }
     Ok(())
 }

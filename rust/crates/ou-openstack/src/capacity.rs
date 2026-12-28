@@ -395,9 +395,14 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
         add_trait(&mut required, "HW_CPU_HYPERTHREADING");
     }
 
-    // Pass 1: unnumbered `resources:<class>` overrides replace base flavor resources before
-    // numbered `resourcesN:<class>` groups add to them, so key ordering (e.g. BTreeMap where
-    // `resources1:` sorts before `resources:`) cannot clobber numbered group additions.
+    // Collect unnumbered `resources:<class>` overrides and numbered `resourcesN:<class>` additions
+    // in a single pass so `JsRecord` keeps the first-seen key order of `size.extra_specs`
+    // (matching Node), while applying unnumbered overrides before numbered additions so
+    // alphabetical key ordering (e.g. `BTreeMap` putting `resources1:` before `resources:`) cannot
+    // clobber numbered additions.
+    let mut resource_overrides: HashMap<&str, f64> = HashMap::new();
+    let mut resource_additions: HashMap<&str, f64> = HashMap::new();
+    let mut resource_order: Vec<&str> = Vec::new();
     for (key, value) in size.extra_specs {
         let Some((prefix, name)) = key.split_once(':') else {
             continue;
@@ -405,9 +410,16 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
         if name.is_empty() {
             continue;
         }
-        if prefix == "resources" {
+        if is_group_prefix(prefix, "resources") {
             if let Some(amount) = to_amount(Some(value)) {
-                assign(&mut resources, name, amount);
+                if !resource_order.contains(&name) {
+                    resource_order.push(name);
+                }
+                if prefix == "resources" {
+                    resource_overrides.insert(name, amount);
+                } else {
+                    *resource_additions.entry(name).or_insert(0.0) += amount;
+                }
             }
         } else if is_group_prefix(prefix, "trait") {
             match value.as_str() {
@@ -417,20 +429,13 @@ pub fn flavor_request(size: &FlavorSize<'_>) -> FlavorRequest {
             }
         }
     }
-    // Pass 2: numbered request groups (`resources1:<class>`, `resources_gpu:<class>`) add on top.
-    for (key, value) in size.extra_specs {
-        let Some((prefix, name)) = key.split_once(':') else {
-            continue;
-        };
-        if name.is_empty() || prefix == "resources" {
-            continue;
-        }
-        if is_group_prefix(prefix, "resources") {
-            if let Some(amount) = to_amount(Some(value)) {
-                let total = record_or_zero(&resources, name) + amount;
-                assign(&mut resources, name, total);
-            }
-        }
+    for name in resource_order {
+        let base = resource_overrides
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| record_or_zero(&resources, name));
+        let added = resource_additions.get(name).copied().unwrap_or(0.0);
+        assign(&mut resources, name, base + added);
     }
 
     FlavorRequest {
@@ -1442,6 +1447,38 @@ mod tests {
             ..FlavorSize::default()
         });
         assert_eq!(req.resources.get(RESOURCE_VCPU), Some(&6.0));
+
+        // Distinct classes still keep their first-seen encounter order from `extra_specs`.
+        let ordered_specs = [
+            ("resources-x:PCPU".to_string(), json!("1")),
+            (
+                "resources:CUSTOM_BAREMETAL_GOLD".to_string(),
+                json!("4 GPUs"),
+            ),
+        ];
+        let ordered = flavor_request(&FlavorSize {
+            vcpus: Some(1.0),
+            ram_mib: Some(1000.5),
+            disk_gib: Some(10.0),
+            extra_specs: &ordered_specs,
+            ..FlavorSize::default()
+        });
+        let keys: Vec<&str> = ordered
+            .resources
+            .entries()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "VCPU",
+                "MEMORY_MB",
+                "DISK_GB",
+                "PCPU",
+                "CUSTOM_BAREMETAL_GOLD"
+            ]
+        );
     }
 
     #[test]

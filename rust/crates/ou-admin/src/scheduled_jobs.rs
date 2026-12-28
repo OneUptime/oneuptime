@@ -555,7 +555,7 @@ mod tests {
                     job("Late:Job", Some(30)),
                     with(job("Bad:Job", Some(0)), |record| {
                         record.failures_in_a_row = 5;
-                        record.error = Some("token: abc".to_string());
+                        record.error = Some("token: abc123".to_string());
                         record.duration_ms = Some(12);
                     }),
                 ],
@@ -583,7 +583,7 @@ mod tests {
         assert!(jobs[0]["notRunningSince"].is_string());
         assert_eq!(jobs[0]["intervalMs"], 60_000);
         assert_eq!(jobs[1]["record"]["durationMs"], 12);
-        assert_ne!(jobs[1]["record"]["error"], "token: abc");
+        assert_eq!(jobs[1]["record"]["error"], "token: [REDACTED]");
         assert_eq!(jobs[2]["record"], Value::Null);
 
         for (unread, reason) in [

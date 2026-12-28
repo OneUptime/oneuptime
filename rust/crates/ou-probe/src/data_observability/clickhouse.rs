@@ -14,6 +14,7 @@ use ou_http_kit::{pinned_client, read_answer, PinnedRequestError, SsrfPolicy};
 use ou_security_connectors::transport::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
 };
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -299,13 +300,21 @@ pub(super) fn with_json_format(statement: &str) -> String {
 }
 
 #[derive(Debug)]
+enum AnswerReadError {
+    TooLarge,
+    TooManyValues(String),
+}
+
+#[derive(Debug)]
 struct PinnedClickHouseTransport {
     http: Client,
+    answer_error: Arc<Mutex<Option<AnswerReadError>>>,
 }
 
 #[async_trait]
 impl ConnectorTransport for PinnedClickHouseTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        *self.answer_error.lock() = None;
         let mut builder = self.http.request(request.method, &request.url);
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
@@ -338,12 +347,15 @@ impl ConnectorTransport for PinnedClickHouseTransport {
         let body_text = match read_answer(resp, MAX_ANSWER_MB * 1024 * 1024).await {
             Ok(body) => String::from_utf8_lossy(&body).into_owned(),
             Err(PinnedRequestError::TooLarge { .. }) => {
+                *self.answer_error.lock() = Some(AnswerReadError::TooLarge);
                 return Err(TransportError::new(format!(
                     "answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
                 )));
             }
             Err(error @ PinnedRequestError::TooManyValues { .. }) => {
-                return Err(TransportError::new(error.to_string()));
+                let message = error.to_string();
+                *self.answer_error.lock() = Some(AnswerReadError::TooManyValues(message.clone()));
+                return Err(TransportError::new(message));
             }
             Err(_) => String::new(),
         };
@@ -354,6 +366,7 @@ impl ConnectorTransport for PinnedClickHouseTransport {
 struct ClickHouseHttpClient {
     connection: ClickHouseConnection,
     retry: DataSourceHttpRetry,
+    answer_error: Arc<Mutex<Option<AnswerReadError>>>,
     sends_settings: bool,
 }
 
@@ -375,10 +388,15 @@ impl ClickHouseHttpClient {
         let http = pinned_client(builder, &address, pinned_ips)
             .build()
             .map_err(|e| e.to_string())?;
-        let transport: Arc<dyn ConnectorTransport> = Arc::new(PinnedClickHouseTransport { http });
+        let answer_error = Arc::new(Mutex::new(None));
+        let transport: Arc<dyn ConnectorTransport> = Arc::new(PinnedClickHouseTransport {
+            http,
+            answer_error: Arc::clone(&answer_error),
+        });
         Ok(Self {
             connection,
             retry: DataSourceHttpRetry::new(transport, classify_clickhouse_answer, "ClickHouse"),
+            answer_error,
             sends_settings: true,
         })
     }
@@ -457,6 +475,14 @@ impl ClickHouseHttpClient {
                 })
                 .await
                 .map_err(|err| {
+                    if let Some(answer_err) = self.answer_error.lock().take() {
+                        return match answer_err {
+                            AnswerReadError::TooLarge => EngineError::plain(format!(
+                                "ClickHouse's answer while {operation} was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+                            )),
+                            AnswerReadError::TooManyValues(message) => EngineError::plain(message),
+                        };
+                    }
                     EngineError::network(format!(
                         "ClickHouse could not be reached while {operation}: {}",
                         err.message

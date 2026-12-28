@@ -326,6 +326,7 @@ async fn telemetry_refused_for_a_buffer_moves_the_capacity_plan_up() -> TestResu
         return Ok(());
     };
     let mut config = ClickHouseConfig::new(server.base_url.as_str());
+    config.database = "default".to_string();
     config.username = server.username;
     config.password = server.password;
     let clickhouse = ClickHouseClient::new(config)?;

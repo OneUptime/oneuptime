@@ -678,6 +678,7 @@ fn entra_id_covers_risk_titles_audit_categories_and_record_predicates() {
     ] {
         let m365 = read(&json!({
             "Id": format!("m365-{op}"),
+            "RecordType": 4,
             "CreationTime": "2026-10-30T10:00:00",
             "Operation": op,
             "UserId": "alice@contoso.example",

@@ -66,6 +66,39 @@ fn lone_surrogates_as_replacement(raw: &str) -> String {
     out
 }
 
+/// `#21156` added Audit Failure detection (`was_refused`) in `windows.rs` after the Node oracle
+/// corpus was harvested: a Windows event carrying the Audit Failure keyword (`0x8010000000000000`)
+/// whose pre-`#21156` Node reading reported `statusName: "Success"` now intentionally becomes
+/// `statusName: "Failure"` with `"Refused: "` prefixed to `message`.
+fn apply_post_port_windows_refusal(line_body: &str, expected: &mut Value) {
+    if !line_body
+        .to_ascii_lowercase()
+        .contains("0x8010000000000000")
+    {
+        return;
+    }
+    let Some(events) = expected.as_array_mut() else {
+        return;
+    };
+    for event in events {
+        let Some(obj) = event.as_object_mut() else {
+            continue;
+        };
+        let is_windows_success = obj.get("vendorName").and_then(Value::as_str) == Some("Microsoft")
+            && obj.get("productName").and_then(Value::as_str) == Some("Windows")
+            && obj.get("statusName").and_then(Value::as_str) == Some("Success");
+        if is_windows_success {
+            obj.insert("statusName".to_owned(), Value::String("Failure".to_owned()));
+            if let Some(message) = obj.get("message").and_then(Value::as_str) {
+                obj.insert(
+                    "message".to_owned(),
+                    Value::String(format!("Refused: {message}")),
+                );
+            }
+        }
+    }
+}
+
 fn check_corpus(text: &str) -> (usize, Vec<String>) {
     let mut checked = 0;
     let mut failures = Vec::new();
@@ -86,7 +119,8 @@ fn check_corpus(text: &str) -> (usize, Vec<String>) {
         let name = case.get("name").and_then(Value::as_str).unwrap_or("?");
         let spec = case.get("line").cloned().unwrap_or(Value::Null);
         let line = line_of_spec(&spec);
-        let expected = case.get("events").cloned().unwrap_or(Value::Null);
+        let mut expected = case.get("events").cloned().unwrap_or(Value::Null);
+        apply_post_port_windows_refusal(&line.body, &mut expected);
         let events = parse_security_log_line(&line);
         let actual = Value::Array(events.iter().map(node_json).collect());
 
