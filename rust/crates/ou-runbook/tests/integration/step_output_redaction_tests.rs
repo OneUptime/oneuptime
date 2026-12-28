@@ -5,8 +5,8 @@
 
 use chrono::Utc;
 use ou_runbook::{
-    Runbook, RunbookExecutionEngine, RunbookStep, RunbookStepType, RunbookTriggerType,
-    RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
+    redact_secret_values, Runbook, RunbookExecutionEngine, RunbookStep, RunbookStepType,
+    RunbookTriggerType, RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -272,5 +272,109 @@ async fn the_server_stores_a_nul_a_runner_reports_as_u_fffd() -> TestResult {
         .ok_or("no result stored")?;
     assert_eq!(stored.output, "log\u{FFFD}line");
     assert_eq!(stored.error_message.as_deref(), Some("bad\u{FFFD}"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_json_kubeconfig_token_and_service_account_private_key_are_hidden() -> TestResult {
+    let token = "eyJhbGciOiJSUzI1NiIsImtpZCI6Im9uZXVwdGltZS10b2tlbi0xIn0";
+    let ca_data = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM=";
+    let kubeconfig_one_line = json!({
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [{
+            "name": "prod",
+            "cluster": {
+                "server": "https://prod.example.com:6443",
+                "certificate-authority-data": ca_data,
+            }
+        }],
+        "users": [{
+            "name": "ci",
+            "user": { "token": token }
+        }]
+    })
+    .to_string();
+    assert!(!kubeconfig_one_line.contains('\n'));
+
+    let key_line_1 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestkeyline1";
+    let key_line_2 = "m9a0mNbrSPx9J3iBK3H2bKqLe3xM6l4Ui7xD1wAAAJgAAAAAAAAAtestkeyline2";
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{key_line_1}\n{key_line_2}\n-----END PRIVATE KEY-----\n"
+    );
+    let key_id = "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c";
+    let sa_value = json!({
+        "type": "service_account",
+        "project_id": "prod-123456",
+        "private_key_id": key_id,
+        "private_key": pem,
+        "token_uri": "https://oauth2.googleapis.com/token",
+    });
+    let sa_pretty = serde_json::to_string_pretty(&sa_value)?;
+    let sa_one_line = sa_value.to_string();
+
+    // 1. Single-line JSON kubeconfig: token and CA data hidden, API server address and short words kept.
+    let kubectl_out = format!(
+        "token={token} ca={ca_data} server=https://prod.example.com:6443 kind=Config version=v1"
+    );
+    assert_eq!(
+        redact_secret_values(&kubectl_out, std::slice::from_ref(&kubeconfig_one_line)),
+        "token=[REDACTED] ca=[REDACTED] server=https://prod.example.com:6443 kind=Config version=v1"
+    );
+
+    // 2. Service account JSON (both pretty-printed and single-line): extracted private_key whole
+    // and line by line are hidden, private_key_id hidden, token_uri and short words kept.
+    for sa_secret in [&sa_pretty, &sa_one_line] {
+        let lines_out = format!(
+            "line1={key_line_1} line2={key_line_2} id={key_id} uri=https://oauth2.googleapis.com/token type=service_account"
+        );
+        assert_eq!(
+            redact_secret_values(&lines_out, std::slice::from_ref(sa_secret)),
+            "line1=[REDACTED] line2=[REDACTED] id=[REDACTED] uri=https://oauth2.googleapis.com/token type=service_account"
+        );
+        assert_eq!(
+            redact_secret_values(&format!("pem:\n{pem}done"), std::slice::from_ref(sa_secret)),
+            "pem:\n[REDACTED]\ndone"
+        );
+    }
+
+    // 3. Server-side redaction on job result submission hides both too.
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let project_id = Uuid::new_v4();
+    let runner = Uuid::new_v4();
+    let now = Utc::now();
+    let job_id = held_bash_job(&engine, project_id, runner).await?;
+    engine.set_job_resolved_secrets(job_id, vec![kubeconfig_one_line, sa_pretty]);
+    assert!(
+        engine
+            .submit_job_result(
+                job_id,
+                runner,
+                None,
+                RunnerJobResult {
+                    success: true,
+                    output: format!(
+                        "kubectl={token}\nkey={key_line_1}\nserver=https://prod.example.com:6443"
+                    ),
+                    structured_output: None,
+                    exit_code: Some(0),
+                    error_message: Some(format!("failed with {key_line_2}")),
+                },
+                now,
+            )
+            .await?
+    );
+    let stored = engine
+        .get_job(job_id)
+        .and_then(|job| job.result)
+        .ok_or("no result stored")?;
+    assert_eq!(
+        stored.output,
+        "kubectl=[REDACTED]\nkey=[REDACTED]\nserver=https://prod.example.com:6443"
+    );
+    assert_eq!(
+        stored.error_message.as_deref(),
+        Some("failed with [REDACTED]")
+    );
     Ok(())
 }

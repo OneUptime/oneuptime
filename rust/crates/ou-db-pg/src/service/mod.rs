@@ -16,7 +16,8 @@ use crate::metadata::{
 use crate::milestones::{ActivationMilestone, ProjectMilestones, ProjectMilestonesRelay};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
-    extract_uuid, quote_ident, quote_table_ident, FindStrategy, ScopePredicate, ScopedQueryBranch,
+    extract_uuid, quote_ident, quote_table_ident, unwrap_typed_wire_scalar, FindStrategy,
+    ScopePredicate, ScopedQueryBranch,
 };
 use crate::rbac::{
     effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
@@ -720,13 +721,36 @@ impl PgService {
                     row.insert(col.name.to_string(), val.clone());
                 }
             }
+            let is_protected = col.encrypted || col.hashed || lookup_hash.is_some();
+            let mut is_null_value = val.is_null();
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
-                Value::Object(map) => map
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
+                Value::Object(map) => {
+                    if is_protected {
+                        match unwrap_typed_wire_scalar(&val)? {
+                            Value::Null => {
+                                is_null_value = true;
+                                row.insert(col.name.to_string(), Value::Null);
+                                None
+                            }
+                            Value::String(s) => Some(s),
+                            _ => {
+                                return Err(DbError::BadData(format!(
+                                    "{} must be a string.",
+                                    col.name
+                                )));
+                            }
+                        }
+                    } else {
+                        map.get("value")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    }
+                }
+                _ if is_protected => {
+                    return Err(DbError::BadData(format!("{} must be a string.", col.name)));
+                }
                 _ => None,
             };
 
@@ -742,7 +766,7 @@ impl PgService {
                     continue;
                 }
                 if let Some((_, _, hash_col, _)) = lookup_hash {
-                    if val.is_null() || raw_str_opt.as_deref().is_some_and(str::is_empty) {
+                    if is_null_value || raw_str_opt.as_deref().is_some_and(str::is_empty) {
                         row.insert(hash_col.to_string(), Value::Null);
                     }
                 }

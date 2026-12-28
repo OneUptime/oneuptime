@@ -5648,3 +5648,237 @@ async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn protected_columns_refuse_non_string_values_and_never_store_cleartext(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let config = PgServiceConfig::default();
+    let secret = config.encryption_secret.clone();
+    let svc = PgService::new(exec.clone(), config);
+    let root = InteractionProps::root();
+    let mut owner = InteractionProps::for_user(U1, Some(P1));
+    owner.current_plan = Some(PlanType::Enterprise);
+    owner.is_enterprise_edition = true;
+    owner.user_tenant_access_permission.insert(
+        P1.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let non_strings = [
+        json!(31415926),
+        json!(1.5),
+        json!(true),
+        json!(false),
+        json!(["not-a-string"]),
+        json!({ "value": "untyped-object" }),
+        json!({ "_type": "HashedString", "value": 4711471147_u64 }),
+        json!({ "_type": "HashedString", "value": true }),
+    ];
+
+    // 1. Encrypted text column (MonitorSecret.secretValue): create and update refuse non-strings.
+    let monitor_secret = find_table("MonitorSecret").ok_or("MonitorSecret")?;
+    for bad in &non_strings {
+        let err = svc
+            .create(
+                monitor_secret,
+                row_of(json!({
+                    "projectId": P1,
+                    "name": "numeric-secret",
+                    "secretValue": bad,
+                })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .err()
+            .ok_or_else(|| format!("expected refusal for MonitorSecret.secretValue={bad}"))?;
+        assert_eq!(err.http_status(), 400, "{bad}: {err}");
+        assert!(matches!(err, DbError::BadData(_)), "{bad}: {err}");
+    }
+    assert!(exec.all_rows("MonitorSecret").is_empty());
+
+    // Valid string create encrypts at rest, and non-string update leaves the stored ciphertext intact.
+    let created_secret = svc
+        .create(
+            monitor_secret,
+            row_of(json!({
+                "projectId": P1,
+                "name": "good-secret",
+                "secretValue": "initial-secret-value",
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    let secret_id = validate_uuid(created_secret.record["_id"].as_str().ok_or("_id")?)?;
+    let stored_before = exec
+        .all_rows("MonitorSecret")
+        .into_iter()
+        .find(|row| row.get("_id").and_then(Value::as_str) == Some(&secret_id.to_string()))
+        .ok_or("stored MonitorSecret")?;
+    let cipher_before = stored_before["secretValue"]
+        .as_str()
+        .ok_or("cipher")?
+        .to_string();
+    assert!(cipher_before.starts_with(ENCRYPTED_VALUE_PREFIX));
+
+    for bad in &non_strings {
+        let err = svc
+            .update_one_by_id(
+                monitor_secret,
+                secret_id,
+                row_of(json!({ "secretValue": bad })),
+                None,
+                &owner,
+            )
+            .await
+            .err()
+            .ok_or_else(|| format!("expected update refusal for secretValue={bad}"))?;
+        assert_eq!(err.http_status(), 400, "{bad}: {err}");
+    }
+    let stored_after = exec
+        .all_rows("MonitorSecret")
+        .into_iter()
+        .find(|row| row.get("_id").and_then(Value::as_str) == Some(&secret_id.to_string()))
+        .ok_or("stored MonitorSecret after")?;
+    assert_eq!(stored_after["secretValue"], json!(cipher_before));
+
+    // Empty string on update still keeps the stored ciphertext unchanged.
+    svc.update_one_by_id(
+        monitor_secret,
+        secret_id,
+        row_of(json!({ "secretValue": "" })),
+        None,
+        &owner,
+    )
+    .await?;
+    let stored_after_empty = exec
+        .all_rows("MonitorSecret")
+        .into_iter()
+        .find(|row| row.get("_id").and_then(Value::as_str) == Some(&secret_id.to_string()))
+        .ok_or("stored MonitorSecret after empty")?;
+    assert_eq!(stored_after_empty["secretValue"], json!(cipher_before));
+
+    // 2. Other encrypted text columns (NetworkDevice, CodeRepository, LlmProvider).
+    for (table_name, col_name, base) in [
+        (
+            "NetworkDevice",
+            "snmpCommunityString",
+            json!({ "projectId": P1, "name": "sw-1", "hostname": "10.0.0.1" }),
+        ),
+        (
+            "CodeRepository",
+            "secretToken",
+            json!({ "projectId": P1, "name": "repo-1" }),
+        ),
+        (
+            "LlmProvider",
+            "apiKey",
+            json!({ "projectId": P1, "name": "llm-1", "llmType": "OpenAI" }),
+        ),
+    ] {
+        let table = find_table(table_name).ok_or(table_name)?;
+        let mut row = row_of(base);
+        row.insert(col_name.to_string(), json!(123456789));
+        let err = svc
+            .create(table, row, &owner, Vec::new())
+            .await
+            .err()
+            .ok_or_else(|| format!("expected refusal for {table_name}.{col_name}"))?;
+        assert_eq!(err.http_status(), 400, "{table_name}.{col_name}: {err}");
+    }
+
+    // 3. Hashed columns (StatusPage.masterPassword and Dashboard.masterPassword): non-strings
+    // refused on create and update, preserving the existing salted scrypt hash.
+    for table_name in ["StatusPage", "Dashboard"] {
+        let table = find_table(table_name).ok_or(table_name)?;
+        let created = svc
+            .create(
+                table,
+                row_of(json!({
+                    "projectId": P1,
+                    "name": format!("{table_name}-1"),
+                    "masterPassword": { "_type": "HashedString", "value": "correct-horse-battery" },
+                })),
+                &owner,
+                Vec::new(),
+            )
+            .await?;
+        let id = validate_uuid(created.record["_id"].as_str().ok_or("_id")?)?;
+        let raw_before = exec
+            .all_rows(table_name)
+            .into_iter()
+            .find(|row| row.get("_id").and_then(Value::as_str) == Some(&id.to_string()))
+            .ok_or("stored hashed record")?;
+        let hash_before = raw_before["masterPassword"]
+            .as_str()
+            .ok_or("masterPassword")?
+            .to_string();
+        let salt_before = raw_before["masterPasswordSalt"]
+            .as_str()
+            .ok_or("masterPasswordSalt")?
+            .to_string();
+        assert!(hash_before.starts_with("scrypt$"), "{hash_before}");
+        assert_eq!(
+            hash_password("correct-horse-battery", &salt_before, &secret)?,
+            hash_before
+        );
+
+        for bad in &non_strings {
+            let err = svc
+                .update_one_by_id(
+                    table,
+                    id,
+                    row_of(json!({ "masterPassword": bad })),
+                    None,
+                    &owner,
+                )
+                .await
+                .err()
+                .ok_or_else(|| format!("expected refusal for {table_name}.masterPassword={bad}"))?;
+            assert_eq!(err.http_status(), 400, "{table_name} {bad}: {err}");
+        }
+
+        let raw_after = exec
+            .all_rows(table_name)
+            .into_iter()
+            .find(|row| row.get("_id").and_then(Value::as_str) == Some(&id.to_string()))
+            .ok_or("stored hashed record after")?;
+        assert_eq!(raw_after["masterPassword"], json!(hash_before));
+        assert_eq!(raw_after["masterPasswordSalt"], json!(salt_before));
+
+        // Null envelope still clears masterPassword cleanly.
+        svc.update_one_by_id(
+            table,
+            id,
+            row_of(json!({ "masterPassword": { "_type": "HashedString", "value": null } })),
+            None,
+            &root,
+        )
+        .await?;
+        let raw_cleared = exec
+            .all_rows(table_name)
+            .into_iter()
+            .find(|row| row.get("_id").and_then(Value::as_str) == Some(&id.to_string()))
+            .ok_or("stored hashed record cleared")?;
+        assert!(raw_cleared["masterPassword"].is_null());
+    }
+
+    // 4. Lookup-hash column: typed null clears hash, non-string is refused.
+    let ingestion_key = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
+    let mut null_typed = row_of(json!({ "secretKey": { "_type": "ObjectID", "value": null } }));
+    svc.protect_write_columns(ingestion_key, &mut null_typed, true, false)?;
+    assert_eq!(null_typed.get("secretKeyHash"), Some(&Value::Null));
+
+    let mut num_key = row_of(json!({ "secretKey": 987654321 }));
+    let err = svc
+        .protect_write_columns(ingestion_key, &mut num_key, false, false)
+        .err()
+        .ok_or("expected refusal for numeric secretKey")?;
+    assert_eq!(err.http_status(), 400);
+    Ok(())
+}

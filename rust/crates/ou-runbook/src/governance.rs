@@ -916,11 +916,74 @@ fn as_in_json(text: &str) -> String {
     string.split_off(1)
 }
 
+/// Adds `piece` when it is one non-address word of at least
+/// `MIN_REDACTED_SECRET_PIECE_LENGTH` UTF-16 units.
+fn add_secret_piece_candidate(piece: &str, add: &mut impl FnMut(&str)) {
+    if utf16_len(piece) >= MIN_REDACTED_SECRET_PIECE_LENGTH
+        && is_one_word(piece)
+        && !is_address(piece)
+    {
+        add(piece);
+    }
+}
+
+/// Adds every long one-word line and every long word after `:` or `=` in `text`.
+fn add_secret_line_pieces(text: &str, add: &mut impl FnMut(&str)) {
+    for raw_line in text.split('\n') {
+        let line = js_trim(raw_line);
+        if is_address(line) {
+            continue;
+        }
+        add_secret_piece_candidate(line, add);
+        add_secret_piece_candidate(assigned_word(line), add);
+    }
+}
+
+/// Walks a parsed JSON secret and adds each string leaf: line by line (and whole
+/// when at least `MIN_REDACTED_SECRET_PIECE_LENGTH` UTF-16 units) when it holds
+/// line breaks, or as a single-word / assigned-word candidate otherwise.
+fn add_json_string_pieces(value: &Value, depth: usize, add: &mut impl FnMut(&str)) {
+    const MAX_JSON_DEPTH: usize = 32;
+    if depth > MAX_JSON_DEPTH {
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            let trimmed = js_trim(text);
+            if is_address(trimmed) {
+                return;
+            }
+            if trimmed.contains('\n') {
+                if utf16_len(trimmed) >= MIN_REDACTED_SECRET_PIECE_LENGTH {
+                    add(trimmed);
+                }
+                add_secret_line_pieces(trimmed, add);
+            } else {
+                add_secret_piece_candidate(trimmed, add);
+                add_secret_piece_candidate(assigned_word(trimmed), add);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                add_json_string_pieces(item, depth + 1, add);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values() {
+                add_json_string_pieces(entry, depth + 1, add);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Node's `getSecretPieces`, added to `pieces` unless already there: the
-/// whole value, and for a value of several lines (a private key, a
-/// kubeconfig) each line that is one long word and each long word after a
-/// "name:" or "name=", addresses aside. Each as it is, and as JSON writes it:
-/// in a string, and in one that holds JSON itself.
+/// whole value, for a value of several lines (a private key, a kubeconfig)
+/// each line that is one long word and each long word after a "name:" or
+/// "name=", and for a JSON secret (single-line kubeconfig, service account
+/// key file) each string leaf treated the same way, addresses aside. Each as
+/// it is, and as JSON writes it: in a string, and in one that holds JSON
+/// itself.
 fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
     let mut add = |piece: &str| {
         let in_json = as_in_json(piece);
@@ -934,18 +997,14 @@ fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
     if utf16_len(whole) >= MIN_REDACTED_SECRET_LENGTH {
         add(whole);
     }
-    if whole.contains('\n') {
-        for raw_line in whole.split('\n') {
-            let line = js_trim(raw_line);
-            for piece in [line, assigned_word(line)] {
-                if utf16_len(piece) >= MIN_REDACTED_SECRET_PIECE_LENGTH
-                    && is_one_word(piece)
-                    && !is_address(piece)
-                {
-                    add(piece);
-                }
-            }
+    if whole.starts_with('{') || whole.starts_with('[') {
+        if let Ok(parsed) = serde_json::from_str::<Value>(whole) {
+            add_json_string_pieces(&parsed, 0, &mut add);
+        } else if whole.contains('\n') {
+            add_secret_line_pieces(whole, &mut add);
         }
+    } else if whole.contains('\n') {
+        add_secret_line_pieces(whole, &mut add);
     }
 }
 
