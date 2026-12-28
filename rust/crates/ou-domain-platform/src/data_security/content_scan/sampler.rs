@@ -45,8 +45,6 @@ pub(super) const MAX_VALUE_LENGTH: usize = 2_048;
 pub(super) const MAX_CELLS_PER_TABLE: usize = 50_000;
 /// The most columns of one table read.
 const MAX_COLUMNS_PER_TABLE: usize = 250;
-/// Tables listed for each one the scan may read, to choose from.
-const TABLE_LISTING_FACTOR: usize = 5;
 const MAX_LISTED_TABLES: usize = 25_000;
 /// A table this much larger than the sample is sampled, not read from its start.
 const TABLESAMPLE_FACTOR: i64 = 20;
@@ -489,24 +487,20 @@ impl Exclusions {
     }
 }
 
-/// How many tables a store lists for a scan to choose from.
-pub(super) fn tables_to_list(limits: &ScanLimits) -> usize {
-    (limits.max_tables.max(1) * TABLE_LISTING_FACTOR).min(MAX_LISTED_TABLES)
+/// How many tables a store lists for a scan to rotate across.
+pub(super) fn tables_to_list(_limits: &ScanLimits) -> usize {
+    MAX_LISTED_TABLES
 }
 
-/// The tables read, those with rows first, and those that there is no room for (`chooseTables`).
-fn choose_tables(
-    listed: Vec<Table>,
-    excluded: &Exclusions,
-    max: usize,
-) -> (Vec<Table>, Vec<Table>) {
-    let mut chosen: Vec<Table> = listed
+/// Every non-excluded table of a store, those with rows first while preserving catalog order
+/// within each group (`chooseTables`), so [`ScanTurns`] can rotate across all of them across scans.
+fn eligible_tables(listed: Vec<Table>, excluded: &Exclusions) -> Vec<Table> {
+    let mut eligible: Vec<Table> = listed
         .into_iter()
         .filter(|table| !excluded.holds_table(table))
         .collect();
-    chosen.sort_by_key(|table| table.estimated_rows == 0);
-    let left_out = chosen.split_off(max.min(chosen.len()));
-    (chosen, left_out)
+    eligible.sort_by_key(|table| table.estimated_rows == 0);
+    eligible
 }
 
 fn warn(warnings: &mut Vec<String>, message: String) {
@@ -685,30 +679,34 @@ pub(super) async fn sample_tables(
 ) -> Result<(), String> {
     let limits = setup.limits;
     let known_password_fields = std::mem::take(&mut result.plaintext_password_fields);
-    let (chosen, left_out) = choose_tables(listed, excluded, limits.max_tables);
-    if !left_out.is_empty() {
+    let eligible = eligible_tables(listed, excluded);
+    let left_out_count = eligible.len().saturating_sub(limits.max_tables);
+    if left_out_count > 0 {
         result.is_complete = false;
         warn(
             &mut result.warnings,
             format!(
-                "{} tables were not sampled: the scan reads at most {} tables.",
-                left_out.len(),
+                "{left_out_count} tables were not sampled: the scan reads at most {} tables.",
                 limits.max_tables
             ),
         );
     }
-    let mut is_unread = vec![true; chosen.len()];
+    let mut is_unread = vec![true; eligible.len()];
     let mut turns = ScanTurns::new(
-        chosen.iter().map(|table| store.name_of(table)).collect(),
+        eligible.iter().map(|table| store.name_of(table)).collect(),
         setup.model.as_ref(),
         ScanPlaces::read(previous_state),
     );
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut consecutive_failures = 0;
+    let mut tables_tried = 0usize;
     let mut is_cut = false;
     while let Some(turn) = turns.next_turn() {
-        let table = &chosen[turn];
-        let stopped = limit_reached(&limits, result, chosen.len()).or_else(|| {
+        if tables_tried >= limits.max_tables {
+            break;
+        }
+        let table = &eligible[turn];
+        let stopped = limit_reached(&limits, result, eligible.len()).or_else(|| {
             (consecutive_failures >= MAX_CONSECUTIVE_FAILURES).then(|| {
                 format!(
                     "The scan stopped after {MAX_CONSECUTIVE_FAILURES} tables in a row could not be read."
@@ -720,6 +718,7 @@ pub(super) async fn sample_tables(
             warn(&mut result.warnings, why);
             break;
         }
+        tables_tried += 1;
         let left = ScanLimits {
             max_bytes_total: limits.max_bytes_total.saturating_sub(result.bytes_read),
             ..limits
@@ -745,7 +744,7 @@ pub(super) async fn sample_tables(
             }
             Err(NotRead::OutOfTime) => {
                 result.is_complete = false;
-                let why = out_of_time(result.objects_read, chosen.len());
+                let why = out_of_time(result.objects_read, eligible.len());
                 warn(&mut result.warnings, why);
                 break;
             }
@@ -755,15 +754,14 @@ pub(super) async fn sample_tables(
     if is_cut {
         // Of the last table too, a part may be all that the scan had room for.
         result.is_complete = false;
-        if let Some(why) = limit_reached(&limits, result, chosen.len()) {
+        if let Some(why) = limit_reached(&limits, result, eligible.len()) {
             warn(&mut result.warnings, why);
         }
     }
-    let unread: Vec<(String, &Table)> = chosen
+    let unread: Vec<(String, &Table)> = eligible
         .iter()
         .zip(is_unread)
         .filter_map(|(table, is_unread)| is_unread.then_some(table))
-        .chain(&left_out)
         .map(|table| (store.name_of(table), table))
         .collect();
     let is_unread = |field: &str| {
@@ -879,12 +877,11 @@ mod tests {
             table("audit", "events", 10),
             table("public", "unknown", -1),
         ];
-        let (chosen, left_out) = choose_tables(listed, &excluded, 2);
+        let eligible = eligible_tables(listed, &excluded);
         assert_eq!(
-            chosen.iter().map(Table::qualified).collect::<Vec<_>>(),
-            vec!["public.orders", "public.unknown"]
+            eligible.iter().map(Table::qualified).collect::<Vec<_>>(),
+            vec!["public.orders", "public.unknown", "public.empty"]
         );
-        assert_eq!(left_out, [table("public", "empty", 0)]);
         let orders = table("public", "orders", 1);
         assert!(excluded.holds_column(&orders, "Card"));
         assert!(!excluded.holds_column(&orders, "email"));
@@ -1020,6 +1017,126 @@ mod tests {
             let known = held.scan(&[exclusions], limits, &mut state.clone()).await?;
             assert!(known.is_empty(), "{known:?} without {exclusions:?}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tables_beyond_max_tables_per_scan_are_read_in_turn_and_finish_a_round(
+    ) -> Result<(), String> {
+        use crate::data_security::content_scan::rounds::ScanRounds;
+        use ou_data_classifier::ner_model::ScanPart;
+
+        // 12 tables with max_tables = 5: scans rotate across all 12 instead of repeating 0..5.
+        struct EmailTables;
+
+        #[async_trait]
+        impl TableStore for EmailTables {
+            fn name_of(&self, table: &Table) -> String {
+                table.qualified()
+            }
+
+            async fn sample(
+                &mut self,
+                table: &Table,
+                _excluded: &Exclusions,
+                _left: &ScanLimits,
+            ) -> Result<Option<TableSample>, NotRead> {
+                let name = table.qualified();
+                let field = CollectedField {
+                    path: JsString::from(format!("{name}.email").as_str()),
+                    values: vec![FieldValue::from("person@example.com")],
+                };
+                Ok(Some(TableSample {
+                    fields: vec![field],
+                    rows: 1,
+                    characters: 18,
+                    table_rows: 50,
+                    is_cut: false,
+                }))
+            }
+        }
+
+        let names: Vec<String> = (0..12).map(|i| format!("people_{i:02}")).collect();
+        let listed: Vec<Table> = names.iter().map(|n| table("public", n, 50)).collect();
+        let mut store = EmailTables;
+        let mut setup = synthetic_test_scan_setup(None);
+        setup.limits.max_tables = 5;
+        setup.limits.max_bytes_total = 1_000_000;
+        assert!(
+            tables_to_list(&setup.limits) >= 30,
+            "table listing must not stop at 5x max_tables"
+        );
+
+        let mut state = Map::new();
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let mut rounds = ScanRounds::default();
+        let base = Utc::now();
+        for scan_idx in 0..3 {
+            let mut result = ContentScanResult::before_reading(Some(&state));
+            sample_tables(
+                &mut store,
+                listed.clone(),
+                &Exclusions::read(&[]),
+                Some(&state),
+                &setup,
+                &mut result,
+            )
+            .await?;
+            assert!(!result.is_complete);
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("7 tables were not sampled")),
+                "warnings: {:?}",
+                result.warnings
+            );
+            seen.push(result.read_log.clone());
+            let mut next = result.next_state.unwrap_or_default();
+            let part = ScanPart::take_from(&mut next);
+            assert_eq!(part, Some(ScanPart { passed: 5, all: 12 }));
+            rounds.add(part, base + chrono::Duration::hours(scan_idx));
+            state = next;
+        }
+
+        assert_eq!(
+            seen[0],
+            vec![
+                "public.people_00",
+                "public.people_01",
+                "public.people_02",
+                "public.people_03",
+                "public.people_04",
+            ]
+        );
+        assert_eq!(
+            seen[1],
+            vec![
+                "public.people_05",
+                "public.people_06",
+                "public.people_07",
+                "public.people_08",
+                "public.people_09",
+            ]
+        );
+        assert_eq!(
+            seen[2],
+            vec![
+                "public.people_10",
+                "public.people_11",
+                "public.people_00",
+                "public.people_01",
+                "public.people_02",
+            ]
+        );
+        assert_eq!(
+            state.get("resumeAt").and_then(Value::as_str),
+            Some("public.people_03")
+        );
+        // After 3 scans (15 >= 12 tables), one whole round completed.
+        let rounds_json = json!(rounds);
+        assert_eq!(rounds_json["took"], json!(3));
+        assert_eq!(rounds_json["whole"].as_array().map(Vec::len), Some(1));
         Ok(())
     }
 }

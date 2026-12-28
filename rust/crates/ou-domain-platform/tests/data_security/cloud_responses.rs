@@ -1208,16 +1208,36 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
     assert!(!res.is_complete);
     assert_eq!(res.objects_read, 1);
     assert_eq!(res.rows_read, 2);
+    // Starting from `bad_schema` with `max_tables = 3`, this scan tries `bad_schema`, `bad_data`,
+    // and rotates into `overflow_tbl` instead of dropping tables past `max_tables`.
     assert!(res
         .locations
         .iter()
-        .any(|l| l.location == "customers.email"));
+        .any(|l| l.location == "overflow_tbl.email"));
     assert!(!res.shadow_counts.is_empty());
     assert!(!res.fingerprints.is_empty());
     assert!(res.next_state.is_some());
     assert!(res.warnings.iter().any(|w| w.contains("bad_schema")));
     assert!(res.warnings.iter().any(|w| w.contains("bad_data")));
     assert!(res.warnings.iter().any(|w| w.contains("not sampled")));
+
+    // The next scan resumes at `customers` so all tables in the dataset are covered across scans.
+    let res_next = sample_bigquery_dataset(
+        &clouds,
+        &settings,
+        "demo-proj",
+        "ds1",
+        &[],
+        res.next_state.as_ref(),
+        &make_bq_setup(3),
+    )
+    .await?;
+    assert!(!res_next.is_complete);
+    assert_eq!(res_next.objects_read, 1);
+    assert!(res_next
+        .locations
+        .iter()
+        .any(|l| l.location == "customers.email"));
 
     // Tables list 403 -> warning & incomplete; 401 -> Err
     {
@@ -1928,5 +1948,212 @@ async fn mock_http_search_object_and_cloud_edge_sweep() -> TestResult {
     .is_err());
     err_srv.abort();
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoke_sharing_continues_past_missing_and_refused_snapshots_and_records_partial_changes(
+) -> TestResult {
+    use super::support::Harness;
+    use ou_domain_platform::data_security::response::actions::ResponseAction;
+    use ou_domain_platform::data_security::response::service::{run, RunResponseInput};
+
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let secret_key = h.deps.service.encryption_secret();
+    let conn_id = uuid::Uuid::new_v4();
+    let store_id = uuid::Uuid::new_v4();
+    let issue_id = uuid::Uuid::new_v4();
+    let encrypted = ou_crypto::encrypt(
+        &json!({
+            "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+            "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        })
+        .to_string(),
+        secret_key,
+    );
+    h.run(&[
+        &format!(
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled")
+               VALUES ('{conn_id}', 1, '{{project}}', 'AWS', 'aws',
+                   '{{"authMethod":"aws-access-key","regions":["us-east-1"],"dataSecurity":"content","dataSecurityResponse":"block"}}',
+                   '{encrypted}', true)"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "region", "cloudAccountNumber", "cloudConnectionId",
+                   "providerResourceId", "posture")
+               VALUES ('{store_id}', 1, '{{project}}', 'orders-db', 'cloud:aws:rds:orders-db',
+                   'AWS RDS Instance', 'aws', 'us-east-1', '111122223333', '{conn_id}',
+                   'arn:aws:rds:us-east-1:111122223333:db:orders-db',
+                   '{{"sharedSnapshotIds":["snap-gone","snap-two","snap-three"],"snapshotPublic":true}}')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                   "issueKey", "checkId", "checkGroup", "title", "severity", "status")
+               VALUES ('{issue_id}', 1, '{{project}}', '{store_id}', '{store_id}|snapshot-public',
+                   'snapshot-public', 'Exposure', 'Public snapshot', 'Critical', 'Open')"#
+        ),
+    ])
+    .await?;
+
+    let revoked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mode: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("missing_first"));
+    let revoked_ref = Arc::clone(&revoked);
+    let mode_ref = Arc::clone(&mode);
+
+    let rds_app = Router::new().fallback(move |body: String| {
+        let revoked_ref = Arc::clone(&revoked_ref);
+        let mode_ref = Arc::clone(&mode_ref);
+        async move {
+            let params: HashMap<String, String> =
+                url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+            let action = params.get("Action").map(String::as_str).unwrap_or("");
+            let snap = params
+                .get("DBSnapshotIdentifier")
+                .map(String::as_str)
+                .unwrap_or("");
+            let current_mode = mode_ref.lock().map(|g| *g).unwrap_or("missing_first");
+
+            if action == "DescribeDBSnapshotAttributes" {
+                if current_mode == "missing_first" && snap == "snap-gone" {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        "<ErrorResponse><Error><Code>DBSnapshotNotFound</Code><Message>DBSnapshot snap-gone not found.</Message></Error></ErrorResponse>".to_string(),
+                    )
+                        .into_response();
+                }
+                if current_mode == "deny_middle" && snap == "snap-two" {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Access denied on snap-two</Message></Error></ErrorResponse>".to_string(),
+                    )
+                        .into_response();
+                }
+                return (
+                    StatusCode::OK,
+                    "<DescribeDBSnapshotAttributesResponse><DescribeDBSnapshotAttributesResult><DBSnapshotAttributesResult><DBSnapshotAttribute><AttributeName>restore</AttributeName><AttributeValues><AttributeValue>all</AttributeValue></AttributeValues></DBSnapshotAttribute></DBSnapshotAttributesResult></DescribeDBSnapshotAttributesResult></DescribeDBSnapshotAttributesResponse>".to_string(),
+                )
+                    .into_response();
+            }
+            if action == "ModifyDBSnapshotAttribute" {
+                if let Ok(mut g) = revoked_ref.lock() {
+                    g.push(snap.to_string());
+                }
+                return (
+                    StatusCode::OK,
+                    "<ModifyDBSnapshotAttributeResponse/>".to_string(),
+                )
+                    .into_response();
+            }
+            (StatusCode::OK, "<Ok/>".to_string()).into_response()
+        }
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, rds_app).await;
+    });
+    let clouds = Clouds::local(&format!("http://{addr}"), test_aws_keys())?;
+    let now = chrono::Utc::now();
+
+    // Case 1: First snapshot returns DBSnapshotNotFound; the remaining two are still revoked.
+    let outcome = run(RunResponseInput {
+        pool: &h.pool,
+        service: &h.deps.service,
+        clouds: &clouds,
+        encryption_secret: secret_key,
+        previous_encryption_secret: None,
+        project_id: h.project,
+        data_store_id: store_id,
+        action: ResponseAction::RevokeSharing,
+        user_id: None,
+        data_security_issue_id: Some(issue_id),
+        now,
+    })
+    .await?;
+    assert!(outcome.changed);
+    assert!(outcome.summary.contains("snap-gone"));
+    assert!(outcome.summary.contains("snap-two"));
+    assert!(outcome.summary.contains("snap-three"));
+    assert_eq!(
+        revoked.lock().map(|g| g.clone()).unwrap_or_default(),
+        vec!["snap-two".to_string(), "snap-three".to_string()]
+    );
+    let jobs = h.take_jobs().await?;
+    assert!(jobs
+        .iter()
+        .any(|(name, _)| name == "DataSecurity:ReadConnection"));
+
+    // Reset state for Case 2: Middle snapshot returns AccessDenied; first AND third are revoked,
+    // feeds record both what changed and what failed, pendingResolution is stamped, and refresh is queued.
+    if let Ok(mut g) = revoked.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = mode.lock() {
+        *g = "deny_middle";
+    }
+    h.run(&[
+        &format!(r#"DELETE FROM "DataStoreFeed" WHERE "dataStoreId" = '{store_id}'"#),
+        &format!(r#"DELETE FROM "DataSecurityIssueFeed" WHERE "dataSecurityIssueId" = '{issue_id}'"#),
+        &format!(r#"UPDATE "DataSecurityIssue" SET "pendingResolution" = NULL WHERE "_id" = '{issue_id}'"#),
+    ])
+    .await?;
+
+    let err = run(RunResponseInput {
+        pool: &h.pool,
+        service: &h.deps.service,
+        clouds: &clouds,
+        encryption_secret: secret_key,
+        previous_encryption_secret: None,
+        project_id: h.project,
+        data_store_id: store_id,
+        action: ResponseAction::RevokeSharing,
+        user_id: None,
+        data_security_issue_id: Some(issue_id),
+        now,
+    })
+    .await
+    .err()
+    .ok_or("expected partial refusal error")?;
+    assert!(err.to_string().contains("snap-two"), "{err}");
+    assert_eq!(
+        revoked.lock().map(|g| g.clone()).unwrap_or_default(),
+        vec!["snap-gone".to_string(), "snap-three".to_string()]
+    );
+
+    let store_feeds = h
+        .read(&format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "DataStoreFeed" WHERE "dataStoreId" = '{store_id}'"#
+        ))
+        .await?;
+    assert_eq!(store_feeds.len(), 1);
+    let feed_md = store_feeds[0]["feedInfoInMarkdown"].as_str().unwrap_or("");
+    assert!(feed_md.contains("snap-gone"), "{feed_md}");
+    assert!(feed_md.contains("snap-three"), "{feed_md}");
+    assert!(feed_md.contains("snap-two"), "{feed_md}");
+
+    let issue_feeds = h
+        .read(&format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "DataSecurityIssueFeed" WHERE "dataSecurityIssueId" = '{issue_id}'"#
+        ))
+        .await?;
+    assert_eq!(issue_feeds.len(), 1);
+
+    let pending = h
+        .read(&format!(
+            r#"SELECT "pendingResolution" FROM "DataSecurityIssue" WHERE "_id" = '{issue_id}'"#
+        ))
+        .await?;
+    assert!(!pending[0]["pendingResolution"].is_null());
+
+    let jobs2 = h.take_jobs().await?;
+    assert!(jobs2
+        .iter()
+        .any(|(name, _)| name == "DataSecurity:ReadConnection"));
+
+    server.abort();
     Ok(())
 }

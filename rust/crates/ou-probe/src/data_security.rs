@@ -101,8 +101,6 @@ const MAX_CONSECUTIVE_FAILURES: usize = 5;
 const MAX_WARNINGS: usize = 50;
 /// Maximum readLog entries kept (`MAX_READ_LOG_ENTRIES`).
 const MAX_READ_LOG_ENTRIES: usize = 200;
-/// Table listing multiplier (`TABLE_LISTING_FACTOR`).
-const TABLE_LISTING_FACTOR: usize = 5;
 /// Maximum listed tables (`MAX_LISTED_TABLES`).
 const MAX_LISTED_TABLES: usize = 25_000;
 /// Large-table threshold for PostgreSQL `TABLESAMPLE SYSTEM` (`TABLESAMPLE_FACTOR`).

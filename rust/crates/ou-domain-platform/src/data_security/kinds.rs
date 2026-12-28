@@ -521,10 +521,35 @@ pub fn kind_of_database_engine(system: &str) -> Option<&'static str> {
 /// A store's key is at most this many UTF-16 units.
 const MAX_KEY_LENGTH: usize = 500;
 
+/// Canonicalizes a Google Cloud Storage bucket resource name to Google's Cloud Asset Inventory
+/// form (`//storage.googleapis.com/<bucket>`), collapsing Cloud Monitoring / audit-log forms such
+/// as `//storage.googleapis.com/projects/_/buckets/<bucket>` and
+/// `//storage.googleapis.com/projects/<project>/buckets/<bucket>` so inventory and cloud reads
+/// produce one data store key.
+pub fn canonical_gcp_bucket_resource_id(provider_resource_id: &str) -> Option<String> {
+    let rest = provider_resource_id
+        .trim()
+        .strip_prefix("//storage.googleapis.com/")?;
+    let bucket = if let Some(after_projects) = rest.strip_prefix("projects/") {
+        let (_, after_buckets) = after_projects.split_once("/buckets/")?;
+        after_buckets.split('/').next()?
+    } else {
+        rest.split('/').next()?
+    };
+    let bucket = bucket.trim();
+    if bucket.is_empty() {
+        return None;
+    }
+    Some(format!("//storage.googleapis.com/{bucket}"))
+}
+
 /// `cloudDataStoreKey`: a cloud store, by its provider's own id.
 pub fn cloud_store_key(provider: &str, kind: &str, provider_resource_id: &str) -> String {
     let id = if provider == provider::AZURE {
         provider_resource_id.to_lowercase()
+    } else if provider == provider::GCP && kind == kind::GCP_STORAGE_BUCKET {
+        canonical_gcp_bucket_resource_id(provider_resource_id)
+            .unwrap_or_else(|| provider_resource_id.to_string())
     } else {
         provider_resource_id.to_string()
     };
@@ -740,6 +765,20 @@ mod tests {
             cloud_store_key("aws", kind::AWS_S3_BUCKET, "arn:aws:s3:::Logs"),
             "cloud:aws:AWS S3 Bucket:arn:aws:s3:::Logs"
         );
+        // Google Cloud Storage bucket: asset-inventory and monitoring-inventory names share one key.
+        let gcp_expected =
+            "cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/acme-exports";
+        for resource_id in [
+            "//storage.googleapis.com/acme-exports",
+            "//storage.googleapis.com/projects/_/buckets/acme-exports",
+            "//storage.googleapis.com/projects/my-gcp-project/buckets/acme-exports",
+        ] {
+            assert_eq!(
+                cloud_store_key("gcp", kind::GCP_STORAGE_BUCKET, resource_id),
+                gcp_expected,
+                "{resource_id}"
+            );
+        }
         assert_eq!(
             traced_database_store_key("PostgreSQL", "DB.internal", Some("Shop")),
             "traced:postgresql:db.internal:shop"

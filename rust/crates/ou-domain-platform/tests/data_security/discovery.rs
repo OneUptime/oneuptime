@@ -593,3 +593,205 @@ async fn the_schedules_queue_the_projects_with_something_to_do() -> TestResult {
     assert!(h.take_jobs().await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn gcs_bucket_is_one_store_across_inventory_and_read_and_existing_duplicates_merge(
+) -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let connection = Uuid::new_v4();
+    let cloud_res_a = Uuid::new_v4();
+    let cloud_res_b = Uuid::new_v4();
+    let cloud_res_dup = Uuid::new_v4();
+    h.run(&[
+        &format!(
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled")
+               VALUES ('{connection}', 1, '{{project}}', 'GCP', 'gcp', '', true)"#
+        ),
+        // Bucket A: inventory runs FIRST (with /projects/_/buckets/ resource ID), then cloud read.
+        &format!(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "cloudProvider",
+                   "cloudRegion", "cloudAccountId", "cloudResourceType", "providerResourceId",
+                   "resourceIdentifier", "cloudConnectionId", "inventoriedAt")
+               VALUES ('{cloud_res_a}', 1, '{{project}}', 'bucket-alpha', 'bucket-alpha', 'gcp', 'us-central1',
+                   'my-gcp-proj', 'gcs_bucket',
+                   '//storage.googleapis.com/projects/_/buckets/bucket-alpha',
+                   'bucket-alpha', '{connection}', '2026-12-17T10:00:00Z')"#
+        ),
+        // Bucket B: cloud read runs FIRST (with //storage.googleapis.com/NAME), then inventory.
+        &format!(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "cloudProvider",
+                   "cloudRegion", "cloudAccountId", "cloudResourceType", "providerResourceId",
+                   "resourceIdentifier", "cloudConnectionId", "inventoriedAt")
+               VALUES ('{cloud_res_b}', 1, '{{project}}', 'bucket-beta', 'bucket-beta', 'gcp', 'us-east1',
+                   'my-gcp-proj', 'gcs_bucket',
+                   '//storage.googleapis.com/projects/_/buckets/bucket-beta',
+                   'bucket-beta', '{connection}', '2026-12-17T10:00:00Z')"#
+        ),
+    ])
+    .await?;
+
+    let gcs_read = |name: &str, region: &str| CloudStoreRead {
+        kind: kind::GCP_STORAGE_BUCKET,
+        provider_resource_id: format!("//storage.googleapis.com/{name}"),
+        name: name.to_string(),
+        account_number: "my-gcp-proj".to_string(),
+        region: Some(region.to_string()),
+        tags: None,
+        posture: Map::from_iter([("publicRead".to_string(), json!(true))]),
+        access: Vec::new(),
+        unread_access: UnreadAccess::default(),
+        size_in_bytes: Some(128),
+        object_count: Some(4),
+    };
+
+    // Bucket B read first via cloud security read, then discover_project runs (seeing both A and B),
+    // then Bucket A read via cloud security read.
+    record_cloud_reads(
+        &h.deps,
+        h.project,
+        connection,
+        "gcp",
+        &[gcs_read("bucket-beta", "us-east1")],
+        at("2026-12-17T10:05:00Z"),
+    )
+    .await?;
+    discover_project(&h.deps, h.project, at("2026-12-17T10:10:00Z")).await?;
+    record_cloud_reads(
+        &h.deps,
+        h.project,
+        connection,
+        "gcp",
+        &[gcs_read("bucket-alpha", "us-central1")],
+        at("2026-12-17T10:15:00Z"),
+    )
+    .await?;
+
+    let rows = h
+        .read(
+            r#"SELECT "name", "storeKey", "providerResourceId", "cloudResourceId"::text AS "cloudResourceId",
+                      "configurationReadAt" IS NOT NULL AS "hasPosture"
+               FROM "DataStore"
+               WHERE "kind" = 'Google Cloud Storage Bucket' AND "deletedAt" IS NULL
+               ORDER BY "name""#,
+        )
+        .await?;
+    assert_eq!(
+        rows.len(),
+        2,
+        "each bucket must be exactly one row: {rows:?}"
+    );
+    assert_eq!(rows[0]["name"], "bucket-alpha");
+    assert_eq!(
+        rows[0]["storeKey"],
+        "cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/bucket-alpha"
+    );
+    assert_eq!(rows[0]["cloudResourceId"], cloud_res_a.to_string());
+    assert_eq!(rows[0]["hasPosture"], true);
+    assert_eq!(rows[1]["name"], "bucket-beta");
+    assert_eq!(
+        rows[1]["storeKey"],
+        "cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/bucket-beta"
+    );
+    assert_eq!(rows[1]["cloudResourceId"], cloud_res_b.to_string());
+    assert_eq!(rows[1]["hasPosture"], true);
+
+    // Pre-existing duplicate pair: legacy inventory row (no posture, has a unique finding & issue)
+    // alongside canonical cloud-read row (has posture, has its own finding & issue).
+    let keeper_id = Uuid::new_v4();
+    let donor_id = Uuid::new_v4();
+    h.run(&[
+        &format!(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "cloudProvider",
+                   "cloudRegion", "cloudAccountId", "cloudResourceType", "providerResourceId",
+                   "resourceIdentifier", "cloudConnectionId", "inventoriedAt")
+               VALUES ('{cloud_res_dup}', 1, '{{project}}', 'bucket-legacy', 'bucket-legacy', 'gcp', 'europe-west1',
+                   'my-gcp-proj', 'gcs_bucket',
+                   '//storage.googleapis.com/projects/_/buckets/bucket-legacy',
+                   'bucket-legacy', '{connection}', '2026-12-17T10:00:00Z')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "discoveredFrom", "providerResourceId", "cloudConnectionId",
+                   "configurationReadAt", "posture")
+               VALUES ('{keeper_id}', 1, '{{project}}', 'bucket-legacy',
+                   'cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/bucket-legacy',
+                   'Google Cloud Storage Bucket', 'gcp', 'Cloud read',
+                   '//storage.googleapis.com/bucket-legacy', '{connection}',
+                   '2026-12-17T11:00:00Z', '{{"publicRead":true}}')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "discoveredFrom", "providerResourceId", "cloudResourceId")
+               VALUES ('{donor_id}', 1, '{{project}}', 'bucket-legacy',
+                   'cloud:gcp:Google Cloud Storage Bucket://storage.googleapis.com/projects/_/buckets/bucket-legacy',
+                   'Google Cloud Storage Bucket', 'gcp', 'Cloud inventory',
+                   '//storage.googleapis.com/projects/_/buckets/bucket-legacy', '{cloud_res_dup}')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId", "dataTypeId",
+                   "findingKey", "locationKind", "location", "sensitivity")
+               VALUES
+                 (1, '{{project}}', '{keeper_id}', 'email', 'shared-key', 'Object', 'a.csv', 'Confidential'),
+                 (1, '{{project}}', '{donor_id}', 'email', 'shared-key', 'Object', 'a.csv', 'Confidential'),
+                 (1, '{{project}}', '{donor_id}', 'email', 'donor-only-key', 'Object', 'b.csv', 'Confidential')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey",
+                   "checkId", "checkGroup", "title", "severity", "status")
+               VALUES
+                 (1, '{{project}}', '{keeper_id}', '{keeper_id}|public-read', 'public-read', 'Exposure', 'Public', 'Critical', 'Open'),
+                 (1, '{{project}}', '{donor_id}', '{donor_id}|public-read', 'public-read', 'Exposure', 'Public', 'Critical', 'Open'),
+                 (1, '{{project}}', '{donor_id}', '{donor_id}|no-versioning', 'no-versioning', 'Recovery', 'Versioning off', 'Medium', 'Open')"#
+        ),
+    ])
+    .await?;
+
+    discover_project(&h.deps, h.project, at("2026-12-17T12:00:00Z")).await?;
+
+    let merged_rows = h
+        .read(
+            r#"SELECT "_id"::text AS "id", "cloudResourceId"::text AS "cloudResourceId",
+                      "configurationReadAt" IS NOT NULL AS "hasPosture",
+                      "findingCount", "openIssueCount"
+               FROM "DataStore"
+               WHERE "name" = 'bucket-legacy' AND "deletedAt" IS NULL"#,
+        )
+        .await?;
+    assert_eq!(
+        merged_rows.len(),
+        1,
+        "duplicate pair must merge into one row: {merged_rows:?}"
+    );
+    assert_eq!(merged_rows[0]["id"], keeper_id.to_string());
+    assert_eq!(merged_rows[0]["cloudResourceId"], cloud_res_dup.to_string());
+    assert_eq!(merged_rows[0]["hasPosture"], true);
+    assert_eq!(merged_rows[0]["findingCount"], 2);
+    assert_eq!(merged_rows[0]["openIssueCount"], 2);
+
+    let findings = h
+        .read(&format!(
+            r#"SELECT "findingKey" FROM "DataStoreFinding" WHERE "dataStoreId" = '{keeper_id}' ORDER BY "findingKey""#
+        ))
+        .await?;
+    assert_eq!(
+        texts(&findings, "findingKey"),
+        ["donor-only-key", "shared-key"]
+    );
+
+    let issues = h
+        .read(&format!(
+            r#"SELECT "checkId", "issueKey" FROM "DataSecurityIssue" WHERE "dataStoreId" = '{keeper_id}' ORDER BY "checkId""#
+        ))
+        .await?;
+    assert_eq!(texts(&issues, "checkId"), ["no-versioning", "public-read"]);
+    assert_eq!(
+        texts(&issues, "issueKey"),
+        [
+            format!("{keeper_id}|no-versioning"),
+            format!("{keeper_id}|public-read"),
+        ]
+    );
+    Ok(())
+}

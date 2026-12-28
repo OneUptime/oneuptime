@@ -347,6 +347,8 @@ rust/crates/ou-domain-platform/src/data_security/content_scan/claim.rs
 rust/crates/ou-domain-platform/src/data_security/discovery.rs
   mark_configuration_read: UPDATE DataStore - told by record_cloud_reads
   create: UPDATE DataStore - part of the create before it, which starts them
+  merge_legacy_gcp_bucket_stores: UPDATE DataStore, DataStore, DataStore, DataStore, DataSecurityIssue, DataStoreOwnerTeam, DataStoreOwnerUser - one-time transactional merge of legacy duplicate GCS bucket rows into the canonical store
+  merge_legacy_gcp_bucket_stores: DELETE DataStore, DataStore - removes the legacy duplicate or tombstone GCS bucket row during merge
 
 rust/crates/ou-domain-platform/src/data_security/exposure/assessment.rs
   save: UPDATE SecurityCase - Node: ExposureAssessmentDrafter.save, without hooks
