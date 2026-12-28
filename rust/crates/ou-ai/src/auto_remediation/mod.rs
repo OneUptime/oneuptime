@@ -28,7 +28,6 @@
 //!   not (`AutoRemediation:VerifyRemediations`, `RemediationVerifier`), read from [`subject`]'s
 //!   state and monitors, or from its services and SLOs ([`telemetry_signals`],
 //!   [`telemetry_recovery`] and [`telemetry_baseline`]: `TelemetryRemediationVerifier`).
-//! - [`runbook_rollback`]: the runbook that undoes one that did not help (`CompensatingAction`).
 //! - [`approved_plan`]: a fix's commands, run one after the other once a person approved them;
 //!   [`command_rollback`]: each undone when they did not help; [`agent_job`], [`command_access`]
 //!   and [`stored_plan`]: handed to the agent of their cluster or resource, where that still
@@ -36,9 +35,7 @@
 //! - [`mcp_fix_runner`]: a fix through the project's MCP servers, worked out by an AI run that
 //!   records each change for approval or makes it (`McpRemediationRunner.executeRun`).
 //! - [`mcp_changes`]: the changes through MCP servers a person approved, made one after the
-//!   other (`McpRemediationRunner.executeApprovedCalls`); [`mcp_rollback`]: each undone by the
-//!   undo tool its server names when they did not help (`executeCompensatingRollback`), as
-//!   [`mcp_compensation`] binds it (`CompensatingAction`).
+//!   other (`McpRemediationRunner.executeApprovedCalls`).
 //! - [`git_ops_inspector`], [`git_ops_owner`] and [`revert_watch`]: who declares the object a
 //!   kubectl command changes, and whether the change still stands (`GitOpsInspector`,
 //!   `GitOpsOwnership`, `KubectlRevertWatch`).
@@ -140,10 +137,8 @@ pub mod git_ops_inspector;
 pub mod git_ops_owner;
 pub mod lasting_fix;
 pub mod mcp_changes;
-pub mod mcp_compensation;
 pub mod mcp_fix_runner;
 pub mod mcp_plan;
-pub mod mcp_rollback;
 pub mod openstack_workflow_fix;
 mod plan_feed;
 pub mod plan_runner;
@@ -158,7 +153,6 @@ mod round_instructions;
 pub mod round_name;
 pub mod round_run;
 mod round_text;
-pub mod runbook_rollback;
 pub mod runbook_start;
 mod stored_plan;
 pub mod stranded;
@@ -194,8 +188,8 @@ pub struct RemediationServices {
     pub clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     /// The products the server has on; none where they all are.
     pub server_products: Option<ServerProducts>,
-    /// What the projects' MCP servers are reached with: a fix of changes through them is made,
-    /// and undone, through it. Without it, none is made or undone.
+    /// What the projects' MCP servers are reached with: a fix of changes through them is made
+    /// through it. Without it, none is made.
     pub external_mcp: Option<ExternalMcpAccess>,
     /// Code, as OneUptime asks in it on its own: a kubectl fix a GitOps controller puts back gets
     /// its lasting pull request through it ([`lasting_fix`]). Without it, none is opened or

@@ -140,18 +140,6 @@ impl World {
         .await?)
     }
 
-    /// How many jobs wait to run the runbook run `id`.
-    pub async fn queued_runs(&self, id: &str) -> TestResult<i64> {
-        Ok(sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "ou_jobs"
-               WHERE queue = 'Runbook' AND status = 'queued'
-                 AND payload ->> 'runbookExecutionId' = $1"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await?)
-    }
-
     /// The states the incident went through: each state's name, and why.
     pub async fn incident_states(&self) -> TestResult<Vec<(String, Option<String>)>> {
         self.states("Incident", "incident", self.incident_id).await

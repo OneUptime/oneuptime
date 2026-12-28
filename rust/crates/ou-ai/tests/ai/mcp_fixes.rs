@@ -1,8 +1,7 @@
-//! A fix of changes through the project's MCP servers: made once a person approved it, and undone
-//! by the undo tool its server names when it did not help (Node's
-//! `McpRemediationRunner.executeApprovedCalls` and `executeCompensatingRollback`, #14877),
-//! against the fake MCP server on this machine and PostgreSQL. What is checked is what was sent
-//! to the server, what the fix keeps of it, and what its incident's feed says.
+//! A fix of changes through the project's MCP servers: made once a person approved it (Node's
+//! `McpRemediationRunner.executeApprovedCalls`), against the fake MCP server on this machine and
+//! PostgreSQL. What is checked is what was sent to the server, what the fix keeps of it, and what
+//! its incident's feed says.
 
 use std::sync::Arc;
 
@@ -149,19 +148,6 @@ impl Fixture {
         .await?)
     }
 
-    /// The server's row says its tool `restart_deployment` is undone as `binding` says.
-    async fn undo_with(&self, binding: Value) -> TestResult {
-        sqlx::query(r#"UPDATE "ExternalMcpServer" SET "tools" = $2 WHERE "_id" = $1"#)
-            .bind(self.server)
-            .bind(json!([
-                { "name": "restart_deployment", "compensatingAction": binding },
-                { "name": "list_namespaces" },
-            ]))
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     async fn column(&self, id: Uuid, column: &str) -> Result<Value, Failure> {
         let row: Value = sqlx::query_scalar(
             r#"SELECT to_jsonb(s) FROM "AutoRemediationSuggestion" s WHERE s."_id" = $1"#,
@@ -306,15 +292,26 @@ async fn a_change_whose_server_was_turned_off_is_not_made_and_the_rest_are_skipp
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fix_that_did_not_help_is_undone_by_its_servers_undo_tool_once() -> TestResult {
+async fn a_fix_that_did_not_help_leaves_nothing_undone_and_calls_no_undo_tool() -> TestResult {
     let Some(f) = fixture().await? else {
         return Ok(());
     };
-    f.undo_with(json!({
-        "undoToolName": "restart_deployment",
-        "parameterMappings": { "name": "input.name" },
-    }))
-    .await?;
+    // Even if legacy compensatingAction JSON is present on the server row, MCP tools have no
+    // automatic undo and verification must not call any undo tool.
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "tools" = $2 WHERE "_id" = $1"#)
+        .bind(f.server)
+        .bind(json!([
+            {
+                "name": "restart_deployment",
+                "compensatingAction": {
+                    "undoToolName": "restart_deployment",
+                    "parameterMappings": { "name": "input.name" },
+                },
+            },
+            { "name": "list_namespaces" },
+        ]))
+        .execute(&f.pool)
+        .await?;
     let fix = f
         .fix(
             "Approved",
@@ -328,113 +325,12 @@ async fn a_fix_that_did_not_help_is_undone_by_its_servers_undo_tool_once() -> Te
         .await?;
     verify_remediations(&f.services, Utc::now(), &|| true).await?;
 
-    // The change that was made is undone; the one that failed is not.
-    assert_eq!(
-        f.calls_sent(),
-        [("restart_deployment".to_string(), json!({"name": "web"}))]
-    );
+    assert!(f.calls_sent().is_empty());
     assert_eq!(f.column(fix, "verificationStatus").await?, json!("Failed"));
-    let rollback = f.column(fix, "mcpToolCallPlan").await?["compensatingRollback"].clone();
-    assert_eq!(rollback["status"], json!("Succeeded"));
-    assert_eq!(rollback["outcome"], json!("Succeeded"));
-    assert_eq!(rollback["steps"][0]["status"], json!("Succeeded"));
-    assert_eq!(rollback["steps"][0]["forwardSequence"], json!(1));
-    assert_eq!(
-        rollback["steps"][0]["undoArguments"],
-        json!({"name": "web"})
-    );
-    let answer = rollback["steps"][0]["resultText"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(!answer.contains(TOKEN), "{answer}");
-    assert_eq!(
-        rollback["skippedCalls"][0]["reason"],
-        json!("Forward call status was Failed; only succeeded calls are rolled back.")
-    );
-    let summary =
-        "Compensating rollback succeeded: 1 of 1 MCP undo call completed in reverse order.";
     assert_eq!(
         f.column(fix, "verificationNote").await?,
-        json!(format!(
-            "The fix through MCP servers did not complete — a change failed. {summary}"
-        ))
+        json!("The fix through MCP servers did not complete — a change failed. Nothing was undone: review the changes that were made.")
     );
-    let feed = f.feed().await?;
-    assert!(
-        feed.iter().any(|entry| entry
-            == &format!("↩️ **Auto-remediation MCP rollback succeeded** — {summary}\n- Step 1 (undoing #1 `restart_deployment`): `restart_deployment` on \"kagent\" — **Succeeded**")),
-        "{feed:?}"
-    );
-
-    // Undone once: a second tick sends nothing more.
-    verify_remediations(&f.services, Utc::now(), &|| true).await?;
-    assert_eq!(f.calls_sent().len(), 1);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_undo_tool_that_changed_since_its_binding_is_never_called() -> TestResult {
-    let Some(f) = fixture().await? else {
-        return Ok(());
-    };
-    f.undo_with(json!({
-        "undoToolName": "restart_deployment",
-        "parameterMappings": { "name": "input.name" },
-        "undoToolFingerprint": "0".repeat(64),
-    }))
-    .await?;
-    let fix = f
-        .fix(
-            "Approved",
-            "Pending",
-            Utc::now() + Duration::minutes(15),
-            vec![
-                f.call(1, "restart_deployment", json!({"name": "web"}), "Succeeded"),
-                f.call(2, "list_namespaces", json!({}), "Failed"),
-            ],
-        )
-        .await?;
-    verify_remediations(&f.services, Utc::now(), &|| true).await?;
-    assert!(f.calls_sent().is_empty());
-    let rollback = f.column(fix, "mcpToolCallPlan").await?["compensatingRollback"].clone();
-    assert_eq!(rollback["outcome"], json!("Failed"));
-    assert_eq!(rollback["steps"][0]["status"], json!("Failed"));
-    assert_eq!(
-        rollback["steps"][0]["errorMessage"],
-        json!("Refused undo call \"restart_deployment\" on MCP server \"kagent\": the tool definition fingerprint changed since configuration (possible rug-pull).")
-    );
-    assert!(f
-        .feed()
-        .await?
-        .iter()
-        .any(|entry| entry.starts_with("⚠️ **Auto-remediation MCP rollback failed** — Compensating rollback failed: 0 of 1 MCP undo call succeeded.")));
-
-    // A binding that cannot be resolved sends nothing either, and says why.
-    let Some(f) = fixture().await? else {
-        return Ok(());
-    };
-    f.undo_with(json!({
-        "undoToolName": "restart_deployment",
-        "parameterMappings": { "name": "result.previousName" },
-    }))
-    .await?;
-    let fix = f
-        .fix(
-            "Approved",
-            "Pending",
-            Utc::now() + Duration::minutes(15),
-            vec![
-                f.call(1, "restart_deployment", json!({"name": "web"}), "Succeeded"),
-                f.call(2, "list_namespaces", json!({}), "Failed"),
-            ],
-        )
-        .await?;
-    verify_remediations(&f.services, Utc::now(), &|| true).await?;
-    assert!(f.calls_sent().is_empty());
-    let rollback = f.column(fix, "mcpToolCallPlan").await?["compensatingRollback"].clone();
-    assert_eq!(
-        rollback["steps"][0]["errorMessage"],
-        json!("Undo argument \"name\" could not be resolved from \"result.previousName\" (forward tool result is not a JSON object).")
-    );
+    assert!(f.column(fix, "mcpToolCallPlan").await?["compensatingRollback"].is_null());
     Ok(())
 }

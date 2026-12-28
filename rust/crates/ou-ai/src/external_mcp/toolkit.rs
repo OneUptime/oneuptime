@@ -561,16 +561,6 @@ pub(crate) async fn call_server_tool(
     Ok((is_error, redact_with(&text, &secrets, max_chars)))
 }
 
-/// The tools `server` offers now, as a fix's undo checks them before it calls one.
-pub(crate) async fn server_tools_now(
-    access: &ExternalMcpAccess,
-    server: &StoredMcpServer,
-) -> Result<Vec<McpToolDescription>, String> {
-    read_tools(access.store.as_ref(), server, &access.settings)
-        .await
-        .map(|list| list.tools)
-}
-
 /// `list_mcp_tools` as a model is told of it (`buildListTool`), the servers named by `labels`.
 pub(crate) fn list_tools_definition(labels: &[&str]) -> LLMToolDefinition {
     LLMToolDefinition {
