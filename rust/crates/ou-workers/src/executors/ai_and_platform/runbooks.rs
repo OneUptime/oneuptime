@@ -7,6 +7,10 @@ use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
 use ou_model_hooks::runbook_run_steps::new_step_executions;
+use ou_model_hooks::runbook_starter::{
+    insert_and_enqueue_runbook_execution, is_project_unblocked, NewRunbookExecution,
+    RunbookStartError,
+};
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
 use ou_runtime::job_failures::one_failed;
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, Transaction};
@@ -34,9 +38,6 @@ const ACTIVE_RUNBOOK_EXECUTION_STATUSES: &[&str] = &[
     "WaitingOnRunner",
     "Waiting on Runner",
 ];
-
-pub(super) const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
-    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
 
 /// When a runbook next runs after `after`, by its schedule as its save read it
 /// (`RunbookSchedule.ts`); `None` when it has none that can be read.
@@ -97,10 +98,10 @@ pub(super) struct ScheduledRun<'a> {
     pub(super) now: DateTime<Utc>,
 }
 
-/// Writes a run in `claim`, the transaction that takes its time off the schedule: the time is gone
-/// once the run is there, and not before. Then it is queued, here, or by
-/// [`requeue_lost_scheduled_runbooks`] when the server stops in between. A blocked project and a
-/// runbook without steps have no run, and their time passes. Answers whether the run was started.
+/// Writes a run and its `Runbook:Execute` job in `claim`, the transaction that takes its time off
+/// the schedule: the time, the run, and its job are committed together, or none of them is
+/// (#21717). A blocked project and a runbook without steps have no run, and their time passes.
+/// Answers whether the run was started.
 pub(super) async fn start_scheduled_runbook_execution(
     deps: &ExecutorDeps,
     mut claim: Transaction<'_, Postgres>,
@@ -114,89 +115,47 @@ pub(super) async fn start_scheduled_runbook_execution(
         trigger_details,
         now,
     } = run;
-    let project_blocked: Option<bool> = sqlx::query_scalar(
-        r#"SELECT COALESCE("isBlocked", FALSE)
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(&mut *claim)
-    .await
-    .map_err(failed)?;
+    let project_unblocked = is_project_unblocked(&mut *claim, project_id)
+        .await
+        .map_err(failed)?;
     let step_executions = new_step_executions(steps);
-    if step_executions.is_empty() || project_blocked != Some(false) {
+    if step_executions.is_empty() || !project_unblocked {
         claim.commit().await.map_err(failed)?;
         return Ok(false);
     }
 
-    let exec_id = Uuid::new_v4();
-    let name_snap: String = runbook_name.chars().take(100).collect();
-    let stuck_after = now + ChronoDuration::minutes(RUNBOOK_LOST_QUEUE_MINUTES);
-
-    sqlx::query(
-        r#"INSERT INTO "RunbookExecution" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
-               "runbookNameSnapshot", "status", "stepExecutions",
-               "triggerType", "triggerDetails", "inputs", "stuckAfter", "createdByActorType"
-           )
-           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Scheduled', $6, 'Schedule', $7, $8, $9, 'System')"#,
-    )
-    .bind(exec_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(runbook_id)
-    .bind(&name_snap)
-    .bind(Value::Array(step_executions))
-    .bind(&trigger_details)
-    .bind(json!({}))
-    .bind(stuck_after)
-    .execute(&mut *claim)
-    .await
-    .map_err(failed)?;
+    let new_run = NewRunbookExecution {
+        execution_id: None,
+        project_id,
+        runbook_id,
+        runbook_name: Some(runbook_name),
+        step_executions,
+        trigger_type: "Schedule",
+        trigger_details: Some(trigger_details),
+        inputs: json!({}),
+        incident_id: None,
+        alert_id: None,
+        scheduled_maintenance_id: None,
+        triggered_by_user_id: None,
+        now,
+    };
+    let exec_id = match insert_and_enqueue_runbook_execution(&mut claim, &new_run).await {
+        Ok(exec_id) => exec_id,
+        Err(RunbookStartError::Queue(err)) => {
+            tracing::error!(
+                runbook_id = %runbook_id,
+                error = %err,
+                "Runbook:StartScheduledRuns failed to enqueue execution; rolling back"
+            );
+            return Ok(false);
+        }
+        Err(RunbookStartError::Insert(err) | RunbookStartError::Transaction(err)) => {
+            return Err(failed(err));
+        }
+    };
     claim.commit().await.map_err(failed)?;
     let by_oneuptime = InteractionProps::root();
     record_run_started(&deps.service, (exec_id, project_id), &by_oneuptime).await;
-
-    if let Err(err) = enqueue_runbook_execution_job(&deps.pool, exec_id, now).await {
-        tracing::error!(
-            runbook_id = %runbook_id,
-            execution_id = %exec_id,
-            error = %err,
-            "Runbook:StartScheduledRuns failed to enqueue execution; marking Failed"
-        );
-        let marked = sqlx::query(
-            r#"UPDATE "RunbookExecution"
-               SET "status" = 'Failed',
-                   "completedAt" = $2,
-                   "failureReason" = $3,
-                   "updatedAt" = $2
-               WHERE "_id" = $1"#,
-        )
-        .bind(exec_id)
-        .bind(now)
-        .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-        .execute(&deps.pool)
-        .await;
-        match marked {
-            Ok(_) => {
-                let run = FailedRun {
-                    id: exec_id,
-                    project_id,
-                    status_before: "Scheduled",
-                    reason: RUNBOOK_RUN_NOT_QUEUED_REASON,
-                    failed_at: now,
-                };
-                run.record(deps).await;
-            }
-            Err(mark_err) => tracing::error!(
-                execution_id = %exec_id,
-                error = %mark_err,
-                "Failed to mark unqueued RunbookExecution as Failed"
-            ),
-        }
-        return Ok(false);
-    }
-
     Ok(true)
 }
 

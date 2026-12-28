@@ -2472,17 +2472,22 @@ async fn live_pg_respond_automate_escalate_and_block_deep_edges() -> TestResult 
         .as_deref()
         .is_some_and(|e| e.contains("switched off")));
 
-    // 2. RunRunbook when job queue table does not exist -> rolls back RunbookExecution to Failed + NotQueued!
+    // 2. RunRunbook when job queue table does not exist -> rolls back transaction cleanly
+    // leaving no unqueued RunbookExecution row and returns Failed (#21717)!
+    let runs_before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(rb_id)
+            .fetch_one(&pool)
+            .await?;
     sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
     let rb_nq = execute(&ctx_for(&deps, &ai_run, &s_rb, &case_row)).await;
     assert_eq!(rb_nq.status, StepStatus::Failed);
-    let rb_exec_status: String = sqlx::query_scalar(
-        r#"SELECT "status" FROM "RunbookExecution" WHERE "runbookId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(rb_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(rb_exec_status, "Failed");
+    let runs_after: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(rb_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(runs_after, runs_before);
 
     // Now ensure PgJobQueue schema for subsequent steps
     PgJobQueue::new(pool.clone()).ensure_schema().await?;

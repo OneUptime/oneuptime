@@ -288,11 +288,14 @@ async fn start_rollback(
 /// Why `refusal` left the fix as it is, in a sentence (`describeRunbookRollbackRefusal`).
 fn describe(refusal: StartRefusal) -> &'static str {
     match refusal {
+        StartRefusal::ProjectBlocked => {
+            "This project has been blocked. Please contact your administrator."
+        }
         StartRefusal::NotFound => "The configured rollback runbook was not found in this project.",
         StartRefusal::TurnedOff => "The configured rollback runbook is disabled.",
         StartRefusal::NoSteps => "The configured rollback runbook has no steps.",
         StartRefusal::ProductSwitchedOff => "Runbooks are currently switched off on this server.",
-        StartRefusal::NotQueued(_) => "The rollback runbook execution could not be queued.",
+        StartRefusal::NotQueued => "The rollback runbook execution could not be queued.",
     }
 }
 

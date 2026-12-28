@@ -1,9 +1,10 @@
 //! Owner and runbook rule engines.
 
 use super::*;
-use ou_jobs::{runbook_execution_job, PgJobQueue};
-use ou_model_hooks::runbook_execution::record_run_started;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
+use ou_model_hooks::runbook_starter::{
+    is_project_unblocked, start_runbook_execution_tx, NewRunbookExecution, RunbookStartError,
+};
 
 // ============================================================================
 // 2. Owner Rule Engine
@@ -984,10 +985,6 @@ pub async fn apply_runbook_rules(
     .await
 }
 
-const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
-const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
-    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
-
 pub(super) async fn finish_runbook_rule_starts(
     pool: &PgPool,
     service: &PgService,
@@ -997,16 +994,10 @@ pub(super) async fn finish_runbook_rule_starts(
     runbooks_to_start: &[Uuid],
 ) -> Result<usize, DomainError> {
     // Check Project.isBlocked (matches RunbookStarter.start for unattended triggers, #16599).
-    let project_blocked: Option<bool> = sqlx::query_scalar(
-        r#"SELECT COALESCE("isBlocked", FALSE)
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| pg_failed("Project.isBlocked", e))?;
-    if project_blocked != Some(false) {
+    if !is_project_unblocked(pool, project_id)
+        .await
+        .map_err(|e| pg_failed("Project.isBlocked", e))?
+    {
         return Ok(0);
     }
 
@@ -1046,7 +1037,7 @@ pub(super) async fn finish_runbook_rule_starts(
     };
 
     let now = Utc::now();
-    let stuck_after = now + chrono::Duration::minutes(RUNBOOK_LOST_QUEUE_MINUTES);
+    let by_oneuptime = InteractionProps::root();
     let mut started = 0usize;
     for (runbook_id, runbook_name, steps, is_enabled) in active_runbooks {
         if !is_enabled {
@@ -1056,66 +1047,34 @@ pub(super) async fn finish_runbook_rule_starts(
         if step_executions.is_empty() {
             continue;
         }
-        let exec_id = Uuid::new_v4();
-        let snapshot_name: String = if runbook_name.trim().is_empty() {
-            "Runbook".to_string()
-        } else {
-            runbook_name.chars().take(100).collect()
+        let new_run = NewRunbookExecution {
+            execution_id: None,
+            project_id,
+            runbook_id,
+            runbook_name: Some(runbook_name.as_str()),
+            step_executions,
+            trigger_type: "Rule",
+            trigger_details: None,
+            inputs: json!({}),
+            incident_id: inc_id,
+            alert_id,
+            scheduled_maintenance_id: maint_id,
+            triggered_by_user_id: None,
+            now,
         };
-        sqlx::query(
-            r#"INSERT INTO "RunbookExecution"
-               ("_id", "version", "projectId", "runbookId", "runbookNameSnapshot",
-                "status", "stepExecutions", "inputs", "stuckAfter", "requeueCount",
-                "incidentId", "alertId", "scheduledMaintenanceId",
-                "triggerType", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'Scheduled', $5, '{}'::jsonb, $6, 0, $7, $8, $9, 'Rule', 'System', $10, $10)"#,
-        )
-        .bind(exec_id)
-        .bind(project_id)
-        .bind(runbook_id)
-        .bind(&snapshot_name)
-        .bind(Value::Array(step_executions))
-        .bind(stuck_after)
-        .bind(inc_id)
-        .bind(alert_id)
-        .bind(maint_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| pg_failed("RunbookExecution.insert", e))?;
-        let by_oneuptime = InteractionProps::root();
-        record_run_started(service, (exec_id, project_id), &by_oneuptime).await;
-
-        let queued = PgJobQueue::new(pool.clone())
-            .enqueue(&runbook_execution_job(
-                exec_id,
-                now,
-                std::time::Duration::ZERO,
-            ))
-            .await;
-        if let Err(err) = queued {
-            tracing::error!(
-                runbook_execution_id = %exec_id,
-                error = %err,
-                "Failed enqueueing Runbook:Execute job onto ou_jobs; marking RunbookExecution Failed"
-            );
-            let _ = sqlx::query(
-                r#"UPDATE "RunbookExecution"
-                   SET "status" = 'Failed',
-                       "completedAt" = $2,
-                       "failureReason" = $3,
-                       "updatedAt" = $2,
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "status" = 'Scheduled'"#,
-            )
-            .bind(exec_id)
-            .bind(now)
-            .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-            .execute(pool)
-            .await;
-            continue;
+        match start_runbook_execution_tx(pool, Some(service), &by_oneuptime, &new_run).await {
+            Ok(_) => started += 1,
+            Err(RunbookStartError::Queue(err)) => {
+                tracing::error!(
+                    runbook_id = %runbook_id,
+                    error = %err,
+                    "Failed enqueueing Runbook:Execute job onto ou_jobs; transaction rolled back"
+                );
+            }
+            Err(RunbookStartError::Insert(err) | RunbookStartError::Transaction(err)) => {
+                return Err(pg_failed("RunbookExecution.insert", err));
+            }
         }
-        started += 1;
     }
 
     Ok(started)

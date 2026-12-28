@@ -650,10 +650,15 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
     let _ = bad_key_id;
 
     // Dropping ou_jobs before start_scheduled_runbook_execution triggers enqueue failure ->
-    // marks the inserted RunbookExecution row Failed with RUNBOOK_RUN_NOT_QUEUED_REASON!
+    // transaction rolls back cleanly leaving no orphaned RunbookExecution row (#21717)!
     sqlx::query(r#"DROP TABLE IF EXISTS "ou_jobs""#)
         .execute(&pool)
         .await?;
+    let runs_before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(rb_due)
+            .fetch_one(&pool)
+            .await?;
     assert!(
         !start_scheduled_runbook_execution(
             &deps,
@@ -683,15 +688,12 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
     )
     .await?;
     assert!(!enq_ok);
-    let failed_not_queued: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "RunbookExecution"
-           WHERE "runbookId" = $1 AND status = 'Failed' AND "failureReason" = $2"#,
-    )
-    .bind(rb_due)
-    .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(failed_not_queued, 1);
+    let runs_after: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(rb_due)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(runs_after, runs_before);
 
     // Passed deadline guard on helper functions + step failure & cron edge cases
     let expired_dl = JobDeadline::none();

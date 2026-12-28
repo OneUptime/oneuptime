@@ -1,9 +1,9 @@
 use super::*;
 use ou_model_hooks::runbook_execution::run_started_by;
-
-/// Why a run that could not be queued failed.
-const RUN_NOT_QUEUED_MESSAGE: &str =
-    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+use ou_model_hooks::runbook_starter::{
+    runbook_name_snapshot, start_runbook_execution_tx, NewRunbookExecution, RunbookStartError,
+    RUNBOOK_RUN_NOT_QUEUED_REASON, RUNBOOK_STUCK_AFTER_MINUTES,
+};
 
 /// What a person is told whose action came too late: the run went on, or somebody else acted.
 pub(super) const RUN_CHANGED_MESSAGE: &str = "This execution changed while your request was being handled, so nothing was updated. Someone may have just acted on it: refresh and try again.";
@@ -283,16 +283,17 @@ impl RunbookExecutionEngine {
             })
             .collect();
 
+        let trigger_type = req.trigger_type;
         let execution = RunbookExecution {
             id: Uuid::new_v4(),
             project_id: req.project_id,
             runbook_id: runbook.id,
-            runbook_name_snapshot: runbook.name,
+            runbook_name_snapshot: runbook_name_snapshot(Some(&runbook.name)),
             status: RunbookExecutionStatus::Scheduled,
             version: 1,
             step_executions,
             inputs,
-            trigger_type: Some(req.trigger_type),
+            trigger_type: Some(trigger_type.clone()),
             trigger_details: req.trigger_details.filter(|details| !details.is_empty()),
             incident_id: req.incident_id,
             alert_id: req.alert_id,
@@ -302,24 +303,73 @@ impl RunbookExecutionEngine {
             started_at: None,
             completed_at: None,
             next_look_at: None,
-            stuck_after: None,
+            stuck_after: Some(now + ChronoDuration::minutes(RUNBOOK_STUCK_AFTER_MINUTES)),
             status_message: None,
         };
 
-        // The run is kept before it is queued: a fast worker finds it.
+        // When backed by PostgreSQL + PgJobQueue, write the RunbookExecution row and enqueue its
+        // Runbook:Execute job in a single transaction through the shared starter (#21717).
+        if let Some(store) = self
+            .attached_pg_store()
+            .filter(|_| self.queue.uses_pg_jobs_table())
+        {
+            let step_executions_json = execution
+                .step_executions
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| EngineError::Storage(err.to_string()))?;
+            let new_run = NewRunbookExecution {
+                execution_id: Some(execution.id),
+                project_id: execution.project_id,
+                runbook_id: execution.runbook_id,
+                runbook_name: Some(execution.runbook_name_snapshot.as_str()),
+                step_executions: step_executions_json,
+                trigger_type: trigger_type.as_str(),
+                trigger_details: execution.trigger_details.clone().map(Value::Object),
+                inputs: Value::Object(execution.inputs.clone()),
+                incident_id: execution.incident_id,
+                alert_id: execution.alert_id,
+                scheduled_maintenance_id: execution.scheduled_maintenance_id,
+                triggered_by_user_id: execution.triggered_by_user_id,
+                now,
+            };
+            let records = self.audit_records();
+            start_runbook_execution_tx(store.pool(), records.as_deref(), by, &new_run)
+                .await
+                .map_err(|err| match err {
+                    RunbookStartError::Queue(err) => {
+                        EngineError::QueueDispatchFailed(err.to_string())
+                    }
+                    RunbookStartError::Insert(err) | RunbookStartError::Transaction(err) => {
+                        EngineError::Storage(err.to_string())
+                    }
+                })?;
+            return Ok(execution);
+        }
+
+        // In-memory or custom test queue path: keep the run before enqueueing so a fast worker
+        // finds it, and mark it Failed (with audit log) if the custom queue rejects it.
         self.keep_new_run(&execution).await?;
         self.record_start(&execution, by).await;
         if let Err(error) = self.queue_run(execution.id, Duration::ZERO, now).await {
             let mut failed = execution;
             failed.status = RunbookExecutionStatus::Failed;
             failed.completed_at = Some(now);
-            failed.status_message = Some(RUN_NOT_QUEUED_MESSAGE.to_string());
-            if let Err(unsaved) = self.save_run(&mut failed, None, now).await {
-                tracing::error!(
-                    execution_id = %failed.id,
-                    error = %unsaved,
-                    "a runbook's run that could not be queued could not be marked as failed either"
-                );
+            failed.status_message = Some(RUNBOOK_RUN_NOT_QUEUED_REASON.to_string());
+            match self.save_run(&mut failed, None, now).await {
+                Ok(true) => {
+                    self.record_failed(&failed, "Scheduled", now, RUNBOOK_RUN_NOT_QUEUED_REASON)
+                        .await;
+                }
+                Ok(false) => {}
+                Err(unsaved) => {
+                    tracing::error!(
+                        execution_id = %failed.id,
+                        error = %unsaved,
+                        "a runbook's run that could not be queued could not be marked as failed either"
+                    );
+                }
             }
             return Err(error);
         }

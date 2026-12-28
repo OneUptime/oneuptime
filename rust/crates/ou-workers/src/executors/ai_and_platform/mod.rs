@@ -53,7 +53,6 @@ pub(super) use uuid::Uuid;
 pub(super) const BATCH_LIMIT: i64 = 500;
 pub(super) const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
 pub(super) const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
-pub(super) const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 pub(super) const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
 pub(super) const RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN: i64 = 100;
 pub(super) const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;

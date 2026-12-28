@@ -11,22 +11,17 @@ use super::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
-fn start_refusal_display_and_execution_id_cover_all_variants() {
-    let exec_id = Uuid::new_v4();
+fn start_refusal_display_covers_all_variants() {
     for refusal in [
+        StartRefusal::ProjectBlocked,
         StartRefusal::NotFound,
         StartRefusal::TurnedOff,
         StartRefusal::NoSteps,
         StartRefusal::ProductSwitchedOff,
-        StartRefusal::NotQueued(exec_id),
+        StartRefusal::NotQueued,
     ] {
         assert!(!refusal.to_string().is_empty());
     }
-    assert_eq!(StartRefusal::NotFound.execution_id(), None);
-    assert_eq!(
-        StartRefusal::NotQueued(exec_id).execution_id(),
-        Some(exec_id)
-    );
 }
 
 #[tokio::test]
@@ -104,7 +99,7 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         Err(StartRefusal::NoSteps)
     );
 
-    // 4. Success with unsorted steps + fail_run coverage
+    // 4. Success with unsorted steps + audit log entry
     let ok_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug", "isEnabled", "steps")
@@ -119,9 +114,17 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
     .execute(&pool)
     .await?;
 
-    let started = start_runbook(&pool, Some(&products), req(ok_id), now)
-        .await?
-        .map_err(|r| format!("unexpected refusal: {r}"))?;
+    let started = start_runbook(
+        &pool,
+        Some(&products),
+        RunbookStart {
+            records: Some(&recorded),
+            ..req(ok_id)
+        },
+        now,
+    )
+    .await?
+    .map_err(|r| format!("unexpected refusal: {r}"))?;
     assert_eq!(started.name, "Restart Web");
 
     let step_execs: Value =
@@ -131,17 +134,33 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
             .await?;
     assert_eq!(step_execs[0]["step"]["id"], json!("first"));
     assert_eq!(step_execs[1]["step"]["id"], json!("second"));
+    assert_eq!(audit_log.events().len(), 1);
 
-    assert!(fail_run(&pool, started.execution_id, now).await?);
-    assert!(!fail_run(&pool, started.execution_id, now).await?);
-    let status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "RunbookExecution" WHERE "_id" = $1"#)
-            .bind(started.execution_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(status, "Failed");
+    // 5. Blocked project is refused cleanly.
+    let blocked_project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isBlocked")
+           VALUES ($1, 1, 'Blocked', $2, TRUE)"#,
+    )
+    .bind(blocked_project)
+    .bind(format!("blocked-{}", blocked_project.simple()))
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        start_runbook(
+            &pool,
+            Some(&products),
+            RunbookStart {
+                project_id: blocked_project,
+                ..req(ok_id)
+            },
+            now,
+        )
+        .await?,
+        Err(StartRefusal::ProjectBlocked)
+    );
 
-    // 5. The queue takes no job: the run that was written fails, and the audit log says why.
+    // 6. The queue takes no job: transaction rolls back so no unqueued run or audit entry is written (#21717).
     sqlx::query(r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#)
         .execute(&pool)
         .await?;
@@ -150,30 +169,14 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         ..req(ok_id)
     };
     let refused = start_runbook(&pool, Some(&products), start, now).await?;
-    let Err(StartRefusal::NotQueued(run)) = refused else {
-        return Err(format!("a run no queue took was started: {refused:?}").into());
-    };
-    let changes: Vec<(String, String, Value, Value)> = (audit_log.updates().into_iter())
-        .map(|update| {
-            let (status, why) = (&update.after["status"], &update.after["failureReason"]);
-            let event = update.event;
-            (
-                event.record_id,
-                event.actor_type,
-                status.clone(),
-                why.clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        changes,
-        vec![(
-            run.to_string(),
-            "System".to_string(),
-            json!("Failed"),
-            json!(RUN_NOT_QUEUED_REASON)
-        )]
-    );
+    assert_eq!(refused, Err(StartRefusal::NotQueued));
+    let total_runs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(ok_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(total_runs, 1);
+    assert_eq!(audit_log.events().len(), 1);
 
     Ok(())
 }

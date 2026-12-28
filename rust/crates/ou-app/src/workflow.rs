@@ -8,29 +8,28 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::Utc;
 use ou_ai::service::ProjectLlm;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_db_pg::{InteractionProps, PgService};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_domain_platform::production_health::LiveProductionHealth;
-use ou_domain_security::playbook::respond::{
-    describe_runbook_refusal, RunbookStartRefusal, RUNBOOK_RUN_NOT_QUEUED_REASON,
-};
+use ou_domain_security::playbook::respond::{describe_runbook_refusal, RunbookStartRefusal};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::runbook_access::check_may_start;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
+use ou_model_hooks::runbook_starter::{
+    is_project_unblocked, start_runbook_execution_tx, NewRunbookExecution, RunbookStartError,
+};
 use ou_notifications::custom_channel::webhook_ssrf_policy;
-use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
 use ou_workers::ExecutorDeps;
 use ou_workflow::model_store::{finds_record, refused_or_failed};
 use ou_workflow::oauth2_token::{
@@ -44,7 +43,7 @@ use ou_workflow::{
     WorkflowStore,
 };
 use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -389,7 +388,6 @@ pub(crate) fn router(context: &Context<'_>, ai_service: Arc<AiService>) -> (Rout
 struct PgWorkflowRunbookBackend {
     pool: PgPool,
     service: Arc<PgService>,
-    queue: PgRunbookQueueDispatcher,
     server_products: Option<ServerProducts>,
 }
 
@@ -402,11 +400,9 @@ impl fmt::Debug for PgWorkflowRunbookBackend {
 
 impl PgWorkflowRunbookBackend {
     fn new(pool: PgPool, service: Arc<PgService>) -> Self {
-        let queue = PgRunbookQueueDispatcher::new(PgJobQueue::new(pool.clone()));
         Self {
             pool,
             service,
-            queue,
             server_products: None,
         }
     }
@@ -439,8 +435,6 @@ impl PgWorkflowRunbookBackend {
         Ok(None)
     }
 }
-
-const WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
 
 /// A runbook that was not started, and why.
 fn not_started(why: String) -> RunbookStartResult {
@@ -487,16 +481,10 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             }
         }
 
-        let project_blocked: Option<bool> = sqlx::query_scalar(
-            r#"SELECT COALESCE("isBlocked", FALSE)
-               FROM "Project"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| WorkflowError::Internal(format!("Project lookup failed: {e}")))?;
-        if project_blocked != Some(false) {
+        if !is_project_unblocked(&self.pool, project_uuid)
+            .await
+            .map_err(|e| WorkflowError::Internal(format!("Project lookup failed: {e}")))?
+        {
             return Ok(not_started(
                 "This project has been blocked. Please contact your administrator.".to_string(),
             ));
@@ -538,111 +526,64 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             ));
         }
 
-        let exec_table = find_table("RunbookExecution").ok_or_else(|| {
-            WorkflowError::Internal("RunbookExecution table missing from schema".to_string())
-        })?;
-        let name_snapshot: String = if runbook_name.trim().is_empty() {
-            "Runbook".to_string()
-        } else {
-            runbook_name.chars().take(100).collect()
-        };
+        let incident_id = request
+            .incident_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let alert_id = request
+            .alert_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
         let now = Utc::now();
-        let stuck_after = now + ChronoDuration::minutes(WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES);
-        let mut data = Map::new();
-        data.insert(
-            "projectId".to_string(),
-            Value::String(project_uuid.to_string()),
-        );
-        data.insert(
-            "runbookId".to_string(),
-            Value::String(runbook_uuid.to_string()),
-        );
-        data.insert(
-            "runbookNameSnapshot".to_string(),
-            Value::String(name_snapshot),
-        );
-        data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-        data.insert("stepExecutions".to_string(), Value::Array(step_executions));
-        data.insert(
-            "stuckAfter".to_string(),
-            Value::String(stuck_after.to_rfc3339()),
-        );
-        data.insert("requeueCount".to_string(), json!(0));
-        data.insert(
-            "triggerType".to_string(),
-            Value::String("Workflow".to_string()),
-        );
-        data.insert(
-            "triggerDetails".to_string(),
-            json!({ "workflowId": request.workflow_id }),
-        );
-        if let Some(inputs) = request.inputs {
-            data.insert("inputs".to_string(), Value::Object(inputs));
-        } else {
-            data.insert("inputs".to_string(), json!({}));
-        }
-        if let Some(iid) = request.incident_id {
-            data.insert("incidentId".to_string(), Value::String(iid));
-        }
-        if let Some(aid) = request.alert_id {
-            data.insert("alertId".to_string(), Value::String(aid));
-        }
-
-        let created = self
-            .service
-            .create(exec_table, data, &InteractionProps::root(), Vec::new())
-            .await
-            .map_err(|e| {
-                WorkflowError::Internal(format!("Could not create RunbookExecution: {e}"))
-            })?;
-
-        let exec_id_str = created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let exec_uuid = Uuid::parse_str(&exec_id_str).map_err(|_| {
-            WorkflowError::Internal("Created RunbookExecution had invalid _id".to_string())
-        })?;
-
-        if let Err(err) = self
-            .queue
-            .enqueue(QueuedRunbookJob {
-                runbook_execution_id: exec_uuid,
-                delay: Duration::ZERO,
-                enqueued_at: now,
-            })
-            .await
+        let new_run = NewRunbookExecution {
+            execution_id: None,
+            project_id: project_uuid,
+            runbook_id: runbook_uuid,
+            runbook_name: Some(runbook_name.as_str()),
+            step_executions,
+            trigger_type: "Workflow",
+            trigger_details: Some(json!({ "workflowId": request.workflow_id })),
+            inputs: request
+                .inputs
+                .map(Value::Object)
+                .unwrap_or_else(|| json!({})),
+            incident_id,
+            alert_id,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: None,
+            now,
+        };
+        let exec_uuid = match start_runbook_execution_tx(
+            &self.pool,
+            Some(&self.service),
+            &InteractionProps::root(),
+            &new_run,
+        )
+        .await
         {
-            tracing::error!(execution_id = %exec_uuid, error = %err, "a workflow's runbook could not be queued");
-            let failed = sqlx::query(
-                r#"UPDATE "RunbookExecution"
-                   SET "status" = 'Failed',
-                       "completedAt" = $2,
-                       "failureReason" = $3,
-                       "updatedAt" = $2,
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "status" = 'Scheduled'"#,
-            )
-            .bind(exec_uuid)
-            .bind(now)
-            .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-            .execute(&self.pool)
-            .await;
-            if let Err(error) = failed {
-                tracing::error!(execution_id = %exec_uuid, %error, "nor could its run be ended");
+            Ok(id) => id,
+            Err(RunbookStartError::Queue(err)) => {
+                tracing::error!(
+                    runbook_id = %runbook_uuid,
+                    error = %err,
+                    "a workflow's runbook could not be queued; transaction rolled back"
+                );
+                return Ok(RunbookStartResult {
+                    execution_id: String::new(),
+                    status: "Failed".to_string(),
+                    ..runbook_not_started(RunbookStartRefusal::NotQueued, &request.runbook_id)
+                });
             }
-            return Ok(RunbookStartResult {
-                execution_id: exec_id_str,
-                status: "Failed".to_string(),
-                ..runbook_not_started(RunbookStartRefusal::NotQueued, &request.runbook_id)
-            });
-        }
+            Err(RunbookStartError::Insert(e) | RunbookStartError::Transaction(e)) => {
+                return Err(WorkflowError::Internal(format!(
+                    "Could not create RunbookExecution: {e}"
+                )));
+            }
+        };
 
         Ok(RunbookStartResult {
             started: true,
-            execution_id: exec_id_str,
+            execution_id: exec_uuid.to_string(),
             status: "Scheduled".to_string(),
             error: None,
         })
