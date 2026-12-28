@@ -1820,3 +1820,150 @@ async fn a_refused_secret_key_names_the_proxy_without_its_credentials() -> TestR
     assert!(!text.contains("hunter2"), "{text}");
     Ok(())
 }
+
+/// REGRESSION (#21768): Linux /proc/meminfo Cached includes Shmem (PostgreSQL shared_buffers,
+/// tmpfs, /dev/shm). Used memory must be MemTotal - MemAvailable (or subtract Shmem from Cached
+/// when MemAvailable is absent), so a database server nearing OOM triggers memory alerts.
+#[test]
+fn parse_proc_meminfo_counts_shared_memory_as_used() -> TestResult {
+    // 64 GiB host with 16 GiB PostgreSQL shared_buffers in Cached/Shmem and only 8 GiB available.
+    let mem_with_available = "\
+MemTotal:       67108864 kB
+MemFree:         4194304 kB
+MemAvailable:    8388608 kB
+Buffers:         1048576 kB
+Cached:         20971520 kB
+Shmem:          16777216 kB
+SReclaimable:    1048576 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+";
+    let m = parse_proc_meminfo(mem_with_available).ok_or("meminfo with Shmem parses")?;
+    assert_eq!(m.total, 67_108_864 * 1024);
+    assert_eq!(m.available, 8_388_608 * 1024);
+    assert_eq!(m.used, (67_108_864 - 8_388_608) * 1024);
+    assert!(
+        (m.percent_used - 87.5).abs() < 0.01,
+        "expected 87.5% used (including shared buffers), got {}",
+        m.percent_used
+    );
+    assert!((m.percent_free - 12.5).abs() < 0.01);
+
+    // Pre-3.14 kernel fallback without MemAvailable still subtracts Shmem from Cached.
+    let mem_legacy = "\
+MemTotal:       67108864 kB
+MemFree:         4194304 kB
+Buffers:         1048576 kB
+Cached:         20971520 kB
+Shmem:          16777216 kB
+SReclaimable:    1048576 kB
+";
+    let legacy = parse_proc_meminfo(mem_legacy).ok_or("legacy meminfo parses")?;
+    // reclaimable cached = (20 GiB + 1 GiB) - 16 GiB = 5 GiB; available = 4 + 1 + 5 = 10 GiB; used = 54 GiB.
+    let expected_available = (4_194_304 + 1_048_576 + 5_242_880) * 1024;
+    assert_eq!(legacy.available, expected_available);
+    assert_eq!(legacy.used, 67_108_864 * 1024 - expected_available);
+    assert!(
+        (legacy.percent_used - 84.375).abs() < 0.01,
+        "expected 84.375% used on legacy fallback, got {}",
+        legacy.percent_used
+    );
+    Ok(())
+}
+
+/// REGRESSION (#21775): Linux truncates /proc/<pid>/stat comm at 15 bytes, which can split a
+/// multi-byte UTF-8 character in half. The process must still be reported (with U+FFFD when
+/// cmdline is empty, or with the full name recovered from cmdline), matched by watched-process
+/// filters, and users added to /etc/passwd after startup must resolve without a restart.
+#[test]
+fn linux_processes_keep_mid_utf8_cut_names_and_reload_passwd() -> TestResult {
+    let root = tempdir()?;
+    let proc_root = root.path().join("proc");
+    let etc_root = root.path().join("etc");
+    fs::create_dir_all(&proc_root)?;
+    fs::create_dir_all(&etc_root)?;
+
+    fs::write(
+        proc_root.join("stat"),
+        "cpu  100 0 50 850 0 0 0 0\nbtime 1700000000\n",
+    )?;
+    fs::write(etc_root.join("passwd"), "root:x:0:0:root:/root:/bin/bash\n")?;
+
+    // Full Cyrillic name "программа" (18 bytes UTF-8). First 15 bytes cut the 8th letter ('м',
+    // 0xD0 0xBC) in half, leaving trailing lone 0xD0 — invalid UTF-8 in /proc/<pid>/stat.
+    let full_cyrillic = "программа";
+    let cut_comm_bytes = &full_cyrillic.as_bytes()[..15];
+    assert!(std::str::from_utf8(cut_comm_bytes).is_err());
+
+    // PID 101: mid-UTF-8 cut in stat AND status, WITH full name in cmdline.
+    let pid101 = proc_root.join("101");
+    fs::create_dir_all(&pid101)?;
+    let mut stat101 = b"101 (".to_vec();
+    stat101.extend_from_slice(cut_comm_bytes);
+    stat101.extend_from_slice(
+        b") S 1 101 101 0 -1 4194304 10 0 0 0 10 5 0 0 20 0 1 0 100 10000 50 18446744073709551615\n",
+    );
+    fs::write(pid101.join("stat"), &stat101)?;
+    let mut status101 = b"Name:\t".to_vec();
+    status101.extend_from_slice(cut_comm_bytes);
+    status101.extend_from_slice(b"\nUid:\t1001\t1001\t1001\t1001\n");
+    fs::write(pid101.join("status"), &status101)?;
+    fs::write(
+        pid101.join("cmdline"),
+        format!("/usr/local/bin/{full_cyrillic}\0--serve\0").as_bytes(),
+    )?;
+
+    // PID 102: mid-UTF-8 cut in stat WITHOUT cmdline -> keeps U+FFFD for the cut byte.
+    let pid102 = proc_root.join("102");
+    fs::create_dir_all(&pid102)?;
+    let mut stat102 = b"102 (".to_vec();
+    stat102.extend_from_slice(cut_comm_bytes);
+    stat102.extend_from_slice(
+        b") S 1 102 102 0 -1 4194304 10 0 0 0 10 5 0 0 20 0 1 0 100 10000 40 18446744073709551615\n",
+    );
+    fs::write(pid102.join("stat"), &stat102)?;
+
+    // Create reader BEFORE uid 1001 exists in /etc/passwd, then add uid 1001 afterwards.
+    let reader = LinuxMetricsReader::new(&proc_root, &etc_root);
+    fs::write(
+        etc_root.join("passwd"),
+        "root:x:0:0:root:/root:/bin/bash\nappuser:x:1001:1001:App:/home/appuser:/bin/sh\n",
+    )?;
+
+    // Cap reported list to 1 so watched-process enrichment exercises the non-ASCII truncated path.
+    let watched = WatchedProcesses {
+        names: vec![full_cyrillic.to_string()],
+        commands: vec![],
+        pids: vec!["102".to_string()],
+    };
+    let (procs, total) = reader.read_processes(1024 * 1024 * 1024, Some(&watched), 1);
+    assert_eq!(total, 2);
+    let procs = procs.ok_or("processes reported")?;
+
+    let p101 = procs
+        .iter()
+        .find(|p| p.pid == 101)
+        .ok_or("pid 101 must not be dropped")?;
+    assert_eq!(p101.name, full_cyrillic);
+    assert_eq!(p101.username, "appuser");
+
+    let p102 = procs
+        .iter()
+        .find(|p| p.pid == 102)
+        .ok_or("pid 102 must not be dropped")?;
+    assert_eq!(p102.name, "програм\u{FFFD}");
+
+    // Direct unit check on resolve_process_name with trailing U+FFFD.
+    assert_eq!(
+        resolve_process_name(
+            "програм\u{FFFD}",
+            Some(format!("/opt/{full_cyrillic}\0").as_bytes())
+        ),
+        full_cyrillic
+    );
+    assert_eq!(
+        resolve_process_name("програм\u{FFFD}", None),
+        "програм\u{FFFD}"
+    );
+    Ok(())
+}

@@ -1,6 +1,7 @@
 //! What Linux's `/proc` says, and what the reports of all systems share.
 
 use super::*;
+use std::time::SystemTime;
 
 /// Parses `stat -f -c '%S %b %f %a'` output (`frsize`, `blocks`, `bfree`, `bavail`)
 /// into `(total, free, used, percent_used, percent_free)`.
@@ -188,7 +189,18 @@ pub struct LinuxMetricsReader {
     prev_cpu: Mutex<Option<ProcStatSnapshot>>,
     prev_procs: Mutex<HashMap<i32, ProcessCpuReading>>,
     cached_host_facts: Mutex<Option<CachedLinuxHostFacts>>,
-    passwd_cache: HashMap<u32, String>,
+    passwd_cache: Mutex<CachedPasswd>,
+}
+
+#[derive(Debug)]
+struct CachedPasswd {
+    stamp: Option<(Option<SystemTime>, u64)>,
+    users: HashMap<u32, String>,
+}
+
+fn passwd_file_stamp(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
 }
 
 impl Default for LinuxMetricsReader {
@@ -203,8 +215,10 @@ impl LinuxMetricsReader {
         let proc_path = proc_root.into();
         let etc_path = etc_root.into();
         let (page_size, clock_ticks_per_sec) = detect_system_page_size_and_clk_tck(&proc_path);
-        let passwd_cache = fs::read_to_string(etc_path.join("passwd"))
-            .map(|c| parse_etc_passwd(&c))
+        let passwd_path = etc_path.join("passwd");
+        let stamp = passwd_file_stamp(&passwd_path);
+        let users = fs::read(&passwd_path)
+            .map(|bytes| parse_etc_passwd(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default();
         Self {
             proc_root: proc_path,
@@ -214,8 +228,26 @@ impl LinuxMetricsReader {
             prev_cpu: Mutex::new(None),
             prev_procs: Mutex::new(HashMap::new()),
             cached_host_facts: Mutex::new(None),
-            passwd_cache,
+            passwd_cache: Mutex::new(CachedPasswd { stamp, users }),
         }
+    }
+
+    /// Resolves a numeric UID to a username, reloading `/etc/passwd` when an unknown UID is
+    /// seen and the file has changed since it was last read.
+    fn lookup_username(&self, uid: u32) -> Option<String> {
+        let mut cache = self.passwd_cache.lock();
+        if let Some(name) = cache.users.get(&uid) {
+            return Some(name.clone());
+        }
+        let passwd_path = self.etc_root.join("passwd");
+        let current_stamp = passwd_file_stamp(&passwd_path);
+        if current_stamp != cache.stamp {
+            if let Ok(bytes) = fs::read(&passwd_path) {
+                cache.users = parse_etc_passwd(&String::from_utf8_lossy(&bytes));
+                cache.stamp = current_stamp;
+            }
+        }
+        cache.users.get(&uid).cloned()
     }
 
     /// Reads hostname from `/proc/sys/kernel/hostname` (with OS command fallback on live host).
@@ -481,9 +513,13 @@ impl LinuxMetricsReader {
                 }
                 total_listed += 1;
                 let pid_dir = entry.path();
-                let Ok(stat_raw) = fs::read_to_string(pid_dir.join("stat")) else {
+                // Linux truncates /proc/<pid>/stat comm at 15 bytes, which can cut a multi-byte
+                // UTF-8 character in half; read raw bytes and decode lossily so the process is
+                // not silently skipped.
+                let Ok(stat_bytes) = fs::read(pid_dir.join("stat")) else {
                     continue;
                 };
+                let stat_raw = String::from_utf8_lossy(&stat_bytes);
                 let Some(stat) = parse_proc_pid_stat(&stat_raw) else {
                     continue;
                 };
@@ -605,7 +641,8 @@ impl LinuxMetricsReader {
             let pid_str = cand.pid.to_string();
             let pid_hit = pids.contains(&pid_str);
             let comm_key = cand.comm.trim().to_lowercase();
-            let comm_truncated = cand.comm.len() >= LINUX_TASK_COMM_TRUNCATED_LEN;
+            let comm_truncated =
+                cand.comm.len() >= LINUX_TASK_COMM_TRUNCATED_LEN || cand.comm.ends_with('\u{FFFD}');
             let short_name_hit = !comm_truncated && names.contains(&comm_key);
             let needs_cmdline_for_name = comm_truncated
                 && !names.is_empty()
@@ -650,10 +687,13 @@ impl LinuxMetricsReader {
         name: String,
         command: String,
     ) -> ServerProcess {
-        let username = fs::read_to_string(proc.pid_dir.join("status"))
+        let username = fs::read(proc.pid_dir.join("status"))
             .ok()
-            .and_then(|s| parse_proc_status_uid(&s))
-            .and_then(|uid| self.passwd_cache.get(&uid).cloned())
+            .and_then(|bytes| {
+                let text = String::from_utf8_lossy(&bytes);
+                parse_proc_status_uid(&text)
+            })
+            .and_then(|uid| self.lookup_username(uid))
             .unwrap_or_default();
         ServerProcess {
             pid: proc.pid,
@@ -746,15 +786,22 @@ fn format_linux_cmdline(raw_cmdline: Option<&[u8]>) -> String {
 /// `/proc/<pid>/cmdline` `argv[0]` (or `argv[1]` for interpreted scripts) when
 /// it starts with `comm` (`#14430` #4).
 pub fn resolve_process_name(comm: &str, raw_cmdline: Option<&[u8]>) -> String {
-    if comm.len() < LINUX_TASK_COMM_TRUNCATED_LEN {
+    let is_truncated = comm.len() >= LINUX_TASK_COMM_TRUNCATED_LEN || comm.ends_with('\u{FFFD}');
+    if !is_truncated {
         return comm.to_string();
     }
     let Some(bytes) = raw_cmdline else {
         return comm.to_string();
     };
+    // Drop a trailing replacement character from a mid-character 15-byte cut so argv[0]/argv[1]
+    // can match the intact prefix and recover the full process name.
+    let match_prefix = comm.trim_end_matches('\u{FFFD}');
+    if match_prefix.is_empty() {
+        return comm.to_string();
+    }
     for raw_arg in bytes.split(|&b| b == 0).filter(|s| !s.is_empty()).take(2) {
         let argument = String::from_utf8_lossy(raw_arg);
-        if let Some(name) = name_in_argument(&argument, comm) {
+        if let Some(name) = name_in_argument(&argument, match_prefix) {
             return name.to_string();
         }
     }

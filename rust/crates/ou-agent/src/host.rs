@@ -850,16 +850,21 @@ pub fn parse_proc_meminfo(content: &str) -> Option<MemoryMetrics> {
         .copied()
         .unwrap_or(0)
         .saturating_add(kv.get("SReclaimable").copied().unwrap_or(0));
-    let available = kv.get("MemAvailable").copied().unwrap_or_else(|| {
-        mem_free
-            .saturating_add(buffers)
-            .saturating_add(cached)
-            .min(total)
-    });
-    let used = total
-        .saturating_sub(mem_free)
-        .saturating_sub(buffers)
-        .saturating_sub(cached);
+    let shmem = *kv.get("Shmem").unwrap_or(&0);
+    let reclaimable_cached = cached.saturating_sub(shmem);
+    // Prefer kernel MemAvailable (Linux 3.14+), matching gopsutil v4 and free(1):
+    // Cached includes Shmem (PostgreSQL shared_buffers, tmpfs, /dev/shm) which cannot be reclaimed.
+    let available = kv
+        .get("MemAvailable")
+        .copied()
+        .map(|v| v.min(total))
+        .unwrap_or_else(|| {
+            mem_free
+                .saturating_add(buffers)
+                .saturating_add(reclaimable_cached)
+                .min(total)
+        });
+    let used = total.saturating_sub(available);
     let percent_used = (used as f64 / total as f64) * 100.0;
     let percent_free = 100.0 - percent_used;
 

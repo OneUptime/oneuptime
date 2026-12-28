@@ -27,6 +27,9 @@ use super::value::{iso_text, Obj, Val};
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime};
 use ou_database_agent::session::connect_mysql;
+use sqlx::mysql::types::MySqlTime;
+#[cfg(test)]
+use sqlx::mysql::types::MySqlTimeSign;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
 use sqlx::{AssertSqlSafe, Column, Connection, Row as _, TypeInfo, ValueRef};
@@ -410,10 +413,89 @@ struct MySql {
     endpoint: String,
 }
 
+/// Formats a decoded MySQL `TIME` value as MySQL and `mysql2` (`dateStrings: true`) do:
+/// `[-][H]HH:MM:SS[.ffffff]`, with hours zero-padded to at least 2 digits and microsecond
+/// precision preserved when non-zero.
+fn format_mysql_time(time: MySqlTime) -> String {
+    let sign = if time.is_negative() { "-" } else { "" };
+    let hours = time.hours();
+    let minutes = time.minutes();
+    let seconds = time.seconds();
+    let micros = time.microseconds();
+    if micros > 0 {
+        format!("{sign}{hours:02}:{minutes:02}:{seconds:02}.{micros:06}")
+    } else {
+        format!("{sign}{hours:02}:{minutes:02}:{seconds:02}")
+    }
+}
+
+/// Formats a decoded MySQL `DATETIME` or `TIMESTAMP` value, keeping fractional microseconds
+/// when non-zero.
+fn format_mysql_datetime(dt: NaiveDateTime) -> String {
+    let micros = dt.and_utc().timestamp_subsec_micros();
+    if micros > 0 {
+        format!("{}.{micros:06}", dt.format("%Y-%m-%d %H:%M:%S"))
+    } else {
+        dt.format("%Y-%m-%d %H:%M:%S").to_string()
+    }
+}
+
+/// Decodes a MySQL `DATETIME`/`TIMESTAMP` value that `NaiveDateTime` rejected (zero dates like
+/// `0000-00-00 00:00:00` or partial zero dates) from either the binary length-prefixed wire
+/// representation or text protocol bytes.
+fn format_mysql_zero_or_raw_datetime(bytes: &[u8]) -> Option<String> {
+    match bytes {
+        [0] => Some("0000-00-00 00:00:00".to_string()),
+        [4, y0, y1, month, day] => {
+            let year = u16::from_le_bytes([*y0, *y1]);
+            Some(format!("{year:04}-{month:02}-{day:02} 00:00:00"))
+        }
+        [7, y0, y1, month, day, hour, minute, second] => {
+            let year = u16::from_le_bytes([*y0, *y1]);
+            Some(format!(
+                "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+            ))
+        }
+        [11, y0, y1, month, day, hour, minute, second, m0, m1, m2, m3] => {
+            let year = u16::from_le_bytes([*y0, *y1]);
+            let micros = u32::from_le_bytes([*m0, *m1, *m2, *m3]);
+            if micros > 0 {
+                Some(format!(
+                    "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{micros:06}"
+                ))
+            } else {
+                Some(format!(
+                    "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
+                ))
+            }
+        }
+        _ => std::str::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+            .map(ToOwned::to_owned),
+    }
+}
+
+/// Decodes a MySQL `DATE` value that `NaiveDate` rejected (such as `0000-00-00`) from either the
+/// binary length-prefixed wire representation or text protocol bytes.
+fn format_mysql_zero_or_raw_date(bytes: &[u8]) -> Option<String> {
+    match bytes {
+        [0] => Some("0000-00-00".to_string()),
+        [4, y0, y1, month, day] => {
+            let year = u16::from_le_bytes([*y0, *y1]);
+            Some(format!("{year:04}-{month:02}-{day:02}"))
+        }
+        _ => std::str::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+            .map(ToOwned::to_owned),
+    }
+}
+
 /// A cell as mysql2 reads it with `supportBigNumbers`, `bigNumberStrings` and `dateStrings`:
 /// the smaller whole numbers and floats as numbers, a BIGINT and a DECIMAL as their text, dates
-/// as the server wrote them, bytes as their size, the rest as text. Works identically for both
-/// binary prepared-statement rows (`sqlx::query`) and text-protocol rows (`sqlx::raw_sql`).
+/// and times as the server wrote them, bytes as their size, the rest as text. Works identically
+/// for both binary prepared-statement rows (`sqlx::query`) and text-protocol rows (`sqlx::raw_sql`).
 fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Val {
     let Ok(raw) = row.try_get_raw(index) else {
         return Val::Null;
@@ -451,14 +533,25 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Val {
         "DECIMAL" => row
             .try_get_unchecked::<String, _>(index)
             .map_or(Val::Null, Val::Str),
-        "DATETIME" | "TIMESTAMP" => row
-            .try_get_unchecked::<NaiveDateTime, _>(index)
-            .map_or(Val::Null, |dt| {
-                Val::Str(dt.format("%Y-%m-%d %H:%M:%S").to_string())
-            }),
-        "DATE" => row
-            .try_get_unchecked::<NaiveDate, _>(index)
-            .map_or(Val::Null, |d| Val::Str(d.format("%Y-%m-%d").to_string())),
+        "TIME" => row
+            .try_get_unchecked::<MySqlTime, _>(index)
+            .map_or(Val::Null, |t| Val::Str(format_mysql_time(t))),
+        "DATETIME" | "TIMESTAMP" => match row.try_get_unchecked::<NaiveDateTime, _>(index) {
+            Ok(dt) => Val::Str(format_mysql_datetime(dt)),
+            Err(_) => row
+                .try_get_unchecked::<Vec<u8>, _>(index)
+                .ok()
+                .and_then(|bytes| format_mysql_zero_or_raw_datetime(&bytes))
+                .map_or(Val::Null, Val::Str),
+        },
+        "DATE" => match row.try_get_unchecked::<NaiveDate, _>(index) {
+            Ok(d) => Val::Str(d.format("%Y-%m-%d").to_string()),
+            Err(_) => row
+                .try_get_unchecked::<Vec<u8>, _>(index)
+                .ok()
+                .and_then(|bytes| format_mysql_zero_or_raw_date(&bytes))
+                .map_or(Val::Null, Val::Str),
+        },
         "BIT" | "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
         | "GEOMETRY" => row
             .try_get_unchecked::<Vec<u8>, _>(index)
@@ -771,5 +864,132 @@ mod tests {
         });
         assert!(matches!(mysql.get_ssl_mode(), MySqlSslMode::Required));
         assert_eq!(mysql.get_charset(), "utf8mb4");
+    }
+
+    #[test]
+    fn mysql_time_and_datetime_formatters_preserve_durations_microseconds_and_zero_dates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(format_mysql_time(MySqlTime::ZERO), "00:00:00");
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(MySqlTimeSign::Positive, 0, 0, 0, 420)?),
+            "00:00:00.000420"
+        );
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(MySqlTimeSign::Positive, 0, 0, 5, 123_456)?),
+            "00:00:05.123456"
+        );
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(MySqlTimeSign::Positive, 0, 0, 45, 0)?),
+            "00:00:45"
+        );
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(MySqlTimeSign::Positive, 0, 1, 5, 500_000)?),
+            "00:01:05.500000"
+        );
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(
+                MySqlTimeSign::Positive,
+                123,
+                45,
+                56,
+                890_011
+            )?),
+            "123:45:56.890011"
+        );
+        assert_eq!(
+            format_mysql_time(MySqlTime::new(MySqlTimeSign::Negative, 0, 0, 5, 0)?),
+            "-00:00:05"
+        );
+
+        let whole = NaiveDate::from_ymd_opt(2026, 12, 28)
+            .and_then(|d| d.and_hms_opt(14, 30, 5))
+            .ok_or("valid datetime")?;
+        assert_eq!(format_mysql_datetime(whole), "2026-12-28 14:30:05");
+
+        let fractional = NaiveDate::from_ymd_opt(2026, 12, 28)
+            .and_then(|d| d.and_hms_micro_opt(14, 30, 5, 123_456))
+            .ok_or("valid datetime with micros")?;
+        assert_eq!(
+            format_mysql_datetime(fractional),
+            "2026-12-28 14:30:05.123456"
+        );
+
+        // Binary and text zero / partial-zero dates (MySQL DATETIME/TIMESTAMP/DATE).
+        assert_eq!(
+            format_mysql_zero_or_raw_datetime(&[0]),
+            Some("0000-00-00 00:00:00".to_string())
+        );
+        assert_eq!(
+            format_mysql_zero_or_raw_datetime(b"0000-00-00 00:00:00"),
+            Some("0000-00-00 00:00:00".to_string())
+        );
+        let year = 2026u16.to_le_bytes();
+        let micros = 500u32.to_le_bytes();
+        assert_eq!(
+            format_mysql_zero_or_raw_datetime(&[
+                11, year[0], year[1], 0, 0, 1, 2, 3, micros[0], micros[1], micros[2], micros[3]
+            ]),
+            Some("2026-00-00 01:02:03.000500".to_string())
+        );
+        assert_eq!(
+            format_mysql_zero_or_raw_date(&[0]),
+            Some("0000-00-00".to_string())
+        );
+        assert_eq!(
+            format_mysql_zero_or_raw_date(b"0000-00-00"),
+            Some("0000-00-00".to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mysql_prepared_query_reads_time_datetime_microseconds_and_zero_dates_on_live_servers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let servers = std::env::var("OU_TEST_MYSQL_URLS").unwrap_or_default();
+        if servers.trim().is_empty() {
+            return Ok(());
+        }
+        for raw_url in servers.split_whitespace() {
+            let parsed = url::Url::parse(raw_url)?;
+            let opts = DatabaseConnectOptions {
+                host: parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+                port: parsed.port().unwrap_or(3306),
+                username: parsed.username().to_string(),
+                password: parsed.password().unwrap_or_default().to_string(),
+                database: parsed.path().trim_start_matches('/').to_string(),
+                tls: DatabaseTlsOptions {
+                    mode: DatabaseTlsMode::Off,
+                    ca: None,
+                },
+                connect_timeout: Duration::from_secs(5),
+                application_name: "ou-agent-mysql-cell-test".to_string(),
+            };
+            let mut conn = NativeDrivers.connect_mysql(&opts).await?;
+            let rows = conn
+                .query(
+                    "SELECT CAST('00:00:00.000420' AS TIME(6)) AS subsec, \
+                            CAST('00:00:05.123456' AS TIME(6)) AS five_s, \
+                            CAST('00:01:05.500000' AS TIME(6)) AS over_min, \
+                            CAST('2026-12-28 14:30:05.123456' AS DATETIME(6)) AS dt_us, \
+                            CAST('2026-12-28' AS DATE) AS plain_date",
+                    &[],
+                )
+                .await?;
+            conn.close().await;
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.get("subsec"), Some(&Val::Str("00:00:00.000420".into())));
+            assert_eq!(row.get("five_s"), Some(&Val::Str("00:00:05.123456".into())));
+            assert_eq!(
+                row.get("over_min"),
+                Some(&Val::Str("00:01:05.500000".into()))
+            );
+            assert_eq!(
+                row.get("dt_us"),
+                Some(&Val::Str("2026-12-28 14:30:05.123456".into()))
+            );
+            assert_eq!(row.get("plain_date"), Some(&Val::Str("2026-12-28".into())));
+        }
+        Ok(())
     }
 }
