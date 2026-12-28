@@ -1957,3 +1957,111 @@ async fn sigma_clickhouse_windash_all_exists_null_and_windows_paths_execute_and_
 
     Ok(())
 }
+
+/// Real ClickHouse execution for:
+/// - `not` and `1 of` over numeric comparisons when the field is missing (#21779)
+/// - IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) under `cidr`, exact match, and watchlists (#21781)
+/// - escaped `*` / `?` literals in plain Sigma values (#21796)
+#[tokio::test]
+async fn sigma_clickhouse_missing_numeric_not_one_of_mapped_ipv4_and_escaped_wildcards(
+) -> TestResult {
+    let Some((_ch_db, ch)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let project = Uuid::new_v4();
+    let now = Utc::now();
+
+    let mut ev_missing_logon = sign_in_event(project, "adm*in", "45.62.9.9", now, now);
+    ev_missing_logon["eventUid"] = json!("sg-1-missing");
+    ev_missing_logon["message"] = json!("mimikatz dump");
+    ev_missing_logon["attributes"] = json!({});
+
+    let mut ev_low_logon = sign_in_event(project, "admxin", "::ffff:45.62.9.9", now, now);
+    ev_low_logon["eventUid"] = json!("sg-2-low");
+    ev_low_logon["message"] = json!("normal logon");
+    ev_low_logon["attributes"] = json!({ "LogonType": "2" });
+
+    let mut ev_high_logon = sign_in_event(project, "carol", "198.51.100.7", now, now);
+    ev_high_logon["eventUid"] = json!("sg-3-high");
+    ev_high_logon["message"] = json!("interactive logon");
+    ev_high_logon["attributes"] = json!({ "LogonType": "5" });
+
+    store_events(
+        &ch,
+        &[
+            ev_missing_logon.clone(),
+            ev_low_logon.clone(),
+            ev_high_logon.clone(),
+        ],
+    )
+    .await?;
+
+    let run_rule = |yaml: &str| {
+        let ch = ch.clone();
+        let yaml = yaml.to_string();
+        async move {
+            let rule = parse_sigma_rule(&yaml)?;
+            let cond = compile_sigma(&rule)?;
+            let mut stmt = Statement::from_sql(format!(
+                "SELECT eventUid FROM {}.SecurityEventItemV1 WHERE projectId = '{}' AND (",
+                ch.database(),
+                project
+            ));
+            stmt.append(&cond);
+            stmt.push_sql(") ORDER BY eventUid ASC");
+            let hits = ch
+                .query_statement_json_values(&stmt, &QuerySettings::background())
+                .await?;
+            Ok::<Vec<String>, Box<dyn std::error::Error + Send + Sync>>(
+                hits.iter()
+                    .filter_map(|row| {
+                        row.get("eventUid")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .collect(),
+            )
+        }
+    };
+
+    // #21779: `not` with numeric `< 3` MUST include events that lack `LogonType`.
+    assert_eq!(
+        run_rule(
+            "title: NotLowLogon\ndetection:\n  s:\n    eventUid|startswith: sg-\n  f:\n    LogonType|lt: 3\n  condition: s and not f"
+        )
+        .await?,
+        vec!["sg-1-missing", "sg-3-high"]
+    );
+    // #21779: `1 of s_*` with numeric `>= 3` MUST include events matching `s_a` that lack `LogonType`.
+    assert_eq!(
+        run_rule(
+            "title: OneOfNumeric\ndetection:\n  s_a:\n    message|contains: mimikatz\n  s_b:\n    LogonType|gte: 3\n  condition: 1 of s_*"
+        )
+        .await?,
+        vec!["sg-1-missing", "sg-3-high"]
+    );
+    // #21781: `::ffff:45.62.9.9` matches both `cidr: 45.62.9.0/24` and exact `45.62.9.9`.
+    assert_eq!(
+        run_rule(
+            "title: MappedCidr\ndetection:\n  s:\n    principalIp|cidr: 45.62.9.0/24\n  condition: s"
+        )
+        .await?,
+        vec!["sg-1-missing", "sg-2-low"]
+    );
+    assert_eq!(
+        run_rule(
+            "title: MappedExact\ndetection:\n  s:\n    principalIp: 45.62.9.9\n  condition: s"
+        )
+        .await?,
+        vec!["sg-1-missing", "sg-2-low"]
+    );
+    // #21796: escaped `\*` matches literal `*` and does not act as a wildcard.
+    assert_eq!(
+        run_rule(
+            "title: EscapedStar\ndetection:\n  s:\n    principalUser: 'adm\\*in'\n  condition: s"
+        )
+        .await?,
+        vec!["sg-1-missing"]
+    );
+    Ok(())
+}

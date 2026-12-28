@@ -157,8 +157,91 @@ fn read_number(bytes: &[u8], index: &mut usize, count: usize) -> Option<u32> {
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// `YYYY[-MM[-DD]][(T| )HH:mm[:ss[.fff...]]][Z|±HH:mm|±HHmm]`, and the extended year `±YYYYYY`.
+/// Parses an optional named timezone or GMT/UTC±offset after an ISO date-time, plus any
+/// trailing parenthetical comment such as `(CET)` or `(Coordinated Universal Time)`.
+fn parse_zone_name(text: &str) -> Option<i64> {
+    match text {
+        "gmt" | "utc" | "ut" | "z" => Some(0),
+        "edt" => Some(-4 * 60),
+        "est" | "cdt" => Some(-5 * 60),
+        "cst" | "mdt" => Some(-6 * 60),
+        "mst" | "pdt" => Some(-7 * 60),
+        "pst" => Some(-8 * 60),
+        _ => None,
+    }
+}
+
+/// Parses a `±HH`, `±HHMM`, or `±HH:MM` numeric offset (with optional `gmt`/`utc` prefix).
+fn parse_zone_offset(lower: &str) -> Option<i64> {
+    let zone = lower
+        .strip_prefix("gmt")
+        .or_else(|| lower.strip_prefix("utc"))
+        .unwrap_or(lower);
+    let (negative, rest) = if let Some(rest) = zone.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, zone.strip_prefix('+')?)
+    };
+    let digits: String = rest.chars().filter(|c| *c != ':').collect();
+    if digits.is_empty() || !is_ascii_digits(&digits) || digits.len() > 4 {
+        return None;
+    }
+    let value: i64 = digits.parse().ok()?;
+    let (hours, minutes) = if digits.len() <= 2 {
+        (value, 0)
+    } else {
+        (value / 100, value % 100)
+    };
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    let total = hours * 60 + minutes;
+    Some(if negative { -total } else { total })
+}
+
+/// Strips parenthetical timezone comments such as `(CET)` or `(Coordinated Universal Time)` that
+/// V8's `Date.parse` ignores.
+fn strip_parenthetical_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' => {
+                if depth == 0 {
+                    out.push(' ');
+                }
+                depth += 1;
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Parses fractional seconds (after `.` or `,`) into milliseconds (0..=999), matching V8's
+/// truncation past the third digit.
+fn parse_millis_fraction(fraction: &str) -> Option<u32> {
+    if fraction.is_empty() || !is_ascii_digits(fraction) {
+        return None;
+    }
+    let padded = format!("{fraction:0<3}");
+    padded.get(..3)?.parse().ok()
+}
+
+/// `YYYY[-MM[-DD]][(T| )HH:mm[:ss[.fff...]]][Z|±HH[:mm]|±HHmm| UTC|GMT|EST|...]`
+/// and the extended year `±YYYYYY`.
 fn parse_iso_date_time(text: &str) -> Option<DateTime<Utc>> {
+    let stripped = if text.contains('(') {
+        let cleaned = strip_parenthetical_comments(text);
+        cleaned.trim().to_string()
+    } else {
+        text.to_string()
+    };
+    let text = stripped.as_str();
     let bytes = text.as_bytes();
     let mut index = 0;
 
@@ -228,55 +311,19 @@ fn parse_iso_date_time(text: &str) -> Option<DateTime<Utc>> {
                 index += 1;
             }
 
-            if index == start {
-                return None;
-            }
-
-            // Milliseconds: the first three digits, the rest dropped as V8 drops them.
-            let fraction = &text[start..index];
-            let padded = format!("{fraction:0<3}");
-            millis = padded.get(..3)?.parse().ok()?;
+            millis = parse_millis_fraction(&text[start..index])?;
         }
     }
 
-    // V8 also accepts a single space before the zone offset (e.g. Fluent Bit's
-    // `"2026-10-30 10:00:00 +0000"`).
-    if bytes.get(index) == Some(&b' ')
-        && matches!(bytes.get(index + 1), Some(b'Z' | b'z' | b'+' | b'-'))
-    {
-        index += 1;
-    }
-
-    let offset_minutes: i64 = match bytes.get(index) {
-        None => 0,
-        Some(b'Z') | Some(b'z') => {
-            index += 1;
-            0
-        }
-        Some(b'+') | Some(b'-') => {
-            let negative = bytes[index] == b'-';
-            index += 1;
-            let hours = read_number(bytes, &mut index, 2)? as i64;
-
-            if bytes.get(index) == Some(&b':') {
-                index += 1;
-            }
-
-            let minutes = read_number(bytes, &mut index, 2)? as i64;
-            let total = hours * 60 + minutes;
-
-            if negative {
-                -total
-            } else {
-                total
-            }
-        }
-        _ => return None,
+    // Trailing timezone: Z, ±HH, ±HH:mm, ±HHmm, or after whitespace a named zone (UTC, GMT,
+    // EST/EDT/CST/CDT/MST/MDT/PST/PDT, GMT+0100).
+    let tail = text[index..].trim();
+    let offset_minutes: i64 = if tail.is_empty() {
+        0
+    } else {
+        let lower = tail.to_ascii_lowercase();
+        parse_zone_name(&lower).or_else(|| parse_zone_offset(&lower))?
     };
-
-    if index != bytes.len() {
-        return None;
-    }
 
     // 24:00 is the end of the day, as ECMAScript reads it.
     let (hour, day_offset) = if hour == 24 && minute == 0 && second == 0 && millis == 0 {
@@ -296,69 +343,187 @@ const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
+fn parse_month_name(word: &str) -> Option<u32> {
+    let lower = word.to_ascii_lowercase();
+    MONTHS
+        .iter()
+        .position(|name| lower.starts_with(name))
+        .map(|index| index as u32 + 1)
+}
+
+fn expand_two_digit_year(number: u32) -> i32 {
+    if number < 50 {
+        2000 + number as i32
+    } else if number < 100 {
+        1900 + number as i32
+    } else {
+        number as i32
+    }
+}
+
+/// Parses a `HH:MM[:SS[.fff]][AM|PM]` time token, returning `(hour, minute, second, millis, meridiem)`.
+fn parse_legacy_time(word: &str) -> Option<(u32, u32, u32, u32, Option<bool>)> {
+    let lower = word.to_ascii_lowercase();
+    let (core, meridiem) = if let Some(rest) = lower.strip_suffix("am") {
+        (rest, Some(false))
+    } else if let Some(rest) = lower.strip_suffix("pm") {
+        (rest, Some(true))
+    } else {
+        (lower.as_str(), None)
+    };
+    let mut parts = core.split(':');
+    let hour: u32 = parts.next()?.parse().ok()?;
+    let minute: u32 = parts.next()?.parse().ok()?;
+    let (second, millis) = match parts.next() {
+        Some(value) => match value.split_once('.').or_else(|| value.split_once(',')) {
+            Some((sec, frac)) => (sec.parse().ok()?, parse_millis_fraction(frac)?),
+            None => (value.parse().ok()?, 0),
+        },
+        None => (0, 0),
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((hour, minute, second, millis, meridiem))
+}
+
+/// Parses a `/` or `-` delimited 3-part date token: numeric (`YYYY-M-D`, `M/D/YYYY`, `YYYY/M/D`)
+/// or with a month name (`09-Nov-2026`, `09/Nov/2026`, `Nov-09-2026`, `2026-Nov-09`).
+fn parse_delimited_date(word: &str, sep: char) -> Option<(i32, u32, u32)> {
+    let parts: Vec<&str> = word.split(sep).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    if let Some(m) = parse_month_name(parts[1]) {
+        let a: u32 = parts[0].parse().ok()?;
+        let b: u32 = parts[2].parse().ok()?;
+        return if parts[0].len() == 4 {
+            Some((a as i32, m, b))
+        } else {
+            Some((expand_two_digit_year(b), m, a))
+        };
+    }
+    if let Some(m) = parse_month_name(parts[0]) {
+        let d: u32 = parts[1].parse().ok()?;
+        let y: u32 = parts[2].parse().ok()?;
+        return Some((expand_two_digit_year(y), m, d));
+    }
+    let values: Vec<u32> = parts
+        .iter()
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    if parts[0].len() == 4 {
+        Some((values[0] as i32, values[1], values[2]))
+    } else {
+        Some((expand_two_digit_year(values[2]), values[0], values[1]))
+    }
+}
+
 /// V8's legacy forms: `Mon, 19 Oct 2026 10:00:00 GMT`, `Oct 19 2026 10:00:00`,
-/// `2026/10/19 10:00:00`: words for the month, day and year in either order, a time, and a
-/// zone (`GMT`, `UTC`, `Z`, `+0000`, `GMT+0100`).
+/// `2026/10/19 10:00:00`, `11/09/2026 1:10:14 PM`, `09-Nov-2026 13:10:14.250 GMT`,
+/// `2026-9-26 18:37`, `Mon Nov 09 2026 13:10:14 GMT+0100 (CET)`.
 fn parse_legacy_date(text: &str) -> Option<DateTime<Utc>> {
     let mut year: Option<i32> = None;
     let mut month: Option<u32> = None;
     let mut day: Option<u32> = None;
-    let mut time: Option<(u32, u32, u32)> = None;
+    let mut time: Option<(u32, u32, u32, u32)> = None;
+    let mut meridiem: Option<bool> = None; // Some(false) = AM, Some(true) = PM
     let mut offset_minutes: i64 = 0;
     let mut numbers: Vec<u32> = Vec::new();
 
-    let normalized = text.replace(',', " ");
+    let stripped = strip_parenthetical_comments(text);
+    let normalized = stripped.replace(',', " ");
+    let mut words: Vec<String> = Vec::new();
+    for raw_word in normalized.split_whitespace() {
+        // Split compact non-padded ISO-like `YYYY-M-DTHH:MM...` into date + time tokens.
+        if let Some((left, right)) = raw_word
+            .split_once('T')
+            .or_else(|| raw_word.split_once('t'))
+        {
+            if (left.contains('-') || left.contains('/'))
+                && right.contains(':')
+                && left.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && right.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            {
+                words.push(left.to_string());
+                words.push(right.to_string());
+                continue;
+            }
+        }
+        words.push(raw_word.to_string());
+    }
 
-    for word in normalized.split_whitespace() {
+    for word in &words {
         let lower = word.to_ascii_lowercase();
+
+        if lower == "am" || lower == "pm" {
+            if meridiem.is_some() {
+                return None;
+            }
+            meridiem = Some(lower == "pm");
+            continue;
+        }
 
         if word.contains(':')
             && time.is_none()
             && word.as_bytes().first().is_some_and(u8::is_ascii_digit)
         {
-            let mut parts = word.split(':');
-            let hour: u32 = parts.next()?.parse().ok()?;
-            let minute: u32 = parts.next()?.parse().ok()?;
-            let second: u32 = match parts.next() {
-                Some(value) => value.split('.').next()?.parse().ok()?,
-                None => 0,
+            // Handle trailing Z / ±offset attached to a time token (e.g. `18:37:00Z`, `13:10:14+00`).
+            let (time_part, attached_zone) = if let Some(stripped_z) =
+                word.strip_suffix('Z').or_else(|| word.strip_suffix('z'))
+            {
+                (stripped_z, Some(0))
+            } else if let Some(pos) = word.rfind(['+', '-']) {
+                if pos > 0 {
+                    let zone_str = word[pos..].to_ascii_lowercase();
+                    if let Some(off) = parse_zone_offset(&zone_str) {
+                        (&word[..pos], Some(off))
+                    } else {
+                        (word.as_str(), None)
+                    }
+                } else {
+                    (word.as_str(), None)
+                }
+            } else {
+                (word.as_str(), None)
             };
 
-            if parts.next().is_some() {
-                return None;
+            let (hour, minute, second, millis, attached_meridiem) = parse_legacy_time(time_part)?;
+            if let Some(m) = attached_meridiem {
+                if meridiem.is_some() {
+                    return None;
+                }
+                meridiem = Some(m);
             }
-
-            time = Some((hour, minute, second));
+            if let Some(off) = attached_zone {
+                offset_minutes = off;
+            }
+            time = Some((hour, minute, second, millis));
             continue;
         }
 
         if word.contains('/') {
-            let parts: Vec<&str> = word.split('/').collect();
-
-            if parts.len() != 3 {
-                return None;
-            }
-
-            let values: Vec<u32> = parts
-                .iter()
-                .map(|part| part.parse().ok())
-                .collect::<Option<_>>()?;
-
-            if parts[0].len() == 4 {
-                year = Some(values[0] as i32);
-                month = Some(values[1]);
-                day = Some(values[2]);
-            } else {
-                month = Some(values[0]);
-                day = Some(values[1]);
-                year = Some(values[2] as i32);
-            }
-
+            let (y, m, d) = parse_delimited_date(word, '/')?;
+            year = Some(y);
+            month = Some(m);
+            day = Some(d);
             continue;
         }
 
-        if let Some(index) = MONTHS.iter().position(|name| lower.starts_with(name)) {
-            month = Some(index as u32 + 1);
+        if word.contains('-')
+            && !lower.starts_with("gmt")
+            && !lower.starts_with("utc")
+            && !word.starts_with('-')
+        {
+            let (y, m, d) = parse_delimited_date(word, '-')?;
+            year = Some(y);
+            month = Some(m);
+            day = Some(d);
+            continue;
+        }
+
+        if let Some(parsed_month) = parse_month_name(word) {
+            month = Some(parsed_month);
             continue;
         }
 
@@ -369,31 +534,13 @@ fn parse_legacy_date(text: &str) -> Option<DateTime<Utc>> {
             continue;
         }
 
-        if lower == "gmt" || lower == "utc" || lower == "ut" || lower == "z" {
+        if let Some(zone) = parse_zone_name(&lower) {
+            offset_minutes = zone;
             continue;
         }
 
-        let zone = lower
-            .strip_prefix("gmt")
-            .or_else(|| lower.strip_prefix("utc"))
-            .unwrap_or(&lower);
-
-        if zone.starts_with('+') || zone.starts_with('-') {
-            let negative = zone.starts_with('-');
-            let digits: String = zone[1..].chars().filter(|c| *c != ':').collect();
-
-            if !is_ascii_digits(&digits) || digits.len() > 4 {
-                return None;
-            }
-
-            let value: i64 = digits.parse().ok()?;
-            let total = if digits.len() <= 2 {
-                value * 60
-            } else {
-                (value / 100) * 60 + value % 100
-            };
-
-            offset_minutes = if negative { -total } else { total };
+        if let Some(offset) = parse_zone_offset(&lower) {
+            offset_minutes = offset;
             continue;
         }
 
@@ -409,21 +556,26 @@ fn parse_legacy_date(text: &str) -> Option<DateTime<Utc>> {
         if day.is_none() && number <= 31 && month.is_some() {
             day = Some(number);
         } else if year.is_none() {
-            year = Some(if number < 50 {
-                2000 + number as i32
-            } else if number < 100 {
-                1900 + number as i32
-            } else {
-                number as i32
-            });
+            year = Some(expand_two_digit_year(number));
         } else {
             return None;
         }
     }
 
     let date = NaiveDate::from_ymd_opt(year?, month?, day?)?;
-    let (hour, minute, second) = time.unwrap_or((0, 0, 0));
-    let naive = date.and_hms_opt(hour, minute, second)?;
+    let (mut hour, minute, second, millis) = time.unwrap_or((0, 0, 0, 0));
+    if let Some(is_pm) = meridiem {
+        if time.is_none() || hour == 0 || hour > 12 {
+            return None;
+        }
+        hour = match (hour, is_pm) {
+            (12, false) => 0,
+            (12, true) => 12,
+            (h, true) => h + 12,
+            (h, false) => h,
+        };
+    }
+    let naive = date.and_hms_milli_opt(hour, minute, second, millis)?;
 
     if naive.year() < -271_820 || naive.year() > 275_759 {
         return None;
@@ -551,6 +703,59 @@ mod tests {
         assert_eq!(read("19 Oct 2026 +bad"), None);
         assert_eq!(read("not a date"), None);
         assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn dates_with_named_zones_ampm_brackets_hyphens_and_millis_match_v8() {
+        let iso = |text: &str| {
+            js_date_parse(text).map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        };
+        for (input, expected) in [
+            ("2026-11-09 13:10:14.575 UTC", "2026-11-09T13:10:14.575Z"),
+            ("2026-11-09 13:10:14.575 GMT", "2026-11-09T13:10:14.575Z"),
+            ("2026-11-09 13:10:14+00", "2026-11-09T13:10:14.000Z"),
+            ("2026-11-09 13:10:14.575+00", "2026-11-09T13:10:14.575Z"),
+            ("2026-11-09 13:10:14-05", "2026-11-09T18:10:14.000Z"),
+            ("2026-11-09 13:10:14 EST", "2026-11-09T18:10:14.000Z"),
+            ("2026-11-09 13:10:14 EDT", "2026-11-09T17:10:14.000Z"),
+            ("2026-11-09 13:10:14 CST", "2026-11-09T19:10:14.000Z"),
+            ("2026-11-09 13:10:14 CDT", "2026-11-09T18:10:14.000Z"),
+            ("2026-11-09 13:10:14 MST", "2026-11-09T20:10:14.000Z"),
+            ("2026-11-09 13:10:14 MDT", "2026-11-09T19:10:14.000Z"),
+            ("2026-11-09 13:10:14 PST", "2026-11-09T21:10:14.000Z"),
+            ("2026-11-09 13:10:14 PDT", "2026-11-09T20:10:14.000Z"),
+            ("11/09/2026 1:10:14 PM", "2026-11-09T13:10:14.000Z"),
+            ("11/09/2026 12:10:14 AM", "2026-11-09T00:10:14.000Z"),
+            ("11/09/2026 12:10:14 PM", "2026-11-09T12:10:14.000Z"),
+            ("11/09/2026 1:10:14.575 PM", "2026-11-09T13:10:14.575Z"),
+            ("Nov 9, 2026, 1:10:14 PM", "2026-11-09T13:10:14.000Z"),
+            ("Nov 9, 2026 1:10:14.575 PM UTC", "2026-11-09T13:10:14.575Z"),
+            (
+                "Mon Nov 09 2026 13:10:14 GMT+0100 (CET)",
+                "2026-11-09T12:10:14.000Z",
+            ),
+            (
+                "Mon Nov 09 2026 13:10:14 GMT+0000 (Coordinated Universal Time)",
+                "2026-11-09T13:10:14.000Z",
+            ),
+            ("09-Nov-2026 13:10:14", "2026-11-09T13:10:14.000Z"),
+            ("09-Nov-2026 13:10:14.250 GMT", "2026-11-09T13:10:14.250Z"),
+            ("09/Nov/2026 13:10:14", "2026-11-09T13:10:14.000Z"),
+            ("Nov-09-2026 13:10:14", "2026-11-09T13:10:14.000Z"),
+            ("2026-Nov-09 13:10:14", "2026-11-09T13:10:14.000Z"),
+            ("2026-9-26 18:37", "2026-09-26T18:37:00.000Z"),
+            ("2026-9-26 18:37:05.123", "2026-09-26T18:37:05.123Z"),
+            ("2026-9-6 8:05:09 UTC", "2026-09-06T08:05:09.000Z"),
+            (
+                "Mon, 09 Nov 2026 13:10:14.575 GMT",
+                "2026-11-09T13:10:14.575Z",
+            ),
+        ] {
+            assert_eq!(iso(input).as_deref(), Some(expected), "input: {input}");
+        }
+        assert_eq!(iso("11/09/2026 13:10:14 PM"), None);
+        assert_eq!(iso("11/09/2026 0:10:14 AM"), None);
+        assert_eq!(iso("2026-11-09 13:10:14 BOGUS"), None);
     }
 
     #[test]

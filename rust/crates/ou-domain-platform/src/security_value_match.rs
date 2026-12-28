@@ -2,10 +2,10 @@
 //! whatever its case, `*` standing for anything, an address with a range of addresses. The
 //! values stay out of ClickHouse's query plans and logs.
 
-use ou_db_ch::value_match::wildcard_to_like;
+use ou_db_ch::value_match::{canonical_ip_literal, canonical_ip_or_lower_sql, wildcard_to_like};
 use ou_db_ch::{ParamOptions, Statement};
 
-pub use ou_db_ch::value_match::{ip_in_any_range, or_all, WILDCARD};
+pub use ou_db_ch::value_match::{canonicalize_cidr_range, ip_in_any_range, or_all, WILDCARD};
 
 /// The name an element of a list has in a comparison.
 pub const LIST_ELEMENT: &str = "__element";
@@ -14,7 +14,8 @@ fn push_value(stmt: &mut Statement, value: &str) {
     stmt.push_text_param(value, ParamOptions::keep_out_of_plan());
 }
 
-/// Whether `expression` is `value` (`buildTextMatchesValue`).
+/// Whether `expression` is `value` (`buildTextMatchesValue`). Canonicalizes IPv4-mapped IPv6
+/// addresses (`::ffff:a.b.c.d` -> `a.b.c.d`) so exceptions match both spellings identically.
 pub fn text_matches_value(
     expression: &Statement,
     value: &str,
@@ -23,15 +24,22 @@ pub fn text_matches_value(
     if is_address_range {
         return ip_in_any_range(expression, &[value.to_string()]);
     }
+    if value.contains(WILDCARD) {
+        let mut stmt = canonical_ip_or_lower_sql(expression);
+        stmt.push_sql(" LIKE ");
+        push_value(&mut stmt, &wildcard_to_like(value));
+        return stmt;
+    }
+    if let Some(canon) = canonical_ip_literal(value) {
+        let mut stmt = canonical_ip_or_lower_sql(expression);
+        stmt.push_sql(" = ");
+        push_value(&mut stmt, &canon);
+        return stmt;
+    }
     let mut stmt = Statement::from_sql("lowerUTF8(");
     stmt.append(expression);
-    if value.contains(WILDCARD) {
-        stmt.push_sql(") LIKE ");
-        push_value(&mut stmt, &wildcard_to_like(value));
-    } else {
-        stmt.push_sql(") = ");
-        push_value(&mut stmt, &value.to_lowercase());
-    }
+    stmt.push_sql(") = ");
+    push_value(&mut stmt, &value.to_lowercase());
     stmt
 }
 

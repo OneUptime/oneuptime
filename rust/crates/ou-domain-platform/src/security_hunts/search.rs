@@ -130,7 +130,8 @@ fn search_field_keys() -> Vec<&'static str> {
 
 /// The search, read (`SecurityEventSearchFilters`): its words, and each field and attribute
 /// with its compiled predicate, in the order a JavaScript object keeps them - each key where it
-/// was first written, a field with the value written last and an attribute with every condition.
+/// was first written, holding every condition typed on it (with two exact values keeping the
+/// later one).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SecurityEventSearchFilters {
     /// The words that were part of no filter, joined: a substring of `message`.
@@ -141,19 +142,11 @@ pub struct SecurityEventSearchFilters {
     pub attributes: Vec<(String, Value)>,
 }
 
-/// `entries[key] = value`, as a JavaScript object writes it: in place when the key is there.
-fn set_entry(entries: &mut Vec<(String, Value)>, key: &str, value: Value) {
-    match entries.iter_mut().find(|(k, _)| k == key) {
-        Some(entry) => entry.1 = value,
-        None => entries.push((key.to_string(), value)),
-    }
-}
-
-/// A condition typed on a source attribute, beside those typed on it before
-/// (`addAttributeCondition`): an event has to meet them all, so `@dst.port:>=1024
-/// @dst.port:<=2048` is a range. A condition typed twice is one. Of two that name the value
-/// itself the later one is meant, as for a column: no event meets both, so a saved hunt would
-/// find nothing from then on.
+/// A condition typed on a field or source attribute, beside those typed on it before
+/// (`addCondition`): an event has to meet them all, so `host:web-* -host:web-1` excludes `web-1`
+/// and `severityId:>=3 severityId:<=4` is a range. A condition typed twice is one. Of two that
+/// name the value itself the later one is meant: no event meets both, so a saved hunt would find
+/// nothing from then on.
 fn add_condition(entries: &mut Vec<(String, Value)>, key: &str, condition: Value) {
     let Some((_, held)) = entries.iter_mut().find(|(k, _)| k == key) else {
         entries.push((key.to_string(), condition));
@@ -178,14 +171,17 @@ fn add_condition(entries: &mut Vec<(String, Value)>, key: &str, condition: Value
 /// Whether a condition names the value itself, of which an event has one.
 fn names_the_value(condition: &Value) -> bool {
     let type_name = condition.get("_type").and_then(Value::as_str);
-    condition.is_string() || matches!(type_name, Some("EqualTo" | "Includes"))
+    condition.is_string()
+        || condition.is_number()
+        || matches!(type_name, Some("EqualTo" | "Includes"))
 }
 
 /// A condition as a list of conditions holds it: the read takes a list as "all of these" when
-/// each entry is an operator, so a plain text goes in as an `EqualTo`.
+/// each entry is an operator, so a plain text or number goes in as an `EqualTo`.
 fn as_operator(condition: Value) -> Value {
     match condition {
         Value::String(text) => json!({ "_type": "EqualTo", "value": text }),
+        Value::Number(number) => json!({ "_type": "EqualTo", "value": number }),
         operator => operator,
     }
 }
@@ -251,10 +247,9 @@ fn compile_field_value(column: &str, token: &SearchToken) -> Value {
     compiled
 }
 
-/// A search read into the predicates it stands for (`parseSecurityEventSearch`). A column holds
-/// one predicate, so later tokens on the same field win; an attribute holds every condition
-/// typed on it that an event can meet together. A field that is no column of this table is a
-/// source attribute.
+/// A search read into the predicates it stands for (`parseSecurityEventSearch`). Each field and
+/// attribute holds every condition typed on it that an event can meet together, with two exact
+/// values keeping the later one. A field that is no column of this table is a source attribute.
 pub fn parse_security_event_search(raw: &str) -> SecurityEventSearchFilters {
     let keys = search_field_keys();
     let mut filters = SecurityEventSearchFilters::default();
@@ -278,7 +273,7 @@ pub fn parse_security_event_search(raw: &str) -> SecurityEventSearchFilters {
             SearchTokenType::Field => match column_of_field(&token.key) {
                 Some(column) => {
                     let value = compile_field_value(column, &token);
-                    set_entry(&mut filters.fields, column, value);
+                    add_condition(&mut filters.fields, column, value);
                 }
                 None => {
                     let value = compile_watchlist_value(&token)
@@ -485,28 +480,31 @@ pub fn get_watchlist_names(search: Option<&str>) -> Vec<String> {
     // The query the search lays over `{}`: `message` first when there are words, then each
     // field where it was first written, then the attributes.
     let mut values: Vec<&Value> = Vec::new();
+    fn push_into<'a>(out: &mut Vec<&'a Value>, value: &'a Value) {
+        match value {
+            Value::Array(conditions) => out.extend(conditions),
+            only => out.push(only),
+        }
+    }
     let has_words = filters.free_text.is_some();
     if has_words {
-        values.extend(
-            filters
-                .fields
-                .iter()
-                .filter(|(column, _)| column == "message")
-                .map(|(_, value)| value),
-        );
-    }
-    values.extend(
-        filters
+        for (_, value) in filters
             .fields
             .iter()
-            .filter(|(column, _)| !(has_words && column == "message"))
-            .map(|(_, value)| value),
-    );
-    for (_, value) in &filters.attributes {
-        match value {
-            Value::Array(conditions) => values.extend(conditions),
-            only => values.push(only),
+            .filter(|(column, _)| column == "message")
+        {
+            push_into(&mut values, value);
         }
+    }
+    for (_, value) in filters
+        .fields
+        .iter()
+        .filter(|(column, _)| !(has_words && column == "message"))
+    {
+        push_into(&mut values, value);
+    }
+    for (_, value) in &filters.attributes {
+        push_into(&mut values, value);
     }
     let mut names: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -770,11 +768,97 @@ mod tests {
         assert!(get_watchlist_names(Some("user:~%vip_users%")).is_empty());
         assert!(get_watchlist_names(Some("")).is_empty());
         assert!(get_watchlist_names(None).is_empty());
-        // A field keeps the place it was first written, with the list it was given last.
+        // Multiple watchlist filters on the same field all apply in order.
         assert_eq!(
             get_watchlist_names(Some("user:%a% host:%b% user:%c%")),
-            vec!["c", "b"]
+            vec!["a", "c", "b"]
         );
+        assert_eq!(
+            get_watchlist_names(Some("ip:%office% -ip:%scanners%")),
+            vec!["office", "scanners"]
+        );
+    }
+
+    #[test]
+    fn multiple_filters_on_one_column_field_are_anded_together(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            fields("host:web-* -host:web-1"),
+            json!({
+                "principalHost": [
+                    { "_type": "Wildcard", "value": ["web-*"] },
+                    { "_type": "NotEqual", "value": "web-1" },
+                ],
+            })
+        );
+        assert_eq!(
+            fields("product:zhunt -product:*5"),
+            json!({
+                "productName": [
+                    { "_type": "EqualTo", "value": "zhunt" },
+                    { "_type": "NotWildcard", "value": ["*5"] },
+                ],
+            })
+        );
+        assert_eq!(
+            fields("user:admin -user:admin"),
+            json!({
+                "principalUser": [
+                    { "_type": "EqualTo", "value": "admin" },
+                    { "_type": "NotEqual", "value": "admin" },
+                ],
+            })
+        );
+        assert_eq!(
+            fields("severityId:>=3 severityId:<=4"),
+            json!({
+                "severityId": [
+                    { "_type": "GreaterThanOrEqual", "value": 3 },
+                    { "_type": "LessThanOrEqual", "value": 4 },
+                ],
+            })
+        );
+        // Two exact values on one column keep the later one.
+        assert_eq!(
+            fields("severityId:3 severityId:4"),
+            json!({ "severityId": 4 })
+        );
+        assert_eq!(
+            fields("severity:Low severity:High"),
+            json!({ "severityName": "High" })
+        );
+        // Every multi-filter column query compiles cleanly to ClickHouse SQL.
+        let table = ou_schema_ir::find_ch_table("SecurityEventItemV1")
+            .ok_or("SecurityEventItemV1 is missing from the schema")?;
+        let generator = ou_db_ch::StatementGenerator::new(table, "oneuptime");
+        for search in [
+            "host:web-* -host:web-1",
+            "product:zhunt -product:*5",
+            "user:admin -user:admin",
+            "severityId:>=3 severityId:<=4",
+            "severityId:3 -severityId:4",
+        ] {
+            let query = build_security_hunt_query(
+                PROJECT,
+                Some(search),
+                &Vec::new(),
+                HuntRead::Happened {
+                    start: at("2026-10-28T12:00:00Z"),
+                    end: at("2026-10-29T12:00:00Z"),
+                },
+            );
+            let stmt = generator.to_count_statement(&ou_db_ch::CountRequest {
+                query,
+                group_by: Vec::new(),
+                exact: true,
+            })?;
+            assert!(
+                stmt.statement.sql.contains(" AND "),
+                "{search}: {}",
+                stmt.statement.sql
+            );
+        }
+        Ok(())
     }
 
     #[test]
