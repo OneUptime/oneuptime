@@ -1002,7 +1002,10 @@ pub(super) fn mcp(context: &Context<'_>, builder: &mut Builder) {
             Arc::clone(&resolver),
         )),
         rate_limiter,
-        Arc::new(PgMcpOAuthStore::new(pool.clone())),
+        Arc::new(PgMcpOAuthStore::with_service(
+            pool.clone(),
+            context.database.service(),
+        )),
     ));
     let mut backend =
         PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))

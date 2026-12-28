@@ -40,8 +40,8 @@ pub use cimd_and_limits::{
 pub use server_engine::InMemoryMcpOAuthStore;
 pub use server_engine::{
     parse_basic_client_auth, AuthorizeParams, McpOAuthServer, McpOAuthStore, OAuthGrantRecord,
-    OAuthParameters, ParamValue, RegisterClientResponse, RevocationParams, StoredOAuthToken,
-    TokenEndpointParams, TokenEndpointResponse, BASIC_CLIENT_CHALLENGE,
+    OAuthParameters, ParamValue, RegisterClientResponse, RevocationActor, RevocationParams,
+    StoredOAuthToken, TokenEndpointParams, TokenEndpointResponse, BASIC_CLIENT_CHALLENGE,
 };
 pub(crate) use server_engine::{server_error, strip_auth_scheme};
 
