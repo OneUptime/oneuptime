@@ -25,6 +25,7 @@ use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
@@ -32,19 +33,27 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_case_ai_hold::{
+    on_case_opened, review as review_ai_hold_case, AiHoldSkip,
+};
 use ou_domain_platform::security_case_ai_response::{
     ResponseNotStartedCode, ACTION_NOT_FOUND_MESSAGE, ACTION_NOT_WAITING_MESSAGE,
     EXCEPTION_MISSING_VALUE_MESSAGE,
 };
+use ou_domain_platform::security_case_ai_runs::{ai_step_changed, AiStep, AiStepStarter};
+use ou_domain_platform::security_case_ingest::SecurityDetectionSignal;
 use ou_domain_platform::security_case_notifications::{
     self, step_regressed_job, NotificationRun, EVENT_SECURITY_CASE_OPENED,
     EVENT_SECURITY_CASE_TASK_ASSIGNED, EVENT_SECURITY_PLAYBOOK_APPROVAL,
 };
+use ou_domain_platform::security_case_step_checks::response_plan::USER_CONTAINMENT_ACTIONS;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_signals::entities::SecurityEntity;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
     PlatformStore,
 };
+use ou_domain_platform::testing::security_case_ai_project::{AiProject, Answer};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2634,5 +2643,304 @@ async fn each_approver_is_asked_in_their_own_language_and_their_copy_stays_in_it
         let path = format!("/teams/v3/conversations/chat-{chat}/activities/activity-1");
         assert_eq!(message_to(&sent, &path, None)?["summary"], headline);
     }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct ScriptedStepStarter {
+    fail_with: Mutex<Option<String>>,
+    started: Mutex<Vec<AiStep>>,
+}
+
+#[async_trait]
+impl AiStepStarter for ScriptedStepStarter {
+    async fn start(&self, step: AiStep) -> Result<(), String> {
+        self.started.lock().push(step);
+        if let Some(err) = self.fail_with.lock().clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+/// Covers previously unrun branches across `security_case_ai_look` and `security_case_ai_hold`:
+/// 1. `security_case_ai_look::finish` when a look finds the case already closed.
+/// 2. `after_close::{note_left, say_left}` when `SERVER_PRODUCTS=monitors` turns Security Events
+///    off after OneUptime AI closed a benign case that still has an active block.
+/// 3. `toolkit::refuse_entity` refusing containment on a protected user (`ProtectedTarget`).
+/// 4. `toolkit::{find_containment, build_step, start_engine_step}` recording `Failed` +
+///    `HandOffReason::StepFailed` when the playbook engine refuses to start a containment step.
+/// 5. `security_case_ai_look::is_containment_verified` via `security_case_ai_hold::review` on a
+///    held `Contained` case, and `check_provider_or_limit` daily token limit via `on_case_opened`.
+#[tokio::test]
+async fn ai_look_after_close_product_off_containment_and_hold_edges() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&[
+            "SecurityEventItemV1",
+            "ThreatIntelIndicatorItemV1",
+            "SpanItemV3",
+            "LogItemV3",
+        ])
+        .await?
+    );
+    let service = build_hooked_service(&pool)?;
+    let starter = Arc::new(ScriptedStepStarter::default());
+    let mut ai = AiProject::over(&pool, Arc::clone(&service), Arc::clone(&starter) as _).await?;
+    ai.services.deps = ai.services.deps.clone().with_clickhouse(ch.clone());
+    for column in [
+        "securityCaseAiCaseMode",
+        "securityCaseAiEdgeMode",
+        "securityCaseAiAccountsMode",
+        "securityCaseAiHostsMode",
+        "securityCaseAiCodeMode",
+        "securityCaseAiCloseMode",
+    ] {
+        ai.set(column, "'OnItsOwn'").await?;
+    }
+
+    let user_action = USER_CONTAINMENT_ACTIONS
+        .first()
+        .copied()
+        .ok_or("expected user containment action")?;
+    ai.add_playbook(
+        "Suspend Compromised User",
+        "Manual",
+        json!([{
+            "id": "step-suspend",
+            "action": user_action,
+            "config": { "connectionId": Uuid::new_v4() }
+        }]),
+    )
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity"
+               ("_id", "version", "projectId", "entityType", "value", "description",
+                "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'User', 'vip@example.com', 'Executive account', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ai.id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Protected user -> toolkit::refuse_entity records Left/ProtectedTarget and hands off.
+    let vip_case = ai
+        .detect(SecurityDetectionSignal {
+            title: "Suspicious VIP sign-in".to_string(),
+            severity: "Medium".to_string(),
+            fingerprint: "vip-case-fp".to_string(),
+            group_value: Some("vip@example.com".to_string()),
+            entities: vec![SecurityEntity::new("User", "vip@example.com")],
+            ..ai.signal()
+        })
+        .await?;
+    ai.triage(
+        vip_case,
+        [Answer::Writes(
+            "**Summary**\nSuspicious sign-in.\n\nVerdict: malicious\nPriority: none\nPlaybook: none"
+                .to_string(),
+        )],
+    )
+    .await?;
+    ai.work(vip_case, "SecurityCaseResponse").await?;
+    let vip_actions: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "kind", "status", "reason" FROM "SecurityCaseAiAction"
+           WHERE "securityCaseId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(vip_case)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        vip_actions
+            .iter()
+            .any(|(k, s, r)| k == "ContainAccount" && s == "Left" && r == "ProtectedTarget"),
+        "expected ContainAccount Left ProtectedTarget, got {vip_actions:?}"
+    );
+    let vip_row = ai.case(vip_case).await?;
+    assert_eq!(vip_row["aiResponseState"], json!("HandedToPeople"));
+    assert_eq!(vip_row["aiHandOffReason"], json!("ProtectedTarget"));
+
+    // 2. Unprotected user + failing engine starter -> find_containment + build_step +
+    //    start_engine_step records Failed/EngineFailed and hands off with StepFailed.
+    *starter.fail_with.lock() = Some("playbook engine offline".to_string());
+    let fail_case = ai
+        .detect(SecurityDetectionSignal {
+            title: "Compromised account".to_string(),
+            severity: "Medium".to_string(),
+            fingerprint: "fail-case-fp".to_string(),
+            group_value: Some("compromised@example.com".to_string()),
+            entities: vec![SecurityEntity::new("User", "compromised@example.com")],
+            ..ai.signal()
+        })
+        .await?;
+    ai.triage(
+        fail_case,
+        [Answer::Writes(
+            "**Summary**\nAccount compromised.\n\nVerdict: malicious\nPriority: none\nPlaybook: none"
+                .to_string(),
+        )],
+    )
+    .await?;
+    ai.work(fail_case, "SecurityCaseResponse").await?;
+    let fail_actions: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "kind", "status", "reason" FROM "SecurityCaseAiAction"
+           WHERE "securityCaseId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(fail_case)
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        fail_actions
+            .iter()
+            .any(|(k, s, r)| k == "ContainAccount" && s == "Failed" && r == "EngineFailed"),
+        "expected ContainAccount Failed EngineFailed, got {fail_actions:?}"
+    );
+    let fail_row = ai.case(fail_case).await?;
+    assert_eq!(fail_row["aiResponseState"], json!("HandedToPeople"));
+    assert_eq!(fail_row["aiHandOffReason"], json!("StepFailed"));
+    assert!(
+        starter
+            .started
+            .lock()
+            .iter()
+            .any(|step| step.step["action"] == json!(user_action)),
+        "expected playbook containment step to be built from project playbook"
+    );
+    *starter.fail_with.lock() = None;
+
+    // 3. Closed case worked by a Look -> finish() transitions aiResponseState to Finished;
+    //    then ai_step_changed with SERVER_PRODUCTS=monitors exercises after_close::{note_left, say_left}.
+    let closed_case = ai
+        .detect(SecurityDetectionSignal {
+            title: "Benign scanner".to_string(),
+            severity: "Low".to_string(),
+            fingerprint: "closed-benign-fp".to_string(),
+            group_value: Some("203.0.113.44".to_string()),
+            entities: vec![SecurityEntity::new("IP Address", "203.0.113.44")],
+            ..ai.signal()
+        })
+        .await?;
+    ai.triage(
+        closed_case,
+        [Answer::Writes(
+            "**Summary**\nScanner.\n\nVerdict: malicious\nPriority: none\nPlaybook: none"
+                .to_string(),
+        )],
+    )
+    .await?;
+    let closed_status_id = ai.named("SecurityCaseStatus", "Closed").await?;
+    sqlx::query(
+        r#"UPDATE "SecurityCase"
+           SET "securityCaseStatusId" = $2, "closedAt" = NOW(), "aiVerdict" = 'Likely Benign'
+           WHERE "_id" = $1"#,
+    )
+    .bind(closed_case)
+    .bind(closed_status_id)
+    .execute(&pool)
+    .await?;
+    ai.work(closed_case, "SecurityCaseResponse").await?;
+    assert_eq!(
+        ai.case(closed_case).await?["aiResponseState"],
+        json!("Finished")
+    );
+
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseAiAction"
+               ("_id", "version", "projectId", "securityCaseId", "kind", "status", "reason",
+                "stepKey", "doneAt", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'CloseCase', 'Done', 'OnItsOwn', 'close', NOW(), NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ai.id)
+    .bind(closed_case)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock"
+               ("_id", "version", "projectId", "indicatorType", "value", "action", "state",
+                "source", "reach", "securityCaseId", "expiresAt", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'IpAddress', '203.0.113.44', 'Block', 'Active',
+                   'Manual', 'Edge', $3, NOW() + INTERVAL '1 day', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ai.id)
+    .bind(closed_case)
+    .execute(&pool)
+    .await?;
+
+    let off_deps = ai
+        .services
+        .deps
+        .clone()
+        .with_env(EnvSource::from_pairs([("SERVER_PRODUCTS", "monitors")]));
+    ai_step_changed(&off_deps, starter.as_ref(), ai.id, closed_case).await;
+    let left_after_close: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "kind", "status", "reason" FROM "SecurityCaseAiAction"
+           WHERE "securityCaseId" = $1 AND "kind" = 'LiftBlock' AND "deletedAt" IS NULL"#,
+    )
+    .bind(closed_case)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        left_after_close,
+        vec![(
+            "LiftBlock".to_string(),
+            "Left".to_string(),
+            "ProductOff".to_string()
+        )]
+    );
+    let closed_timeline = ai.timeline(closed_case, "AiResponse").await?;
+    assert!(
+        closed_timeline
+            .iter()
+            .any(|(line, _)| line.contains("left what follows its close to a person")),
+        "expected after_close::say_left timeline entry, got {closed_timeline:?}"
+    );
+
+    // 4. Held Contained case reviewed with ClickHouse exercises is_containment_verified,
+    //    and on_case_opened with daily AI token limit reached hits check_provider_or_limit.
+    let contained_status_id = ai.named("SecurityCaseStatus", "Contained").await?;
+    let high_priority_id = ai.named("SecurityCasePriority", "High").await?;
+    let medium_priority_id = ai.named("SecurityCasePriority", "Medium").await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "enableSecurityCaseAiRespondsFirst" = true,
+               "securityCaseAiHoldBelowPriorityId" = $2,
+               "aiDailyTokenLimit" = 100,
+               "aiDailyTokenLimitReachedAt" = NOW()
+           WHERE "_id" = $1"#,
+    )
+    .bind(ai.id)
+    .bind(high_priority_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "SecurityCase"
+           SET "securityCaseStatusId" = $2,
+               "securityCasePriorityId" = $3,
+               "aiHoldOutcome" = 'Holding',
+               "aiHoldUntil" = NOW() + INTERVAL '10 minutes',
+               "aiResponseState" = 'Working'
+           WHERE "_id" = $1"#,
+    )
+    .bind(vip_case)
+    .bind(contained_status_id)
+    .bind(medium_priority_id)
+    .execute(&pool)
+    .await?;
+    let _reviewed =
+        review_ai_hold_case(&pool, &service, Some(&ch), ai.id, vip_case, Utc::now()).await?;
+
+    let hold_decision = on_case_opened(&pool, &service, ai.id, fail_case, true, Utc::now()).await;
+    assert!(!hold_decision.can_hold, "{hold_decision:?}");
+    assert_eq!(
+        hold_decision.skip,
+        Some(AiHoldSkip::CannotWorkCases),
+        "{hold_decision:?}"
+    );
     Ok(())
 }
