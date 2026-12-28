@@ -55,6 +55,7 @@ const RUST_CLUSTER_KEY_SENDERS = [
   "rust/crates/ou-ops/src/doctor/mod.rs",
   "rust/crates/ou-ops/src/doctor/quickstart.rs",
   "rust/crates/ou-ops/src/doctor/schedules.rs",
+  "rust/crates/ou-ops/src/http.rs",
   "rust/crates/ou-ops/src/in_container.rs",
   "rust/crates/ou-ops/src/in_container_diagnose.rs",
   "rust/crates/ou-ops/src/report.rs",

@@ -602,6 +602,12 @@ describe("the Home image reads the history with the script", () => {
         ),
         "utf8",
       ),
+    ).toContain("HomeServerConfig::from_env(");
+    expect(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "rust", "crates", "ou-home", "src", "server.rs"),
+        "utf8",
+      ),
     ).toContain('"/usr/src/blog-history"');
   });
 });

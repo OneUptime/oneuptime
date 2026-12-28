@@ -121,6 +121,9 @@ describe("the marketing site's image", () => {
       true,
     );
     expect(read("rust/bins/oneuptime-home/src/main.rs")).toContain(
+      "HomeServerConfig::from_env(",
+    );
+    expect(read("rust/crates/ou-home/src/server.rs")).toContain(
       '"build/tailwind"',
     );
   });
