@@ -264,14 +264,26 @@ impl CacheGenerations {
         {
             return (remembered, false);
         }
-        let changes_before = self.inner.changes.load(Ordering::SeqCst);
-        let read = match &self.cache {
-            Some(cache) => cache
-                .get(&self.shared_key(key))
-                .await
-                .map_err(|err| err.to_string()),
-            None => Err("Cache is not connected".to_string()),
+        let Some(cache) = &self.cache else {
+            // Single-node install without Valkey (#21812): local changes are authoritative
+            // for this process, so there is no shared cache to poll or warn about.
+            let now = self.inner.clock.now();
+            let mut parts = self.inner.parts.lock();
+            let current = parts
+                .last_seen
+                .get(key, now)
+                .unwrap_or_else(|| DEFAULT_GENERATION.to_string());
+            parts.shared.set(key, current.clone(), self.inner.ttl, now);
+            parts
+                .last_seen
+                .set(key, current.clone(), self.inner.ttl, now);
+            return (current, false);
         };
+        let changes_before = self.inner.changes.load(Ordering::SeqCst);
+        let read = cache
+            .get(&self.shared_key(key))
+            .await
+            .map_err(|err| err.to_string());
         let is_superseded = self.inner.changes.load(Ordering::SeqCst) != changes_before;
         match read {
             Ok(value) => {
@@ -297,7 +309,7 @@ impl CacheGenerations {
                 }
                 drop(parts);
                 let message = format!(
-                    "Generations of {}: Redis read failed; changes made in this process still count here: {err}",
+                    "Generations of {}: Valkey read failed; changes made in this process still count here: {err}",
                     self.inner.description
                 );
                 tracing::debug!("{message}");
@@ -307,13 +319,27 @@ impl CacheGenerations {
     }
 
     async fn publish(&self, key: &str, own: &OwnGeneration, token: String) {
-        let written = match &self.cache {
-            Some(cache) => cache
-                .set(&self.shared_key(key), token.clone(), self.inner.ttl)
-                .await
-                .map_err(|err| err.to_string()),
-            None => Err("Cache is not connected".to_string()),
+        let Some(cache) = &self.cache else {
+            // Single-node install without Valkey (#21812): take the change as made locally
+            // with no retry loop and no warning.
+            let now = self.inner.clock.now();
+            self.inner.changes.fetch_add(1, Ordering::SeqCst);
+            let mut parts = self.inner.parts.lock();
+            parts.shared.set(key, token.clone(), self.inner.ttl, now);
+            parts.last_seen.set(key, token, self.inner.ttl, now);
+            if parts
+                .own
+                .get(key, now)
+                .is_some_and(|kept| kept.token == own.token)
+            {
+                parts.own.delete(key);
+            }
+            return;
         };
+        let written = cache
+            .set(&self.shared_key(key), token.clone(), self.inner.ttl)
+            .await
+            .map_err(|err| err.to_string());
         let now = self.inner.clock.now();
         if let Err(err) = written {
             // Only this change: a newer one of this process keeps its own retry.
@@ -328,7 +354,7 @@ impl CacheGenerations {
             }
             drop(parts);
             let message = format!(
-                "Generations of {}: Redis did not take a change, so it counts in this process only until Redis answers again: {err}",
+                "Generations of {}: Valkey did not take a change, so it counts in this process only until Valkey answers again: {err}",
                 self.inner.description
             );
             tracing::warn!("{message}");

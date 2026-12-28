@@ -619,11 +619,13 @@ pub(super) fn ai(context: &Context<'_>, builder: &mut Builder, shared: &SharedWi
     );
     builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
     if !ai_core.has_charger {
-        builder.lacks(
-            feature_set,
-            "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
-            AI_CHARGES_LACK,
-        );
+        let router_label =
+            "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)";
+        if crate::billing_enabled(context.env) {
+            builder.lacks(feature_set, router_label, AI_CHARGES_LACK);
+        } else {
+            builder.not_sold(feature_set, router_label, AI_CHARGES_LACK);
+        }
     }
 }
 

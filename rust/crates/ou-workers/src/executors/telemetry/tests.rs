@@ -1244,12 +1244,25 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         seed_row(&pool, &project_id.to_string(), "RumSessionPin", row).await?;
     }
 
-    // Seed blobs for retention cleanup verification (#16364):
+    // Seed blobs for retention cleanup verification (#16364, #21812):
     // - `lapsed-past-ch` -> deleted when lapsed pin reverts with 0 ordinary chunks
-    // - `expired-blob-sess` -> no CH rows and no active pin -> deleted by retention job
+    // - `expired-blob-sess` -> old (> 15 min) with no CH rows and no active pin -> deleted
+    // - `fresh-unflushed-sess` -> newly written (< 15 min) with no CH rows yet -> preserved (#21812)
     // - `live-blob-sess` -> has live CH header -> preserved
     // - `pinned-blob-sess` -> has active PG pin -> preserved
-    let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let blob_dir = TempDirGuard(
+        std::env::temp_dir().join(format!("ou-replay-blobs-{}", Uuid::new_v4().simple())),
+    );
+    std::fs::create_dir_all(&blob_dir.0)?;
+    let blob_store = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+        root_dir: blob_dir.0.clone(),
+    })?;
     let key_lapsed = format!(
         "{}/tab-1/0",
         session_replay_session_blob_prefix(&project_id.to_string(), "lapsed-past-ch")
@@ -1257,6 +1270,10 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
     let key_expired = format!(
         "{}/tab-1/0",
         session_replay_session_blob_prefix(&project_id.to_string(), "expired-blob-sess")
+    );
+    let key_fresh_unflushed = format!(
+        "{}/tab-1/0",
+        session_replay_session_blob_prefix(&project_id.to_string(), "fresh-unflushed-sess")
     );
     let key_live = format!(
         "{}/tab-1/0",
@@ -1269,11 +1286,21 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
     for (k, v) in [
         (&key_lapsed, b"lapsed-blob".as_slice()),
         (&key_expired, b"expired-blob".as_slice()),
+        (&key_fresh_unflushed, b"fresh-unflushed-blob".as_slice()),
         (&key_live, b"live-blob".as_slice()),
         (&key_pinned, b"pinned-blob".as_slice()),
     ] {
         blob_store.put(k, Bytes::copy_from_slice(v)).await?;
     }
+    // Age `key_expired` past the 15-minute minimum cleanup grace period while leaving
+    // `key_fresh_unflushed` at current time.
+    let one_hour_ago = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(3600))
+        .ok_or("system clock before epoch")?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(blob_dir.0.join(&key_expired))?
+        .set_modified(one_hour_ago)?;
 
     // A. Fail-closed check: when the tombstone store fails (no Valkey and cache backend errors),
     //    materialize & reconcile refuse to write and mark `CronRunReport` partial failure!
@@ -1521,6 +1548,10 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         blob_store.get(&key_expired).await,
         Err(BlobError::NotFound(_))
     ));
+    assert_eq!(
+        blob_store.get(&key_fresh_unflushed).await?.as_ref(),
+        b"fresh-unflushed-blob"
+    );
     assert_eq!(blob_store.get(&key_live).await?.as_ref(), b"live-blob");
     assert_eq!(blob_store.get(&key_pinned).await?.as_ref(), b"pinned-blob");
 

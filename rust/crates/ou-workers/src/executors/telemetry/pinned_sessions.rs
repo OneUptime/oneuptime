@@ -757,10 +757,31 @@ struct LiveSessionIdRow {
     session_id: String,
 }
 
+/// Minimum age of an offloaded session-replay blob before retention cleanup may delete it
+/// (`#21812`): a newly written blob whose ClickHouse row is still queued in telemetry ingest
+/// or the WAL must never be deleted before ClickHouse indexes its session row.
+const MIN_REPLAY_BLOB_CLEANUP_AGE_SECS: i64 = 15 * 60;
+
+/// Returns `true` when `last_modified_unix_secs` is old enough (at least `min_age_secs` before
+/// `now_unix_secs`) for orphan retention cleanup to delete it. Blobs with no timestamp or newer
+/// than `min_age_secs` are left alone until a later run (`#21812`).
+fn is_replay_blob_old_enough(
+    last_modified_unix_secs: Option<i64>,
+    now_unix_secs: i64,
+    min_age_secs: i64,
+) -> bool {
+    last_modified_unix_secs
+        .is_some_and(|modified| now_unix_secs.saturating_sub(modified) >= min_age_secs)
+}
+
 /// Deletes offloaded `session-replay/{projectId}/{sessionId}/...` blobs from
 /// `ou-blob` whose ClickHouse session rows (`RumSessionV1` and
 /// `RumSessionChunkV1`) have all expired past retention and which have no active
 /// `RumSessionPin` in PostgreSQL (`#16364`).
+///
+/// Leaves blobs younger than [`MIN_REPLAY_BLOB_CLEANUP_AGE_SECS`] alone so a
+/// newly offloaded chunk whose ClickHouse metadata row is still waiting in the
+/// telemetry WAL or queue is never deleted prematurely (`#21812`).
 ///
 /// Instant no-op when no `BlobStore` is configured via `deps.blob_store` or
 /// `BLOB_STORE_BACKEND` / `BLOB_STORE_LOCAL_DIR`.
@@ -790,9 +811,20 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
         return Ok(0);
     }
 
-    // Group blob keys by decoded (project_id, session_id).
+    let now = Utc::now();
+    let now_unix_secs = now.timestamp();
+
+    // Group eligible blob keys (at least MIN_REPLAY_BLOB_CLEANUP_AGE_SECS old) by decoded
+    // (project_id, session_id).
     let mut by_project: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for meta in metas {
+        if !is_replay_blob_old_enough(
+            meta.last_modified_unix_secs,
+            now_unix_secs,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS,
+        ) {
+            continue;
+        }
         let mut parts = meta.key.split('/');
         let Some("session-replay") = parts.next() else {
             continue;
@@ -817,7 +849,6 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
     }
 
     let db = ch.database();
-    let now = Utc::now();
     let mut deleted = 0_u64;
 
     for (project_id, sessions) in by_project {
@@ -898,4 +929,41 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
     }
 
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod min_age_tests {
+    use super::*;
+
+    /// Regression for #21812: replay blob cleanup leaves newly written blobs (whose ClickHouse
+    /// metadata may still be queued in telemetry ingest) alone until they reach minimum age.
+    #[test]
+    fn replay_blob_cleanup_enforces_minimum_age() {
+        let now = 1_800_000_000_i64;
+        assert!(!is_replay_blob_old_enough(
+            None,
+            now,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS
+        ));
+        assert!(!is_replay_blob_old_enough(
+            Some(now),
+            now,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS
+        ));
+        assert!(!is_replay_blob_old_enough(
+            Some(now - MIN_REPLAY_BLOB_CLEANUP_AGE_SECS + 1),
+            now,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS
+        ));
+        assert!(is_replay_blob_old_enough(
+            Some(now - MIN_REPLAY_BLOB_CLEANUP_AGE_SECS),
+            now,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS
+        ));
+        assert!(is_replay_blob_old_enough(
+            Some(now - 3600),
+            now,
+            MIN_REPLAY_BLOB_CLEANUP_AGE_SECS
+        ));
+    }
 }

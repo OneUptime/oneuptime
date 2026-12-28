@@ -41,9 +41,14 @@ const NAMING_ORDER: [&str; 5] = [
 /// (`TELEMETRY_BODY_LIFETIME_SECONDS`).
 const TELEMETRY_KEPT_FOR_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
 
-/// The jobs that are due and wait for a worker. `$1` is now.
+/// The jobs that are due and wait for a worker. `$1` is now, and `$2` (when present) is when
+/// OneUptime resumed after its last stop so jobs that fell due while it was off are timed from
+/// startup rather than from the downtime (`#21815`).
 const WAITING_JOBS_SQL: &str = r#"SELECT "queue", COUNT(*) AS "waiting",
-       GREATEST(0.0, EXTRACT(EPOCH FROM ($1 - MIN("available_at")))::float8 * 1000.0) AS "oldest_ms"
+       GREATEST(
+           0.0,
+           EXTRACT(EPOCH FROM ($1 - GREATEST(MIN("available_at"), COALESCE($2, MIN("available_at")))))::float8 * 1000.0
+       ) AS "oldest_ms"
   FROM "ou_jobs"
  WHERE "status" = 'queued'
    AND "available_at" <= $1
@@ -64,8 +69,10 @@ pub(crate) async fn read_waiting_jobs(
     pool: &PgPool,
     now: DateTime<Utc>,
 ) -> Result<BTreeMap<String, WaitingJobs>, sqlx::Error> {
+    let resumed_at = ou_jobs::latest_receiving_resumed_at(pool, now).await;
     let rows: Vec<(String, i64, f64)> = sqlx::query_as(WAITING_JOBS_SQL)
         .bind(now)
+        .bind(resumed_at)
         .fetch_all(pool)
         .await?;
     let mut waiting: BTreeMap<String, WaitingJobs> = BTreeMap::new();
