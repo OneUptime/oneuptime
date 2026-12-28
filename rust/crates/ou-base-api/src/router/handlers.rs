@@ -1,7 +1,7 @@
 //! HTTP CRUD, list, count, markdown-files, ownership, move, and archivable-usage handlers.
 
 use super::*;
-use ou_config::each_once;
+use ou_config::{each_once, js_json};
 use ou_db_pg::PgRow;
 use ou_security::request_body::BodyRefusal;
 use ou_wire::{keys_as_written, WireError};
@@ -29,7 +29,9 @@ pub(super) fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, 
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    sanitized(serde_json::from_slice(bytes))
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| DbError::BadData(BodyRefusal::NotJson.to_string()))?;
+    sanitized(js_json::from_str(text))
 }
 
 /// [`parse_sanitized_body`] of a create in `table`: the bytes of a file are held as text from here
@@ -42,7 +44,15 @@ pub(super) fn parse_record_body(
     if !has_files || bytes.is_empty() {
         return parse_sanitized_body(bytes);
     }
-    sanitized(read_holding_bytes(bytes))
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| DbError::BadData(BodyRefusal::NotJson.to_string()))?;
+    let read = read_holding_bytes(text.as_bytes()).or_else(|refusal| {
+        match js_json::readable(text.as_bytes()) {
+            Some(fixed) => read_holding_bytes(fixed.as_bytes()),
+            None => Err(refusal),
+        }
+    });
+    sanitized(read)
 }
 
 fn sanitized(read: serde_json::Result<Value>) -> Result<Map<String, Value>, DbError> {

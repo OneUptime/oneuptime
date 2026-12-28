@@ -468,7 +468,9 @@ pub fn inflate_ingest_json_body(
     // Counted before it is parsed.
     count_json_values(&json_bytes, RequestBodyLimit::large())
         .map_err(IntoResponse::into_response)?;
-    let parsed: Value = serde_json::from_slice(&json_bytes)
+    let text = std::str::from_utf8(&json_bytes)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload."))?;
+    let parsed: Value = js_json::from_str(text)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload."))?;
     if is_gzip && !parsed.is_object() {
         return Err(json_error(
