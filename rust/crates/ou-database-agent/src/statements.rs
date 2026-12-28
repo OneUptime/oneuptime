@@ -1730,8 +1730,29 @@ mod tests {
             SqlReadOnlyDialect::Postgres
         )
         .is_err());
+        for smuggled in [
+            "SELECT $é$'$é$; DROP TABLE users; -- '",
+            "SELECT $α1$'$α1$; DELETE FROM users -- '",
+            "SELECT $tag_日本語$'$tag_日本語$; INSERT INTO users VALUES (1) -- '",
+            "SELECT $§$'$§$; DROP TABLE users -- '",
+            "SELECT $é$unterminated",
+        ] {
+            assert!(
+                check_custom_sql_for_dialect(smuggled, SqlReadOnlyDialect::Postgres).is_err(),
+                "{smuggled}"
+            );
+        }
         assert!(check_custom_sql_for_dialect(
             "SELECT $tag$hello$tag$",
+            SqlReadOnlyDialect::Postgres
+        )
+        .is_ok());
+        assert!(
+            check_custom_sql_for_dialect("SELECT $é$hello$é$", SqlReadOnlyDialect::Postgres)
+                .is_ok()
+        );
+        assert!(check_custom_sql_for_dialect(
+            "SELECT $§$hello;world$§$",
             SqlReadOnlyDialect::Postgres
         )
         .is_ok());
