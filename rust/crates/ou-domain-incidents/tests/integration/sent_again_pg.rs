@@ -12,7 +12,6 @@ use axum::http::{Request, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_cache::CacheBackend;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::PgIncidentsStore;
@@ -22,7 +21,7 @@ use ou_domain_incidents::state::{
 };
 use ou_notifications::email::EmailError;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
-use ou_notifications::rules::{OnCallRuleClaimInFlight, OnCallRuleClaimStore};
+use ou_notifications::rules::OnCallRuleClaimInFlight;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::slack::SlackClient;
 use parking_lot::Mutex;
@@ -369,17 +368,13 @@ async fn a_notification_stored_without_an_answer_goes_out_once() -> TestResult {
         .bind(claimed_at)
         .execute(&w.pool)
         .await?;
-        OnCallRuleClaimStore::new(Some(Arc::clone(&w.cache) as Arc<dyn CacheBackend>))
-            .keep_in_flight(
-                &page.to_string(),
-                OnCallRuleClaimInFlight {
-                    claim_key: rule.to_string(),
-                    rule_id: rule.to_string(),
-                    claimed_at_ms: claimed_at.timestamp_millis(),
-                    owed: true,
-                },
-            )
-            .await;
+        let owed = OnCallRuleClaimInFlight {
+            claim_key: rule.to_string(),
+            rule_id: rule.to_string(),
+            claimed_at_ms: claimed_at.timestamp_millis(),
+            owed: true,
+        };
+        owed.keep(w.cache.as_ref(), page).await;
 
         for minutes in [11, 12] {
             w.person_page_job(minutes).await?;

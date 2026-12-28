@@ -10,11 +10,9 @@ use crate::on_call_world::{
     PROJECT,
 };
 use axum::http::{Method, StatusCode};
-use ou_cache::CacheBackend;
 use ou_domain_incidents::on_their_way;
-use ou_notifications::rules::{OnCallRuleClaimInFlight, OnCallRuleClaimStore};
+use ou_notifications::rules::OnCallRuleClaimInFlight;
 use serde_json::json;
-use std::sync::Arc;
 use uuid::Uuid;
 
 /// A kind of method: the name of its channel, the column by which a rule names it, its table with
@@ -444,18 +442,13 @@ async fn a_rule_whose_write_had_no_answer_runs_again_beside_such_a_line() -> Tes
         ),
     )
     .await?;
-    OnCallRuleClaimStore::new(Some(Arc::clone(&w.cache) as Arc<dyn CacheBackend>))
-        .keep_in_flight(
-            &page.to_string(),
-            OnCallRuleClaimInFlight {
-                claim_key: rule.to_string(),
-                rule_id: rule.to_string(),
-                claimed_at_ms: chrono::DateTime::parse_from_rfc3339(&claimed_at)?
-                    .timestamp_millis(),
-                owed: true,
-            },
-        )
-        .await;
+    let owed = OnCallRuleClaimInFlight {
+        claim_key: rule.to_string(),
+        rule_id: rule.to_string(),
+        claimed_at_ms: chrono::DateTime::parse_from_rfc3339(&claimed_at)?.timestamp_millis(),
+        owed: true,
+    };
+    owed.keep(w.cache.as_ref(), page).await;
     for minutes in [11, 12] {
         w.person_page_job(minutes).await?;
         assert_eq!(w.mail.people(), ["ada", "ada", "ada"], "{minutes}");

@@ -124,6 +124,7 @@ mod reopened_episodes_pg;
 mod roles_of_paged_people_pg;
 mod rule_entries_pg;
 mod rule_patterns_pg;
+mod rules_of_a_page_pg;
 mod rules_on_change_pg;
 mod runs_on_no_level_pg;
 mod schedule_and_escalation;

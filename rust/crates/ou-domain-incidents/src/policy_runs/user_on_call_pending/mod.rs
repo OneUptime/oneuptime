@@ -39,7 +39,7 @@ use ou_notifications::rules::{
     get_rule_execution_due_after_minutes, is_rule_for_severity, is_rule_fully_executed,
     OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor, PolicyRunStatus,
     UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
-    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
+    ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
 };
 use ou_runtime::app_metrics::notification::SendSchedule;
 use serde_json::{json, Map, Value};
@@ -149,10 +149,6 @@ impl UserOnCallPendingReport {
 
 fn failure_key(log_id: Uuid) -> String {
     format!("{FAILURE_BACKOFF_NAMESPACE}-{log_id}")
-}
-
-fn in_flight_claim_key(log_id: Uuid) -> String {
-    format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}-{log_id}")
 }
 
 fn parse_executed_rules_map(raw: Option<&Value>) -> HashMap<String, String> {
@@ -346,7 +342,7 @@ async fn settle_in_flight_claim(
     executed_map: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> Result<InFlightSettlement, sqlx::Error> {
-    let cache_key = in_flight_claim_key(log_id);
+    let cache_key = OnCallRuleClaimInFlight::cache_key(log_id);
     let Some(raw) = in_flight else {
         return Ok(InFlightSettlement::None);
     };

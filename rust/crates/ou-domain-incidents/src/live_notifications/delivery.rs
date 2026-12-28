@@ -45,7 +45,7 @@ use ou_notifications::push_support::{
     vapid_subject, DevicePushMessage, PushTransportKind, SinglePushDispatchResult,
 };
 use ou_notifications::rules::{
-    OnCallRuleClaimInFlight, OnCallRuleClaimStore, UserOnCallPageStatus, UserRuleEvaluationPolicy,
+    OnCallRuleClaimInFlight, UserOnCallPageStatus, UserRuleEvaluationPolicy,
 };
 use ou_notifications::sending_health::record_server_sending_outcome;
 use ou_notifications::voice_sms::GatewayActionLinks;
@@ -1179,9 +1179,9 @@ impl LiveNotificationDispatcher {
                 claimed_at_ms: now.timestamp_millis(),
                 owed: true,
             };
-            OnCallRuleClaimStore::new(self.cache.clone())
-                .keep_in_flight(&log_id.to_string(), owed)
-                .await;
+            if let Some(cache) = &self.cache {
+                owed.keep(cache.as_ref(), log_id).await;
+            }
             return Err(error);
         }
         Ok(true)

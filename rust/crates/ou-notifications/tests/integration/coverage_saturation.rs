@@ -30,8 +30,7 @@ use ou_notifications::messaging_push::{
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
     evaluate_merged_page_standing, find_cover_page, get_on_call_page_cover_name,
-    validate_repeat_for_channel, NotificationChannel, OnCallMergedPageStanding,
-    OnCallPageCoverKind, OnCallRuleClaimStore, OnCallRunDescriptor, PolicyRunStatus,
+    OnCallMergedPageStanding, OnCallPageCoverKind, OnCallRunDescriptor, PolicyRunStatus,
     UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -677,14 +676,7 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
 }
 
 #[test]
-fn rules_validation_and_cover_pages() {
-    let store = OnCallRuleClaimStore::new(None);
-    assert!(format!("{store:?}").contains("OnCallRuleClaimStore"));
-    assert!(store.claims_map("missing").is_empty());
-
-    assert!(validate_repeat_for_channel(7, NotificationChannel::Email).is_err());
-    assert!(validate_repeat_for_channel(10, NotificationChannel::Slack).is_err());
-
+fn a_page_is_covered_by_an_open_page_that_names_who_sent_it() {
     let now = Utc::now();
     let incoming_run = OnCallRunDescriptor {
         execution_log_id: "exec-in".to_owned(),
