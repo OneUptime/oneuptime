@@ -3,7 +3,7 @@
 use crate::harness::{
     harness, minutes_ago, resource_metrics, says, text, Harness, Reading, TestResult,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use futures::future::join_all;
 use serde_json::json;
 use std::time::Instant;
@@ -211,12 +211,17 @@ async fn a_device_is_one_row_whatever_names_its_kind() -> TestResult {
     );
 
     // A server of the release before, there until an update is through, gives it a second row.
+    // Use millisecond precision like Node's `Date` / `point_time` (`js_date`) so a subsequent
+    // `h.scrape` in the same millisecond is never rejected by `>= "lastSeenAt"`.
+    let seen = DateTime::<Utc>::from_timestamp_millis(Utc::now().timestamp_millis())
+        .unwrap_or_else(Utc::now);
     sqlx::query(
         r#"INSERT INTO "IoTDevice" ("projectId", "iotFleetId", "kind", "externalId", "isUp",
                "lastSeenAt", "version", "createdByActorType")
-           SELECT "projectId", "iotFleetId", 'Device', "externalId", FALSE, now(), 0, 'System'
+           SELECT "projectId", "iotFleetId", 'Device', "externalId", FALSE, $1, 0, 'System'
            FROM "IoTDevice""#,
     )
+    .bind(seen)
     .execute(&h.pool)
     .await?;
     h.scrape(&FLEET, &ONLINE).await?;

@@ -167,6 +167,8 @@ pub struct AgentlessCoordinator {
     openstack_checks_fetch_in_progress: Arc<AtomicBool>,
     openstack_check_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     data_observability_in_progress: Arc<AtomicBool>,
+    #[cfg(test)]
+    search_ssrf_policy: Option<ou_http_kit::SsrfPolicy>,
 }
 
 impl AgentlessCoordinator {
@@ -223,7 +225,15 @@ impl AgentlessCoordinator {
             openstack_checks_fetch_in_progress: Arc::new(AtomicBool::new(false)),
             openstack_check_tasks: Arc::default(),
             data_observability_in_progress: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            search_ssrf_policy: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_loopback_search_ssrf_policy(mut self) -> Self {
+        self.search_ssrf_policy = Some(data_security::loopback_search_ssrf_policy());
+        self
     }
 
     /// Returns `true` when customer-credential agentless collection is permitted on this probe.
@@ -652,9 +662,25 @@ impl AgentlessCoordinator {
         let stores = extract_array(&body, "stores");
         let mut scanned = 0usize;
         for store in stores {
-            let Some(report) =
-                data_security::scan_store(&store, env_lookup, &self.config.trusted_cas).await
-            else {
+            #[cfg(test)]
+            let report = match self.search_ssrf_policy.as_ref() {
+                Some(policy) => {
+                    data_security::scan_store_with_policy(
+                        &store,
+                        env_lookup,
+                        &self.config.trusted_cas,
+                        policy,
+                    )
+                    .await
+                }
+                None => {
+                    data_security::scan_store(&store, env_lookup, &self.config.trusted_cas).await
+                }
+            };
+            #[cfg(not(test))]
+            let report =
+                data_security::scan_store(&store, env_lookup, &self.config.trusted_cas).await;
+            let Some(report) = report else {
                 continue;
             };
             scanned += 1;
@@ -1735,7 +1761,8 @@ mod tests {
             client,
             ProbePendingWorkGate::new(),
             ServerBusyTracker::new(),
-        );
+        )
+        .with_loopback_search_ssrf_policy();
 
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
