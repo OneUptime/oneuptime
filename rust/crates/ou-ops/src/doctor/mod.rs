@@ -1105,8 +1105,10 @@ async fn check(
     }
     let settings = Settings::parse(&raw);
     let host = Some(settings.trimmed("HOST")).filter(|host| !host.is_empty());
-    let env = Environment::new(settings.clone(), std::env::vars().collect());
-    let env_map: HashMap<String, String> = env.exported().into_iter().collect();
+    let process_env: HashMap<String, String> = std::env::vars().collect();
+    let mut env_map = process_env.clone();
+    let env = Environment::new(settings.clone(), process_env);
+    env_map.extend(env.exported());
 
     // 2. Static config checks.
     findings.extend(config_findings(&settings));

@@ -1,8 +1,44 @@
 //! Restore preflight checks, staging restore, cutover, rollback, and summary printing.
 
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+
 use ou_config::settings_list::is_switch_on;
+use rand::RngCore;
 
 use super::*;
+
+/// Creates an unguessable, owner-only (`0600`) temporary file for ClickHouse materialized view
+/// DDL backup using `O_CREAT | O_EXCL` so a pre-existing file or symlink in `/tmp` is never
+/// followed or overwritten.
+fn create_private_views_temp_file() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir();
+    for _ in 0..16 {
+        let mut bytes = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let path = dir.join(format!(
+            "oneuptime-clickhouse-views.{}.tmp",
+            hex::encode(bytes)
+        ));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "Could not create a temporary file for ClickHouse views ({err})."
+                ));
+            }
+        }
+    }
+    Err("Could not create a unique temporary file for ClickHouse views.".to_string())
+}
 
 pub(super) async fn check_backup_and_key(
     args: &RestoreArgs,
@@ -364,11 +400,10 @@ pub(super) async fn check_clickhouse_preflight(
             shown_native_destination(destination)
         )),
     }
-    let views = std::env::temp_dir().join(format!(
-        "oneuptime-clickhouse-views.{}.{}",
-        plan.time,
-        std::process::id()
-    ));
+    let views = match create_private_views_temp_file() {
+        Ok(path) => path,
+        Err(msg) => return Some(r.fail(&msg, 1, console).await),
+    };
     r.clickhouse = Some(ClickHouseRestore {
         ch,
         source: ch_source,
@@ -1200,4 +1235,26 @@ async fn not_started(
     r.start_stopped(console);
     console.warn(&format!("The database from before the restore is back as {live}, and OneUptime was started on it. The restored one is kept as {restored}. Run npm run doctor to see why OneUptime did not start on it."));
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_views_temp_file_is_unique_and_owner_only() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let first = create_private_views_temp_file()?;
+        let second = create_private_views_temp_file()?;
+        assert_ne!(first, second);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&first)?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+        Ok(())
+    }
 }

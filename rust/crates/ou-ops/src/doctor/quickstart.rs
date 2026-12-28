@@ -843,8 +843,12 @@ async fn unix_http_get(
                 break;
             }
             let room = max_total.saturating_sub(raw.len());
-            if room > 0 {
-                raw.extend_from_slice(&buf[..n.min(room)]);
+            if room == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n.min(room)]);
+            if raw.len() >= max_total {
+                break;
             }
         }
         parse_http_response(&raw)

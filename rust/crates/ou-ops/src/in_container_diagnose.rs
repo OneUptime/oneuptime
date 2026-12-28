@@ -999,11 +999,14 @@ async fn check_external_reachability(
     proof: &str,
     out: &mut dyn Write,
 ) {
-    // The certificate is looked at above.
+    // The certificate is looked at above. Never follow redirects so a hijacked redirect target
+    // cannot steer the in-pod readiness probe to an internal address.
+    const MAX_READINESS_BODY_BYTES: usize = 64 * 1024;
     let (check, roots) = (CertificateCheck::Skipped, TrustRoots::of_process());
     let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots));
     let client = client
         .user_agent(own_name())
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10));
     let url = format!("{base}/status-page-api/custom-domain-readiness/{proof}");
     let answer = match client.build() {
@@ -1032,7 +1035,7 @@ async fn check_external_reachability(
                 "address-unreachable-from-cluster",
             );
         }
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status = resp.status().as_u16();
             if status != 200 {
                 say_ext(
@@ -1053,7 +1056,18 @@ async fn check_external_reachability(
                 "",
                 "address-reaches",
             );
-            let body = resp.text().await.unwrap_or_default();
+            let mut body_bytes = Vec::new();
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                let room = MAX_READINESS_BODY_BYTES.saturating_sub(body_bytes.len());
+                if room == 0 {
+                    break;
+                }
+                body_bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if body_bytes.len() >= MAX_READINESS_BODY_BYTES {
+                    break;
+                }
+            }
+            let body = String::from_utf8_lossy(&body_bytes);
             let parsed: Option<Value> = serde_json::from_str(&body).ok();
             if let Some(seen) = parsed
                 .as_ref()

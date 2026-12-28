@@ -1,6 +1,8 @@
 //! In-container fallback checks when OneUptime is not ready at the ingress,
 //! plus datastore volume disk space checks (`Scripts/Install/DoctorInContainers.js`).
 
+use std::fmt;
+use std::fs;
 use std::path::Path;
 
 use super::finding::Finding;
@@ -103,7 +105,7 @@ pub fn ask_the_app(runner: &dyn Runner, folder: &Path, env: &Environment) -> Opt
 }
 
 /// PostgreSQL connection settings from `config.env`, with Compose defaults.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DatabaseConfig {
     pub host: String,
     pub port: String,
@@ -112,7 +114,19 @@ pub struct DatabaseConfig {
     pub password: String,
 }
 
-/// Reads PostgreSQL connection parameters from `config.env`.
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("name", &self.name)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Reads PostgreSQL connection parameters from `config.env` (honoring `DATABASE_PASSWORD_FILE`).
 pub fn database_of(settings: &Settings) -> DatabaseConfig {
     let val = |key: &str, fallback: &str| -> String {
         let trimmed = settings.trimmed(key);
@@ -122,15 +136,28 @@ pub fn database_of(settings: &Settings) -> DatabaseConfig {
             trimmed
         }
     };
+    let password_from_file = {
+        let path = settings.trimmed("DATABASE_PASSWORD_FILE");
+        if path.is_empty() {
+            None
+        } else {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|contents| contents.trim().to_string())
+                .filter(|secret| !secret.is_empty())
+        }
+    };
     DatabaseConfig {
         host: val("DATABASE_HOST", POSTGRES_SERVICE),
         port: val("DATABASE_PORT", "5432"),
         user: val("DATABASE_USERNAME", "postgres"),
         name: val("DATABASE_NAME", "oneuptimedb"),
-        password: settings
-            .get("DATABASE_PASSWORD")
-            .unwrap_or_default()
-            .to_string(),
+        password: password_from_file.unwrap_or_else(|| {
+            settings
+                .get("DATABASE_PASSWORD")
+                .unwrap_or_default()
+                .to_string()
+        }),
     }
 }
 

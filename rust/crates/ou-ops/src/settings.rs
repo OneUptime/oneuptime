@@ -4,6 +4,7 @@
 //! line's ending kept as it was.
 
 use std::collections::HashMap;
+use std::fmt;
 
 /// The value config.example.env ships where a secret goes (ReplacePlaceholderSecrets.js).
 pub const SHIPPED_FALLBACK: &str = ou_http_kit::cluster_key::SHIPPED_SECRET_FALLBACK;
@@ -80,10 +81,18 @@ pub fn with_new_value(line: &str, value: &str) -> String {
 
 /// config.env's settings, the last line of each key winning, in the order
 /// each key first appears.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     values: HashMap<String, String>,
     order: Vec<String>,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Settings")
+            .field("keys", &self.order)
+            .finish()
+    }
 }
 
 impl Settings {
@@ -163,10 +172,19 @@ impl Settings {
 
 /// Settings as a script sees them after `WithConfig.sh` exported config.env:
 /// config.env's over the environment's.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Environment {
     config: Settings,
     process: HashMap<String, String>,
+}
+
+impl fmt::Debug for Environment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Environment")
+            .field("config_keys", &self.config.order)
+            .field("process_key_count", &self.process.len())
+            .finish()
+    }
 }
 
 impl Environment {

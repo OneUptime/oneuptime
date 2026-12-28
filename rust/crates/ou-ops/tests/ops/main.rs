@@ -11,6 +11,7 @@ mod doctor_deep;
 mod doctor_parity;
 mod dumps;
 mod fetch_release;
+mod hardening_regressions;
 mod image;
 mod init;
 mod kubernetes_doctor;

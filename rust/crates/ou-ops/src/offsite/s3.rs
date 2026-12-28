@@ -377,10 +377,19 @@ async fn prune_s3(
     let cutoff = day_of(&kept_stamp) - days;
     let kept_ch = clickhouse_folder(kept_dump);
     let kept_cfg = encrypted_config_name(kept_dump);
-    let list_prefix = if prefix.is_empty() {
+    let normalized_prefix = prefix.trim_matches('/');
+    let list_prefix = if normalized_prefix.is_empty() {
         None
     } else {
-        ObjectPath::parse(prefix).ok()
+        match ObjectPath::parse(normalized_prefix) {
+            Ok(parsed) => Some(parsed),
+            Err(error) => {
+                console.warn(&format!(
+                    "Skipped pruning off-site backups: invalid S3 prefix ({error})."
+                ));
+                return;
+            }
+        }
     };
     let objects = match store
         .list(list_prefix.as_ref())
@@ -393,14 +402,21 @@ async fn prune_s3(
             return;
         }
     };
-    let strip_prefix = if prefix.is_empty() {
+    let strip_prefix = if normalized_prefix.is_empty() {
         String::new()
     } else {
-        format!("{}/", prefix.trim_matches('/'))
+        format!("{normalized_prefix}/")
     };
     for meta in objects {
         let full = meta.location.as_ref();
-        let rel = full.strip_prefix(&strip_prefix).unwrap_or(full);
+        let rel = if strip_prefix.is_empty() {
+            full
+        } else {
+            let Some(stripped) = full.strip_prefix(&strip_prefix) else {
+                continue;
+            };
+            stripped
+        };
         if let Some((folder, _rest)) = rel.split_once('/') {
             if folder == kept_ch {
                 continue;
@@ -433,5 +449,63 @@ async fn prune_s3(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use object_store::memory::InMemory;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn prune_s3_does_not_delete_bucket_root_objects_on_invalid_or_double_slash_prefix(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let root_old = ObjectPath::parse("oneuptime-2025-01-01-000000.dump")?;
+        store
+            .put(&root_old, Bytes::from_static(b"old").into())
+            .await?;
+
+        let env = Environment::new(Settings::default(), HashMap::new());
+        let dest = OffsiteDestination::S3 {
+            bucket: "b".to_string(),
+            prefix: "//backups".to_string(),
+            region: "us-east-1".to_string(),
+            endpoint: None,
+            access_key_id: None,
+            secret_access_key: None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut input = std::io::empty();
+        let mut console = Console::new(&mut out, &mut err, &mut input);
+
+        // Leading double slash normalizes cleanly to "backups" and must never touch bucket root.
+        prune_s3(
+            &env,
+            &store,
+            "//backups",
+            &dest,
+            "oneuptime-2026-12-27-000000.dump",
+            7,
+            &mut console,
+        )
+        .await;
+        assert!(store.head(&root_old).await.is_ok());
+
+        // An unparseable prefix (e.g. containing "..") must skip pruning rather than list root.
+        prune_s3(
+            &env,
+            &store,
+            "../invalid",
+            &dest,
+            "oneuptime-2026-12-27-000000.dump",
+            7,
+            &mut console,
+        )
+        .await;
+        assert!(store.head(&root_old).await.is_ok());
+        Ok(())
     }
 }

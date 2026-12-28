@@ -247,16 +247,26 @@ fn run_on_this_server(command: &Command) -> Finished {
         Ok(child) => child,
         Err(error) => return not_run_because(error),
     };
-    if let (Input::Bytes(bytes), Some(mut stdin)) = (&command.stdin, child.stdin.take()) {
-        // A command that stops reading early is told so by its exit status.
-        let _ = stdin.write_all(bytes);
-    }
-    match command.timeout {
+    let stdin_feeder = match (&command.stdin, child.stdin.take()) {
+        (Input::Bytes(bytes), Some(mut stdin)) => {
+            let owned = bytes.clone();
+            Some(std::thread::spawn(move || {
+                // A command that stops reading early is told so by its exit status.
+                let _ = stdin.write_all(&owned);
+            }))
+        }
+        _ => None,
+    };
+    let result = match command.timeout {
         Some(limit) => wait_at_most(child, limit),
         None => child
             .wait_with_output()
             .map_or_else(not_run_because, finished_of),
+    };
+    if let Some(feeder) = stdin_feeder {
+        let _ = feeder.join();
     }
+    result
 }
 
 /// What a pipe of a child gave, read on a thread of its own so that neither
