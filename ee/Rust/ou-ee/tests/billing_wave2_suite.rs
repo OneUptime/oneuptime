@@ -1077,14 +1077,6 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
             list(json!([]), false),
             list(json!([]), false),
             list(json!([]), false),
-            // 4th PaymentMethod check (inside MonitorBillingHooks PAYG check, 4 types):
-            list(
-                json!([{ "id": "pm_h1", "card": { "brand": "visa", "last4": "4242" } }]),
-                false,
-            ),
-            list(json!([]), false),
-            list(json!([]), false),
-            list(json!([]), false),
         ],
     );
     mock.on("GET /customers/cus_hooks", vec![

@@ -3890,11 +3890,8 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
         .assert_create_allowed(pool, project_id)
         .await
         .is_ok());
-    let guard = check_on.lock_and_assert_room(pool, project_id, 1).await?;
-    assert!(guard.is_some());
-    if let Some(g) = guard {
-        g.release().await;
-    }
+    let limit = check_on.assert_update_room(pool, project_id, 1).await?;
+    assert!(limit.is_some());
 
     // PolicyEngine sync_policy: create monitors -> disable -> pause -> delete_monitors_of_policy
     let nd_tpl_id = Uuid::new_v4();

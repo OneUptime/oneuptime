@@ -165,6 +165,7 @@ impl UpdateToWrite<'_> {
             limits: (self.name.iter())
                 .filter(|name| name.renamed == Some(row.id))
                 .map(RequiredName::as_limit)
+                .chain(update_by.limits.get(&row.id).into_iter().flatten().cloned())
                 .collect(),
             job: update_by.jobs.get(&row.id).cloned(),
             writes: (update_by.writes.iter())

@@ -25,18 +25,18 @@
 
 use crate::device_monitors::{load_device_templates, DeviceTemplate, NETWORK_DEVICE_MONITOR_TYPE};
 use crate::network_parity::NormalizedAlertPolicyScope;
+use async_trait::async_trait;
 use ou_billing::{
     active_monitor_limit_refusal_message, ActiveMonitorLimitKind, ActiveMonitorPlanLimit,
     SubscriptionPlans,
 };
 use ou_config::EnvSource;
+use ou_db_pg::hooks::create_limit::{project_lock_key, CreateLimit};
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use ou_model_hooks::monitor_template_change::stamp_policies_on_template;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
 use uuid::Uuid;
 use while_off::owned_monitors;
 
@@ -62,40 +62,56 @@ pub const UNPAID_SUBSCRIPTION_MESSAGE: &str = "This project's subscription is un
 /// (`MonitorService.onBeforeCreate`).
 pub const UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE: &str = "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more monitors.";
 
-/// Advisory lock prefix for active monitor limits (`ProjectLimitLock.getLockKey` with
-/// `ActiveMonitorLimit.LIMIT_NAME`).
-const ACTIVE_MONITOR_LIMIT_LOCK_PREFIX: &str = "project-limit:active-monitors:";
+/// Limit name used in [`project_lock_key`] (`ActiveMonitorLimit.LIMIT_NAME`).
+const ACTIVE_MONITOR_LIMIT_NAME: &str = "active-monitors";
 
-/// How long a monitor write waits to acquire the project's active-monitor limit lock.
-const LIMIT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Interval between non-blocking lock attempts (releases the connection while waiting so small
-/// pools cannot deadlock while another write commits).
-const LIMIT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(25);
-
-/// Holds Postgres's transaction-scoped advisory lock (`project-limit:active-monitors:<uuid>`)
-/// while a monitor create or type-change update writes to `"Monitor"`, so two concurrent
-/// writes at the project's active monitor limit cannot both pass.
-pub struct ActiveMonitorLimitGuard {
+/// Transaction-scoped [`CreateLimit`] for active (non-`Manual`) monitors in a project
+/// (`ActiveMonitorLimit.getCreateLimit`, `#21811`). Takes the project's advisory lock and
+/// re-counts active monitors on the `INSERT` or `UPDATE`'s own transaction connection without
+/// holding a second pool connection.
+#[derive(Debug, Clone)]
+pub struct ActiveMonitorLimit {
+    lock_key: String,
     project_id: Uuid,
-    tx: Mutex<Option<Transaction<'static, Postgres>>>,
+    limit: ActiveMonitorPlanLimit,
+    adding: usize,
 }
 
-impl std::fmt::Debug for ActiveMonitorLimitGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActiveMonitorLimitGuard")
-            .field("project_id", &self.project_id)
-            .finish_non_exhaustive()
+impl ActiveMonitorLimit {
+    /// Creates a limit checking room for `adding` more active monitors in `project_id`.
+    pub fn new(project_id: Uuid, limit: ActiveMonitorPlanLimit, adding: usize) -> Self {
+        Self {
+            lock_key: project_lock_key(ACTIVE_MONITOR_LIMIT_NAME, project_id),
+            project_id,
+            limit,
+            adding,
+        }
     }
 }
 
-impl ActiveMonitorLimitGuard {
-    /// Explicitly rolls back the lock transaction so the advisory lock and connection are
-    /// released immediately after the write commits or fails.
-    pub async fn release(&self) {
-        if let Some(tx) = self.tx.lock().await.take() {
-            let _ = tx.rollback().await;
+#[async_trait]
+impl CreateLimit for ActiveMonitorLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "Monitor"
+               WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .fetch_one(connection)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+        if let Some(refusal) = active_monitor_limit_refusal_message(
+            self.limit,
+            usize::try_from(count).unwrap_or(usize::MAX),
+            self.adding,
+        ) {
+            return Err(DbError::BadData(refusal));
         }
+        Ok(())
     }
 }
 
@@ -182,17 +198,31 @@ impl MonitorPlanCheck {
     }
 
     /// Enforces the unpaid subscription check and active-monitor limit on a non-`Manual` monitor
-    /// create (`MonitorService.onBeforeCreate` + `ActiveMonitorLimit.assertRoomFor`).
+    /// create (`MonitorService.onBeforeCreate` + `ActiveMonitorLimit.getCreateLimit`).
     ///
-    /// Runs unlocked as a fast check before preparing the create; [`Self::lock_and_assert_room`]
-    /// enforces the limit again under Postgres's project limit lock right before `INSERT`.
+    /// Runs unlocked as a fast check before preparing the create, and returns an
+    /// [`ActiveMonitorLimit`] to attach to `CreateBy::limits` so the limit is enforced again
+    /// under Postgres's project advisory lock inside the `INSERT`'s own transaction (`#21811`).
     pub async fn assert_create_allowed(
         &self,
         pool: &PgPool,
         project_id: Uuid,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<ActiveMonitorLimit>, DbError> {
+        self.assert_update_room(pool, project_id, 1).await
+    }
+
+    /// Enforces the unpaid subscription check (always, even when `adding == 0`) and, when
+    /// `adding > 0` and the project's plan caps active monitors, verifies room now and returns an
+    /// [`ActiveMonitorLimit`] (for one promoted row at a time) to run inside each `UPDATE`
+    /// transaction (`#21811`).
+    pub async fn assert_update_room(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        adding: usize,
+    ) -> Result<Option<ActiveMonitorLimit>, DbError> {
         if !self.billing_enabled {
-            return Ok(());
+            return Ok(None);
         }
         let info = self.read_plan_info(pool, project_id).await?;
         if info.is_unpaid {
@@ -200,8 +230,11 @@ impl MonitorPlanCheck {
                 UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE.to_string(),
             ));
         }
+        if adding == 0 {
+            return Ok(None);
+        }
         let Some(limit) = info.limit else {
-            return Ok(());
+            return Ok(None);
         };
         let count: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM "Monitor"
@@ -214,80 +247,11 @@ impl MonitorPlanCheck {
         if let Some(refusal) = active_monitor_limit_refusal_message(
             limit,
             usize::try_from(count).unwrap_or(usize::MAX),
-            1,
-        ) {
-            return Err(DbError::BadData(refusal));
-        }
-        Ok(())
-    }
-
-    /// Takes the project's active-monitor advisory lock (`project-limit:active-monitors:<uuid>`)
-    /// and verifies `adding` more active monitors fit within the plan limit
-    /// (`ActiveMonitorLimit.getCreateLimit` / `assertRoomFor`).
-    ///
-    /// Returns `Ok(None)` when billing is off, `adding == 0`, or the project's plan has no active
-    /// monitor cap. Otherwise returns a guard that keeps the advisory lock held until the write
-    /// commits or fails (call [`ActiveMonitorLimitGuard::release`] in success/error hooks).
-    pub async fn lock_and_assert_room(
-        &self,
-        pool: &PgPool,
-        project_id: Uuid,
-        adding: usize,
-    ) -> Result<Option<ActiveMonitorLimitGuard>, DbError> {
-        if !self.billing_enabled || adding == 0 {
-            return Ok(None);
-        }
-        let info = self.read_plan_info(pool, project_id).await?;
-        let Some(limit) = info.limit else {
-            return Ok(None);
-        };
-        let lock_key = format!(
-            "{ACTIVE_MONITOR_LIMIT_LOCK_PREFIX}{}",
-            project_id.hyphenated()
-        );
-        let deadline = Instant::now() + LIMIT_LOCK_TIMEOUT;
-        let mut tx = loop {
-            let mut tx = pool
-                .begin()
-                .await
-                .map_err(|err| DbError::Database(err.to_string()))?;
-            let acquired: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
-                    .bind(&lock_key)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(|err| DbError::Database(err.to_string()))?;
-            if acquired {
-                break tx;
-            }
-            let _ = tx.rollback().await;
-            if Instant::now() >= deadline {
-                return Err(DbError::Database(
-                    "Timed out waiting for the project's active monitor limit lock.".to_string(),
-                ));
-            }
-            tokio::time::sleep(LIMIT_LOCK_RETRY_INTERVAL).await;
-        };
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "Monitor"
-               WHERE "projectId" = $1 AND "monitorType" <> 'Manual' AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| DbError::Database(err.to_string()))?;
-        if let Some(refusal) = active_monitor_limit_refusal_message(
-            limit,
-            usize::try_from(count).unwrap_or(usize::MAX),
             adding,
         ) {
-            let _ = tx.rollback().await;
             return Err(DbError::BadData(refusal));
         }
-        Ok(Some(ActiveMonitorLimitGuard {
-            project_id,
-            tx: Mutex::new(Some(tx)),
-        }))
+        Ok(Some(ActiveMonitorLimit::new(project_id, limit, 1)))
     }
 
     async fn read_plan_info(
@@ -1297,7 +1261,7 @@ mod coverage_push_tests {
         )
         .bind(tpl_id).bind(pid).bind(format!("ptpl-{sfx}")).execute(&pool).await?;
 
-        // MonitorPlanCheck from_env, billing off/on, assert_create_allowed, lock_and_assert_room
+        // MonitorPlanCheck from_env, billing off/on, assert_create_allowed, assert_update_room
         let mut env = EnvSource::new();
         env.set(
             "SUBSCRIPTION_PLAN_FREE",
@@ -1307,13 +1271,16 @@ mod coverage_push_tests {
         let billing_on = MonitorPlanCheck::from_env(&env, true);
         let billing_off = MonitorPlanCheck::off();
         assert!(billing_on.is_billing_enabled());
-        assert!(billing_off.assert_create_allowed(&pool, pid).await.is_ok());
         assert!(billing_off
-            .lock_and_assert_room(&pool, pid, 1)
+            .assert_create_allowed(&pool, pid)
+            .await?
+            .is_none());
+        assert!(billing_off
+            .assert_update_room(&pool, pid, 1)
             .await?
             .is_none());
         assert!(billing_on
-            .lock_and_assert_room(&pool, pid, 0)
+            .assert_update_room(&pool, pid, 0)
             .await?
             .is_none());
         assert!(billing_on
@@ -1321,15 +1288,18 @@ mod coverage_push_tests {
             .await
             .is_err());
 
-        // Under limit: allowed + lock acquired & released
-        assert!(billing_on.assert_create_allowed(&pool, pid).await.is_ok());
+        // Under limit: allowed + returns ActiveMonitorLimit (CreateLimit) checked in-tx
         assert!(billing_on.limit_refusal(&pool, pid).await?.is_none());
-        let guard = billing_on
-            .lock_and_assert_room(&pool, pid, 1)
+        let limit = billing_on
+            .assert_create_allowed(&pool, pid)
             .await?
-            .ok_or("expected guard")?;
-        assert!(format!("{guard:?}").contains("ActiveMonitorLimitGuard"));
-        guard.release().await;
+            .ok_or("expected ActiveMonitorLimit")?;
+        assert!(format!("{limit:?}").contains("ActiveMonitorLimit"));
+        assert_eq!(limit.lock_key(), project_lock_key("active-monitors", pid));
+        let mut tx = pool.begin().await?;
+        limit.lock(&mut tx).await?;
+        limit.check(&mut tx).await?;
+        tx.rollback().await?;
 
         // Devices: d_adopt (has unowned monitor), d_moved (person moved off), d_new (needs monitor), d_out (out of scope)
         let d_adopt = Uuid::new_v4();
@@ -1498,10 +1468,7 @@ mod coverage_push_tests {
 
         // Billing limit reached (3 monitors > limit 2) + unpaid subscription checks
         assert!(billing_on.assert_create_allowed(&pool, pid).await.is_err());
-        assert!(billing_on
-            .lock_and_assert_room(&pool, pid, 1)
-            .await
-            .is_err());
+        assert!(billing_on.assert_update_room(&pool, pid, 1).await.is_err());
         assert!(billing_on.limit_refusal(&pool, pid).await?.is_some());
         assert!(billing_on.refusal(&pool, pid).await?.is_some());
         sqlx::query(r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid' WHERE "_id" = $1"#)

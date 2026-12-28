@@ -266,6 +266,9 @@ pub struct UpdateBy {
     /// The job that goes with each row it writes, by the row's id: queued in the transaction
     /// that writes the row. Only server code / hooks set them.
     pub jobs: HashMap<Uuid, JobWithRecord>,
+    /// Limits decided in the transaction that writes each row, by the row's id (`CreateLimit`,
+    /// `#21811`). Only server code / hooks set them.
+    pub limits: HashMap<Uuid, Vec<Arc<dyn CreateLimit>>>,
     /// What else changes with each row it writes, in the transaction that writes the row. Only
     /// server code / hooks set them.
     pub writes: Vec<Arc<dyn WritesWithRecord>>,
@@ -289,6 +292,7 @@ impl UpdateBy {
             server_set_columns: PgRow::new(),
             audit_log_include_columns: Vec::new(),
             jobs: HashMap::new(),
+            limits: HashMap::new(),
             writes: Vec::new(),
         }
     }
