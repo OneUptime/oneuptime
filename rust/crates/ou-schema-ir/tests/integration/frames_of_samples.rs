@@ -3,9 +3,7 @@
 //! that, or takes such a sample for one that had none. All code that does is listed here, with how
 //! it goes about it. What each answers is tested where it is.
 
-mod sources;
-
-use sources::{server_files, without_tests};
+use crate::sources::{server_files, without_tests};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 

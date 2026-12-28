@@ -42,10 +42,13 @@ const SET_UP_APART: [&str; 3] = [
 ];
 
 /// Where a client that has a TLS config of its own chooses its proxy: an MCP server's, by the rule,
-/// and the one that asks for this installation's own address, which goes directly.
-const PROXY_SET_APART: [&str; 2] = [
+/// the install-script HTTP client (which bypasses the proxy for cluster-key/Authorization/cluster-CA
+/// requests and routes the rest by the rule), and the one that asks for this installation's own
+/// address, which goes directly.
+const PROXY_SET_APART: [&str; 3] = [
     "crates/ou-ai/src/external_mcp/egress.rs",
     "crates/ou-ops/src/doctor/kubernetes/findings.rs",
+    "crates/ou-ops/src/http.rs",
 ];
 
 /// What makes a client other than `Client::builder()`: none of these can be

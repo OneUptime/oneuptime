@@ -3,9 +3,7 @@
 //! came with them would be stored just the same. But it would be longer on its way, and count for
 //! more against its project's ingestion budgets than the project is billed for.
 
-mod sources;
-
-use sources::{server_files, without_tests};
+use crate::sources::{server_files, without_tests};
 use std::collections::BTreeSet;
 use std::error::Error;
 

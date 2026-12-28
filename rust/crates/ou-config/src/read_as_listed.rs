@@ -11,7 +11,7 @@ use super::settings_list::{setting_definition, SettingDefinition, SettingType};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Where the code reads a switch as it stands, and not by the rule of the list.
-const READ_AS_IT_STANDS: [(&str, &str); 11] = [
+const READ_AS_IT_STANDS: [(&str, &str); 10] = [
     // A field of a request, which has the name of a setting.
     (
         "ou-notifications/src/email_settings/email_server.rs",
@@ -34,10 +34,6 @@ const READ_AS_IT_STANDS: [(&str, &str); 11] = [
     // Without a value the Admin Dashboard decides; a wrong one is said there too.
     (
         "ou-domain-core/src/server_config.rs",
-        "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
-    ),
-    (
-        "ou-model-hooks/src/global_config/validation.rs",
         "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
     ),
     (

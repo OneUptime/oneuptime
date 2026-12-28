@@ -20,7 +20,7 @@ const ITS_PEOPLE: &str = "its owners and who is paged";
 const NOBODY: &str = "nobody";
 
 /// The files with a statement that reads one of [`FIELDS`] and not `isPrivate`, and who is told.
-const READ_WITHOUT_ASKING: [(&str, &str); 37] = [
+const READ_WITHOUT_ASKING: [(&str, &str); 39] = [
     ("ou-ai-eval/src/replay.rs", ITS_OWN),
     ("ou-ai/src/ai_rules.rs", NOBODY),
     ("ou-ai/src/auto_remediation/chat_actions.rs", ITS_OWN),
@@ -64,7 +64,15 @@ const READ_WITHOUT_ASKING: [(&str, &str); 37] = [
     ("ou-domain-incidents/src/rules/owner_runbook.rs", NOBODY),
     ("ou-domain-incidents/src/sla_breach_notice.rs", ITS_PEOPLE),
     (
+        "ou-domain-platform/src/security_automatic_response/owners.rs",
+        ITS_PEOPLE,
+    ),
+    (
         "ou-domain-platform/src/security_user_erasure/records.rs",
+        NOBODY,
+    ),
+    (
+        "ou-model-hooks/src/wave4_defaults_and_checks/custom_field_mapping.rs",
         NOBODY,
     ),
     (

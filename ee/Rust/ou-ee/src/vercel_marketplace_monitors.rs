@@ -370,8 +370,9 @@ impl VercelMonitors<'_> {
 
     /// The connected project's monitor (`ensureMonitor`), made unless it is there already, its
     /// domain is not known yet, the resource's setting is off, or the server has Monitors
-    /// switched off. Serialized per connection with an advisory lock and guarded by a conditional
-    /// `UPDATE` so concurrent webhooks never create duplicate or orphaned monitors.
+    /// switched off. Serialized per connection with a transaction-scoped advisory lock and guarded
+    /// by a conditional `UPDATE` so concurrent webhooks never create duplicate or orphaned
+    /// monitors.
     async fn ensure_monitor(
         &self,
         purchase: &MarketplacePurchase,
@@ -386,20 +387,17 @@ impl VercelMonitors<'_> {
         ) else {
             return Ok(());
         };
-        let mut lock_conn = self.pool().acquire().await.map_err(said)?;
+        let mut lock_tx = self.pool().begin().await.map_err(said)?;
         let lock_key = format!("vercel-marketplace-monitor:{}", connection.id);
-        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(&lock_key)
-            .execute(&mut *lock_conn)
+            .execute(&mut *lock_tx)
             .await
             .map_err(said)?;
         let result = self
             .ensure_monitor_locked(project_id, &details, connection.id)
             .await;
-        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
-            .bind(&lock_key)
-            .execute(&mut *lock_conn)
-            .await;
+        let _ = lock_tx.rollback().await;
         result
     }
 

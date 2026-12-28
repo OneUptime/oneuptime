@@ -8,10 +8,8 @@
 //! table, a word beside the name of one of that table's fields, in JSON, in a map of columns or in
 //! SQL.
 
-mod sources;
-
+use crate::sources::{server_files, without_tests};
 use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
-use sources::{server_files, without_tests};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::ops::Range;

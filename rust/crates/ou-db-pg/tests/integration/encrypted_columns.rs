@@ -11,11 +11,16 @@ use super::sources::{compare, items_of, sources};
 
 /// The functions and constants that hold such a statement and encrypt nothing: the file, the name,
 /// and why that is right.
-const LISTED: [(&str, &str, &str); 6] = [
+const LISTED: [(&str, &str, &str); 7] = [
     (
         "../ee/Rust/ou-ee/src/restore_runner.rs",
         "write_backup_setting",
         "puts back what it read of the row, which is encrypted in there",
+    ),
+    (
+        "crates/ou-ai/src/auto_remediation/command_tools/test_round.rs",
+        "runner",
+        "is built for tests alone",
     ),
     (
         "crates/ou-domain-incidents/src/pg/oncall/readiness_ladder.rs",

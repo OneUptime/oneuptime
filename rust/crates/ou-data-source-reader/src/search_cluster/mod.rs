@@ -946,7 +946,7 @@ mod tests {
         let (base_url, server) =
             spawn_mock_cluster(indices, five_field_mapping, 12_000, 1_500).await?;
         let connection = read_search_connection(&base_url)?;
-        let http = Client::builder()
+        let http = ou_http_kit::trusting_process_roots(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let scanner = Scanner::new(ScannerOptions::default());

@@ -36,11 +36,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the statements the file blocks",
     ),
     (
-        "rust/crates/ou-admin/src/support_bundle_probes.rs",
-        11,
-        "patterns the file writes from parts of its own",
-    ),
-    (
         "rust/crates/ou-agent/src/k8s_logs.rs",
         1,
         "a namespace's name in the agent's settings, escaped but for its stars",
@@ -201,11 +196,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
-        "rust/crates/ou-ops/src/doctor/logs_and_bundle.rs",
-        11,
-        "patterns the file writes from parts of its own",
-    ),
-    (
         "rust/crates/ou-resource-policy/src/shell.rs",
         1,
         "the file's own patterns",
@@ -234,11 +224,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "rust/crates/ou-security/src/connector_normalizers/neuvector.rs",
         1,
         "the file's own patterns",
-    ),
-    (
-        "rust/crates/ou-setup/src/lib.rs",
-        1,
-        "the crate's own patterns",
     ),
     (
         "rust/crates/ou-telemetry/src/pipelines/mod.rs",
