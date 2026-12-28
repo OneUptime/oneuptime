@@ -11,6 +11,7 @@ use crate::client::ProbeClientError;
 use crate::registration::describe_wait;
 use crate::wire::ProbeMonitorResponse;
 use ou_runtime::faults::essential;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,23 @@ pub(super) struct Outage {
     since: Instant,
     /// How many results were left out meanwhile, because they said nothing new any more.
     left_out: usize,
+    /// True when OneUptime cannot be reached at the transport layer (no HTTP response at all),
+    /// as opposed to returning an HTTP status like 502/503 during a restart (#21663).
+    is_unreachable: bool,
+}
+
+/// Whether `error` indicates OneUptime could not be reached at the transport layer at all
+/// (no HTTP response was received), rather than an HTTP status response.
+fn is_unreachable_error(error: &ProbeClientError) -> bool {
+    matches!(
+        error,
+        ProbeClientError::NotDelivered(_) | ProbeClientError::Transport(_)
+    )
+}
+
+/// Whether `response` is a failed check (`isOnline == false`).
+fn is_failed_check(response: &ProbeMonitorResponse) -> bool {
+    response.is_online == Some(false)
 }
 
 /// A step of a monitor, by the ids of both.
@@ -117,6 +135,32 @@ impl QueueState {
         self.outage.is_some() && !self.is_stopping
     }
 
+    /// Whether OneUptime is currently unreachable at the transport layer (no HTTP answer).
+    pub(super) fn is_unreachable(&self) -> bool {
+        self.outage
+            .is_some_and(|outage| outage.is_unreachable && !self.is_stopping)
+    }
+
+    /// Drops queued failed (`isOnline == false`) checks when OneUptime becomes unreachable at
+    /// the transport layer so checks taken while the probe lost network do not flip monitors
+    /// offline later (#21663).
+    fn drop_queued_failed_checks(&mut self) -> usize {
+        let items = std::mem::take(&mut self.items);
+        let mut kept = VecDeque::with_capacity(items.len());
+        let mut dropped = 0usize;
+        for mut item in items {
+            if is_failed_check(&item.response) {
+                item.settle(Ok(()));
+                dropped += 1;
+            } else {
+                kept.push_back(item);
+            }
+        }
+        self.queued_bytes = kept.iter().map(|item| item.estimated_bytes).sum();
+        self.items = kept;
+        dropped
+    }
+
     /// Whether one more result of `bytes` may wait. The first may whatever its size.
     pub(super) fn has_room_for(&self, bytes: usize, config: &BatcherConfig) -> bool {
         let waiting = self.items.len();
@@ -152,17 +196,21 @@ impl QueueState {
 
     /// Has all that is in the queue wait until OneUptime takes results again. Answers how many
     /// were left out, and whether it is news that it takes none.
-    fn wait_for_oneuptime(&mut self, now: Instant) -> (usize, bool) {
+    fn wait_for_oneuptime(&mut self, now: Instant, is_unreachable: bool) -> (usize, bool) {
         for item in &mut self.items {
             // The check does not wait with its result.
             item.settle(Ok(()));
         }
         let left_out = self.leave_out_old(now);
+        if let Some(outage) = self.outage.as_mut().filter(|_| is_unreachable) {
+            outage.is_unreachable = true;
+        }
         let is_news = self.outage.is_none() && !self.items.is_empty();
         if is_news {
             self.outage = Some(Outage {
                 since: now,
                 left_out: 0,
+                is_unreachable,
             });
         }
         (left_out, is_news)
@@ -171,21 +219,34 @@ impl QueueState {
 
 impl ProbeResponseBatcher {
     /// Keeps `results`, which OneUptime did not take, until it does. Those are lost that it
-    /// refuses, and all of them when the probe stops.
+    /// refuses, and all of them when the probe stops. Failed (`isOnline == false`) checks taken
+    /// while OneUptime cannot be reached at the transport layer at all are discarded instead of
+    /// replayed later (#21663).
     pub(super) fn not_taken(&self, results: Vec<QueuedItem>, error: &ProbeClientError) {
         let now = Instant::now();
         let last_taken_at = self.client.last_taken_at();
         let last_taken_at = last_taken_at.map(tokio::time::Instant::into_std);
+        let unreachable = is_unreachable_error(error);
         let mut lost = Vec::new();
+        let mut discarded_offline = 0usize;
         let mut is_kept = false;
         let (left_out, is_news) = {
             let mut state = self.state.lock();
             for mut result in results {
-                if !state.is_stopping && result.may_go_again(error, now, last_taken_at) {
+                if unreachable && is_failed_check(&result.response) {
+                    result.settle(Ok(()));
+                    discarded_offline += 1;
+                } else if !state.is_stopping && result.may_go_again(error, now, last_taken_at) {
                     state.push(result);
                     is_kept = true;
                 } else {
                     lost.push(result);
+                }
+            }
+            if unreachable {
+                discarded_offline += state.drop_queued_failed_checks();
+                if let Some(outage) = &mut state.outage {
+                    outage.is_unreachable = true;
                 }
             }
             if state.is_stopping && state.outage.is_some() {
@@ -194,11 +255,21 @@ impl ProbeResponseBatcher {
                 lost.extend(state.items.drain(..));
             }
             if is_kept {
-                state.wait_for_oneuptime(now)
+                state.wait_for_oneuptime(now, unreachable)
             } else {
                 (0, false)
             }
         };
+        if discarded_offline > 0 {
+            self.dropped_count
+                .fetch_add(discarded_offline as u64, Ordering::Relaxed);
+            MONITOR_BATCHES.dropped(discarded_offline, "probe_offline");
+            tracing::warn!(
+                "OneUptime could not be reached ({}): discarded {} failed check(s) so monitors are checked fresh once connectivity returns.",
+                without_full_stop(error),
+                discarded_offline
+            );
+        }
         self.count_dropped(left_out);
         if is_news {
             tracing::warn!(

@@ -1186,7 +1186,9 @@ fn dnssec_resolver_entries(cfg: &Value) -> Vec<&str> {
 fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMonitorOutcome) {
     resp.is_online = Some(out.is_online);
     resp.is_timeout = Some(out.is_timeout);
-    resp.response_time_in_ms = Some(out.response_time_in_ms);
+    // Report response time only when an HTTP answer arrived (including 4xx/5xx); unanswered
+    // checks omit responseTimeInMs while keeping per-attempt timings in probe_attempts (#21662).
+    resp.response_time_in_ms = out.response_code.map(|_| out.response_time_in_ms);
     resp.response_code = out.response_code;
     resp.response_headers = if out.response_headers.is_empty() {
         None
@@ -1608,7 +1610,9 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     if dest.contains("://") {
         if let Ok(url) = url::Url::parse(dest) {
             if let Some(host) = url.host_str() {
-                let port = url.port_or_known_default().unwrap_or(default_port);
+                // Only honor an explicit port in the URL so `http://example.com` for an SSL
+                // check still defaults to `default_port` (443) rather than 80 (#21667).
+                let port = url.port().unwrap_or(default_port);
                 return (strip_ipv6_brackets(host).to_string(), port);
             }
         }
@@ -2996,6 +3000,31 @@ mod tests {
             ["10.0.0.1"]
         );
         assert_eq!(dns.is_dnssec_valid, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_step_accepts_port_embedded_in_resolver_hostname() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let res = run_step(
+            &executor()?,
+            "DNS",
+            json!({ "dnsMonitor": {
+                "queryName": "example.com",
+                "recordType": "A",
+                "hostname": format!("127.0.0.1:{}", server.address.port()),
+            } }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let dns = res.dns_response.ok_or("missing DNS response")?;
+        assert_eq!(
+            dns.records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect::<Vec<_>>(),
+            ["10.0.0.1"]
+        );
         Ok(())
     }
 
@@ -4414,6 +4443,21 @@ mod tests {
             parse_host_port("https://[2001:db8::1]:8443/x", 443),
             ("2001:db8::1".to_string(), 8443)
         );
+        // #21667: SSL URL with `http://` and no explicit port must keep default_port (443),
+        // and DNS resolver `host:port` / `[ipv6]:port` splits cleanly.
+        assert_eq!(
+            parse_host_port("http://example.com", 443),
+            ("example.com".to_string(), 443)
+        );
+        assert_eq!(
+            parse_host_port("http://example.com:8443/path", 443),
+            ("example.com".to_string(), 8443)
+        );
+        assert_eq!(
+            parse_host_port("10.0.0.53:5353", 53),
+            ("10.0.0.53".to_string(), 5353)
+        );
+        assert_eq!(parse_host_port("[::1]:5353", 53), ("::1".to_string(), 5353));
 
         // Missing configuration for Network Device / Domain / External Status Page leaves
         // is_online None (no verdict) with Node's exact sentences.

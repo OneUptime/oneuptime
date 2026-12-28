@@ -12,7 +12,10 @@ use crate::wire::RequestFailedPhase::{self, *};
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::Redirect;
-use flate2::{write::GzEncoder, Compression};
+use flate2::{
+    write::{DeflateEncoder, GzEncoder},
+    Compression,
+};
 use std::io::Write;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -71,7 +74,7 @@ fn trusting(ca: &TestCa) -> Result<MonitorExecutor, BoxError> {
 #[tokio::test]
 async fn a_request_that_failed_says_why_in_plain_words() -> TestResult {
     let ca = TestCa::new()?;
-    let two_hundred_headers = "X-Shop: open\r\n".repeat(200);
+    let over_header_limit = "X-Shop: open\r\n".repeat(1050);
     let exec = executor()?;
     for kind in HTTP_CHECKS {
         // `openssl req -x509` makes a certificate of a CA, which is refused for that first.
@@ -144,7 +147,7 @@ async fn a_request_that_failed_says_why_in_plain_words() -> TestResult {
                 "The server did not answer in HTTP/1.1. The port may be one for HTTPS or another protocol.",
             ),
             (
-                format!("http://{}/", answering(answer_of(&two_hundred_headers, b"")).await?),
+                format!("http://{}/", answering(answer_of(&over_header_limit, b"")).await?),
                 ServerResponse,
                 "INVALID_HTTP_RESPONSE",
                 "The server's answer has more headers than the probe reads.",
@@ -180,6 +183,8 @@ async fn a_request_that_failed_says_why_in_plain_words() -> TestResult {
             assert_eq!(res.failure_cause, cause, "{kind}");
             assert_eq!(res.is_online, Some(false), "{kind}: {cause}");
             assert_eq!(res.is_timeout, Some(false), "{kind}: {cause}");
+            // Unanswered HTTP checks must omit response_time_in_ms (#21662).
+            assert_eq!(res.response_time_in_ms, None, "{kind}: {cause}");
             let details = res.request_failed_details.ok_or("no details")?;
             assert_eq!(details.failed_phase, phase, "{cause}");
             assert_eq!(details.error_code.as_deref(), Some(code), "{cause}");
@@ -601,5 +606,241 @@ async fn api_monitor_cleans_headers_and_sends_content_length_zero() -> TestResul
     );
 
     server.abort();
+    Ok(())
+}
+
+/// Regression test for #21659: Website monitors using HEAD fall back to GET when a server
+/// closes the socket or sends non-HTTP garbage on HEAD, while explicit API HEAD monitors and
+/// unreachable ports (`ECONNREFUSED`) preserve the real failure.
+#[tokio::test]
+async fn website_head_transport_error_falls_back_to_get() -> TestResult {
+    for head_reply in [b"".as_slice(), b"220 weird-firewall\r\n".as_slice()] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let methods = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let methods_srv = Arc::clone(&methods);
+        let reply_bytes = head_reply.to_vec();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let methods_req = Arc::clone(&methods_srv);
+                let reply_for_head = reply_bytes.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n]);
+                    let method = line.split_whitespace().next().unwrap_or("").to_string();
+                    methods_req.lock().push(method.clone());
+                    if method == "HEAD" {
+                        if !reply_for_head.is_empty() {
+                            let _ = stream.write_all(&reply_for_head).await;
+                        }
+                    } else {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            )
+                            .await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let exec = executor()?;
+        let website = run_step(
+            &exec,
+            "Website",
+            json!({ "monitorDestination": format!("http://{addr}/") }),
+        )
+        .await?;
+        assert_eq!(website.is_online, Some(true), "{}", website.failure_cause);
+        assert_eq!(website.response_code, Some(200));
+        assert_eq!(website.response_body, Some(json!("ok")));
+        assert_eq!(*methods.lock(), vec!["HEAD", "GET"]);
+
+        // An API monitor explicitly configured with HEAD does NOT mask transport errors by switching to GET.
+        methods.lock().clear();
+        let api = run_step(
+            &exec,
+            "API",
+            json!({
+                "monitorDestination": format!("http://{addr}/"),
+                "requestType": "HEAD",
+            }),
+        )
+        .await?;
+        assert_eq!(api.is_online, Some(false));
+        assert_eq!(*methods.lock(), vec!["HEAD"]);
+
+        server.abort();
+    }
+    Ok(())
+}
+
+/// Regression test for #21662: unanswered Website/API checks omit top-level
+/// `response_time_in_ms` (leaving attempt timings intact), while HTTP error statuses keep it.
+#[tokio::test]
+async fn unanswered_http_checks_omit_response_time_while_error_statuses_keep_it() -> TestResult {
+    let closed = closed_port()?;
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    let err_srv =
+        serve(Router::new().route("/", get(|| async { StatusCode::INTERNAL_SERVER_ERROR })))
+            .await?;
+    let exec = executor()?;
+
+    for kind in HTTP_CHECKS {
+        let refused = run_step(
+            &exec,
+            kind,
+            json!({
+                "monitorDestination": format!("http://{closed}/"),
+                "useHeadRequest": false,
+            }),
+        )
+        .await?;
+        assert_eq!(refused.is_online, Some(false));
+        assert_eq!(refused.response_code, None);
+        assert_eq!(refused.response_time_in_ms, None, "{kind} refused");
+        let attempts = refused.probe_attempts.ok_or("missing attempts")?;
+        assert!(attempts[0].response_time_in_ms.is_some(), "{kind} attempt");
+
+        let timed_out = run_step(
+            &exec,
+            kind,
+            json!({
+                "monitorDestination": format!("http://{}/", silent.local_addr()?),
+                "useHeadRequest": false,
+                "requestTimeoutInMs": 100,
+                "retryCount": 0,
+            }),
+        )
+        .await?;
+        assert_eq!(timed_out.is_online, Some(false));
+        assert_eq!(timed_out.is_timeout, Some(true));
+        assert_eq!(timed_out.response_time_in_ms, None, "{kind} timeout");
+        let attempts = timed_out.probe_attempts.ok_or("missing timeout attempts")?;
+        assert!(attempts[0].response_time_in_ms.is_some());
+
+        let http_500 = run_step(
+            &exec,
+            kind,
+            json!({
+                "monitorDestination": format!("http://{err_srv}/"),
+                "useHeadRequest": false,
+            }),
+        )
+        .await?;
+        assert_eq!(http_500.response_code, Some(500));
+        assert!(
+            http_500.response_time_in_ms.is_some(),
+            "{kind} 500 must keep response_time_in_ms"
+        );
+    }
+    Ok(())
+}
+
+/// Regression test for #21666: Website and API monitors accept raw RFC 1951 deflate,
+/// multi-member gzip, `Content-Encoding: GZIP` and `x-gzip`, >100 response headers (150),
+/// and `HTTP/2.0 200 OK` over HTTP/1.1 connections.
+#[tokio::test]
+async fn http_monitor_handles_raw_deflate_multimember_gzip_case_headers_150_headers_and_http20_line(
+) -> TestResult {
+    let mut raw_enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    raw_enc.write_all(b"raw deflate body")?;
+    let raw_deflate = raw_enc.finish()?;
+
+    let gz_multi = [gzipped("one")?, gzipped("two")?].concat();
+    let gz_single = gzipped("case ok")?;
+
+    let mut one_fifty_headers = String::new();
+    for i in 0..150 {
+        one_fifty_headers.push_str(&format!("X-H-{i}: v{i}\r\n"));
+    }
+    one_fifty_headers.push_str("Content-Length: 7\r\nConnection: close\r\n");
+
+    let cases: [(&str, Vec<u8>, &str); 6] = [
+        (
+            "raw deflate",
+            answer_of(
+                &format!(
+                    "Content-Encoding: deflate\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    raw_deflate.len()
+                ),
+                &raw_deflate,
+            ),
+            "raw deflate body",
+        ),
+        (
+            "multi-member gzip",
+            answer_of(
+                &format!(
+                    "Content-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    gz_multi.len()
+                ),
+                &gz_multi,
+            ),
+            "onetwo",
+        ),
+        (
+            "uppercase GZIP",
+            answer_of(
+                &format!(
+                    "Content-Encoding: GZIP\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    gz_single.len()
+                ),
+                &gz_single,
+            ),
+            "case ok",
+        ),
+        (
+            "x-gzip",
+            answer_of(
+                &format!(
+                    "Content-Encoding: x-gzip\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    gz_single.len()
+                ),
+                &gz_single,
+            ),
+            "case ok",
+        ),
+        (
+            "150 response headers",
+            answer_of(&one_fifty_headers, b"headers"),
+            "headers",
+        ),
+        (
+            "HTTP/2.0 status line over HTTP/1.1",
+            b"HTTP/2.0 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nh2txt".to_vec(),
+            "h2txt",
+        ),
+    ];
+
+    let exec = executor()?;
+    for (label, raw_response, expected_body) in cases {
+        let addr = answering(raw_response).await?;
+        for kind in HTTP_CHECKS {
+            let res = run_step(
+                &exec,
+                kind,
+                json!({
+                    "monitorDestination": format!("http://{addr}/"),
+                    "useHeadRequest": false,
+                }),
+            )
+            .await?;
+            assert_eq!(
+                res.is_online,
+                Some(true),
+                "{kind} ({label}): {}",
+                res.failure_cause
+            );
+            assert_eq!(res.response_code, Some(200), "{kind} ({label})");
+            assert_eq!(
+                res.response_body,
+                Some(json!(expected_body)),
+                "{kind} ({label})"
+            );
+        }
+    }
     Ok(())
 }

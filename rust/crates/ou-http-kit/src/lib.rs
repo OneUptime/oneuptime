@@ -8,6 +8,7 @@ pub mod cluster_key;
 mod connect;
 pub mod content_negotiation;
 mod database_answers;
+pub mod decompression;
 pub mod egress;
 mod form;
 pub mod guarded;
@@ -32,8 +33,9 @@ pub use client::{
     backoff_delay, causes, certificate_name_mismatch, certificate_problem,
     ensure_empty_body_content_length, is_retryable_status, node_dial_order, parse_retry_after,
     read_answer, refused_tunnel, send_pinned_request, send_pinned_request_direct, tls_error,
-    tls_failure_code, unanswered_code, unanswered_reason, BoundedResponse, HttpClientError,
-    PinnedRequest, PinnedRequestError, RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
+    tls_failure_code, unanswered_code, unanswered_of_unreached, unanswered_reason, BoundedResponse,
+    HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, Unanswered,
+    WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
@@ -42,6 +44,10 @@ pub use cluster_key::{
 };
 pub use connect::{connect_in_turn, connect_to_one_of, connecting_within, Hosts};
 pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
+pub use decompression::{
+    decompress_bounded, has_supported_encoding, parse_content_encodings, ChunkControl,
+    DecompressError, DEFAULT_ACCEPT_ENCODING,
+};
 pub use form::{
     multipart_form, multipart_form_of_script, multipart_form_of_text, script_fields,
     url_encoded_form, FormTooLarge, MultipartForm, UrlEncodedForm, MAX_FORM_MB,

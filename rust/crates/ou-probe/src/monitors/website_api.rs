@@ -24,9 +24,9 @@ use http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use indexmap::IndexMap;
 use ou_config::js_json;
 use ou_http_kit::{
-    causes, classify_ip, clean_header_name, clean_header_value, ensure_empty_body_content_length,
-    given_up_after, header_texts, most_telling, multipart_form_of_text, pinned_client_direct,
-    trusting_process_roots, unanswered_reason, AddressTier, NotConnected, SsrfError, SsrfPolicy,
+    causes, classify_ip, clean_header_name, clean_header_value, given_up_after, header_texts,
+    most_telling, multipart_form_of_text, pinned_client_direct, unanswered_reason, AddressTier,
+    NotConnected, SsrfError, SsrfPolicy,
 };
 use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;
@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::{form_urlencoded, Url};
 
+mod http_transport;
 mod ssrf_and_errors;
 mod timings;
 mod tls;
@@ -54,6 +55,9 @@ mod coverage_tests;
 #[cfg(test)]
 mod several_addresses_tests;
 
+use http_transport::{
+    read_and_decompress_hyper_body, send_monitor_http_hop, HopError, HopResponse,
+};
 pub(crate) use ssrf_and_errors::*;
 use timings::{ConnectClock, FirstAnswer};
 use tls::*;
@@ -497,7 +501,7 @@ where
             return HttpMonitorOutcome {
                 is_online: false,
                 is_timeout: false,
-                response_time_in_ms: elapsed_ms,
+                response_time_in_ms: 0.0,
                 response_code: None,
                 response_headers: BTreeMap::new(),
                 response_body: None,
@@ -619,7 +623,7 @@ where
                 return HttpMonitorOutcome {
                     is_online: false,
                     is_timeout: fail.is_timeout,
-                    response_time_in_ms: reported_ms,
+                    response_time_in_ms: 0.0,
                     response_code: None,
                     response_headers: BTreeMap::new(),
                     response_body: None,
@@ -1310,7 +1314,7 @@ async fn run_single_http_attempt(
             recorded_cert: record_peer_cert.then(|| Arc::clone(&recorded_cert)),
             ask_for_ocsp: record_peer_cert && !gives_unreadable_ocsp,
         };
-        let tls = tls.connector(&config.trusted_cas).map_err(|err| {
+        let tls_connector = tls.ou_connector(&config.trusted_cas).map_err(|err| {
             let msg = format!("TLS setup failed: {err}");
             AttemptFailure {
                 phase: RequestFailedPhase::TlsHandshake,
@@ -1323,58 +1327,78 @@ async fn run_single_http_attempt(
             }
         })?;
         let remaining = remaining_attempt_budget(attempt_deadline)?;
-        let through = config.proxy.proxy_for(&validated_url);
-        let builder = trusting_process_roots(Client::builder())
-            .use_preconfigured_tls(tls.through(through.as_slice()))
-            .connector_layer(clock.clone())
-            .timeout(remaining);
-        let pinned = tokio::time::timeout(
+        let send_start = Instant::now();
+        let sent = tokio::time::timeout(
             remaining,
-            PinnedRequest::prepare(
-                builder,
-                &validated_url,
-                &resolved_ips,
-                hop.headers.clone(),
-                &config.proxy,
-                config.trusted_cas.certificates(),
+            given_up_after(
                 remaining,
+                send_monitor_http_hop(
+                    config,
+                    &validated_url,
+                    &resolved_ips,
+                    &hop,
+                    &tls_connector,
+                    &clock,
+                    attempt_deadline,
+                ),
             ),
         )
         .await
-        .map_err(|_| attempt_timeout_failure())??;
-
-        let remaining = remaining_attempt_budget(attempt_deadline)?;
-        let send_start = Instant::now();
-        let mut hop_headers = pinned.headers.clone();
-        ensure_empty_body_content_length(&hop.method, &mut hop_headers, hop.body.as_ref());
-        let mut req = pinned
-            .client
-            .request(hop.method.clone(), pinned.url.clone())
-            .headers(hop_headers);
-        if let Some(ref b) = hop.body {
-            // Node's ApiMonitor/axios sends bodies on GET too; only HEAD omits a body.
-            if hop.method != Method::HEAD {
-                req = req.body(b.clone());
-            }
-        }
-
-        let sent = tokio::time::timeout(remaining, given_up_after(remaining, req.send()))
-            .await
-            .map_err(|_| attempt_timeout_failure())?;
-        let resp = match sent {
+        .map_err(|_| attempt_timeout_failure())?;
+        let HopResponse {
+            status,
+            headers: mut resp_headers,
+            body: resp_body,
+        } = match sent {
             Ok(resp) => resp,
-            Err(error) if !gives_unreadable_ocsp && is_of_unreadable_ocsp(&error) => {
+            Err(HopError::UnreadableOcsp) if !gives_unreadable_ocsp => {
                 gives_unreadable_ocsp = true;
                 continue;
             }
-            Err(error) => return Err(pinned.failure(&error, remaining)),
+            Err(HopError::UnreadableOcsp) => {
+                return Err(AttemptFailure {
+                    phase: RequestFailedPhase::TlsHandshake,
+                    error_code: Some("TLS_ERROR".to_string()),
+                    failure_cause: handshake_words(&TlsError::UnreadableOcsp),
+                    error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+                    raw_error_message: Some(TlsError::UnreadableOcsp.to_string()),
+                    is_timeout: false,
+                    refusal: None,
+                });
+            }
+            Err(HopError::Failed(failure)) => {
+                // Website HEAD-to-GET fallback on connection/protocol errors (#21659):
+                // servers and firewalls that close, reset, or send garbage on HEAD still
+                // answer GET, matching Node's `WebsiteMonitor.ts`.
+                let can_fallback_head_error = config.fallback_head_to_get
+                    && !config.is_api_monitor
+                    && hop.method == Method::HEAD
+                    && failure.refusal.is_none()
+                    && failure.phase != RequestFailedPhase::CertificateError
+                    && failure.error_code.as_deref() != Some("ECONNREFUSED")
+                    && remaining_attempt_budget(attempt_deadline).is_ok();
+                if can_fallback_head_error {
+                    overall_start = Instant::now();
+                    hop = RedirectStepState {
+                        url: initial_url_str.clone(),
+                        method: Method::GET,
+                        headers: initial_headers.clone(),
+                        body: initial_body.clone(),
+                        redirects_followed: 0,
+                        include_client_identity: true,
+                    };
+                    first_dns_lookup = None;
+                    first_answer = None;
+                    answered_hop_certs.clear();
+                    continue;
+                }
+                return Err(failure);
+            }
         };
         if first_answer.is_none() {
             let is_direct = config.proxy.proxy_for(&validated_url).is_none();
             first_answer = Some(FirstAnswer::now(send_start, is_direct.then_some(&clock)));
         }
-        let status = resp.status();
-        let resp_headers = resp.headers().clone();
 
         if let Some(cert_hop) = recorded_cert.lock().take() {
             answered_hop_certs.push(cert_hop);
@@ -1413,7 +1437,12 @@ async fn run_single_http_attempt(
         let remaining = remaining_attempt_budget(attempt_deadline)?;
         let raw_body = tokio::time::timeout(
             remaining,
-            read_bounded_bytes(resp, config.max_response_bytes),
+            read_and_decompress_hyper_body(
+                resp_body,
+                &hop.method,
+                &mut resp_headers,
+                config.max_response_bytes,
+            ),
         )
         .await
         .map_err(|_| attempt_timeout_failure())??;

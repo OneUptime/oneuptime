@@ -359,6 +359,14 @@ impl ProbeResponseBatcher {
 
         {
             let mut guard = self.state.lock();
+            if guard.is_unreachable() && response.is_online == Some(false) {
+                // Probe cannot reach OneUptime at the transport layer: drop failed checks
+                // measured during the probe's own network outage so private targets are not
+                // falsely flipped offline when connectivity returns (#21663).
+                self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                MONITOR_BATCHES.dropped(1, "probe_offline");
+                return Ok(());
+            }
             let pending = guard.items.len();
             if !guard.has_room_for(estimated_bytes, &self.config) {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);

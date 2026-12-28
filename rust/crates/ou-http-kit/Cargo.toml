@@ -29,8 +29,10 @@ ou-crypto.workspace = true
 # HMAC-SHA256 of AWS Signature Version 4, as ou-notifications signed with it.
 aws-lc-rs.workspace = true
 base64.workspace = true
+brotli.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 hex.workspace = true
 http.workspace = true
 # To tell a connection the server closed before it answered from other failures.

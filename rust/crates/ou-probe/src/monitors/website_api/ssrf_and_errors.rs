@@ -1265,11 +1265,6 @@ pub(super) fn classify_error_text(raw: &str, is_timeout: bool) -> AttemptFailure
     }
 }
 
-/// Whether `err` is about the OCSP response the server was asked for.
-pub(super) fn is_of_unreadable_ocsp(err: &reqwest::Error) -> bool {
-    causes(err).any(|cause| cause.downcast_ref() == Some(&TlsError::UnreadableOcsp))
-}
-
 /// Why a request to `host` failed with `err`.
 pub(super) fn classify_reqwest_error(
     err: &reqwest::Error,
@@ -1367,7 +1362,7 @@ fn innermost_words(error: &reqwest::Error) -> String {
 }
 
 /// The failure for an answer that `error` could not make out.
-fn not_http(error: &hyper::Error) -> AttemptFailure {
+pub(super) fn not_http(error: &hyper::Error) -> AttemptFailure {
     let words = if error.is_parse_too_large() {
         "The server's answer has more headers than the probe reads."
     } else {

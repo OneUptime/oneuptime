@@ -350,3 +350,71 @@ fn an_answer_says_whether_the_results_may_go_again() {
         Verdict::Refused
     );
 }
+
+/// Regression test for #21663: when OneUptime cannot be reached at the transport layer
+/// (`NotDelivered`/`Transport`, e.g. probe lost its own network), failed (`isOnline == false`)
+/// checks are discarded instead of queued for later delivery, while online checks stay queued
+/// and HTTP 503 restarts still queue failed checks normally.
+#[tokio::test]
+async fn transport_unreachable_drops_offline_checks_but_keeps_online_and_restart_503() -> TestResult
+{
+    // 1. Transport-unreachable OneUptime (closed port): failed checks are dropped, online kept.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let client = probe_client(&format!("http://{closed}"))?;
+    let batcher = ProbeResponseBatcher::new(
+        client,
+        BatcherConfig {
+            batch_size: 1,
+            max_retry_delay: Duration::from_secs(60),
+            ..quick_config()
+        },
+    );
+
+    let mut first_down = response("down-1");
+    first_down.is_online = Some(false);
+    batcher
+        .enqueue_until_due_again(first_down, "down-1", A_DAY)
+        .await?;
+    assert_eq!(batcher.pending_count(), 0);
+    assert_eq!(batcher.dropped_count(), 1);
+
+    let mut online = response("up-1");
+    online.is_online = Some(true);
+    batcher
+        .enqueue_until_due_again(online, "up-1", A_DAY)
+        .await?;
+    assert_eq!(batcher.pending_count(), 1);
+
+    // Enqueueing another offline check while OneUptime is still unreachable drops it immediately.
+    let mut second_down = response("down-2");
+    second_down.is_online = Some(false);
+    batcher
+        .enqueue_until_due_again(second_down, "down-2", A_DAY)
+        .await?;
+    assert_eq!(batcher.pending_count(), 1);
+    assert_eq!(batcher.dropped_count(), 2);
+
+    // 2. HTTP 503 restart: OneUptime IS reachable over the network, so failed checks wait and
+    //    are delivered once OneUptime finishes restarting.
+    let oneuptime = OneUptime::that(is_restarting);
+    let restart_batcher = oneuptime.batcher(quick_config()).await?;
+    let mut private_down = response("private-down");
+    private_down.is_online = Some(false);
+    restart_batcher
+        .enqueue_until_due_again(private_down, "private-down", A_DAY)
+        .await?;
+    assert_eq!(restart_batcher.pending_count(), 1);
+    assert_eq!(restart_batcher.dropped_count(), 0);
+
+    oneuptime.now(takes_all);
+    wait_until(&|| oneuptime.taken() == ["private-down"]).await?;
+    assert_eq!(restart_batcher.pending_count(), 0);
+    assert_eq!(restart_batcher.dropped_count(), 0);
+
+    // 3. Reachable OneUptime delivers private-target offline checks immediately.
+    let mut direct_down = response("direct-down");
+    direct_down.is_online = Some(false);
+    restart_batcher.enqueue(direct_down, "direct-down").await?;
+    assert_eq!(oneuptime.taken(), ["direct-down", "private-down"]);
+    Ok(())
+}
