@@ -1686,3 +1686,180 @@ async fn refresh_now_asks_the_provider_for_an_editor_and_tells_when_the_token_ex
     assert_eq!(kept["oauthLastRefreshError"], json!(reason));
     Ok(())
 }
+
+async fn seed_table(
+    pool: &PgPool,
+    table_name: &str,
+    defaults: Value,
+    columns: Value,
+) -> Fallible<String> {
+    let mut record = defaults;
+    record["_id"] = json!(Uuid::new_v4().to_string());
+    record["version"] = json!(1);
+    for (column, value) in columns.as_object().cloned().unwrap_or_default() {
+        record[column] = value;
+    }
+    let id = record["_id"].as_str().unwrap_or_default().to_string();
+    let names: Vec<String> = record
+        .as_object()
+        .map(|record| {
+            record
+                .keys()
+                .map(|column| format!("\"{column}\""))
+                .collect()
+        })
+        .unwrap_or_default();
+    let names = names.join(", ");
+    let sql = format!("INSERT INTO \"{table_name}\" ({names}) SELECT {names} FROM jsonb_populate_record(NULL::\"{table_name}\", $1)");
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&record)
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+async fn seed_workflow(pool: &PgPool, columns: Value) -> Fallible<String> {
+    let defaults = json!({
+        "projectId": PROJECT,
+        "name": "Workflow",
+        "slug": Uuid::new_v4().to_string(),
+        "isEnabled": true,
+        "isArchived": false,
+        "updatedAt": "2024-01-02T03:04:05Z"
+    });
+    seed_table(pool, "Workflow", defaults, columns).await
+}
+
+async fn seed_custom_role(pool: &PgPool, name: &str, permissions: &[&str]) -> Fallible<String> {
+    let role_id = seed_table(
+        pool,
+        "CustomRole",
+        json!({ "projectId": PROJECT, "slug": Uuid::new_v4().to_string() }),
+        json!({ "name": name }),
+    )
+    .await?;
+    for permission in permissions {
+        seed_table(
+            pool,
+            "CustomRolePermission",
+            json!({ "projectId": PROJECT, "customRoleId": role_id }),
+            json!({ "permission": permission, "scope": "All" }),
+        )
+        .await?;
+    }
+    Ok(role_id)
+}
+
+/// "Refresh now" on a variable attached to a workflow with raised `runAs` permissions
+/// (`ProjectOwner` or `CustomRole`) requires the caller to hold the workflow's `runAs`
+/// permissions (`RunAsAction::ChangeVariable`), rejecting lower-privileged editors before
+/// contacting the identity provider or mutating stored token state.
+#[tokio::test]
+async fn refresh_now_enforces_workflow_run_as_authority_before_calling_provider() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let (provider, token_url) = identity_provider().await?;
+    provider.answering(
+        200,
+        json!({ "access_token": FRESH_TOKEN, "token_type": "Bearer", "expires_in": 3600 }),
+    );
+
+    let owner_workflow = seed_workflow(&harness.pool, json!({ "runAs": "ProjectOwner" })).await?;
+    let owner_var = oauth_variable(
+        &harness,
+        &token_url,
+        json!({ "name": "owner-idp", "workflowId": owner_workflow }),
+    )
+    .await?;
+
+    let custom_role_id =
+        seed_custom_role(&harness.pool, "Incident Lead", &["EditIncident"]).await?;
+    let role_workflow = seed_workflow(
+        &harness.pool,
+        json!({ "runAs": "CustomRole", "runAsCustomRoleId": custom_role_id }),
+    )
+    .await?;
+    let role_var = oauth_variable(
+        &harness,
+        &token_url,
+        json!({ "name": "role-idp", "workflowId": role_workflow }),
+    )
+    .await?;
+
+    let default_workflow = seed_workflow(&harness.pool, json!({ "runAs": "Default" })).await?;
+    let default_var = oauth_variable(
+        &harness,
+        &token_url,
+        json!({ "name": "default-idp", "workflowId": default_workflow }),
+    )
+    .await?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("refresh-now-run-as-signing"));
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let workflow_admin = signed_in(&resolver, PROJECT, &["WorkflowAdmin"])?;
+    let role_holder = signed_in(&resolver, PROJECT, &["WorkflowAdmin", "EditIncident"])?;
+    let project_owner = signed_in(&resolver, PROJECT, &["ProjectOwner"])?;
+
+    let mut state = WorkflowState::in_memory(
+        "cluster-key",
+        Arc::new(InMemoryWorkflowStore::default()),
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    );
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&state.store), Arc::clone(&state.queue));
+    engine.oauth_refresher = Arc::new(refresher(&harness, to_this_machine()?));
+    state.engine = Arc::new(engine);
+    state.auth_resolver = Some(resolver as Arc<dyn AuthResolver>);
+    let app = build_router(Arc::new(state));
+
+    // WorkflowAdmin lacks ProjectOwner -> refused before contacting provider.
+    let (status, answer) = refresh_now(&app, &owner_var.id, Some(&workflow_admin), PROJECT).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("Project Owner")),
+        "{answer}"
+    );
+    assert_eq!(provider.heard().len(), 0);
+    let kept = stored(&harness, &owner_var).await?;
+    assert!(kept.get("oauthAccessToken").is_none_or(Value::is_null));
+    assert!(kept.get("oauthLastRefreshError").is_none_or(Value::is_null));
+
+    // WorkflowAdmin lacks the CustomRole's EditIncident permission -> refused before provider.
+    let (status, answer) = refresh_now(&app, &role_var.id, Some(&workflow_admin), PROJECT).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    assert!(
+        answer["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("Incident Lead")),
+        "{answer}"
+    );
+    assert_eq!(provider.heard().len(), 0);
+    let kept = stored(&harness, &role_var).await?;
+    assert!(kept.get("oauthAccessToken").is_none_or(Value::is_null));
+
+    // Default-scoped workflow variable is still refreshable by WorkflowAdmin.
+    let (status, answer) =
+        refresh_now(&app, &default_var.id, Some(&workflow_admin), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(provider.heard().len(), 1);
+
+    // Caller holding WorkflowAdmin + EditIncident can refresh the CustomRole workflow's variable.
+    let (status, answer) = refresh_now(&app, &role_var.id, Some(&role_holder), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(provider.heard().len(), 2);
+
+    // ProjectOwner can refresh the ProjectOwner workflow's variable.
+    let (status, answer) = refresh_now(&app, &owner_var.id, Some(&project_owner), PROJECT).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(provider.heard().len(), 3);
+    Ok(())
+}

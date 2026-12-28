@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{find_table, relation_id, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_http_kit::{
     not_sent, CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     TlsOptions,
@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::chat_webhook::{failure_code, ANSWER_TOO_LARGE};
 use crate::egress_target::allowed_server_addresses;
+use crate::run_as::{self, RunAsAction};
 use crate::template::{OAuth2TokenRefresher, OAuth2TokenUpdate, RefreshNowRefusal};
 use crate::types::{WorkflowError, WorkflowVariable};
 
@@ -1218,6 +1219,52 @@ impl OAuth2TokenRefresher for PgOAuth2TokenRefresher {
             .map_err(RefreshNowRefusal::Refused)?;
         if editable.is_empty() {
             return Err(not_found());
+        }
+        if let Some(workflow_id) = editable[0]
+            .get("workflowId")
+            .and_then(relation_id::read)
+            .and_then(|id| Uuid::parse_str(&id).ok())
+        {
+            let workflow_table = find_table("Workflow").ok_or_else(|| {
+                RefreshNowRefusal::Refused(DbError::Database(
+                    "Workflow is not in the schema".to_string(),
+                ))
+            })?;
+            if let Some(workflow) = self
+                .service
+                .find_one_by_id(
+                    workflow_table,
+                    workflow_id,
+                    Some(&selection(&[
+                        "_id",
+                        "projectId",
+                        "runAs",
+                        "runAsCustomRoleId",
+                    ])),
+                    &InteractionProps::root(),
+                )
+                .await
+                .map_err(RefreshNowRefusal::Refused)?
+            {
+                let project_id = workflow
+                    .get("projectId")
+                    .and_then(relation_id::read)
+                    .or_else(|| editable[0].get("projectId").and_then(relation_id::read))
+                    .unwrap_or_default();
+                let role_id = workflow
+                    .get("runAsCustomRoleId")
+                    .and_then(relation_id::read);
+                run_as::assert_may_act(
+                    &self.service,
+                    workflow.get("runAs"),
+                    role_id.as_deref(),
+                    &project_id,
+                    props,
+                    RunAsAction::ChangeVariable,
+                )
+                .await
+                .map_err(RefreshNowRefusal::Refused)?;
+            }
         }
         if text(&variable, "variableType").as_deref() != Some(OAUTH2_VARIABLE_TYPE) {
             return Err(RefreshNowRefusal::Refused(DbError::BadData(
