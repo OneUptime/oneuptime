@@ -43,6 +43,98 @@ pub const INVALID_API_KEY_FOR_PROJECT_MESSAGE: &str = "Invalid API Key ID for th
 const API_KEY_REFERENCE_KEYS: &[&str] = &["apiKeyId", "apiKey"];
 const PROJECT_REFERENCE_KEYS: &[&str] = &["projectId", "project"];
 
+/// Advisory-locked transactional uniqueness check for `(apiKeyId, permission)` on
+/// `ApiKeyPermission` (#21704).
+#[derive(Debug)]
+struct UniqueApiKeyPermissionLimit {
+    api_key_id: Uuid,
+    project_id: Uuid,
+    permission: String,
+    is_block: bool,
+    has_labels: bool,
+    lock_key: String,
+}
+
+impl UniqueApiKeyPermissionLimit {
+    fn new(
+        api_key_id: Uuid,
+        project_id: Uuid,
+        permission: String,
+        is_block: bool,
+        has_labels: bool,
+    ) -> Self {
+        let lock_key = format!("api-key-permission:{api_key_id}:{permission}");
+        Self {
+            api_key_id,
+            project_id,
+            permission,
+            is_block,
+            has_labels,
+            lock_key,
+        }
+    }
+}
+
+#[async_trait]
+impl ou_db_pg::hooks::create_limit::CreateLimit for UniqueApiKeyPermissionLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut sqlx::PgConnection) -> Result<(), DbError> {
+        let same: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "ApiKeyPermission"
+               WHERE "apiKeyId" = $1
+                 AND "projectId" = $2
+                 AND "permission" = $3
+                 AND COALESCE("isBlockPermission", false) = $4
+                 AND "apiKeyCustomRoleId" IS NULL
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(self.api_key_id)
+        .bind(self.project_id)
+        .bind(&self.permission)
+        .bind(self.is_block)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if same.is_some() {
+            return Err(already_assigned());
+        }
+        if self.has_labels {
+            let other_has_labels: Option<i32> = sqlx::query_scalar(
+                r#"SELECT 1 FROM "ApiKeyPermission" akp
+                   WHERE akp."apiKeyId" = $1
+                     AND akp."projectId" = $2
+                     AND akp."permission" = $3
+                     AND COALESCE(akp."isBlockPermission", false) = $4
+                     AND akp."apiKeyCustomRoleId" IS NULL
+                     AND akp."deletedAt" IS NULL
+                     AND EXISTS (
+                         SELECT 1 FROM "ApiKeyPermissionLabel" akpl
+                         WHERE akpl."apiKeyPermissionId" = akp."_id"
+                     )
+                   LIMIT 1"#,
+            )
+            .bind(self.api_key_id)
+            .bind(self.project_id)
+            .bind(&self.permission)
+            .bind(!self.is_block)
+            .fetch_optional(connection)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            if other_has_labels.is_some() {
+                let kind = if !self.is_block { "block" } else { "allow" };
+                return Err(DbError::BadData(format!(
+                    "Restriction labels are already assigned to this permission in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} permission"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Model hooks for `ApiKeyPermission`.
 #[derive(Clone, Default)]
 pub struct ApiKeyPermissionHooks {
@@ -389,6 +481,20 @@ impl ModelHooks for ApiKeyPermissionHooks {
                     )));
                 }
             }
+        }
+        if let (Ok(api_key_uuid), Ok(project_uuid)) = (
+            Uuid::parse_str(api_key_id.trim()),
+            Uuid::parse_str(project_id.trim()),
+        ) {
+            create_by
+                .limits
+                .push(Arc::new(UniqueApiKeyPermissionLimit::new(
+                    api_key_uuid,
+                    project_uuid,
+                    permission,
+                    is_block_permission,
+                    !labels.is_empty(),
+                )));
         }
         Ok(OnCreate::new(create_by))
     }

@@ -926,6 +926,66 @@ pub(super) struct PrivateUserUpdateCarry {
     pub(super) address_changes: Vec<PrivateUserAddressChange>,
 }
 
+/// Advisory-locked transactional uniqueness check for `(parentId, email)` on
+/// `StatusPagePrivateUser`, `DashboardPrivateUser`, and `FormPrivateUser` (#21704).
+#[derive(Debug)]
+struct UniquePrivateUserLimit {
+    table_name: &'static str,
+    parent_col: &'static str,
+    parent_id: Uuid,
+    email_norm: String,
+    refusal: &'static str,
+    lock_key: String,
+}
+
+impl UniquePrivateUserLimit {
+    fn new(
+        table_name: &'static str,
+        parent_col: &'static str,
+        parent_id: Uuid,
+        email_norm: String,
+        refusal: &'static str,
+    ) -> Self {
+        let lock_key = format!("private-user:{table_name}:{parent_id}:{email_norm}");
+        Self {
+            table_name,
+            parent_col,
+            parent_id,
+            email_norm,
+            refusal,
+            lock_key,
+        }
+    }
+}
+
+#[async_trait]
+impl ou_db_pg::hooks::create_limit::CreateLimit for UniquePrivateUserLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut sqlx::PgConnection) -> Result<(), DbError> {
+        let sql = format!(
+            r#"SELECT 1 FROM "{}"
+               WHERE "{}" = $1
+                 AND LOWER(BTRIM("email"::text)) = $2
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+            self.table_name, self.parent_col
+        );
+        let exists: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(self.parent_id)
+            .bind(&self.email_norm)
+            .fetch_optional(connection)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        if exists.is_some() {
+            return Err(DbError::BadData(self.refusal.to_string()));
+        }
+        Ok(())
+    }
+}
+
 /// Shared lifecycle hooks for `StatusPagePrivateUser`, `DashboardPrivateUser`, and
 /// `FormPrivateUser` (`#14443 Finding 10`):
 /// - Normalizes `email` to lowercase and rejects duplicate emails per parent resource.
@@ -1126,7 +1186,7 @@ impl ModelHooks for PrivateUserHooks {
 
         if let (Some(email_norm), Some(pid)) = (email, parent_id) {
             let mut q = Map::new();
-            q.insert(id_key.to_string(), Value::String(pid));
+            q.insert(id_key.to_string(), Value::String(pid.clone()));
             let mut sel = Map::new();
             sel.insert("_id".to_string(), Value::Bool(true));
             sel.insert("email".to_string(), Value::Bool(true));
@@ -1151,6 +1211,15 @@ impl ModelHooks for PrivateUserHooks {
                 return Err(DbError::BadData(
                     self.kind.already_invited_message().to_string(),
                 ));
+            }
+            if let Ok(parent_uuid) = Uuid::parse_str(pid.trim()) {
+                create_by.limits.push(Arc::new(UniquePrivateUserLimit::new(
+                    ctx.table.table_name,
+                    id_key,
+                    parent_uuid,
+                    email_norm,
+                    self.kind.already_invited_message(),
+                )));
             }
         }
 

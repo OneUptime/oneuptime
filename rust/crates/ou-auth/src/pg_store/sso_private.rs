@@ -833,7 +833,8 @@ impl PgIdentityStore {
         };
         let tables = private_tables(kind);
         let sql = format!(
-            r#"SELECT {} FROM "{}" WHERE "{}" = $1 AND "email" = $2 AND "deletedAt" IS NULL"#,
+            r#"SELECT {} FROM "{}" WHERE "{}" = $1 AND "email" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC LIMIT 1"#,
             tables.user_columns(),
             tables.users,
             tables.owner
@@ -885,7 +886,7 @@ impl PgIdentityStore {
         let tables = private_tables(kind);
         let sql = format!(
             r#"SELECT {} FROM "{}" WHERE "{}" = $1 AND "resetPasswordToken" = $2
-               AND "deletedAt" IS NULL"#,
+               AND "deletedAt" IS NULL ORDER BY "createdAt" ASC, "_id" ASC LIMIT 1"#,
             tables.user_columns(),
             tables.users,
             tables.owner
@@ -1519,4 +1520,73 @@ fn bind_client<'q>(
         .bind(short(&device.device_type))
         .bind(short(&device.device_os))
         .bind(short(&device.device_browser))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn find_private_user_by_email_returns_oldest_row_deterministically(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let page_id = Uuid::new_v4();
+        let newer_id = Uuid::new_v4();
+        let older_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Order Proj', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ord-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "pageTitle")
+               VALUES ($1, 1, $2, 'Order Page', $3, 'Order Page')"#,
+        )
+        .bind(page_id)
+        .bind(project_id)
+        .bind(format!("ord-sp-{}", page_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Insert the NEWER row first in physical heap order, and the OLDER row second with an
+        // earlier createdAt, so an unordered query would return the newer row while ordered
+        // lookup must consistently return the older row (#21704).
+        sqlx::query(
+            r#"INSERT INTO "StatusPagePrivateUser" (
+                   "_id", "version", "projectId", "statusPageId", "email", "createdAt", "updatedAt"
+               ) VALUES
+                   ($1, 1, $3, $4, 'dup@example.com', now(), now()),
+                   ($2, 1, $3, $4, 'dup@example.com', now() - interval '1 hour', now() - interval '1 hour')"#,
+        )
+        .bind(newer_id)
+        .bind(older_id)
+        .bind(project_id)
+        .bind(page_id)
+        .execute(&pool)
+        .await?;
+
+        let store = PgIdentityStore::new(
+            pool.clone(),
+            &crate::AuthConfig::new(
+                "oneuptime.example.com",
+                crate::HttpProtocol::Http,
+                "test-secret",
+            ),
+        );
+        let found = store
+            .pg_find_private_user_by_email(
+                PrivateResourceKind::StatusPage,
+                &page_id.to_string(),
+                "dup@example.com",
+            )
+            .await?
+            .ok_or("expected private user row")?;
+        assert_eq!(found.id, older_id.to_string());
+        Ok(())
+    }
 }

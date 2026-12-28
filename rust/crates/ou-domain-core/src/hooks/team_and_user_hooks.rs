@@ -7,6 +7,100 @@ use ou_model_hooks::saved_monitor_steps::{
 };
 use ou_wire::LIMIT_MAX;
 
+/// Advisory-locked transactional uniqueness check for `(teamId, permission)` on
+/// `TeamPermission` (#21704).
+#[derive(Debug)]
+struct UniqueTeamPermissionLimit {
+    team_id: Uuid,
+    project_id: Uuid,
+    permission: String,
+    is_block: bool,
+    has_labels: bool,
+    lock_key: String,
+}
+
+impl UniqueTeamPermissionLimit {
+    fn new(
+        team_id: Uuid,
+        project_id: Uuid,
+        permission: String,
+        is_block: bool,
+        has_labels: bool,
+    ) -> Self {
+        let lock_key = format!("team-permission:{team_id}:{permission}");
+        Self {
+            team_id,
+            project_id,
+            permission,
+            is_block,
+            has_labels,
+            lock_key,
+        }
+    }
+}
+
+#[async_trait]
+impl ou_db_pg::hooks::create_limit::CreateLimit for UniqueTeamPermissionLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut sqlx::PgConnection) -> Result<(), DbError> {
+        let same: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "TeamPermission"
+               WHERE "teamId" = $1
+                 AND "projectId" = $2
+                 AND "permission" = $3
+                 AND COALESCE("isBlockPermission", false) = $4
+                 AND "teamCustomRoleId" IS NULL
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(self.team_id)
+        .bind(self.project_id)
+        .bind(&self.permission)
+        .bind(self.is_block)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if same.is_some() {
+            return Err(DbError::BadData(
+                "This permission is already assigned to this team.".to_string(),
+            ));
+        }
+        if self.has_labels {
+            let other_has_labels: Option<i32> = sqlx::query_scalar(
+                r#"SELECT 1 FROM "TeamPermission" tp
+                   WHERE tp."teamId" = $1
+                     AND tp."projectId" = $2
+                     AND tp."permission" = $3
+                     AND COALESCE(tp."isBlockPermission", false) = $4
+                     AND tp."teamCustomRoleId" IS NULL
+                     AND tp."deletedAt" IS NULL
+                     AND EXISTS (
+                         SELECT 1 FROM "TeamPermissionLabel" tpl
+                         WHERE tpl."teamPermissionId" = tp."_id"
+                     )
+                   LIMIT 1"#,
+            )
+            .bind(self.team_id)
+            .bind(self.project_id)
+            .bind(&self.permission)
+            .bind(!self.is_block)
+            .fetch_optional(connection)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            if other_has_labels.is_some() {
+                let kind = if !self.is_block { "block" } else { "allow" };
+                return Err(DbError::BadData(format!(
+                    "Restriction labels are already assigned to this permission in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} permission"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `TeamPermission`'s hooks: enforces `Team.isPermissionsEditable` and invalidates cached
 /// project permission snapshots for members of any affected team whenever team permissions
 /// are added, updated, or deleted (`TeamPermissionService`).
@@ -317,6 +411,20 @@ impl ModelHooks for TeamPermissionHooks {
                     )));
                 }
             }
+        }
+        if let (Ok(team_uuid), Ok(project_uuid)) = (
+            Uuid::parse_str(team_id.trim()),
+            Uuid::parse_str(project_id.trim()),
+        ) {
+            create_by
+                .limits
+                .push(Arc::new(UniqueTeamPermissionLimit::new(
+                    team_uuid,
+                    project_uuid,
+                    permission_text,
+                    is_block,
+                    !labels.is_empty(),
+                )));
         }
         Ok(OnCreate::new(create_by))
     }

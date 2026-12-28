@@ -703,6 +703,7 @@ impl PgService {
             data,
             props,
             misc_data_props,
+            limits,
             ..
         } = create_by;
         if props.ignore_hooks {
@@ -714,8 +715,9 @@ impl PgService {
                 .and_then(|spec| data.get(spec.column).cloned());
             boxed(|| self.number_taken_name(table, data, props, None)).await?;
         }
-        let mut name =
+        let (mut name, unique_limits) =
             boxed(|| self.check_unique_constraints_for_row(table, data, props, None, None)).await?;
+        limits.extend(unique_limits);
         if let Some(name) = &mut name {
             name.numbered_from = numbered_from;
         }
