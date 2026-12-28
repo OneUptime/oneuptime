@@ -168,45 +168,42 @@ pub(super) fn is_form_field_visible(
         return true;
     };
     let val = raw_answers.get(&cond.field_id);
-    let as_text = match val {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::Array(arr)) => arr
-            .first()
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string(),
-        Some(Value::Object(_)) => String::new(),
+    // Matches `isFormFieldVisible` in `packages/Common/Types/Form/FormField.ts`:
+    // an object (such as a single File answer) is non-empty, `false` counts as empty,
+    // and `equals` / `not-equals` compare trimmed, lowercased text (including inside lists).
+    let is_empty = match val {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().is_empty(),
+        Some(Value::Array(arr)) => arr.is_empty(),
+        Some(Value::Bool(_)) | Some(Value::Number(_)) | Some(Value::Object(_)) => false,
     };
-    let non_empty = match val {
-        None | Some(Value::Null) => false,
-        Some(Value::Array(arr)) => !arr.is_empty(),
-        Some(Value::Bool(b)) => *b,
-        _ => !as_text.is_empty(),
+
+    if cond.operator == "is-not-empty" {
+        return !is_empty && val != Some(&Value::Bool(false));
+    }
+    if cond.operator == "is-empty" {
+        return is_empty || val == Some(&Value::Bool(false));
+    }
+
+    let expected = cond.value.as_deref().unwrap_or("").trim().to_lowercase();
+    let matches_value = |candidate: Option<&Value>| -> bool {
+        match candidate {
+            None | Some(Value::Null) => expected.is_empty(),
+            Some(Value::Bool(b)) => b.to_string() == expected,
+            Some(Value::Number(n)) => n.to_string().to_lowercase() == expected,
+            Some(Value::String(s)) => s.trim().to_lowercase() == expected,
+            Some(Value::Object(_)) | Some(Value::Array(_)) => false,
+        }
     };
-    let expected = cond.value.as_deref().unwrap_or("").trim();
+
+    let is_equal = match val {
+        Some(Value::Array(arr)) => arr.iter().any(|item| matches_value(Some(item))),
+        other => matches_value(other),
+    };
+
     match cond.operator.as_str() {
-        "equals" => {
-            if let Some(Value::Array(arr)) = val {
-                arr.iter()
-                    .any(|v| v.as_str().is_some_and(|s| s.trim() == expected))
-            } else {
-                as_text == expected
-            }
-        }
-        "not-equals" => {
-            if let Some(Value::Array(arr)) = val {
-                !arr.iter()
-                    .any(|v| v.as_str().is_some_and(|s| s.trim() == expected))
-            } else {
-                as_text != expected
-            }
-        }
-        "is-not-empty" => non_empty,
-        "is-empty" => !non_empty,
+        "equals" => is_equal,
+        "not-equals" => !is_equal,
         _ => true,
     }
 }
@@ -478,6 +475,14 @@ pub fn validate_form_submission(
     let mut accepted = Map::new();
     for field in fields {
         if !is_form_field_visible(field, &raw_answers) {
+            if let Some(raw) = raw_answers.get(&field.id) {
+                if !is_value_empty(raw) {
+                    tracing::warn!(
+                        field_id = %field.id,
+                        "Public form submission included an answer for a hidden conditional field; dropping it"
+                    );
+                }
+            }
             continue;
         }
         let raw = raw_answers.get(&field.id).unwrap_or(&Value::Null);
@@ -712,5 +717,165 @@ mod tests {
             assert_eq!(read(answers), Err(refusal));
         }
         assert!(read(json!({ "message": "\u{1f600}".repeat(5_000) })).is_ok());
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VisibilityParityCase {
+        name: String,
+        operator: String,
+        expected: Option<String>,
+        answer: Option<Value>,
+        #[serde(default)]
+        missing: bool,
+        visible: bool,
+    }
+
+    #[test]
+    fn is_form_field_visible_matches_shared_ui_parity_fixture() -> Result<(), String> {
+        let raw = include_str!(
+            "../../../../../packages/Common/Tests/Types/Form/FormFieldVisibilityParity.json"
+        );
+        let cases: Vec<VisibilityParityCase> =
+            serde_json::from_str(raw).map_err(|e| format!("parse parity fixture: {e}"))?;
+        assert!(cases.len() > 20);
+
+        for case in cases {
+            let mut answers = Map::new();
+            if !case.missing {
+                answers.insert("trigger".to_string(), case.answer.unwrap_or(Value::Null));
+            }
+            let field = PublicFormField {
+                id: "dependent".to_string(),
+                label: "Dependent".to_string(),
+                field_type: "Text".to_string(),
+                is_required: false,
+                help_text: None,
+                options: None,
+                max_length: None,
+                is_file_field: false,
+                default_value: None,
+                is_hidden: false,
+                visible_when: Some(FormFieldVisibilityCondition {
+                    field_id: "trigger".to_string(),
+                    operator: case.operator.clone(),
+                    value: case.expected.clone(),
+                }),
+            };
+            assert_eq!(
+                is_form_field_visible(&field, &answers),
+                case.visible,
+                "case '{}' failed",
+                case.name
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_submission_keeps_case_insensitive_and_file_triggered_answers(
+    ) -> Result<(), String> {
+        let make_field =
+            |id: &str,
+             label: &str,
+             field_type: &str,
+             is_required: bool,
+             cond: Option<FormFieldVisibilityCondition>| PublicFormField {
+                id: id.to_string(),
+                label: label.to_string(),
+                field_type: field_type.to_string(),
+                is_required,
+                help_text: None,
+                options: None,
+                max_length: None,
+                is_file_field: matches!(field_type, "File" | "MultipleFiles"),
+                default_value: None,
+                is_hidden: false,
+                visible_when: cond,
+            };
+
+        // Case 1: equals "yes" with visitor typing "Yes" -> required customer number kept & enforced.
+        let fields_case = vec![
+            make_field("cust", "Are you a customer?", "Text", true, None),
+            make_field(
+                "no",
+                "Your customer number",
+                "Text",
+                true,
+                Some(FormFieldVisibilityCondition {
+                    field_id: "cust".to_string(),
+                    operator: "equals".to_string(),
+                    value: Some("yes".to_string()),
+                }),
+            ),
+            make_field(
+                "why_not",
+                "Why not?",
+                "Text",
+                true,
+                Some(FormFieldVisibilityCondition {
+                    field_id: "cust".to_string(),
+                    operator: "not-equals".to_string(),
+                    value: Some("yes".to_string()),
+                }),
+            ),
+        ];
+
+        let accepted = validate_form_submission(
+            &fields_case,
+            &json!({ "answers": { "cust": "Yes", "no": "C-1234" } }),
+        )?;
+        assert_eq!(accepted.get("cust"), Some(&json!("Yes")));
+        assert_eq!(accepted.get("no"), Some(&json!("C-1234")));
+        assert!(!accepted.contains_key("why_not"));
+
+        let missing_req =
+            validate_form_submission(&fields_case, &json!({ "answers": { "cust": "Yes" } }));
+        assert_eq!(
+            missing_req,
+            Err("Your customer number is required.".to_string())
+        );
+
+        // Case 2: File question with a single file object -> is-not-empty shows description,
+        // is-empty hides the required fallback question.
+        let fields_file = vec![
+            make_field("shot", "Screenshot", "File", false, None),
+            make_field(
+                "what",
+                "What does it show?",
+                "Text",
+                false,
+                Some(FormFieldVisibilityCondition {
+                    field_id: "shot".to_string(),
+                    operator: "is-not-empty".to_string(),
+                    value: None,
+                }),
+            ),
+            make_field(
+                "why_no_shot",
+                "Why is there no screenshot?",
+                "Text",
+                true,
+                Some(FormFieldVisibilityCondition {
+                    field_id: "shot".to_string(),
+                    operator: "is-empty".to_string(),
+                    value: None,
+                }),
+            ),
+        ];
+
+        let accepted_file = validate_form_submission(
+            &fields_file,
+            &json!({
+                "answers": {
+                    "shot": file(json!({})),
+                    "what": "The red error box"
+                }
+            }),
+        )?;
+        assert!(accepted_file.contains_key("shot"));
+        assert_eq!(accepted_file.get("what"), Some(&json!("The red error box")));
+        assert!(!accepted_file.contains_key("why_no_shot"));
+
+        Ok(())
     }
 }

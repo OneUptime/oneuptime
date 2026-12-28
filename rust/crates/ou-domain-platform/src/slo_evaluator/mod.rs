@@ -431,7 +431,7 @@ async fn measure_monitor_uptime_sli(
     rules: &[FullBurnRateRule],
     target_is_valid: bool,
     (window_start, window_end): (DateTime<Utc>, DateTime<Utc>),
-    budget_total_seconds_override: Option<f64>,
+    calendar_period: Option<(f64, f64)>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
 ) -> Result<Option<MeasuredSli>, String> {
@@ -500,9 +500,17 @@ async fn measure_monitor_uptime_sli(
         return Ok(None);
     }
     // A4-T3-19 (`EvaluateSlos.ts:703-706,806-813,1332-1350`): for Calendar Month monitor
-    // uptime SLOs, the error budget denominator is the full calendar month in seconds
-    // (`total_seconds_in_full_period`), NOT only the elapsed seconds so far.
-    let budget_denominator_seconds = budget_total_seconds_override.unwrap_or(res.total_seconds);
+    // uptime SLOs, the error budget denominator covers the full calendar month rather than
+    // only elapsed seconds so far. In Monitor Seconds Average mode, monitored seconds are
+    // summed across all measured monitors, so each measured monitor contributes its own
+    // elapsed seconds plus the remaining seconds in the month (#21733).
+    let budget_denominator_seconds = match (calendar_period, slo.multi_mode) {
+        (Some((_, seconds_left)), SloMultiMonitorMode::MonitorSecondsAverage) => {
+            res.total_seconds + seconds_left * (res.measured_monitors.max(1) as f64)
+        }
+        (Some((full_period_seconds, _)), SloMultiMonitorMode::AnyDown) => full_period_seconds,
+        (None, _) => res.total_seconds,
+    };
     let budget = compute_error_budget(
         Some(res.bad_seconds),
         Some(res.sli_percentage),
@@ -532,7 +540,6 @@ async fn measure_event_sli(
     target: &SloEvalTarget<'_>,
     rules: &[FullBurnRateRule],
     target_is_valid: bool,
-    window_start: DateTime<Utc>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
 ) -> Result<Option<MeasuredSli>, String> {
@@ -611,11 +618,22 @@ async fn measure_event_sli(
     );
     // Every window ends at the newest settled step, a few minutes behind now, so a step
     // is summed only once its events have arrived (`countedUntil`): a rolling window
-    // reaches back from there, a calendar month from its first day.
+    // reaches back from there, and a calendar month is the month that `counted_until`
+    // closes (a hair before it, so during the first minutes of a new month before its
+    // first settled step arrives, the evaluation keeps measuring the closing month
+    // instead of producing an empty window that marks the SLO Misconfigured and closes
+    // open burn rate alerts; #21734).
     let counted_until = settled_request_step_end(now);
     let (window_start, window_end) = match slo.window_type {
         SloWindowType::Rolling => rolling_compliance_window(slo.window_days, counted_until),
-        SloWindowType::CalendarMonth => (window_start, counted_until),
+        SloWindowType::CalendarMonth => {
+            let cw = calendar_month_window(
+                slo.timezone.as_deref(),
+                counted_until - Duration::milliseconds(1),
+            )
+            .map_err(|err| err.to_string())?;
+            (cw.start_date, counted_until)
+        }
     };
     // The oldest time this evaluation needs counts for: the window's start, or the
     // longest burn rate rule's lookback when that is older.
@@ -1080,13 +1098,18 @@ async fn evaluate_slo(
     let target_is_valid = slo.target_percentage > 0.0 && slo.target_percentage < 100.0;
 
     // 1. Compute compliance window honoring Calendar Month + timezone vs Rolling days
-    let (window_start, window_end, budget_total_seconds_override) = match slo.window_type {
+    let (window_start, window_end, calendar_period) = match slo.window_type {
         SloWindowType::CalendarMonth => match calendar_month_window(slo.timezone.as_deref(), now) {
-            Ok(cw) => (
-                cw.start_date,
-                cw.end_date.min(now),
-                Some(cw.total_seconds_in_full_period),
-            ),
+            Ok(cw) => {
+                let clipped_end = cw.end_date.min(now);
+                let seconds_left =
+                    (cw.end_date - clipped_end).num_milliseconds().max(0) as f64 / 1000.0;
+                (
+                    cw.start_date,
+                    clipped_end,
+                    Some((cw.total_seconds_in_full_period, seconds_left)),
+                )
+            }
             Err(err) => {
                 tracing::warn!(slo_id = %slo_id, error = %err, "Invalid calendar timezone");
                 summary.misconfigured += 1;
@@ -1123,21 +1146,13 @@ async fn evaluate_slo(
             &rules,
             target_is_valid,
             (window_start, window_end),
-            budget_total_seconds_override,
+            calendar_period,
             &guard,
             &mut summary,
         )
         .await?
     } else {
-        measure_event_sli(
-            &eval_target,
-            &rules,
-            target_is_valid,
-            window_start,
-            &guard,
-            &mut summary,
-        )
-        .await?
+        measure_event_sli(&eval_target, &rules, target_is_valid, &guard, &mut summary).await?
     };
     let Some(mut measurement) = maybe_measurement else {
         return Ok(summary);
