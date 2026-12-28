@@ -26,6 +26,7 @@ function read(relativePath) {
 }
 
 const { jobs } = yaml.load(read(".github/workflows/rust.yml"));
+const buildJob = jobs["build-tests"];
 const job = jobs["check-and-test"];
 const PARTS = job.strategy.matrix.part;
 
@@ -44,13 +45,22 @@ const CRATES = ["rust/crates", "rust/bins"].flatMap((folder) => {
     });
 });
 
+const archiveStep = buildJob.steps.find((step) => {
+  return /cargo llvm-cov nextest-archive/.test(step.run || "");
+});
+
 const testStep = job.steps.find((step) => {
   return /cargo llvm-cov nextest/.test(step.run || "");
 });
 
-// What the step that runs the tests gives cargo for a part.
+// What build-tests gives cargo llvm-cov nextest-archive for a part.
 function argumentsOf(part) {
-  const choice = testStep.run.slice(0, testStep.run.indexOf("for name in"));
+  const fnMatch =
+    /archive_part\(\)\s*\{([\s\S]*?)cargo llvm-cov nextest-archive/.exec(
+      archiveStep.run,
+    );
+  expect(fnMatch).not.toBeNull();
+  const body = fnMatch[1].replace(/\blocal\s+/g, "");
   const result = spawnSync(
     "bash",
     [
@@ -58,11 +68,13 @@ function argumentsOf(part) {
       "-euo",
       "pipefail",
       "-c",
-      `${choice}\nprintf '%s\\n' "\${crates[@]}"`,
+      `PART="$1"\n${body}\nprintf '%s\\n' "\${crates[@]}"`,
+      "--",
+      part,
     ],
     {
       encoding: "utf8",
-      env: { PATH: process.env.PATH, PART: part, PARTS: job.env.PARTS },
+      env: { PATH: process.env.PATH, PARTS: buildJob.env.PARTS },
     },
   );
   expect(result.stderr).toBe("");
@@ -102,9 +114,34 @@ describe("the parts of Rust Test", () => {
     expect(testStep.env.PART).toBe("${{ matrix.part }}");
   });
 
-  test("run the oneuptime binary only where it is built", () => {
+  test("compiles once in build-tests and runs each shard from its prebuilt archive (#21818)", () => {
+    expect(buildJob).toBeDefined();
+    expect(archiveStep.run).toContain(
+      "cargo llvm-cov nextest --workspace --all-features --no-run",
+    );
+    expect(job.needs).toEqual(["build-tests"]);
+    expect(testStep.run).toContain(
+      '--archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst"',
+    );
+    const downloads = job.steps.filter((step) => {
+      return /^actions\/download-artifact@/.test(step.uses || "");
+    });
+    expect(
+      downloads.some((step) => {
+        return step.with && step.with.name === "rust-tests-${{ matrix.part }}";
+      }),
+    ).toBe(true);
+    expect(jobs["image-probe-pings"]).toBeUndefined();
+    expect(
+      fs.existsSync(path.join(REPO_ROOT, "rust/Dockerfile.oneuptime")),
+    ).toBe(false);
+  });
+
+  test("run the oneuptime binary only where its archive includes it", () => {
     const uses = job.steps.filter((step) => {
-      return /llvm-cov-target\/debug\/oneuptime\b/.test(step.run || "");
+      return /llvm-cov-extract\/target\/debug\/oneuptime\b/.test(
+        step.run || "",
+      );
     });
     expect(uses.length).toBeGreaterThan(0);
     for (const step of uses) {

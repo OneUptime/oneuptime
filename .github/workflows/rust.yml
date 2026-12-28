@@ -1,9 +1,10 @@
 name: Rust Test
 
-# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+# Supersede in-flight runs for pull requests only; pushes to main and merge
+# queue runs always finish (#21816).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   pull_request:
@@ -24,8 +25,29 @@ on:
       - "packages/Nginx/envsubst-on-templates.sh"
       - "packages/Nginx/default.conf.template"
       - "packages/Nginx/nginx.conf"
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**"
+      # The Enterprise Edition's Rust workspace, built from rust/crates.
+      - "ee/Rust/**"
+      # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
+      - "Scripts/GHA/check_ee_rust_lock.sh"
+      - "Scripts/RustCodegen/**"
+      - "Clickhouse/config.d/cluster.xml"
+      # The SDK's models are `oneuptime generate ts-sdk`'s output, checked below.
+      - "packages/SDK/**"
+      - ".github/workflows/rust.yml"
+      # The ingress image the image-ingress-certificates job builds.
+      - "packages/Nginx/Dockerfile.tpl"
+      - "packages/Nginx/run.sh"
+      - "packages/Nginx/envsubst-on-templates.sh"
+      - "packages/Nginx/default.conf.template"
+      - "packages/Nginx/nginx.conf"
+  merge_group:
   schedule:
-    - cron: "19 1 * * *"
+    - cron: "19 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -97,6 +119,9 @@ jobs:
       - name: Check Rust hygiene (dead_code, unused deps, file and function sizes, what goes without Valkey, where texts are cut, job error causes)
         run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps --check-file-sizes --check-without-valkey --check-text-cuts --check-job-error-causes
 
+      - name: Check for stale porting claims and untagged dead Node paths
+        run: python3 rust/scripts/check_stale_comments.py --self-test
+
       - name: Check that answers keep to the read permissions of a table's columns
         run: python3 rust/scripts/check_narrow_columns.py --self-test
 
@@ -120,25 +145,15 @@ jobs:
         working-directory: rust
         run: cargo deny check bans licenses sources
 
-  # Every test of the workspace, instrumented for coverage, in six parts at the
-  # same time: 24,673 tests in one job took 2 hours 52 minutes on 2026-12-23
-  # (54 minutes to build them, 111 to run them), and a runner that builds and
-  # runs everything has died of it three times (#14398). A part names its
-  # crates, and `others` tests every crate no part names, so a new crate is
-  # tested without a change here. Each part builds only what its crates need.
-  # They take about as long as each other: keep it so when one grows.
+  # Compiles every workspace test binary once with coverage instrumentation
+  # and packages one nextest archive per test part (#21818). The six shards
+  # of `check-and-test` then download their own archive and run immediately
+  # without compiling any crate anew.
   # Tests/Ops/RustTestParts.test.js holds the parts together.
-  check-and-test:
-    name: Rust Tests (${{ matrix.part }})
+  build-tests:
+    name: Rust Build Tests
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [domain-platform, ai, core, incidents, server, others]
-    # A test that hangs is stopped by nextest after five minutes
-    # (rust/.config/nextest.toml), so this only bounds a job that is slow
-    # throughout.
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -161,20 +176,9 @@ jobs:
         core: ou-auth ou-domain-core
         incidents: ou-domain-incidents ou-ingest ou-monitor ou-workers
         server: oneuptime ou-ai-eval ou-app ou-cli ou-codegen ou-domain-security ou-frontend-host ou-mcp
-      # The servers the tests run against (rust/crates/ou-testkit), started
-      # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
-      # instead of letting it skip, so a suite that needs one never passes
-      # here without running.
-      OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
-      OU_TEST_VALKEY_URL: redis://127.0.0.1:6379
-      OU_TEST_REQUIRE_SERVICES: "1"
     steps:
       - uses: actions/checkout@v4
 
-      # A runner starts with about 86 GB free. All six parts together took 55
-      # GB on 2026-12-23, with the swap below, so one has room without the
-      # cleanup, which takes over three minutes.
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
         with:
@@ -186,6 +190,200 @@ jobs:
       # 51275327258 and 51303859815).
       - name: Add swap for the instrumented build
         uses: ./.github/actions/add-swap
+
+      - name: Install native linker and Rust components
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev zstd
+          rustup toolchain install stable --component llvm-tools-preview
+          rustup default stable
+
+      # The tools and the downloaded crates, not the target: the full target
+      # is over 10 GB, all that GitHub keeps for the whole repository.
+      - name: Cache Cargo registry, git and tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      # cargo-nextest and cargo-llvm-cov at pinned releases, verified against
+      # the digests pinned here (nextest's own .sha256 of the archive, and the
+      # digest GitHub records for cargo-llvm-cov's).
+      - name: Install cargo-nextest and cargo-llvm-cov
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-nextest" nextest --version 2>/dev/null | head -n 1 | cut -d ' ' -f 1-2)" != "cargo-nextest 0.9.152" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-nextest.tar.gz" \
+              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+            echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/cargo-nextest.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-nextest.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          fi
+          if [ "$("$HOME/.cargo/bin/cargo-llvm-cov" llvm-cov --version 2>/dev/null)" != "cargo-llvm-cov 0.9.4" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" \
+              https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+            echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  $RUNNER_TEMP/cargo-llvm-cov.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-llvm-cov.tar.gz" -C "$HOME/.cargo/bin" cargo-llvm-cov
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Compile workspace once and archive test parts (cargo-llvm-cov nextest-archive)
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --workspace --all-features --no-run
+
+          archive_part() {
+            local PART="$1"
+            local crates=()
+            while IFS=': ' read -r part named; do
+              [ -n "$part" ] || continue
+              for crate in $named; do
+                if [ "$part" = "$PART" ]; then
+                  crates+=(--package "$crate")
+                elif [ "$PART" = others ]; then
+                  crates+=(--exclude "$crate")
+                fi
+              done
+            done <<< "$PARTS"
+            if [ "$PART" = others ]; then
+              crates+=(--workspace)
+            fi
+            cargo llvm-cov nextest-archive "${crates[@]}" --all-features \
+              --archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst"
+          }
+
+          for part in domain-platform ai core incidents server others; do
+            archive_part "$part"
+          done
+
+          # Verify the server archive includes the oneuptime binary needed by
+          # the generate/migrate/backup steps in check-and-test.
+          tar --zstd -tf "$RUNNER_TEMP/rust-tests-server.tar.zst" | grep -qx 'target/debug/oneuptime'
+
+          # The agent and CLI TLS tests run without OpenSSL features.
+          cargo llvm-cov nextest-archive \
+            --package ou-http-kit --package ou-postgres-relay \
+            --package ou-database-agent --package ou-agent \
+            --features ou-http-kit/testing \
+            --archive-file "$RUNNER_TEMP/rust-tests-rustls.tar.zst"
+
+          ls -lh "$RUNNER_TEMP"/rust-tests-*.tar.zst
+
+      - name: Upload domain-platform test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-domain-platform
+          path: ${{ runner.temp }}/rust-tests-domain-platform.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload ai test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-ai
+          path: ${{ runner.temp }}/rust-tests-ai.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload core test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-core
+          path: ${{ runner.temp }}/rust-tests-core.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload incidents test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-incidents
+          path: ${{ runner.temp }}/rust-tests-incidents.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload server test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-server
+          path: ${{ runner.temp }}/rust-tests-server.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload others test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-others
+          path: ${{ runner.temp }}/rust-tests-others.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+      - name: Upload rustls TLS test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-tests-rustls
+          path: ${{ runner.temp }}/rust-tests-rustls.tar.zst
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  # Every test of the workspace, instrumented for coverage, in six parts at the
+  # same time using the prebuilt archives from `build-tests` (#14398, #21818):
+  # each shard starts running immediately without recompiling crates.
+  check-and-test:
+    name: Rust Tests (${{ matrix.part }})
+    needs: [build-tests]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [domain-platform, ai, core, incidents, server, others]
+    # A test that hangs is stopped by nextest after five minutes
+    # (rust/.config/nextest.toml), so this only bounds a job that is slow
+    # throughout.
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      # The servers the tests run against (rust/crates/ou-testkit), started
+      # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
+      # instead of letting it skip, so a suite that needs one never passes
+      # here without running.
+      OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
+      OU_TEST_VALKEY_URL: redis://127.0.0.1:6379
+      OU_TEST_REQUIRE_SERVICES: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          min-free-gb: "40"
+
+      - name: Download prebuilt test archive for ${{ matrix.part }}
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-tests-${{ matrix.part }}
+          path: ${{ runner.temp }}
+
+      - name: Download prebuilt rustls TLS test archive
+        if: matrix.part == 'others'
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-tests-rustls
+          path: ${{ runner.temp }}
 
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
       # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded
@@ -240,10 +438,9 @@ jobs:
       # are its version. The runner's own client is newer (18), and a newer
       # pg_restore does not restore into an older server: from 17 it sets
       # transaction_timeout, which PostgreSQL 15 does not know.
-      - name: Install native linker and Rust components
+      - name: Install Rust coverage tools and PostgreSQL client wrappers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mold pkg-config libssl-dev
           tools="$RUNNER_TEMP/postgres-tools"
           mkdir -p "$tools"
           for tool in pg_dump pg_restore psql; do
@@ -313,19 +510,14 @@ jobs:
           working-directory: packages/Common
           command: ci
 
-      # The tools and the downloaded crates, not the target: a part's is over
-      # 10 GB, all that GitHub keeps for the whole repository.
-      - name: Cache Cargo registry, git and tools
+      - name: Cache cargo-nextest and cargo-llvm-cov tools
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-tools-nextest-0.9.152-llvm-cov-0.9.4
           restore-keys: |
-            ${{ runner.os }}-cargo-test-
+            ${{ runner.os }}-cargo-tools-
 
       # cargo-nextest and cargo-llvm-cov at pinned releases, verified against
       # the digests pinned here (nextest's own .sha256 of the archive, and the
@@ -414,20 +606,6 @@ jobs:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
           PART: ${{ matrix.part }}
         run: |
-          crates=()
-          while IFS=': ' read -r part named; do
-            [ -n "$part" ] || continue
-            for crate in $named; do
-              if [ "$part" = "$PART" ]; then
-                crates+=(--package "$crate")
-              elif [ "$PART" = others ]; then
-                crates+=(--exclude "$crate")
-              fi
-            done
-          done <<< "$PARTS"
-          if [ "$PART" = others ]; then
-            crates+=(--workspace)
-          fi
           for name in $(compgen -e | grep '^GITHUB_'); do
             unset "$name"
           done
@@ -444,7 +622,7 @@ jobs:
               if [ "$free_kb" -lt 3145728 ]; then
                 echo "::error title=Out of disk::Only $((free_kb / 1024)) MB left on /, so the tests were stopped."
                 df -h /
-                sudo du -sh target/llvm-cov-target /var/lib/docker /tmp 2>/dev/null || true
+                sudo du -sh target/llvm-cov-target target/llvm-cov-extract /var/lib/docker /tmp 2>/dev/null || true
                 pkill -f cargo-nextest || true
                 break
               fi
@@ -453,7 +631,12 @@ jobs:
           watcher=$!
           cargo llvm-cov clean --workspace
           status=0
-          cargo llvm-cov nextest "${crates[@]}" --all-features --no-fail-fast --no-report || status=$?
+          cargo llvm-cov nextest \
+            --archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst" \
+            --workspace-remap . \
+            --extract-to "$PWD/target/llvm-cov-extract" \
+            --extract-overwrite \
+            --no-fail-fast --no-report || status=$?
           kill "$watcher" 2>/dev/null || true
           exit "$status"
 
@@ -461,13 +644,19 @@ jobs:
       # and the probe with OpenSSL (the feature `openssl` of ou-http-kit,
       # ou-postgres-relay and ou-database-agent). Above, the crates of a part
       # share the features any of them asks for, so what only the agent and the
-      # CLI have is tested here.
+      # CLI have is tested here from the prebuilt rustls archive.
       - name: Run the tests of TLS as the agent and the CLI have it
         if: ${{ !cancelled() && matrix.part == 'others' }}
         working-directory: rust
         env:
-          LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
-        run: cargo llvm-cov nextest --package ou-http-kit --package ou-postgres-relay --package ou-database-agent --package ou-agent --features ou-http-kit/testing --no-fail-fast --no-report
+          LLVM_PROFILE_FILE_NAME: rust-rustls-%4m.profraw
+        run: |
+          cargo llvm-cov nextest \
+            --archive-file "$RUNNER_TEMP/rust-tests-rustls.tar.zst" \
+            --workspace-remap . \
+            --extract-to "$PWD/target/llvm-cov-extract-rustls" \
+            --extract-overwrite \
+            --no-fail-fast --no-report
 
       # What the steps above left of the disk, so that a run says how close it
       # came before one runs out again.
@@ -475,7 +664,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           df -h /
-          du -sh rust/target/llvm-cov-target
+          du -sh rust/target/llvm-cov-target rust/target/llvm-cov-extract 2>/dev/null || true
           find rust/target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' \
             | awk '{ bytes += $1 } END { printf "%d coverage profiles: %.1f GB\n", NR, bytes / 1024 ^ 3 }'
 
@@ -489,7 +678,15 @@ jobs:
         env:
           LLVM_PROFILE_FILE_NAME: rust-%4m.profraw
         run: |
-          cargo llvm-cov report --lcov --failure-mode all --output-path "$RUNNER_TEMP/${{ matrix.part }}.lcov"
+          cargo llvm-cov report --lcov --failure-mode all \
+            --nextest-archive-file "$RUNNER_TEMP/rust-tests-${{ matrix.part }}.tar.zst" \
+            --output-path "$RUNNER_TEMP/${{ matrix.part }}.lcov"
+          if [ "${{ matrix.part }}" = "others" ]; then
+            cargo llvm-cov report --lcov --failure-mode all \
+              --nextest-archive-file "$RUNNER_TEMP/rust-tests-rustls.tar.zst" \
+              --output-path "$RUNNER_TEMP/others-rustls.lcov"
+            cat "$RUNNER_TEMP/others-rustls.lcov" >> "$RUNNER_TEMP/${{ matrix.part }}.lcov"
+          fi
           gzip "$RUNNER_TEMP/${{ matrix.part }}.lcov"
 
       - name: Keep them for the coverage of the whole workspace
@@ -519,7 +716,7 @@ jobs:
         working-directory: rust
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/generate-%p.profraw
-        run: target/llvm-cov-target/debug/oneuptime generate all --check
+        run: target/llvm-cov-extract/target/debug/oneuptime generate all --check
 
       # What `oneuptime migrate` makes of an empty database is what the Node
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
@@ -547,7 +744,7 @@ jobs:
           CLICKHOUSE_DATABASE: migrate_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/migrate-%p.profraw
         run: |
-          oneuptime=target/llvm-cov-target/debug/oneuptime
+          oneuptime=target/llvm-cov-extract/target/debug/oneuptime
           docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE migrate_check"
           "$oneuptime" migrate > "$RUNNER_TEMP/migrate.json"
           node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if ("notYetPorted" in r || r.encryptionKeyCheck.verdict !== "matches" || !r.records.migrationRun || !r.records.schemaMigrationsRan || !r.records.clickhouseSchemaSync || r.startupMigrations.migrations.length !== 4 || r.startupMigrations.migrations.some((m) => m.error)) { console.error(r); process.exit(1); }' "$RUNNER_TEMP/migrate.json"
@@ -592,7 +789,7 @@ jobs:
           CLICKHOUSE_DATABASE: backup_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-%p.profraw
         run: |
-          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-extract/target/debug/oneuptime"
           sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
           expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
           docker exec ou-test-postgres psql -U postgres -c "CREATE DATABASE backup_check"
@@ -633,7 +830,7 @@ jobs:
           DATABASE_NAME: backup_check
           LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-offsite-%p.profraw
         run: |
-          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-extract/target/debug/oneuptime"
           sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
           expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
           trap 'docker rm -f ou-test-minio >/dev/null 2>&1 || true' EXIT
@@ -1091,33 +1288,6 @@ jobs:
       - name: Compile the workspace and its tests
         working-directory: rust
         run: cargo check --locked --workspace --all-targets
-
-  # The oneuptime image as installs run it (rust/Dockerfile.oneuptime), its
-  # probe pinging a Ping monitor rather than checking it over TCP port 80
-  # (#13955, rust/scripts/check_image_probe_pings.py): with Docker's defaults;
-  # with unprivileged ICMP sockets shut (net.ipv4.ping_group_range), where ping
-  # opens a raw socket with the CAP_NET_RAW it carries as a file capability; and
-  # with every capability dropped and no new privileges, as Pod Security
-  # "restricted" runs it, where it pings over an unprivileged ICMP socket.
-  image-probe-pings:
-    name: Rust Image (Probe Pings)
-    runs-on: ubuntu-latest
-    # The image's release build of the binary takes most of it.
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build the oneuptime image
-        run: docker build -f rust/Dockerfile.oneuptime -t oneuptime-rust:ci .
-
-      - name: Its probe pings, with Docker's defaults
-        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci
-
-      - name: Its probe pings with unprivileged ICMP sockets shut, over a raw socket
-        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci --sysctl "net.ipv4.ping_group_range=1 0"
-
-      - name: Its probe pings with no capability and no new privileges, over an ICMP socket
-        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci --cap-drop ALL --security-opt no-new-privileges
 
   # The Rust app image's pg_dump and pg_restore 16, 17 and 18, for Admin
   # Dashboard > Settings > Backups (rust/Dockerfile.app's postgres-tools
