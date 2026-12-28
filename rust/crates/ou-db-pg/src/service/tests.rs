@@ -5097,3 +5097,361 @@ async fn hashed_string_password_envelopes_unwrap_before_hooks_and_decrypt_legacy
     assert!(stored_hash.starts_with("scrypt$"), "{stored_hash}");
     Ok(())
 }
+
+/// End-to-end `PgDatabaseService` regression test for `#11429` / `#21314`: a caller who reads
+/// `Probe` project-wide via `ReadProjectMonitor`, `Probe.labels` only on label `L1`, and
+/// `Probe.createdByUser` only on probes owned by their team:
+/// - gets `labels` on the `L1` probe and has `labels` withheld on the `L2` probe;
+/// - gets `createdByUser` on their owned probe and has it withheld on the unowned probe;
+/// - sees 0 rows when filtering `LinkedTo` on `labels: [L2]` (narrowed to `L1`), and sees only
+///   their owned probe when filtering on `createdByUser`.
+#[tokio::test]
+async fn a_probe_relation_kept_to_labels_or_owners_is_withheld_and_narrowed_end_to_end(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(executor, PgServiceConfig::default());
+    let probe_tbl = find_pg_table("Probe").ok_or("no Probe table")?;
+    let label_tbl = find_pg_table("Label").ok_or("no Label table")?;
+    let user_tbl = find_pg_table("User").ok_or("no User table")?;
+    let team_tbl = find_pg_table("Team").ok_or("no Team table")?;
+    let probe_owner_team = find_pg_table("ProbeOwnerTeam").ok_or("no ProbeOwnerTeam table")?;
+    let team_id = "22222222-2222-4222-8222-222222222222";
+    let creator_id = "66666666-6666-4666-8666-666666666666";
+
+    let root = InteractionProps::root();
+    service
+        .create(
+            user_tbl,
+            written(json!({"_id": creator_id, "name": "Alice", "email": "creator@example.com"})),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    service
+        .create(
+            team_tbl,
+            written(json!({"_id": team_id, "projectId": P1, "name": "Ops"})),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    for (id, name) in [(L1, "Payments"), (L2, "Search")] {
+        service
+            .create(
+                label_tbl,
+                written(json!({"_id": id, "projectId": P1, "name": name})),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+    }
+    let probe_a = service
+        .create(
+            probe_tbl,
+            written(json!({
+                "projectId": P1,
+                "name": "Probe A",
+                "key": "key-a",
+                "slug": "probe-a",
+                "createdByUserId": creator_id,
+                "labels": [L1],
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let probe_b = service
+        .create(
+            probe_tbl,
+            written(json!({
+                "projectId": P1,
+                "name": "Probe B",
+                "key": "key-b",
+                "slug": "probe-b",
+                "createdByUserId": creator_id,
+                "labels": [L2],
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let probe_a_id = probe_a
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("probe A id")?
+        .to_string();
+    let probe_b_id = probe_b
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("probe B id")?
+        .to_string();
+    service
+        .create(
+            probe_owner_team,
+            written(json!({"projectId": P1, "probeId": probe_a_id, "teamId": team_id})),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+
+    let mut props = InteractionProps::for_user(U1, Some(P1));
+    props.user_tenant_access_permission.insert(
+        P1.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectMonitor"),
+                UserPermission::allow("ReadProjectProbe")
+                    .with_labels([L1])
+                    .with_scope(PermissionScope::Labels),
+                UserPermission::allow("ReadProjectLabel"),
+                UserPermission::allow("ProjectOwner")
+                    .with_labels([L1])
+                    .with_scope(PermissionScope::Labels),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    // 1. Selecting `labels` and `createdByUser` returns both on Probe A (carrying L1), and
+    //    withholds both on Probe B (carrying only L2).
+    let list_select = written(json!({
+        "_id": true,
+        "name": true,
+        "labels": { "name": true },
+        "createdByUser": { "_id": true, "name": true },
+    }));
+    let listed = service
+        .find_by(
+            probe_tbl,
+            Map::new(),
+            Some(&list_select),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )
+        .await?;
+    assert_eq!(listed.rows.len(), 2);
+    let row_a = listed
+        .rows
+        .iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(probe_a_id.as_str()))
+        .ok_or("missing Probe A")?;
+    let row_b = listed
+        .rows
+        .iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(probe_b_id.as_str()))
+        .ok_or("missing Probe B")?;
+    assert!(
+        row_a.get("labels").is_some(),
+        "Probe A must keep labels: {row_a:?}"
+    );
+    assert!(
+        row_a.get("createdByUser").is_some(),
+        "Probe A must keep createdByUser: {row_a:?}"
+    );
+    assert_eq!(
+        row_b.get("labels"),
+        None,
+        "Probe B must withhold labels outside L1: {row_b:?}"
+    );
+    assert_eq!(
+        row_b.get("createdByUser"),
+        None,
+        "Probe B must withhold createdByUser outside L1: {row_b:?}"
+    );
+
+    // 2. Filtering via `LinkedTo` on `labels: [L2]` is narrowed to L1 and reveals nothing about B.
+    let id_name_select = written(json!({"_id": true, "name": true}));
+    let linked_l2 = service
+        .find_by(
+            probe_tbl,
+            written(json!({
+                "linkedTo": {
+                    "_type": "LinkedTo",
+                    "match": "AnyOf",
+                    "relations": { "labels": [L2] },
+                }
+            })),
+            Some(&id_name_select),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )
+        .await?;
+    assert!(
+        linked_l2.rows.is_empty(),
+        "LinkedTo on L2 must be narrowed to L1: {:?}",
+        linked_l2.rows
+    );
+
+    let linked_l1 = service
+        .find_by(
+            probe_tbl,
+            written(json!({
+                "linkedTo": {
+                    "_type": "LinkedTo",
+                    "match": "AnyOf",
+                    "relations": { "labels": [L1] },
+                }
+            })),
+            Some(&id_name_select),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )
+        .await?;
+    assert_eq!(linked_l1.rows.len(), 1);
+    assert_eq!(
+        linked_l1.rows[0].get("_id").and_then(Value::as_str),
+        Some(probe_a_id.as_str())
+    );
+
+    // 3. Filtering directly on `createdByUser` reaches only Probe A (carrying L1).
+    let filtered_creator = service
+        .find_by(
+            probe_tbl,
+            written(json!({
+                "createdByUser": { "_id": creator_id }
+            })),
+            Some(&id_name_select),
+            None,
+            0,
+            10,
+            &props,
+            false,
+        )
+        .await?;
+    assert_eq!(filtered_creator.rows.len(), 1);
+    assert_eq!(
+        filtered_creator.rows[0].get("_id").and_then(Value::as_str),
+        Some(probe_a_id.as_str())
+    );
+
+    // 4. Owned-scoped `ReadStatusPageSSO` keeps `StatusPageSSO.createdByUser` on a StatusPage owned
+    //    by the caller's team and withholds it on an unowned StatusPage, and narrows filters on it.
+    let sp_tbl = find_table("StatusPage").ok_or("StatusPage")?;
+    let sp_owner_team_tbl = find_table("StatusPageOwnerTeam").ok_or("StatusPageOwnerTeam")?;
+    let sso_tbl = find_table("StatusPageSSO").ok_or("StatusPageSSO")?;
+    let sp_owned_id = Uuid::new_v4().to_string();
+    let sp_other_id = Uuid::new_v4().to_string();
+    let sso_owned_id = Uuid::new_v4().to_string();
+    let sso_other_id = Uuid::new_v4().to_string();
+    for (id, name, slug) in [
+        (&sp_owned_id, "Owned Page", "owned-page"),
+        (&sp_other_id, "Other Page", "other-page"),
+    ] {
+        service
+            .create(
+                sp_tbl,
+                written(json!({ "_id": id, "projectId": P1, "name": name, "slug": slug })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+    }
+    service
+        .create(
+            sp_owner_team_tbl,
+            written(json!({ "projectId": P1, "statusPageId": sp_owned_id, "teamId": team_id })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    for (id, sp_id, name) in [
+        (&sso_owned_id, &sp_owned_id, "Owned SSO"),
+        (&sso_other_id, &sp_other_id, "Other SSO"),
+    ] {
+        service
+            .create(
+                sso_tbl,
+                written(json!({
+                    "_id": id,
+                    "projectId": P1,
+                    "statusPageId": sp_id,
+                    "name": name,
+                    "description": "SSO",
+                    "signatureMethod": "SHA256",
+                    "digestMethod": "SHA256",
+                    "signOnURL": "https://idp.example.com/sso",
+                    "issuerURL": "https://idp.example.com",
+                    "publicCertificate": "cert",
+                    "isEnabled": true,
+                    "isTested": true,
+                    "createdByUserId": creator_id,
+                })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+    }
+    let mut owned_props = InteractionProps::for_user(U1, Some(P1));
+    owned_props.user_tenant_access_permission.insert(
+        P1.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("Viewer"),
+                UserPermission::allow("ReadStatusPageSSO")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(team_id, None::<String>),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let creator_select =
+        written(json!({"_id": true, "name": true, "createdByUser": {"_id": true, "name": true}}));
+    let owned_listed = service
+        .find_by(
+            sso_tbl,
+            Map::new(),
+            Some(&creator_select),
+            None,
+            0,
+            10,
+            &owned_props,
+            false,
+        )
+        .await?;
+    assert_eq!(owned_listed.rows.len(), 2);
+    let sso_a = owned_listed
+        .rows
+        .iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(sso_owned_id.as_str()))
+        .ok_or("missing owned StatusPageSSO")?;
+    let sso_b = owned_listed
+        .rows
+        .iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(sso_other_id.as_str()))
+        .ok_or("missing unowned StatusPageSSO")?;
+    assert!(sso_a.get("createdByUser").is_some(), "{sso_a:?}");
+    assert_eq!(sso_b.get("createdByUser"), None, "{sso_b:?}");
+
+    // Filtering StatusPageSSO by relation `createdByUser` reaches only the owned StatusPageSSO.
+    let sso_filtered = service
+        .find_by(
+            sso_tbl,
+            written(json!({
+                "createdByUser": { "_id": creator_id }
+            })),
+            Some(&id_name_select),
+            None,
+            0,
+            10,
+            &owned_props,
+            false,
+        )
+        .await?;
+    assert_eq!(sso_filtered.rows.len(), 1);
+    assert_eq!(
+        sso_filtered.rows[0].get("_id").and_then(Value::as_str),
+        Some(sso_owned_id.as_str())
+    );
+    Ok(())
+}
