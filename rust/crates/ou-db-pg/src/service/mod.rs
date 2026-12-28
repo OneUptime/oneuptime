@@ -1228,6 +1228,25 @@ impl PgService {
                 .await;
         }
     }
+
+    async fn tell_direct_listener(
+        &self,
+        table: &PgTableDescriptor,
+        tenants: &[String],
+        columns: Vec<&str>,
+        are_deleted: bool,
+    ) {
+        if let Some(listener) = self.hooks.told_of_writes(table.table_name) {
+            listener
+                .direct_rows_written(RowsWritten {
+                    table_name: table.table_name,
+                    project_ids: tenants.to_vec(),
+                    columns,
+                    are_deleted,
+                })
+                .await;
+        }
+    }
 }
 
 struct ResolvedRowOwners {

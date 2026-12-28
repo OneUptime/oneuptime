@@ -66,6 +66,7 @@ pub(super) use ou_db_pg::grant_ceiling::{self, PermissionHolder};
 pub(super) use ou_db_pg::metadata::find_table;
 pub(super) use ou_db_pg::relation_id;
 pub(super) use ou_db_pg::rows_kept::KEPT_STATUS_HISTORY_DAYS;
+pub(super) use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
 pub(super) use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
     DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError, InteractionProps,
@@ -403,11 +404,12 @@ pub fn register_model_hooks_with_deps(
     registry.register_additional("MonitorProbe", Arc::new(MonitorProbeTieFollowUpHooks))?;
     registry.register_additional("Monitor", Arc::new(NewMonitorTieHooks))?;
     registry.register_additional("Monitor", Arc::new(MonitorsOfDevicesHooks))?;
+    let public_note_approvers = deps.public_note_approver_reconciler;
     let mut team_member_hooks = TeamMemberHooks::default()
         .with_hook_mail(mail)
         .with_permissions(deps.permissions.clone())
         .with_schedule_roster_refresher(deps.schedule_roster_refresher)
-        .with_public_note_approver_reconciler(deps.public_note_approver_reconciler);
+        .with_public_note_approver_reconciler(public_note_approvers.clone());
     if let Some(limits) = deps.message_limits {
         team_member_hooks = team_member_hooks.with_message_limits(limits);
     }
@@ -418,6 +420,12 @@ pub fn register_model_hooks_with_deps(
         team_member_hooks = team_member_hooks.with_enterprise_features(features);
     }
     registry.register("TeamMember", Arc::new(team_member_hooks))?;
+    registry.tell_of_writes(
+        "TeamMember",
+        Arc::new(TeamMemberDirectWriteReconciler {
+            reconciler: public_note_approvers,
+        }),
+    )?;
     registry.register(
         "TeamPermission",
         Arc::new(TeamPermissionHooks::new(deps.permissions)),
@@ -506,6 +514,43 @@ fn register_delete_and_media_hooks_with_cache(
         }),
     )?;
     Ok(())
+}
+
+/// Follows up waiting public note approvals when a plain-SQL write creates, accepts, or deletes a
+/// `TeamMember` row without running `TeamMemberHooks` (such as SSO sign-in team provisioning and
+/// pending invitation acceptance in `ou-auth`).
+struct TeamMemberDirectWriteReconciler {
+    reconciler: PublicNoteApproverReconcilerRelay,
+}
+
+#[async_trait]
+impl WrittenRowsListener for TeamMemberDirectWriteReconciler {
+    async fn rows_written(&self, _written: RowsWritten<'_>) {}
+
+    async fn direct_rows_written(&self, written: RowsWritten<'_>) {
+        if written.project_ids.is_empty() {
+            return;
+        }
+        let affects_membership = written.are_deleted
+            || written.columns.is_empty()
+            || written
+                .columns
+                .iter()
+                .any(|col| matches!(*col, "hasAcceptedInvitation" | "teamId" | "team"));
+        if !affects_membership {
+            return;
+        }
+        let mut projects: Vec<Uuid> = written
+            .project_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+            .collect();
+        projects.sort_unstable();
+        projects.dedup();
+        if !projects.is_empty() {
+            self.reconciler.after_team_members_changed(&projects).await;
+        }
+    }
 }
 
 /// `File`'s hooks (Node's `FileService`), scanning uploads with their
