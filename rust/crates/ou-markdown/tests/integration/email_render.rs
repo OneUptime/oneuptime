@@ -406,3 +406,203 @@ fn over_long_video_url_is_restored_before_video_detection() {
         "over-long video URL must not fall back to <img>: {html}"
     );
 }
+
+#[test]
+fn reference_definitions_past_markdown_cut_still_resolve_links_and_screenshots() {
+    let shot = screenshot_data_url();
+    let filler = "10:42 service healthy\n\n".repeat(MAX_MARKED_EMAIL_MARKDOWN_LENGTH / 20);
+    assert!(filler.len() > MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
+    let markdown = format!(
+        "[See runbook][runbook]\n\n![Incident screenshot][shot]\n\n[Docs][]\n\n[Shortcut]\n\n\
+         {filler}\n\
+         [runbook]: https://ops.example.com/runbook \"Primary runbook\"\n\
+         [shot]: {shot}\n\
+         [docs]: https://docs.example.com\n\
+         [shortcut]: https://short.example.com\n"
+    );
+
+    let html = render_email_markdown(&markdown);
+    assert!(
+        html.contains(
+            r#"<a href="https://ops.example.com/runbook" title="Primary runbook" rel="noopener noreferrer">See runbook</a>"#
+        ),
+        "expected full reference link from past cut, got: {}",
+        &html[..html.len().min(600)]
+    );
+    assert!(
+        html.contains(&format!(
+            r#"<img src="{shot}" alt="Incident screenshot" style="max-width:100%;height:auto;" />"#
+        )),
+        "expected reference screenshot from past cut, got: {}",
+        &html[..html.len().min(600)]
+    );
+    assert!(
+        html.contains(r#"<a href="https://docs.example.com" rel="noopener noreferrer">Docs</a>"#),
+        "expected collapsed reference link from past cut"
+    );
+    assert!(
+        html.contains(
+            r#"<a href="https://short.example.com" rel="noopener noreferrer">Shortcut</a>"#
+        ),
+        "expected shortcut reference link from past cut"
+    );
+    assert!(!html.contains("[See runbook][runbook]"));
+    assert!(!html.contains("![Incident screenshot][shot]"));
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+
+    let attached = EmailInlineImages::attach(&html, None);
+    assert_eq!(attached.inline_images.len(), 1);
+    assert!(attached.html.len() <= MAX_EMAIL_FIELD_HTML_BYTES);
+}
+
+#[test]
+fn reference_definitions_in_blockquotes_lists_and_block_rules_past_cut_follow_commonmark() {
+    let shot = screenshot_data_url();
+    let filler = "log line ok\n\n".repeat(MAX_MARKED_EMAIL_MARKDOWN_LENGTH / 10);
+    assert!(filler.len() > MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
+    let markdown = format!(
+        "[Mixed Case][MY   REF]\n\n\
+         ![Quoted Shot][Q-SHOT]\n\n\
+         [Listed][list-ref]\n\n\
+         [First Wins][dup]\n\n\
+         [First After Cut][dup2]\n\n\
+         [In Code][code-def]\n\n\
+         [In Para][para-def]\n\n\
+         [dup]: https://example.com/before-cut\n\n\
+         {filler}\n\
+         > [my ref]: https://example.com/quoted\n\n\
+         > > [q-shot]: {shot}\n\n\
+         - [list-ref]: https://example.com/listed\n\n\
+         [dup]: https://example.com/after-cut\n\
+         [dup2]: https://example.com/first-after-cut\n\
+         [dup2]: https://example.com/second-after-cut\n\n\
+         ```\n[code-def]: https://evil.example.com/code\n```\n\n\
+         paragraph line that blocks definition\n[para-def]: https://evil.example.com/para\n"
+    );
+
+    let html = render_email_markdown(&markdown);
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com/quoted" rel="noopener noreferrer">Mixed Case</a>"#
+        ),
+        "blockquote definition with case/whitespace normalization should resolve"
+    );
+    assert!(
+        html.contains(&format!(
+            r#"<img src="{shot}" alt="Quoted Shot" style="max-width:100%;height:auto;" />"#
+        )),
+        "nested blockquote screenshot definition should resolve"
+    );
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com/listed" rel="noopener noreferrer">Listed</a>"#
+        ),
+        "list-item definition should resolve"
+    );
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com/before-cut" rel="noopener noreferrer">First Wins</a>"#
+        ),
+        "definition before cut must beat later definition after cut"
+    );
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com/first-after-cut" rel="noopener noreferrer">First After Cut</a>"#
+        ),
+        "first definition after cut must beat later duplicates"
+    );
+    assert!(
+        !html.contains("https://evil.example.com/code") && html.contains("[In Code][code-def]"),
+        "definition inside fenced code block must not resolve"
+    );
+    assert!(
+        !html.contains("https://evil.example.com/para") && html.contains("[In Para][para-def]"),
+        "definition interrupting a paragraph must not resolve"
+    );
+    assert!(!html.contains("<blockquote>"));
+    assert!(!html.contains("<ul"));
+}
+
+#[test]
+fn cut_never_splits_a_reference_definition_or_inline_image_and_handles_crlf() {
+    // Use blank-line-separated short lines so OverLongText does not collapse them into a single
+    // held token, ensuring step3 itself straddles MAX_MARKED_EMAIL_MARKDOWN_LENGTH.
+    let line = "abcdefghij\n\n";
+
+    // 1. Reference definition straddling MAX_MARKED_EMAIL_MARKDOWN_LENGTH.
+    let intro = "[See target][split-def]\n\n";
+    let pad_lines = line.repeat((MAX_MARKED_EMAIL_MARKDOWN_LENGTH - intro.len() - 20) / line.len());
+    let split_def_md = format!(
+        "{intro}{pad_lines}[split-def]: https://example.com/full/path/past/the/one-mib-boundary\n"
+    );
+    assert!(split_def_md.len() > MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
+    let html = render_email_markdown(&split_def_md);
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com/full/path/past/the/one-mib-boundary" rel="noopener noreferrer">See target</a>"#
+        ),
+        "split reference definition must resolve to its complete URL, got: {}",
+        &html[..html.len().min(400)]
+    );
+
+    // 2. Inline image straddling MAX_MARKED_EMAIL_MARKDOWN_LENGTH.
+    let shot = screenshot_data_url();
+    let img_prefix_pad = line.repeat((MAX_MARKED_EMAIL_MARKDOWN_LENGTH - 24) / line.len());
+    let split_img_md = format!("{img_prefix_pad}![SplitShot]({shot})\n\nafter\n");
+    let img_html = render_email_markdown(&split_img_md);
+    assert!(
+        !img_html.contains("![SplitShot](data:image/"),
+        "inline image split by cut must not leak raw Markdown"
+    );
+
+    // 3. CRLF line endings past MAX_MARKED_EMAIL_MARKDOWN_LENGTH.
+    let crlf_filler = "status ok\r\n\r\n".repeat(MAX_MARKED_EMAIL_MARKDOWN_LENGTH / 10);
+    let crlf_md = format!(
+        "[CRLF link][crlf-ref]\r\n\r\n{crlf_filler}\r\n[crlf-ref]: https://example.com/crlf\r\n"
+    );
+    let crlf_html = render_email_markdown(&crlf_md);
+    assert!(
+        crlf_html.contains(
+            r#"<a href="https://example.com/crlf" rel="noopener noreferrer">CRLF link</a>"#
+        ),
+        "CRLF markdown past cut must still resolve reference definitions"
+    );
+}
+
+#[test]
+fn many_shortcut_references_with_definitions_past_cut_do_not_leak_raw_markdown() {
+    let mut refs = String::new();
+    let mut defs = String::new();
+    for i in 0..400 {
+        refs.push_str(&format!("[ref-{i:03}] "));
+        defs.push_str(&format!("[ref-{i:03}]: https://example.com/item/{i:03}\n"));
+    }
+    refs.push_str("[Bad][bad-js]\n\n");
+    defs.push_str("[bad-js]: javascript:alert(1)\n");
+    let filler = "log entry ok\n\n".repeat(MAX_MARKED_EMAIL_MARKDOWN_LENGTH / 10);
+    let markdown = format!("{refs}{filler}\n{defs}");
+
+    let started = std::time::Instant::now();
+    let html = render_email_markdown(&markdown);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 4, "took too long: {took:?}");
+
+    for i in [0, 1, 199, 399] {
+        let expected = format!(
+            r#"<a href="https://example.com/item/{i:03}" rel="noopener noreferrer">ref-{i:03}</a>"#
+        );
+        assert!(
+            html.contains(&expected),
+            "missing resolved shortcut ref-{i:03}"
+        );
+    }
+    assert!(
+        !html.contains("[ref-000]") && !html.contains("[ref-399]"),
+        "shortcut references must not leak as raw Markdown"
+    );
+    assert!(
+        !html.contains("javascript:") && !html.contains("[Bad][bad-js]") && html.contains("Bad"),
+        "disallowed reference URL should show link text only, not raw Markdown"
+    );
+    assert!(html.ends_with(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+}

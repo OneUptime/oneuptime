@@ -20,6 +20,7 @@ pub(super) use std::sync::OnceLock;
 pub(super) use uuid::Uuid;
 
 mod bare_addresses;
+mod cut_markdown;
 mod plain_text;
 mod safe_html;
 mod styled_tags;
@@ -166,21 +167,6 @@ impl HeldBack {
 /// The most bytes a token takes: its open, nonce, ":", index and close.
 const MAX_HELD_TOKEN_LENGTH: usize = HELD_OPEN.len() + 16 + 1 + 20 + HELD_CLOSE.len();
 
-/// `markdown` cut to at most `max_length` bytes on a character boundary, and never through a
-/// token: part of one would come out as its marker, "HELD" and digits.
-fn cut_markdown(markdown: &str, max_length: usize) -> &str {
-    if markdown.len() <= max_length {
-        return markdown;
-    }
-    let kept = &markdown[..floor_char_boundary(markdown, max_length)];
-    let tail = floor_char_boundary(kept, kept.len().saturating_sub(MAX_HELD_TOKEN_LENGTH));
-    kept[tail..]
-        .rfind(HELD_OPEN_MARK)
-        .map(|at| tail + at)
-        .filter(|&open| !kept[open..].contains(HELD_CLOSE))
-        .map_or(kept, |open| &kept[..open])
-}
-
 fn is_allowed_link_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -234,14 +220,21 @@ fn write_image(out: &mut String, image: &ActiveImage, held: &HeldBack) {
     }
 }
 
-/// The HTML of `markdown`, and whether that is all of it.
-fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> (String, bool) {
+/// The HTML of `bounded`, and whether that is all of it.
+fn render_pulldown_email_html(
+    bounded: &cut_markdown::CutMarkdown<'_>,
+    held: &HeldBack,
+) -> (String, bool) {
+    let markdown = bounded.kept.as_ref();
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
 
-    let parser = Parser::new_ext(markdown, options).into_offset_iter();
+    let callback = (!bounded.cut_off_defs.is_empty())
+        .then_some(cut_markdown::CutOffDefsCallback(&bounded.cut_off_defs));
+    let parser =
+        Parser::new_with_broken_link_callback(markdown, options, callback).into_offset_iter();
     let parser = bare_addresses::as_links(markdown, parser);
     let mut out = String::with_capacity(markdown.len() + 64);
 
@@ -473,9 +466,9 @@ pub fn render_email_markdown(markdown: &str) -> String {
     let step3 = hold_back_slow_markdown(&step2, hold_lines);
     let held = held.into_inner();
 
-    let bounded = cut_markdown(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
-    let (mut html, is_whole) = render_pulldown_email_html(bounded, &held);
-    if !is_whole || bounded.len() < step3.len() {
+    let bounded = cut_markdown::cut_email_markdown(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
+    let (mut html, is_whole) = render_pulldown_email_html(&bounded, &held);
+    if !is_whole || bounded.was_cut {
         html.push_str(EMAIL_TRUNCATED_TEXT_NOTE_HTML);
     }
 
