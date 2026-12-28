@@ -267,6 +267,47 @@ static SET_MEMBERS: CacheScript =
         Ok(texts(own.smembers(input.key(1))?))
     });
 
+/// `ZADD KEYS[1] ARGV[i] ARGV[i + 1]` for each pair from `ARGV[4]` on. Then what scores less
+/// than `ARGV[1]` goes, and the lowest past the `ARGV[2]` highest, and `EXPIRE KEYS[1] ARGV[3]`.
+static SORTED_ADD_KEPT: CacheScript = CacheScript::new(
+    "for i = 4, #ARGV, 2 do
+  redis.call('ZADD', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. ARGV[1])
+redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -1 - ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1",
+    |own, input| {
+        let key = input.key(1);
+        let from = input.score(1);
+        let keep = usize::try_from(input.number(2)).unwrap_or(0);
+        let ttl = input.seconds(3);
+        for [score_text, member] in input.args_from(4).as_chunks::<2>().0 {
+            let score = score_text.parse().unwrap_or(0.0);
+            own.zadd(key, score, member)?;
+        }
+        own.zrem_below(key, from)?;
+        own.zrem_rank_keep_highest(key, keep)?;
+        own.expire(key, ttl);
+        Ok(Value::Integer(1))
+    },
+);
+
+/// The first `ARGV[2]` members of the sorted set at `KEYS[1]` that score `ARGV[1]` or less, taken
+/// out of it.
+static SORTED_TAKE: CacheScript = CacheScript::new(
+    "local taken = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
+for i = 1, #taken, 1000 do
+  redis.call('ZREM', KEYS[1], unpack(taken, i, math.min(i + 999, #taken)))
+end
+return taken",
+    |own, input| {
+        let most = usize::try_from(input.number(2)).unwrap_or(0);
+        let taken = own.ztake_up_to(input.key(1), input.score(1), most)?;
+        Ok(texts(taken))
+    },
+);
+
 /// Sets `KEYS[1]` to `ARGV[1]` unless it holds something, and to expire `ARGV[2]` seconds after.
 static KEEP_FIRST: CacheScript = CacheScript::new(
     "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX')
@@ -482,6 +523,42 @@ pub trait CacheStructures: CacheBackend {
             return kept.members(key).await;
         }
         let answer = self.run_script(&SET_MEMBERS, vec![key.to_string()], Vec::new());
+        Ok(answer.await?.convert()?)
+    }
+
+    /// Adds `members` to the sorted set at `key`, each with the score before it. Of all members,
+    /// those that score less than `from` go, and the lowest while there are more than `keep`; the
+    /// set expires `ttl` after (`ZADD`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYRANK` and `EXPIRE`, at
+    /// once).
+    async fn sorted_add_kept(
+        &self,
+        key: &str,
+        members: &[(i64, String)],
+        from: i64,
+        keep: usize,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let mut args = vec![from.to_string(), keep.to_string(), expiry(ttl)];
+        args.reserve(members.len().saturating_mul(2));
+        for (score, member) in members {
+            args.push(score.to_string());
+            args.push(member.clone());
+        }
+        self.run_script(&SORTED_ADD_KEPT, vec![key.to_string()], args)
+            .await?;
+        Ok(())
+    }
+
+    /// Takes the members that score `up_to` or less out of the sorted set at `key`, the lowest
+    /// first and `most` at most. Each goes to one caller alone, whoever asks at the same moment.
+    async fn sorted_take(
+        &self,
+        key: &str,
+        up_to: i64,
+        most: usize,
+    ) -> Result<Vec<String>, CacheError> {
+        let args = vec![up_to.to_string(), most.to_string()];
+        let answer = self.run_script(&SORTED_TAKE, vec![key.to_string()], args);
         Ok(answer.await?.convert()?)
     }
 

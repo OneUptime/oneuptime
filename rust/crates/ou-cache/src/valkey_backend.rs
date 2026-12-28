@@ -391,17 +391,7 @@ impl ValkeyCacheBackend {
         keep: usize,
         ttl: Duration,
     ) -> Result<(), CacheError> {
-        self.may_ask(key)?;
-        let ttl = ttl.as_secs().max(1);
-        let mut arguments = vec![from.to_string(), keep.to_string(), ttl.to_string()];
-        for (score, member) in members {
-            arguments.extend([score.to_string(), member.clone()]);
-        }
-        let _: i64 = self
-            .client
-            .eval(ZADD_KEPT_EXPIRE_LUA, vec![key.to_string()], arguments)
-            .await?;
-        Ok(())
+        <Self as CacheStructures>::sorted_add_kept(self, key, members, from, keep, ttl).await
     }
 
     /// Takes the members that score `up_to` or less out of the sorted set at `key`, the lowest
@@ -412,15 +402,7 @@ impl ValkeyCacheBackend {
         up_to: i64,
         most: usize,
     ) -> Result<Vec<String>, CacheError> {
-        self.may_ask(key)?;
-        Ok(self
-            .client
-            .eval(
-                ZTAKE_LUA,
-                vec![key.to_string()],
-                vec![up_to.to_string(), most.to_string()],
-            )
-            .await?)
+        <Self as CacheStructures>::sorted_take(self, key, up_to, most).await
     }
 
     /// Notes that something happened to each of `members` at `at_ms`, in the sorted set at `key`:
@@ -654,23 +636,6 @@ pub(crate) fn parse_slowlog_entry(entry: fred::types::Value) -> Option<ValkeySlo
         client,
     })
 }
-
-/// `ZADD KEYS[1] ARGV[i] ARGV[i + 1]` for each second `i >= 4`. Then what scores less than
-/// `ARGV[1]` goes, and the lowest past the `ARGV[2]` highest, and `EXPIRE KEYS[1] ARGV[3]`.
-pub(crate) const ZADD_KEPT_EXPIRE_LUA: &str = "for i = 4, #ARGV, 2 do
-  redis.call('ZADD', KEYS[1], ARGV[i], ARGV[i + 1])
-end
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. ARGV[1])
-redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -1 - ARGV[2])
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1";
-
-/// The first `ARGV[2]` members of the sorted set at `KEYS[1]` that score `ARGV[1]` or less, taken
-/// out of it.
-pub(crate) const ZTAKE_LUA: &str =
-    "local taken = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
-if #taken > 0 then redis.call('ZREM', KEYS[1], unpack(taken)) end
-return taken";
 
 /// The members of a sorted set one script goes through.
 const MEMBERS_AT_ONCE: usize = 1000;
