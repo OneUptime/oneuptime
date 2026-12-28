@@ -299,6 +299,7 @@ pub async fn update_slack_organization(
     if workspace_project_id.is_empty() {
         return Ok(());
     }
+    let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query(
         r#"SELECT "_id", "miscData"
            FROM "WorkspaceProjectAuthToken"
@@ -307,11 +308,12 @@ pub async fn update_slack_organization(
              AND "workspaceProjectId" = $2
              AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
-           LIMIT 1"#,
+           LIMIT 1
+           FOR UPDATE"#,
     )
     .bind(project_id)
     .bind(workspace_project_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     else {
         return Ok(());
@@ -378,8 +380,9 @@ pub async fn update_slack_organization(
     .bind(row_id)
     .bind(Value::Object(misc_data))
     .bind(workspace_project_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
