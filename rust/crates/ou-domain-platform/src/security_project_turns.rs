@@ -52,8 +52,24 @@ where
     Reading: Future<Output = Result<Vec<Uuid>, String>>,
     Working: Future<Output = Turn<Done>>,
 {
+    give_turns_every(name, at_once, deadline, TIME_BETWEEN_LOOKS, waiting, turn).await
+}
+
+/// Same as [`give_turns`], polling for newly due projects every `look_every`.
+pub(crate) async fn give_turns_every<Done, Reading, Working>(
+    name: &str,
+    at_once: usize,
+    deadline: Instant,
+    look_every: Duration,
+    waiting: impl Fn() -> Reading,
+    turn: impl Fn(Uuid, Instant) -> Working,
+) -> Result<Vec<Done>, String>
+where
+    Reading: Future<Output = Result<Vec<Uuid>, String>>,
+    Working: Future<Output = Turn<Done>>,
+{
     let look_later = || async {
-        tokio::time::sleep(TIME_BETWEEN_LOOKS).await;
+        tokio::time::sleep(look_every).await;
         Step::Look(waiting().await)
     };
     let mut line = VecDeque::from(waiting().await?);

@@ -1363,3 +1363,174 @@ async fn what_the_rules_cannot_be_told_of_is_not_stored_and_read_again() -> Test
     assert_eq!(waiting(&pool).await?, stored);
     Ok(())
 }
+
+/// Outbound traffic to a known-bad address is reported first even when tiny alongside 89 larger
+/// inbound flows, internal port scans outrank louder external scanners, and omitted counts are
+/// surfaced both in an overflow event and in `lastScanResult.omittedBySignal` (#21792).
+#[tokio::test]
+async fn network_flows_prioritize_outbound_known_bad_and_report_omitted_counts() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut tables = TABLES.to_vec();
+    tables.push("ThreatIntelIndicatorItemV1");
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = seed_project(&pool).await?;
+    let now = Utc::now().trunc_subsecs(3);
+    let cursor = now - Duration::minutes(7);
+    let at = now - Duration::minutes(5);
+    let source = turn_on(&pool, project, "network-flows", cursor).await?;
+
+    // Seed 90 active threat-intel IP indicators: 89 inbound noisy addresses + 1 outbound C2 beacon.
+    let feed_id = Uuid::new_v4();
+    let beacon_ip = "198.51.100.250";
+    let written_at = at - Duration::hours(1);
+    let version = u64::try_from(written_at.timestamp_millis()).unwrap_or_default();
+    let mut indicators: Vec<Value> = Vec::with_capacity(90);
+    for i in 1..=89u8 {
+        let value = format!("198.51.100.{i}");
+        let stix = format!("ti-in-{i}");
+        indicators.push(indicator_row(&IndicatorRow {
+            project_id: project,
+            feed_id,
+            feed_name: "Known bad",
+            stix_id: &stix,
+            indicator_type: "ipv4-addr",
+            indicator_value: &value,
+            indicator_name: "",
+            confidence: 90,
+            labels: &[],
+            valid_from: written_at,
+            valid_until: written_at + Duration::days(2),
+            revoked: false,
+            version,
+            retention_date: written_at + Duration::days(3),
+            now: written_at,
+        }));
+    }
+    indicators.push(indicator_row(&IndicatorRow {
+        project_id: project,
+        feed_id,
+        feed_name: "Known bad",
+        stix_id: "ti-beacon",
+        indicator_type: "ipv4-addr",
+        indicator_value: beacon_ip,
+        indicator_name: "",
+        confidence: 90,
+        labels: &[],
+        valid_from: written_at,
+        valid_until: written_at + Duration::days(2),
+        revoked: false,
+        version,
+        retention_date: written_at + Duration::days(3),
+        now: written_at,
+    }));
+    insert_indicator_rows(&ch, &indicators).await?;
+
+    let mut flows: Vec<Value> = Vec::new();
+    // 89 inbound flows of 20 KB each from the 89 noisy known-bad addresses.
+    for i in 1..=89u8 {
+        let src = format!("198.51.100.{i}");
+        flows.push(flow_row(
+            project,
+            &Flow {
+                src: &src,
+                dst: "10.0.0.10",
+                port: 443,
+                protocol: 6,
+                octets: 20_000,
+            },
+            at,
+        ));
+    }
+    // One tiny 300-byte outbound beacon from internal host 10.9.9.9 to the 90th known-bad address.
+    flows.push(flow_row(
+        project,
+        &Flow {
+            src: "10.9.9.9",
+            dst: beacon_ip,
+            port: 8443,
+            protocol: 6,
+            octets: 300,
+        },
+        at,
+    ));
+
+    // 60 port-scan pairs: 59 noisy external scanners (30 ports each) + 1 internal scanner (25 ports).
+    for i in 1..=59u8 {
+        let src = format!("203.0.113.{i}");
+        for port in 100..130u32 {
+            flows.push(flow_row(
+                project,
+                &Flow {
+                    src: &src,
+                    dst: "10.0.1.50",
+                    port,
+                    protocol: 6,
+                    octets: 60,
+                },
+                at,
+            ));
+        }
+    }
+    for port in 200..225u32 {
+        flows.push(flow_row(
+            project,
+            &Flow {
+                src: "10.8.8.8",
+                dst: "10.0.1.99",
+                port,
+                protocol: 6,
+                octets: 60,
+            },
+            at,
+        ));
+    }
+    store(&ch, "NetworkFlowV1", &flows).await?;
+
+    let summary = scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    assert_eq!(summary.sources_failed, 0, "{summary:?}");
+
+    let events = events_of(&ch, project).await?;
+    // The 300-byte outbound beacon to the 90th known-bad address MUST be reported.
+    assert!(
+        events.iter().any(|e| {
+            text(e, "principalIp") == "10.9.9.9"
+                && text(e, "targetIp") == beacon_ip
+                && text(e, "message").contains(":8443")
+        }),
+        "outbound beacon to {beacon_ip} was dropped"
+    );
+    // An overflow summary event reports the 40 omitted known-bad addresses.
+    assert!(
+        events.iter().any(|e| {
+            text(e, "message").contains("40 more known-bad addresses")
+                && e["attributes"]["oneuptime.window.omitted_count"] == json!("40")
+        }),
+        "expected threat-intel overflow event reporting 40 omitted addresses"
+    );
+    // The internal port scanner (25 ports) MUST outrank the 59 louder external scanners (30 ports).
+    assert!(
+        events.iter().any(|e| {
+            e["attributes"]["oneuptime.signal"] == json!("port-scan")
+                && text(e, "principalIp") == "10.8.8.8"
+        }),
+        "internal port scan from 10.8.8.8 was displaced by external scanners"
+    );
+
+    let last_result: Value = sqlx::query_scalar(
+        r#"SELECT "lastScanResult" FROM "SecurityTelemetrySource" WHERE "_id" = $1"#,
+    )
+    .bind(source)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        last_result["omittedBySignal"]["threat-intel-traffic"],
+        json!(40),
+        "{last_result}"
+    );
+    assert_eq!(
+        last_result["omittedBySignal"]["port-scan"],
+        json!(10),
+        "{last_result}"
+    );
+    Ok(())
+}

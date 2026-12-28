@@ -29,9 +29,9 @@ use crate::security_data_hooks::common::{date_text, id_of, now as js_now, select
 use crate::security_data_hooks::security_watchlist::{
     import_url_problem, messages as list_messages,
 };
+use crate::security_project_turns::{give_turns_every, Turn};
 use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
-use futures::stream::{self, StreamExt};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::should_block_private_addresses;
 use ou_db_pg::{DbError, InteractionProps, PgRow};
@@ -43,8 +43,10 @@ use ou_security_connectors::transport::{GuardedTransport, HttpRequest, MAX_QUOTE
 use ou_security_connectors::ConnectorTransport;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration as StdDuration, Instant};
+use std::time::Duration as StdDuration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// How many projects' lists are read at once (`maxConcurrentProjects`).
@@ -269,20 +271,9 @@ impl WatchlistUrlReads {
         self
     }
 
-    /// `enqueueProjectsWithDueLists` and `runDueListsForProject`: the due lists of every project,
-    /// [`MAX_CONCURRENT_PROJECTS`] projects at a time, the longest overdue first, while `budget`
-    /// lasts.
-    ///
-    /// # Errors
-    ///
-    /// When the due lists cannot be read.
-    pub async fn read_due_lists(
-        &self,
-        now: DateTime<Utc>,
-        budget: StdDuration,
-    ) -> Result<ReadsPass, String> {
-        let started = Instant::now();
-        let projects: Vec<Uuid> = sqlx::query_scalar(
+    /// Projects with at least one URL watchlist due by `now`, the longest overdue first.
+    async fn projects_with_due_lists(&self, now: DateTime<Utc>) -> Result<Vec<Uuid>, String> {
+        sqlx::query_scalar(
             r#"SELECT "projectId" FROM "SecurityWatchlist"
                WHERE "deletedAt" IS NULL AND "source" = $1 AND "nextImportAt" <= $2
                GROUP BY "projectId"
@@ -292,45 +283,100 @@ impl WatchlistUrlReads {
         .bind(now)
         .fetch_all(&self.deps.pool)
         .await
-        .map_err(|error| format!("The watchlists due to be read could not be read: {error}"))?;
-        let mut pass = ReadsPass {
-            projects: projects.len() as u64,
-            ..ReadsPass::default()
-        };
-        let turns: Vec<Result<ReadsPass, String>> = stream::iter(projects)
-            .map(|project_id| self.read_project(project_id, started, budget))
-            .buffer_unordered(MAX_CONCURRENT_PROJECTS)
-            .collect()
-            .await;
-        for turn in turns {
-            match turn {
-                Ok(turn) => pass.add(turn),
-                Err(error) => {
-                    tracing::error!("SecurityWatchlistUrlImport: {error}");
-                    one_failed("projects", &error);
+        .map_err(|error| format!("The watchlists due to be read could not be read: {error}"))
+    }
+
+    /// `enqueueProjectsWithDueLists` and `runDueListsForProject`: the due lists of every project,
+    /// [`MAX_CONCURRENT_PROJECTS`] projects at a time, the longest overdue first, while `budget`
+    /// lasts. Shares turns across projects via [`give_turns_every`], looking for newly due
+    /// projects every minute so one slow server never stalls other projects.
+    ///
+    /// # Errors
+    ///
+    /// When the due lists cannot be read.
+    pub async fn read_due_lists(
+        &self,
+        now: DateTime<Utc>,
+        budget: StdDuration,
+    ) -> Result<ReadsPass, String> {
+        self.read_due_lists_with_look_interval(now, budget, StdDuration::from_secs(60))
+            .await
+    }
+
+    /// Same as [`Self::read_due_lists`] with an explicit look interval for newly due projects.
+    ///
+    /// # Errors
+    ///
+    /// When the due lists cannot be read.
+    pub async fn read_due_lists_with_look_interval(
+        &self,
+        now: DateTime<Utc>,
+        budget: StdDuration,
+        look_every: StdDuration,
+    ) -> Result<ReadsPass, String> {
+        let started = Instant::now();
+        let deadline = started + budget;
+        let time = || now + Duration::from_std(started.elapsed()).unwrap_or_default();
+        let turns = give_turns_every(
+            "SecurityWatchlistUrlImport",
+            MAX_CONCURRENT_PROJECTS,
+            deadline,
+            look_every,
+            || self.projects_with_due_lists(time()),
+            |project_id, turn_until| async move {
+                match self
+                    .read_project(project_id, time(), turn_until, deadline)
+                    .await
+                {
+                    Ok((pass, has_more)) => Turn {
+                        done: (project_id, pass),
+                        has_more,
+                    },
+                    Err(error) => {
+                        tracing::error!("SecurityWatchlistUrlImport: {error}");
+                        one_failed("projects", &error);
+                        Turn {
+                            done: (project_id, ReadsPass::default()),
+                            has_more: false,
+                        }
+                    }
                 }
-            }
+            },
+        )
+        .await?;
+        let mut seen_projects = HashSet::new();
+        let mut pass = ReadsPass::default();
+        for (project_id, turn) in turns {
+            seen_projects.insert(project_id);
+            pass.add(turn);
         }
+        pass.projects = seen_projects.len() as u64;
         Ok(pass)
     }
 
-    /// One project's turn: its due lists, the longest overdue first, while the job has time
-    /// (`runDueListsForProject`).
+    /// One project's turn: its due lists, the longest overdue first, while the turn and job have
+    /// time (`runDueListsForProject`).
     async fn read_project(
         &self,
         project_id: Uuid,
-        started: Instant,
-        budget: StdDuration,
-    ) -> Result<ReadsPass, String> {
-        let now = js_now();
+        now: DateTime<Utc>,
+        turn_until: Instant,
+        deadline: Instant,
+    ) -> Result<(ReadsPass, bool), String> {
         let lists = self.due_lists(project_id, now).await.map_err(|error| {
             format!("The due watchlists of project {project_id} could not be read: {error}")
         })?;
         let mut pass = ReadsPass::default();
         let count = lists.len() as u64;
+        let mut has_more = false;
         for (index, list) in lists.iter().enumerate() {
-            if started.elapsed() >= budget {
+            let current = Instant::now();
+            if current >= deadline {
                 pass.left = count - index as u64;
+                break;
+            }
+            if index > 0 && current >= turn_until {
+                has_more = true;
                 break;
             }
             let outcome = self.read_list(list, js_now()).await;
@@ -343,7 +389,7 @@ impl WatchlistUrlReads {
                 pass.failed += 1;
             }
         }
-        Ok(pass)
+        Ok((pass, has_more))
     }
 
     /// A project's lists read from an address that are due by `now`, the longest overdue first.

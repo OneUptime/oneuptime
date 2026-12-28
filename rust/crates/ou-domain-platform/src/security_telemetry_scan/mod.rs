@@ -57,16 +57,18 @@ use ou_security::telemetry_signals::audit::{
     AuditScanRecord, MassDeleteRow, AUDIT_SECURITY_RESOURCE_TYPES, MASS_DELETE_MIN_DELETES,
 };
 use ou_security::telemetry_signals::flow::{
-    build_large_transfer_event, build_threat_intel_traffic_event, select_threat_intel_candidates,
-    FlowPairRow, FlowRowBase, FlowWindow, NetworkSweepRow, PortScanRow, LARGE_TRANSFER_MIN_BYTES,
-    MAX_FLOW_ROWS_PER_SIGNAL, NETWORK_SWEEP_MIN_HOSTS, PORT_SCAN_MIN_PORTS,
+    build_large_transfer_event, build_threat_intel_overflow_event,
+    build_threat_intel_traffic_event, select_threat_intel_candidates, FlowPairRow, FlowRowBase,
+    FlowWindow, NetworkSweepRow, PortScanRow, LARGE_TRANSFER_MIN_BYTES, MAX_FLOW_ROWS_PER_SIGNAL,
+    NETWORK_SWEEP_MIN_HOSTS, PORT_SCAN_MIN_PORTS,
 };
 use ou_security::telemetry_signals::rum::{
     build_user_in_two_countries_event, RumScanSession, RumUserCountriesRow,
     RUM_COUNTRY_WINDOW_IN_MINUTES,
 };
 use ou_security::telemetry_signals::{
-    is_set_aside_signal, signal_of, SecurityTelemetrySourceKind, SECURITY_TELEMETRY_VENDOR_NAME,
+    is_set_aside_signal, signal_of, SecurityTelemetrySignal, SecurityTelemetrySourceKind,
+    SECURITY_TELEMETRY_VENDOR_NAME,
 };
 use ou_security_rules::real_time;
 use ou_workers::ExecutorDeps;
@@ -133,6 +135,8 @@ pub struct WindowRead {
     pub has_more: bool,
     /// The last of the page's rows, when it has.
     pub last: Option<ArrivalPlace>,
+    /// How many matches per signal were above the per-window cap and left out.
+    pub omitted_by_signal: BTreeMap<String, u64>,
 }
 
 fn flow_base(row: &Value) -> FlowRowBase {
@@ -218,6 +222,42 @@ async fn read_flows(
             sample_hosts: rows::texts(row, "sampleHosts"),
         })
         .collect();
+    let mut omitted_by_signal: BTreeMap<String, u64> = BTreeMap::new();
+    let note_omitted =
+        |map: &mut BTreeMap<String, u64>, signal: SecurityTelemetrySignal, count: u64| {
+            if count > 0 {
+                *map.entry(signal.as_str().to_string()).or_insert(0) += count;
+            }
+        };
+    let omitted_from_rows = |subset: &[&Value]| -> u64 {
+        let total = subset
+            .first()
+            .map(|row| u64::try_from(rows::whole(row, "totalRows")).unwrap_or(0))
+            .unwrap_or(0);
+        total.saturating_sub(subset.len() as u64)
+    };
+    let port_scan_rows: Vec<&Value> = pairs_of(statements::PAIR_PORT_SCAN).collect();
+    note_omitted(
+        &mut omitted_by_signal,
+        SecurityTelemetrySignal::PortScan,
+        omitted_from_rows(&port_scan_rows),
+    );
+    let large_transfer_rows: Vec<&Value> = pairs_of(statements::PAIR_LARGE_TRANSFER).collect();
+    note_omitted(
+        &mut omitted_by_signal,
+        SecurityTelemetrySignal::LargeOutboundTransfer,
+        omitted_from_rows(&large_transfer_rows),
+    );
+    let non_probe_sweeps: Vec<&Value> = sweeps
+        .iter()
+        .filter(|row| rows::whole(row, "isProbe") == 0)
+        .collect();
+    note_omitted(
+        &mut omitted_by_signal,
+        SecurityTelemetrySignal::NetworkSweep,
+        omitted_from_rows(&non_probe_sweeps),
+    );
+
     let (mut events, read_again) = probes::examine(
         deps,
         clickhouse,
@@ -232,12 +272,18 @@ async fn read_flows(
         pairs_of(statements::PAIR_LARGE_TRANSFER)
             .filter_map(|row| build_large_transfer_event(&flow_pair(row), &flow_window)),
     );
-    let (known_bad, threat_intel_rows) =
+    let (known_bad, threat_intel_rows, omitted_threat_intel) =
         read_threat_intel_traffic(clickhouse, window, &flow_window).await;
+    note_omitted(
+        &mut omitted_by_signal,
+        SecurityTelemetrySignal::ThreatIntelTraffic,
+        omitted_threat_intel,
+    );
     events.extend(known_bad);
     Ok(WindowRead {
         events,
         records_read: (pairs.len() + sweeps.len()) as u64 + read_again + threat_intel_rows,
+        omitted_by_signal,
         ..WindowRead::default()
     })
 }
@@ -269,15 +315,23 @@ async fn read_threat_intel_traffic(
     clickhouse: &ClickHouseClient,
     window: &TelemetryScanWindow,
     flow_window: &FlowWindow,
-) -> (Vec<NormalizedEvent>, u64) {
+) -> (Vec<NormalizedEvent>, u64, u64) {
     let mut events: Vec<NormalizedEvent> = Vec::new();
     let mut read = 0;
-    if let Err(error) =
-        threat_intel_traffic(clickhouse, window, flow_window, &mut events, &mut read).await
+    let mut omitted = 0;
+    if let Err(error) = threat_intel_traffic(
+        clickhouse,
+        window,
+        flow_window,
+        &mut events,
+        &mut read,
+        &mut omitted,
+    )
+    .await
     {
         tracing::warn!(project_id = %window.project_id, error = %error, "FlowSecurityScan: could not check the project's network flows against threat intel; the window's other findings are stored.");
     }
-    (events, read)
+    (events, read, omitted)
 }
 
 async fn threat_intel_traffic(
@@ -286,6 +340,7 @@ async fn threat_intel_traffic(
     flow_window: &FlowWindow,
     events: &mut Vec<NormalizedEvent>,
     read: &mut u64,
+    omitted: &mut u64,
 ) -> Result<(), String> {
     if !has_indicators_for_project(clickhouse, window.project_id).await? {
         return Ok(());
@@ -313,20 +368,28 @@ async fn threat_intel_traffic(
         Utc::now(),
     )
     .await?;
-    // The addresses listed, by themselves or by a range that holds them, in the order found.
-    let mut known: Vec<String> = Vec::new();
-    for indicator in &indicators {
-        let value = js_trim(indicator.matched_value()).to_string();
-        if candidates.contains(&value) && !known.contains(&value) {
-            known.push(value);
-        }
-    }
+    // Keep candidates' priority order (outbound-called addresses first, then busiest) instead of
+    // arbitrary ClickHouse indicator return order.
+    let matched: HashSet<String> = indicators
+        .iter()
+        .map(|indicator| js_trim(indicator.matched_value()).to_string())
+        .collect();
+    let known: Vec<String> = candidates
+        .iter()
+        .filter(|candidate| matched.contains(candidate.as_str()))
+        .cloned()
+        .collect();
     if known.is_empty() {
         return Ok(());
     }
     let asked: Vec<String> = known
         .iter()
         .take(MAX_FLOW_ROWS_PER_SIGNAL)
+        .cloned()
+        .collect();
+    let omitted_addresses: Vec<String> = known
+        .iter()
+        .skip(MAX_FLOW_ROWS_PER_SIGNAL)
         .cloned()
         .collect();
     let traffic = clickhouse
@@ -342,6 +405,11 @@ async fn threat_intel_traffic(
         .await
         .map_err(|error| error.to_string())?;
     *read += traffic.len() as u64;
+    let total_rows = traffic
+        .first()
+        .map(|row| u64::try_from(rows::whole(row, "totalRows")).unwrap_or(0))
+        .unwrap_or(0);
+    let omitted_rows = total_rows.saturating_sub(traffic.len() as u64);
     for row in &traffic {
         let pair = flow_pair(row);
         let known_address = if known.contains(&pair.dst_ip) {
@@ -355,6 +423,14 @@ async fn threat_intel_traffic(
             &pair,
             flow_window,
             &known_address,
+        ));
+    }
+    if !omitted_addresses.is_empty() || omitted_rows > 0 {
+        *omitted = (omitted_addresses.len() as u64).max(omitted_rows);
+        events.extend(build_threat_intel_overflow_event(
+            flow_window,
+            &omitted_addresses,
+            omitted_rows,
         ));
     }
     Ok(())
@@ -495,6 +571,7 @@ async fn read_audit_log(
         } else {
             None
         },
+        ..WindowRead::default()
     })
 }
 
@@ -742,6 +819,7 @@ async fn scan_source(
     let mut scan = SourceScan::default();
     let mut by_signal: BTreeMap<String, u64> = BTreeMap::new();
     let mut set_aside_by_signal: BTreeMap<String, u64> = BTreeMap::new();
+    let mut omitted_by_signal: BTreeMap<String, u64> = BTreeMap::new();
     let mut windows = 0u64;
     let mut partial = PartialWindow::default();
     let proxies = if kind == SecurityTelemetrySourceKind::Traces {
@@ -821,6 +899,9 @@ async fn scan_source(
                 }
             };
             scan.records_read += read.records_read;
+            for (signal, count) in read.omitted_by_signal {
+                *omitted_by_signal.entry(signal).or_insert(0) += count;
+            }
             for event in store.store(read.events, &window).await? {
                 let signal = signal_of(&event).to_string();
                 if is_set_aside_signal(&signal) {
@@ -853,6 +934,9 @@ async fn scan_source(
         ("scannedTo", json!(iso(cursor))),
     ] {
         result.insert(key.to_string(), value);
+    }
+    if !omitted_by_signal.is_empty() {
+        result.insert("omittedBySignal".to_string(), json!(omitted_by_signal));
     }
     let skipped = Skipped::and(skipped, reads_since.of(storing.passed(cursor)));
     Skipped::write(skipped, previous, now, &mut result);

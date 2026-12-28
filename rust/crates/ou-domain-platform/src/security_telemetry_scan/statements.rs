@@ -282,6 +282,25 @@ fn service_port_condition() -> String {
     format!("dstPort > 0 AND dstPort < {EPHEMERAL_PORT_START}")
 }
 
+/// ClickHouse predicate matching private, loopback, link-local, or ULA addresses: internal hosts
+/// initiating outbound traffic or scans.
+fn private_ip_condition(column: &str) -> String {
+    format!(
+        "((isIPv4String({column}) AND (\
+           isIPAddressInRange({column}, '10.0.0.0/8') \
+           OR isIPAddressInRange({column}, '172.16.0.0/12') \
+           OR isIPAddressInRange({column}, '192.168.0.0/16') \
+           OR isIPAddressInRange({column}, '100.64.0.0/10') \
+           OR isIPAddressInRange({column}, '169.254.0.0/16') \
+           OR isIPAddressInRange({column}, '127.0.0.0/8')\
+         )) OR (isIPv6String({column}) AND (\
+           isIPAddressInRange({column}, 'fc00::/7') \
+           OR isIPAddressInRange({column}, 'fe80::/10') \
+           OR isIPAddressInRange({column}, '::1/128')\
+         )))"
+    )
+}
+
 fn push_is_probe_source(stmt: &mut Statement, probe_addresses: &[String]) {
     if probe_addresses.is_empty() {
         stmt.push_sql("0");
@@ -299,8 +318,10 @@ pub const PAIR_PROBE_PORT_SCAN: &str = "probePortScan";
 pub const PAIR_LARGE_TRANSFER: &str = "largeTransfer";
 
 /// The pairs of addresses of a window that are a port scan or a large transfer
-/// (`buildFlowPairsStatement`), at most `limit` of each signal. What comes from a probe's address
-/// is its own signal, so a probe's scans never push anyone's out of the limit.
+/// (`buildFlowPairsStatement`), at most `limit` of each signal, plus `totalRows` before the limit
+/// so omitted signals are counted. What comes from a probe's address is its own signal, so a
+/// probe's scans never push anyone's out of the limit. Internal sources scanning ports are
+/// prioritized ahead of external scanner noise.
 pub fn flow_pairs(
     database: &str,
     window: &TelemetryScanWindow,
@@ -310,8 +331,9 @@ pub fn flow_pairs(
     probe_addresses: &[String],
 ) -> Statement {
     let ports = service_port_condition();
+    let is_internal_src = private_ip_condition("srcIp");
     let mut stmt = Statement::from_sql(
-        "SELECT srcIp, dstIp, signal, ports, samplePorts, flows, bytes, packets, topPort, topProtocol, firstSeen, lastSeen, deviceId FROM (SELECT srcIp, dstIp, ",
+        "SELECT srcIp, dstIp, signal, ports, samplePorts, flows, bytes, packets, topPort, topProtocol, firstSeen, lastSeen, deviceId, count() OVER (PARTITION BY signal) AS totalRows FROM (SELECT srcIp, dstIp, ",
     );
     push_is_probe_source(&mut stmt, probe_addresses);
     stmt.push_sql(&format!(
@@ -324,38 +346,44 @@ pub fn flow_pairs(
     push_table(&mut stmt, database, FLOWS);
     push_flow_where(&mut stmt, window);
     stmt.push_sql(&format!(
-        " GROUP BY srcIp, dstIp HAVING isPortScan OR isLargeTransfer) ARRAY JOIN arrayConcat(if(isPortScan, [if(isProbe, '{PAIR_PROBE_PORT_SCAN}', '{PAIR_PORT_SCAN}')], []), if(isLargeTransfer, ['{PAIR_LARGE_TRANSFER}'], [])) AS signal ORDER BY signal ASC, if(signal = '{PAIR_LARGE_TRANSFER}', bytes, ports) DESC, srcIp ASC, dstIp ASC LIMIT "
+        " GROUP BY srcIp, dstIp HAVING isPortScan OR isLargeTransfer) ARRAY JOIN arrayConcat(if(isPortScan, [if(isProbe, '{PAIR_PROBE_PORT_SCAN}', '{PAIR_PORT_SCAN}')], []), if(isLargeTransfer, ['{PAIR_LARGE_TRANSFER}'], [])) AS signal ORDER BY signal ASC, if(signal = '{PAIR_PORT_SCAN}', toUInt8({is_internal_src}), toUInt8(0)) DESC, if(signal = '{PAIR_LARGE_TRANSFER}', bytes, ports) DESC, srcIp ASC, dstIp ASC LIMIT "
     ));
     push_limit(&mut stmt, limit);
     stmt.push_sql(" BY signal");
     stmt
 }
 
-/// The addresses of a window, the busiest first: what threat intel is asked about
-/// (`buildFlowAddressesStatement`).
+/// The addresses of a window that threat intel is asked about (`buildFlowAddressesStatement`):
+/// destinations contacted from an internal/private address come first (so low-volume outbound
+/// beacons are never displaced by noisy inbound scanners), followed by the busiest addresses.
 pub fn flow_addresses(database: &str, window: &TelemetryScanWindow, limit: usize) -> Statement {
-    let mut stmt = Statement::from_sql(
-        "SELECT address, count() AS flows FROM (SELECT arrayJoin([srcIp, dstIp]) AS address FROM ",
-    );
+    let is_internal_src = private_ip_condition("srcIp");
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT address, max(isOutbound) AS isOutbound, count() AS flows FROM (SELECT pair.1 AS address, pair.2 AS isOutbound FROM (SELECT arrayJoin([(dstIp, toUInt8({is_internal_src})), (srcIp, toUInt8(0))]) AS pair FROM "
+    ));
     push_table(&mut stmt, database, FLOWS);
     push_flow_where(&mut stmt, window);
-    stmt.push_sql(") GROUP BY address ORDER BY flows DESC, address ASC LIMIT ");
+    stmt.push_sql(")) GROUP BY address ORDER BY isOutbound DESC, flows DESC, address ASC LIMIT ");
     push_limit(&mut stmt, limit);
     stmt
 }
 
 /// The window's traffic with `addresses`, one row per pair and port
-/// (`buildFlowsOfAddressesStatement`). The addresses - a network's hosts and people - are kept
-/// out of ClickHouse's records, as sets the bloom filters over `srcIp` and `dstIp` still prune by.
+/// (`buildFlowsOfAddressesStatement`). Outbound traffic from an internal host to a known-bad
+/// destination is ordered first regardless of byte count, followed by the largest transfers, plus
+/// `totalRows` before `LIMIT` so omitted rows are counted.
 pub fn flows_of_addresses(
     database: &str,
     window: &TelemetryScanWindow,
     addresses: &[String],
     limit: usize,
 ) -> Statement {
+    let is_internal_src = private_ip_condition("srcIp");
     let mut stmt = Statement::from_sql(
-        "SELECT srcIp, dstIp, dstPort AS topPort, protocol AS topProtocol, sum(octets) AS bytes, sum(packets) AS packets, count() AS flows, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM ",
+        "SELECT srcIp, dstIp, topPort, topProtocol, bytes, packets, flows, firstSeen, lastSeen, deviceId, count() OVER () AS totalRows FROM (SELECT srcIp, dstIp, dstPort AS topPort, protocol AS topProtocol, sum(octets) AS bytes, sum(packets) AS packets, count() AS flows, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId, toUInt8(dstIp IN ",
     );
+    stmt.push_text_in_list(addresses, true);
+    stmt.push_sql(&format!(" AND {is_internal_src}) AS isOutbound FROM "));
     push_table(&mut stmt, database, FLOWS);
     push_flow_where(&mut stmt, window);
     stmt.push_sql(" AND (srcIp IN ");
@@ -363,14 +391,15 @@ pub fn flows_of_addresses(
     stmt.push_sql(" OR dstIp IN ");
     stmt.push_text_in_list(addresses, true);
     stmt.push_sql(
-        ") GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY bytes DESC, srcIp ASC, dstIp ASC LIMIT ",
+        ") GROUP BY srcIp, dstIp, dstPort, protocol) ORDER BY isOutbound DESC, bytes DESC, srcIp ASC, dstIp ASC LIMIT ",
     );
     push_limit(&mut stmt, limit);
     stmt
 }
 
 /// The addresses of a window that reached one service port on many hosts
-/// (`buildNetworkSweepsStatement`), at most `limit` of the probes' and of everyone else's.
+/// (`buildNetworkSweepsStatement`), at most `limit` of the probes' and of everyone else's, plus
+/// `totalRows` before `LIMIT BY` so omitted sweeps are counted.
 pub fn network_sweeps(
     database: &str,
     window: &TelemetryScanWindow,
@@ -383,7 +412,9 @@ pub fn network_sweeps(
         .map(i64::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let mut stmt = Statement::from_sql("SELECT srcIp, dstPort, ");
+    let mut stmt = Statement::from_sql(
+        "SELECT srcIp, dstPort, isProbe, hosts, sampleHosts, flows, bytes, packets, firstSeen, lastSeen, deviceId, count() OVER (PARTITION BY isProbe) AS totalRows FROM (SELECT srcIp, dstPort, ",
+    );
     push_is_probe_source(&mut stmt, probe_addresses);
     stmt.push_sql(" AS isProbe, uniqExact(dstIp) AS hosts, groupUniqArray(10)(dstIp) AS sampleHosts, count() AS flows, sum(octets) AS bytes, sum(packets) AS packets, min(flowStartAt) AS firstSeen, max(flowEndAt) AS lastSeen, any(toString(networkDeviceId)) AS deviceId FROM ");
     push_table(&mut stmt, database, FLOWS);
@@ -393,7 +424,7 @@ pub fn network_sweeps(
         service_port_condition()
     ));
     push_number(&mut stmt, min_hosts);
-    stmt.push_sql(" ORDER BY isProbe ASC, hosts DESC, srcIp ASC, dstPort ASC LIMIT ");
+    stmt.push_sql(") ORDER BY isProbe ASC, hosts DESC, srcIp ASC, dstPort ASC LIMIT ");
     push_limit(&mut stmt, limit);
     stmt.push_sql(" BY isProbe");
     stmt
