@@ -6460,7 +6460,7 @@
                         "memory",
                         "claim"
                     ],
-                    "description": "disk: on the node's disk, for as long as the pod lives. memory: in the node's memory, within the pod's memory limit. claim: a volume of storageClass for each pod. Empty keeps the log in the container."
+                    "description": "disk (default): on the node's disk, for as long as the pod lives. memory: in the node's memory, within the pod's memory limit. claim: a volume of storageClass for each pod. Empty keeps the log in the container, where a restart loses unflushed telemetry."
                 },
                 "size": {
                     "type": "string",

@@ -8,10 +8,11 @@
 # the per-service entry wins and no duplicate is emitted.
 #
 # app also mounts its PostgreSQL password as a file of its own
-# (oneuptime-postgres-password, tests/postgres-password-file_test.yaml) and
+# (oneuptime-postgres-password, tests/postgres-password-file_test.yaml),
 # what the chart found in its values (oneuptime-chart-findings,
-# tests/chart-findings_test.yaml), so each count of app's volumes and mounts
-# below includes those two.
+# tests/chart-findings_test.yaml), and telemetry's write-ahead log
+# (telemetry-wal, tests/telemetry-wal_test.yaml), so each count of app's
+# volumes and mounts below includes those three.
 suite: extra env and volume precedence
 release:
   name: oneuptime
@@ -91,10 +92,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 4
+          count: 5
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 4
+          count: 5
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -135,10 +136,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 3
+          count: 4
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 3
+          count: 4
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -371,7 +372,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 5
+          count: 6
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -470,11 +471,11 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 3
-      # Only the PostgreSQL password's and the chart findings' own mounts: none for "injected".
+          count: 4
+      # Only the PostgreSQL password's, chart findings' and telemetry WAL's own mounts: none for "injected".
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
