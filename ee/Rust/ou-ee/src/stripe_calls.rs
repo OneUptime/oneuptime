@@ -8,6 +8,7 @@
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use crate::billing::{
@@ -48,6 +49,8 @@ const STATUSES_REFUSING_PAYMENT_METHOD_UPDATE: [&str; 1] = ["incomplete"];
 const REPLACED_SUBSCRIPTION_METADATA_KEY: &str = "replacedSubscriptionId";
 /// How long a second request for the same replacement gets the first one's answer.
 const SAME_REPLACEMENT_FOR_SECS: i64 = 600;
+/// Maximum pages read when paginating a Stripe list endpoint (`limit=100` -> up to `2,000` items).
+const MAX_STRIPE_LIST_PAGES: usize = 20;
 /// Ends a subscription on a last invoice, which gives back the unused part of what was paid.
 const WITH_FINAL_INVOICE: [(&str, &str); 2] = [("invoice_now", "true"), ("prorate", "true")];
 
@@ -184,7 +187,11 @@ impl StripeApi<'_> {
             .metadata
             .iter()
             .find(|(key, _)| *key == REPLACED_SUBSCRIPTION_METADATA_KEY);
-        let key = replaced.map(|(_, replaced_id)| replacement_key(replaced_id, Utc::now()));
+        let scope = format!(
+            "metered:{trial_end}:{}",
+            request.promo_code.unwrap_or_default()
+        );
+        let key = replaced.map(|(_, replaced_id)| replacement_key(replaced_id, &scope, Utc::now()));
         let created = self.post("/subscriptions", &params, key.as_deref()).await?;
         let metered_subscription_id = text(&created["id"]);
         for plan in request.server_metered_plans {
@@ -192,8 +199,13 @@ impl StripeApi<'_> {
                 metered_plan_subscription_id: Some(&metered_subscription_id),
                 ..MeteredPlanReportOptions::default()
             };
-            plan.report_quantity_to_billing_provider(request.project_id, options)
-                .await?;
+            if let Err(err) = plan
+                .report_quantity_to_billing_provider(request.project_id, options)
+                .await
+            {
+                let _ = self.end_subscription(&metered_subscription_id, &[]).await;
+                return Err(err);
+            }
         }
         Ok(MeteredSubscription {
             metered_subscription_id,
@@ -519,6 +531,41 @@ impl StripeApi<'_> {
         self.read(|| self.get("/payment_methods", &params)).await
     }
 
+    async fn list_all_payment_methods(
+        &self,
+        customer_id: &str,
+        payment_method_type: &str,
+    ) -> Result<Vec<Value>, CallError> {
+        let mut items = Vec::new();
+        let mut starting_after: Option<String> = None;
+        for _ in 0..MAX_STRIPE_LIST_PAGES {
+            let mut params = vec![
+                ("customer", customer_id),
+                ("type", payment_method_type),
+                ("limit", "100"),
+            ];
+            if let Some(ref cursor) = starting_after {
+                params.push(("starting_after", cursor.as_str()));
+            }
+            let page = self.read(|| self.get("/payment_methods", &params)).await?;
+            let rows = list_data(&page);
+            let next_cursor = page["has_more"]
+                .as_bool()
+                .filter(|&more| more)
+                .and_then(|_| {
+                    rows.last()
+                        .and_then(|item| id_of(&item["id"]))
+                        .map(str::to_string)
+                });
+            items.extend(rows.iter().cloned());
+            let Some(cursor) = next_cursor else {
+                break;
+            };
+            starting_after = Some(cursor);
+        }
+        Ok(items)
+    }
+
     /// Node's `getPaymentMethods`: cards, UK, US and EU bank accounts, the
     /// customer's default first. With methods and no default, the first is
     /// made the default and the subscriptions follow it.
@@ -526,17 +573,17 @@ impl StripeApi<'_> {
         &self,
         customer_id: &str,
     ) -> Result<Vec<PaymentMethod>, BillingError> {
-        let cards = self.list_payment_methods(customer_id, "card", None).await?;
+        let cards = self.list_all_payment_methods(customer_id, "card").await?;
         let sepa = self
-            .list_payment_methods(customer_id, "sepa_debit", None)
+            .list_all_payment_methods(customer_id, "sepa_debit")
             .await?;
         let us_bank = self
-            .list_payment_methods(customer_id, "us_bank_account", None)
+            .list_all_payment_methods(customer_id, "us_bank_account")
             .await?;
         let bacs = self
-            .list_payment_methods(customer_id, "bacs_debit", None)
+            .list_all_payment_methods(customer_id, "bacs_debit")
             .await?;
-        let mut methods: Vec<PaymentMethod> = list_data(&cards)
+        let mut methods: Vec<PaymentMethod> = cards
             .iter()
             .map(|card| {
                 payment_method(
@@ -553,8 +600,7 @@ impl StripeApi<'_> {
         ];
         for (list, kind, details) in accounts {
             methods.extend(
-                list_data(list)
-                    .iter()
+                list.iter()
                     .map(|account| payment_method(account, kind, &account[details])),
             );
         }
@@ -777,7 +823,7 @@ impl StripeApi<'_> {
         self.assert_payment_method_belongs_to_customer(customer_id, payment_method_id)
             .await?;
         let methods = self.get_payment_methods(customer_id).await?;
-        if methods.len() == 1 {
+        if methods.len() <= 1 {
             return Err(BillingError::BadData(
                 MIN_REQUIRED_PAYMENT_METHOD_NOT_MET.to_string(),
             ));
@@ -835,19 +881,35 @@ impl StripeApi<'_> {
     // Invoices
     // ------------------------------------------------------------------
 
-    /// Node's `getInvoices`: one page of 100, oldest first.
+    /// Lists invoices for `customer_id`, paginating across pages of 100, oldest first.
     pub(crate) async fn get_invoices(
         &self,
         customer_id: &str,
     ) -> Result<Vec<Invoice>, BillingError> {
-        let page = self
-            .get("/invoices", &[("customer", customer_id), ("limit", "100")])
-            .await?;
         let now = Utc::now();
-        let mut invoices: Vec<Invoice> = list_data(&page)
-            .iter()
-            .map(|invoice| invoice_from(invoice, now, false))
-            .collect();
+        let mut invoices = Vec::new();
+        let mut starting_after: Option<String> = None;
+        for _ in 0..MAX_STRIPE_LIST_PAGES {
+            let mut params = vec![("customer", customer_id), ("limit", "100")];
+            if let Some(ref cursor) = starting_after {
+                params.push(("starting_after", cursor.as_str()));
+            }
+            let page = self.get("/invoices", &params).await?;
+            let rows = list_data(&page);
+            let next_cursor = page["has_more"]
+                .as_bool()
+                .filter(|&more| more)
+                .and_then(|_| {
+                    rows.last()
+                        .and_then(|item| id_of(&item["id"]))
+                        .map(str::to_string)
+                });
+            invoices.extend(rows.iter().map(|invoice| invoice_from(invoice, now, false)));
+            let Some(cursor) = next_cursor else {
+                break;
+            };
+            starting_after = Some(cursor);
+        }
         invoices.sort_by_key(|invoice| invoice.invoice_date);
         Ok(invoices)
     }
@@ -1087,7 +1149,8 @@ impl StripeApi<'_> {
             // In place of one whose first payment failed too: under the same key Stripe would
             // answer with that one again.
             let unpaid = replaced_flat.first().and_then(|left| id_of(&left["id"]));
-            let key = replacement_key(unpaid.unwrap_or(request.subscription_id), now);
+            let scope = format!("{target_price}:{qty_str}:{trial_str}");
+            let key = replacement_key(unpaid.unwrap_or(request.subscription_id), &scope, now);
             let created = self
                 .post(
                     "/subscriptions",
@@ -1365,13 +1428,12 @@ impl StripeApi<'_> {
         if line1.is_none() && line2.is_none() && country.is_none() {
             params.push(("address[line1]", ""));
             params.push(("address[line2]", ""));
+            params.push(("address[country]", ""));
         } else {
             if let Some(ref l1) = line1 {
                 params.push(("address[line1]", l1.as_str()));
             }
-            if let Some(ref l2) = line2 {
-                params.push(("address[line2]", l2.as_str()));
-            }
+            params.push(("address[line2]", line2.as_deref().unwrap_or("")));
             if let Some(ref c) = country {
                 params.push(("address[country]", c.as_str()));
             }
@@ -1468,10 +1530,12 @@ fn replacements_of(made: &[Value], replaced_id: &str) -> Vec<Value> {
 }
 
 /// The key a replacement is asked for with, so that two servers that replace a subscription at
-/// the same moment make one. It is another after a while, as Stripe keeps a failure under it too.
-fn replacement_key(replaced_id: &str, now: DateTime<Utc>) -> String {
+/// the same moment make one. Includes a digest of the target plan/quantity/trial so switching
+/// parameters after a failed attempt does not collide with Stripe's idempotency cache.
+fn replacement_key(replaced_id: &str, scope: &str, now: DateTime<Utc>) -> String {
     let period = now.timestamp() / SAME_REPLACEMENT_FOR_SECS;
-    format!("replace-{replaced_id}-{period}")
+    let digest = hex::encode(Sha256::digest(scope.as_bytes()));
+    format!("replace-{replaced_id}-{}-{period}", &digest[..16])
 }
 
 fn subscription_trial_end(subscription: &Value) -> Option<DateTime<Utc>> {
@@ -1668,10 +1732,17 @@ mod tests {
     #[test]
     fn a_replacement_asked_for_again_has_the_same_key_for_ten_minutes() {
         let first = at(1_700_000_400, 0);
-        let key = replacement_key("sub_1", first);
-        assert_eq!(replacement_key("sub_1", at(1_700_000_999, 999)), key);
-        assert_ne!(replacement_key("sub_1", at(1_700_001_000, 0)), key);
-        assert_ne!(replacement_key("sub_2", first), key);
+        let key = replacement_key("sub_1", "price_a:1:", first);
+        assert_eq!(
+            replacement_key("sub_1", "price_a:1:", at(1_700_000_999, 999)),
+            key
+        );
+        assert_ne!(
+            replacement_key("sub_1", "price_a:1:", at(1_700_001_000, 0)),
+            key
+        );
+        assert_ne!(replacement_key("sub_2", "price_a:1:", first), key);
+        assert_ne!(replacement_key("sub_1", "price_b:1:", first), key);
     }
 
     #[test]

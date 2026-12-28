@@ -98,7 +98,7 @@ async fn make_customer(
     let customer = made.map_err(|err| billing_error_response(err, headers))?;
     let written = sqlx::query(
         r#"UPDATE "Project" SET "paymentProviderCustomerId" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(&customer)

@@ -6503,3 +6503,126 @@ async fn only_a_purchase_in_force_or_a_known_plan_pays_for_usage() -> TestResult
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn marketplace_invoice_find_skips_stripe_and_payment_method_delete_serializes_with_lock(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mock = MockStripe::default();
+    let base = mock.serve().await?;
+    let stripe: Arc<dyn BillingProvider> =
+        Arc::new(StripeBillingProvider::new("sk_test_hooks", Some(base))?.with_retry_scale_ms(1));
+
+    let mkt_project = insert_project(
+        &pool,
+        "MarketplaceNoCustomer",
+        None,
+        Some("price_growth_m"),
+        None,
+        None,
+        Some("active"),
+        None,
+        Some("AWS"),
+    )
+    .await?;
+    let card_project = insert_project(
+        &pool,
+        "CardDeleteLock",
+        Some("cus_del_lock"),
+        Some("price_growth_m"),
+        Some("sub_del_lock"),
+        None,
+        Some("active"),
+        None,
+        None,
+    )
+    .await?;
+
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(Arc::clone(&stripe)),
+        plans: test_plans(),
+        ..BillingHookRuntime::default()
+    }));
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, runtime)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    // 1. BillingInvoiceHooks::on_before_find allows cloud-marketplace projects with no Stripe customer.
+    let inv_table = find_table(BILLING_INVOICE_TABLE).ok_or("BillingInvoice table")?;
+    let mut mkt_props = InteractionProps::root();
+    mkt_props.tenant_id = Some(mkt_project.to_string());
+    let found = svc
+        .find_by(inv_table, Map::new(), None, None, 0, 10, &mkt_props, false)
+        .await?;
+    assert!(found.rows.is_empty());
+    assert!(mock.take_calls().is_empty());
+
+    // 2. BillingPaymentMethodHooks::on_before_delete acquires lock via row projectId when root
+    //    deletes without tenant_id, and skips lock cleanly when no rows match.
+    let pm_table = find_table(BILLING_PAYMENT_METHOD_TABLE).ok_or("BillingPaymentMethod table")?;
+    let pm_row_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BillingPaymentMethod"
+               (_id, "projectId", "paymentProviderCustomerId", "paymentProviderPaymentMethodId",
+                "paymentMethodType", "last4Digits", "isDefault", version)
+           VALUES ($1, $2, 'cus_del_lock', 'pm_drop', 'Visa', '4242', false, 1)"#,
+    )
+    .bind(pm_row_id)
+    .bind(card_project)
+    .execute(&pool)
+    .await?;
+    let card1 = json!({"id": "pm_keep", "card": {"brand": "visa", "last4": "1111"}});
+    let card2 = json!({"id": "pm_drop", "card": {"brand": "visa", "last4": "4242"}});
+    mock.on(
+        "GET /payment_methods/pm_drop",
+        vec![reply(
+            200,
+            json!({"id": "pm_drop", "customer": "cus_del_lock"}),
+        )],
+    );
+    mock.on(
+        "GET /payment_methods",
+        vec![
+            reply(200, json!({"data": [card1, card2], "has_more": false})),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /customers/cus_del_lock",
+        vec![reply(
+            200,
+            json!({"id": "cus_del_lock", "invoice_settings": {"default_payment_method": "pm_keep"}}),
+        )],
+    );
+    mock.on(
+        "POST /payment_methods/pm_drop/detach",
+        vec![reply(200, json!({"id": "pm_drop"}))],
+    );
+    mock.on("GET /subscriptions", vec![list(json!([]), false)]);
+
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(pm_row_id));
+    svc.delete_by(pm_table, DeleteBy::new(query, InteractionProps::root()))
+        .await?;
+    assert!(mock
+        .take_calls()
+        .iter()
+        .any(|c| c.route() == "POST /payment_methods/pm_drop/detach"));
+
+    let mut missing = Map::new();
+    missing.insert("_id".to_string(), json!(Uuid::new_v4()));
+    svc.delete_by(pm_table, DeleteBy::new(missing, InteractionProps::root()))
+        .await?;
+    assert!(mock.take_calls().is_empty());
+    Ok(())
+}
