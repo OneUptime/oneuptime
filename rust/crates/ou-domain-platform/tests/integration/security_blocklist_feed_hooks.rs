@@ -19,6 +19,7 @@ use ou_db_pg::{
     UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_blocklist_reconciler::{reconcile_project, ReconcileDeps};
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, match_blocklist_secret, md5_hex, render_blocklist_feed,
     verify_blocklist_secret, BlocklistFeedFormat, SecretMatchKind,
@@ -32,9 +33,11 @@ use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryPlatformStore, PlatformConfig, PlatformDomainState, PlatformStore,
     SecurityBlocklistFeedRecord,
 };
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::PgJobQueue;
 use ou_schema_ir::PgTableDescriptor;
 use ou_security::InMemoryRateLimitStore;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row};
@@ -1088,5 +1091,281 @@ async fn a_feed_says_a_blocks_case_and_until_when_and_lists_each_address_once_in
             "{family}"
         );
     }
+    Ok(())
+}
+
+/// Cisco's `.md5` fetch confirms held enforcement only when its checksum equals the checksum of
+/// the list the firewall last fetched in full; an older slower fetch cannot overwrite a newer
+/// confirmed list; a changed held set queues an `onlyDue` reconcile; and `usualFetchIntervalInSeconds`
+/// is left untouched for the health job (#21784).
+#[tokio::test]
+async fn md5_fetch_confirms_only_matching_list_cas_guards_older_fetch_and_queues_reconcile(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let base = Utc::now() - Duration::minutes(20);
+    let at = |mins: i64| base + Duration::minutes(mins);
+
+    let add_block = |ip: &'static str, created: chrono::DateTime<Utc>| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "SecurityBlock" (
+                       "_id", "version", "projectId", "indicatorType", "value",
+                       "action", "state", "reach", "source", "createdByActorType",
+                       "createdAt", "updatedAt"
+                   ) VALUES ($1, 1, $2, 'IpAddress', $3, 'Block', 'Active', 'Edge', 'Person', 'System', $4, $4)"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(ip)
+            .bind(created)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+
+    let b1 = add_block("35.205.11.131", at(0)).await?;
+    let enc_secret = "blocklist-md5-parity-test-secret-0123456789";
+    let config = PlatformConfig {
+        encryption_secret: enc_secret.to_string(),
+        token_signing_key: enc_secret.to_string(),
+        ..PlatformConfig::default()
+    };
+    let feed_id = Uuid::new_v4();
+    let secret = "md5-parity-secret-0123456789abcdef";
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.to_string(),
+            project_id: project.to_string(),
+            name: "Cisco SI Feed".to_string(),
+            secret_hash: Some(hash_blocklist_secret(secret, enc_secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: Vec::new(),
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+
+    let state = Arc::new(PlatformDomainState::for_server(
+        config,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(LocalCacheBackend::new(64)),
+        ModelEventEmitters::recording(),
+        &EnvSource::from_pairs([(SERVER_PRODUCTS_ENV_VAR, r#"{"securityEvents":true}"#)]),
+    ));
+    let app = common::router(Arc::clone(&state));
+    let exec_deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service(&pool)?),
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let rec_deps = ReconcileDeps::from_executor_deps(&exec_deps, SsrfPolicy::default());
+
+    let feed_row = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"SELECT "servedConfirmedAt", "servedValues", "servedCount", "servedBodyMd5",
+                          "usualFetchIntervalInSeconds"
+                   FROM "SecurityBlocklistFeed" WHERE "_id" = $1"#,
+            )
+            .bind(feed_id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let block_state = |block_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                r#"SELECT "state" FROM "SecurityBlockEnforcement"
+                   WHERE "securityBlockId" = $1 AND "destinationKey" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(block_id)
+            .bind(format!("Feed:{feed_id}"))
+            .fetch_optional(&pool)
+            .await
+        }
+    };
+    let drain_reconciles = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Value>(
+                r#"DELETE FROM "ou_jobs" WHERE "waiting_dedup_key" = $1 RETURNING "payload""#,
+            )
+            .bind(format!("security-blocklist-reconcile-{project}"))
+            .fetch_all(&pool)
+            .await
+        }
+    };
+
+    // 1. Fetching `.md5` BEFORE any full list fetch must NOT confirm enforcement or queue reconcile.
+    state.config.set_now(Some(at(1)));
+    let md5_before = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt.md5"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(md5_before.status, StatusCode::OK);
+    let row = feed_row().await?;
+    assert!(row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("servedConfirmedAt")?
+        .is_none());
+    assert!(row.try_get::<Option<Value>, _>("servedValues")?.is_none());
+    assert!(row.try_get::<Option<String>, _>("servedBodyMd5")?.is_none());
+    assert!(row
+        .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")?
+        .is_none());
+    assert!(drain_reconciles().await?.is_empty());
+
+    reconcile_project(&rec_deps, project, at(1), false).await?;
+    assert_eq!(block_state(b1).await?.as_deref(), Some("Pending"));
+
+    // 2. Full list fetch writes held values/MD5, leaves usualFetchIntervalInSeconds NULL, and queues an `onlyDue` reconcile.
+    state.config.set_now(Some(at(2)));
+    let full1 = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(full1.status, StatusCode::OK);
+    let full1_body = String::from_utf8(full1.body)?;
+    let full1_md5 = md5_hex(&full1_body);
+    let row = feed_row().await?;
+    assert_eq!(
+        row.try_get::<Option<chrono::DateTime<Utc>>, _>("servedConfirmedAt")?
+            .map(|t| t.timestamp()),
+        Some(at(2).timestamp())
+    );
+    assert_eq!(
+        row.try_get::<Option<Value>, _>("servedValues")?,
+        Some(json!(["35.205.11.131"]))
+    );
+    assert_eq!(row.try_get::<Option<i32>, _>("servedCount")?, Some(1));
+    assert_eq!(
+        row.try_get::<Option<String>, _>("servedBodyMd5")?
+            .as_deref(),
+        Some(full1_md5.as_str())
+    );
+    assert!(row
+        .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")?
+        .is_none());
+    let queued = drain_reconciles().await?;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["data"]["onlyDue"], json!(true));
+
+    reconcile_project(&rec_deps, project, at(2), true).await?;
+    assert_eq!(block_state(b1).await?.as_deref(), Some("Applied"));
+
+    // 3. Matching `.md5` fetch refreshes `servedConfirmedAt` without touching `servedBodyMd5` or queueing reconcile.
+    state.config.set_now(Some(at(6)));
+    let md5_same = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt.md5"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(md5_same.status, StatusCode::OK);
+    assert_eq!(String::from_utf8(md5_same.body)?, full1_md5);
+    let row = feed_row().await?;
+    assert_eq!(
+        row.try_get::<Option<chrono::DateTime<Utc>>, _>("servedConfirmedAt")?
+            .map(|t| t.timestamp()),
+        Some(at(6).timestamp())
+    );
+    assert!(row
+        .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")?
+        .is_none());
+    assert!(drain_reconciles().await?.is_empty());
+
+    // 4. A second block is added: `.md5` changes and MUST NOT mark the new block Applied until full fetch.
+    let b2 = add_block("198.51.100.7", at(7)).await?;
+    state.config.set_now(Some(at(8)));
+    let md5_changed = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt.md5"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(md5_changed.status, StatusCode::OK);
+    let row = feed_row().await?;
+    assert_eq!(
+        row.try_get::<Option<chrono::DateTime<Utc>>, _>("servedConfirmedAt")?
+            .map(|t| t.timestamp()),
+        Some(at(6).timestamp())
+    );
+    assert_eq!(
+        row.try_get::<Option<Value>, _>("servedValues")?,
+        Some(json!(["35.205.11.131"]))
+    );
+    assert_eq!(
+        row.try_get::<Option<String>, _>("servedBodyMd5")?
+            .as_deref(),
+        Some(full1_md5.as_str())
+    );
+    assert!(drain_reconciles().await?.is_empty());
+
+    reconcile_project(&rec_deps, project, at(8), false).await?;
+    assert_eq!(block_state(b1).await?.as_deref(), Some("Applied"));
+    assert_eq!(block_state(b2).await?.as_deref(), Some("Pending"));
+
+    // 5. Full fetch at t=9 confirms both blocks and queues reconcile; reconciler marks b2 Applied.
+    state.config.set_now(Some(at(9)));
+    let full2 = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(full2.status, StatusCode::OK);
+    assert_eq!(drain_reconciles().await?.len(), 1);
+    reconcile_project(&rec_deps, project, at(9), true).await?;
+    assert_eq!(block_state(b2).await?.as_deref(), Some("Applied"));
+
+    // 6. An older slower fetch (t=5 < servedConfirmedAt t=9) must NOT overwrite the newer confirmed state.
+    state.config.set_now(Some(at(5)));
+    let stale_full = common::send(
+        &app,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{secret}/blocklist.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(stale_full.status, StatusCode::OK);
+    let row = feed_row().await?;
+    assert_eq!(
+        row.try_get::<Option<chrono::DateTime<Utc>>, _>("servedConfirmedAt")?
+            .map(|t| t.timestamp()),
+        Some(at(9).timestamp())
+    );
+    assert_eq!(
+        row.try_get::<Option<Value>, _>("servedValues")?,
+        Some(json!(["35.205.11.131", "198.51.100.7"]))
+    );
+    assert!(row
+        .try_get::<Option<i32>, _>("usualFetchIntervalInSeconds")?
+        .is_none());
     Ok(())
 }

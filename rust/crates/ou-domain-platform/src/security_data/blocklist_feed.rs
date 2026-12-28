@@ -8,6 +8,7 @@ use crate::security_data_hooks::common::date_text;
 use crate::security_data_hooks::network_address_block::{
     contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
+use crate::security_data_hooks::security_blocklist_jobs::{queue_reconciles, ReconcileOptions};
 use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret, revoke_blocklist_feed_secret,
     rotate_blocklist_feed_secret, MadeBlocklistFeedSecret,
@@ -601,11 +602,96 @@ struct BlocklistFetchAudit<'a> {
     headers: &'a RequestHeaders,
     feed_family: Option<&'a str>,
     list_md5: &'a str,
+    is_md5: bool,
     file_name: &'a str,
     auth_method: &'a str,
     secret_match: SecretMatchKind,
     served_status_code: i32,
     now: DateTime<Utc>,
+}
+
+/// Writes what the firewall holds using a compare-and-set on `servedConfirmedAt` (Node's
+/// `SecurityBlocklistFeedServe.writeHeld`), so a slower concurrent fetch never overwrites a
+/// newer list with an older one. `list_md5` is `None` for `.md5` companion requests, which
+/// confirm the last-fetched list without changing `servedBodyMd5`. Returns `true` when the row
+/// was updated.
+#[allow(clippy::too_many_arguments)]
+async fn write_held_feed_state(
+    pool: &PgPool,
+    feed_uuid: Uuid,
+    project_uuid: Uuid,
+    initial_confirmed_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    served_entries: &[&str],
+    is_held_set_changed: bool,
+    list_md5: Option<&str>,
+) -> bool {
+    let entry_count = i32::try_from(served_entries.len()).unwrap_or(i32::MAX);
+    let mut expected = initial_confirmed_at;
+
+    for attempt in 0..2 {
+        if expected.is_some_and(|prev| prev >= now) {
+            return false;
+        }
+        let write_set = is_held_set_changed || attempt > 0;
+        let updated = sqlx::query(
+            r#"UPDATE "SecurityBlocklistFeed"
+               SET "servedConfirmedAt" = $2,
+                   "servedValues" = CASE WHEN $3 THEN $4 ELSE "servedValues" END,
+                   "servedCount" = CASE WHEN $3 THEN $5 ELSE "servedCount" END,
+                   "servedBodyMd5" = COALESCE($6, "servedBodyMd5"),
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL
+                 AND "servedConfirmedAt" IS NOT DISTINCT FROM $7
+                 AND ("servedConfirmedAt" IS NULL OR "servedConfirmedAt" < $2)"#,
+        )
+        .bind(feed_uuid)
+        .bind(now)
+        .bind(write_set)
+        .bind(json!(served_entries))
+        .bind(entry_count)
+        .bind(list_md5)
+        .bind(expected)
+        .execute(pool)
+        .await;
+
+        match updated {
+            Ok(res) if res.rows_affected() > 0 => return true,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    feed_id = %feed_uuid,
+                    project_id = %project_uuid,
+                    %error,
+                    "SecurityBlocklistFeed: could not update held list state"
+                );
+                return false;
+            }
+        }
+
+        let current: Option<Option<DateTime<Utc>>> = match sqlx::query_scalar(
+            r#"SELECT "servedConfirmedAt"
+               FROM "SecurityBlocklistFeed"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(feed_uuid)
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(row) => row,
+            Err(_) => return false,
+        };
+        let Some(Some(current_confirmed)) = current else {
+            return false;
+        };
+        if current_confirmed >= now {
+            return false;
+        }
+        expected = Some(current_confirmed);
+    }
+    false
 }
 
 async fn record_blocklist_feed_fetch_audit(
@@ -625,7 +711,8 @@ async fn record_blocklist_feed_fetch_audit(
             .headers
             .get(header::USER_AGENT)
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.chars().take(500).collect::<String>());
+            .map(|s| s.trim().chars().take(500).collect::<String>())
+            .filter(|s| !s.is_empty());
         let protected = protected_blocks(&audit.feed.protected_addresses);
         let served_entries: Vec<&str> = audit
             .feed
@@ -641,10 +728,15 @@ async fn record_blocklist_feed_fetch_audit(
         let entry_count = i32::try_from(served_entries.len()).unwrap_or(i32::MAX);
         let used_prev = audit.secret_match == SecretMatchKind::Previous;
 
-        let prev_meta: Option<(Option<DateTime<Utc>>, Option<String>)> = match sqlx::query_as(
-            r#"SELECT "lastFetchedAt", "servedBodyMd5"
-               FROM "SecurityBlocklistFeed"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        type PrevFeedMeta = (
+            Option<DateTime<Utc>>,
+            Option<String>,
+            Option<serde_json::Value>,
+        );
+        let prev_meta: Option<PrevFeedMeta> = match sqlx::query_as(
+            r#"SELECT "servedConfirmedAt", "servedBodyMd5", "servedValues"
+                   FROM "SecurityBlocklistFeed"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(feed_uuid)
         .fetch_optional(pool)
@@ -662,32 +754,56 @@ async fn record_blocklist_feed_fetch_audit(
             }
         };
 
-        let (interval_secs, is_changed) = match prev_meta {
-            Some((prev_ts, prev_md5)) => {
-                let delta = prev_ts.and_then(|p| {
-                    let d = (audit.now - p).num_seconds();
-                    (d > 0).then(|| i32::try_from(d).unwrap_or(i32::MAX))
-                });
-                let changed = prev_md5.as_deref() != Some(audit.list_md5);
-                (delta, changed)
+        let (prev_confirmed_at, prev_md5, prev_values) = match prev_meta {
+            Some((confirmed_at, md5, vals)) => {
+                let held: Vec<String> = vals
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s,
+                        other => other.to_string(),
+                    })
+                    .collect();
+                (confirmed_at, md5, held)
             }
-            None => (None, true),
+            None => (None, None, Vec::new()),
         };
 
+        // An `.md5` request proves the firewall holds the list only when the checksum equals the
+        // checksum of the list it last fetched in full (Node's `holdsList`).
+        let holds_list = !audit.is_md5 || prev_md5.as_deref() == Some(audit.list_md5);
+        let same_held_values = prev_values.len() == served_entries.len()
+            && prev_values
+                .iter()
+                .zip(served_entries.iter())
+                .all(|(a, b)| a.as_str() == *b);
+        let is_held_set_changed = holds_list && (prev_confirmed_at.is_none() || !same_held_values);
+        let is_changed = prev_md5.as_deref() != Some(audit.list_md5);
+
+        let wrote_held = if holds_list {
+            write_held_feed_state(
+                pool,
+                feed_uuid,
+                project_uuid,
+                prev_confirmed_at,
+                audit.now,
+                &served_entries,
+                is_held_set_changed,
+                (!audit.is_md5).then_some(audit.list_md5),
+            )
+            .await
+        } else {
+            false
+        };
+
+        // Leave `usualFetchIntervalInSeconds` exclusively to the feed health job so `.md5` +
+        // list pairs do not distort the median poll interval.
         if let Err(error) = sqlx::query(
             r#"UPDATE "SecurityBlocklistFeed"
                SET "lastFetchedAt" = $2,
                    "lastFetchSourceIp" = COALESCE($3, "lastFetchSourceIp"),
                    "lastFetchUserAgent" = COALESCE($4, "lastFetchUserAgent"),
-                   "usualFetchIntervalInSeconds" = CASE
-                       WHEN $5::int4 IS NULL THEN "usualFetchIntervalInSeconds"
-                       WHEN "usualFetchIntervalInSeconds" IS NULL THEN $5
-                       ELSE (("usualFetchIntervalInSeconds" * 3 + $5) / 4)::integer
-                   END,
-                   "servedValues" = $6,
-                   "servedCount" = $7,
-                   "servedConfirmedAt" = $2,
-                   "servedBodyMd5" = $8,
                    "stoppedReadingToldAt" = NULL,
                    "version" = "version" + 1,
                    "updatedAt" = NOW()
@@ -697,10 +813,6 @@ async fn record_blocklist_feed_fetch_audit(
         .bind(audit.now)
         .bind(&source_ip)
         .bind(&user_agent)
-        .bind(interval_secs)
-        .bind(json!(served_entries))
-        .bind(entry_count)
-        .bind(audit.list_md5)
         .execute(pool)
         .await
         {
@@ -742,6 +854,20 @@ async fn record_blocklist_feed_fetch_audit(
                 %error,
                 "SecurityBlocklistFeed: could not insert feed fetch audit row"
             );
+        }
+
+        if wrote_held && is_held_set_changed {
+            let pid = project_uuid.to_string();
+            let _ = queue_reconciles(
+                Some(pool),
+                None,
+                &[pid.as_str()],
+                ReconcileOptions {
+                    only_due: true,
+                    delay: None,
+                },
+            )
+            .await;
         }
     } else if let Err(err) = state
         .store
@@ -931,7 +1057,7 @@ async fn handle_blocklist_feed_fetch(
     let served_status_code: i32 = if is_not_modified { 304 } else { 200 };
 
     // Record detailed fetch metadata in PostgreSQL (or store fallback) so firewall reads
-    // provide proof of enforcement and feed health checks know usualFetchIntervalInSeconds.
+    // confirm enforcement only when the firewall actually holds the list.
     if !is_head {
         record_blocklist_feed_fetch_audit(
             state,
@@ -940,6 +1066,7 @@ async fn handle_blocklist_feed_fetch(
                 headers,
                 feed_family: feed_family.as_deref(),
                 list_md5: &list_md5,
+                is_md5: parsed_file.is_md5,
                 file_name,
                 auth_method,
                 secret_match,

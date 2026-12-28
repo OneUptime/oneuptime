@@ -57,7 +57,9 @@ use ou_workers::ExecutorDeps;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -408,6 +410,50 @@ fn firing_names(signal: &SecurityDetectionSignal) -> impl Iterator<Item = &str> 
         .filter(|name| !name.is_empty())
 }
 
+/// Open cases of one ingest pass, kept in read order (`createdAt DESC`, matching Node's
+/// insertion-ordered `Map`) so a new detection always joins the newest open case with the same
+/// grouping key rather than the one with the smallest random UUID.
+#[derive(Default)]
+struct OpenCases {
+    order: Vec<Uuid>,
+    by_id: HashMap<Uuid, OpenCase>,
+}
+
+impl OpenCases {
+    fn push(&mut self, case: OpenCase) {
+        let id = case.id;
+        if self.by_id.insert(id, case).is_none() {
+            self.order.push(id);
+        }
+    }
+
+    fn insert_front(&mut self, case: OpenCase) {
+        let id = case.id;
+        let existed = self.by_id.insert(id, case).is_some();
+        if existed {
+            self.order.retain(|existing| *existing != id);
+        }
+        self.order.insert(0, id);
+    }
+
+    fn contains_key(&self, id: &Uuid) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    fn get_mut(&mut self, id: &Uuid) -> Option<&mut OpenCase> {
+        self.by_id.get_mut(id)
+    }
+
+    fn find_by_grouping_key(&self, grouping_key: &str) -> Option<Uuid> {
+        self.order.iter().find_map(|id| {
+            self.by_id
+                .get(id)
+                .filter(|case| case.grouping_key == grouping_key)
+                .map(|case| case.id)
+        })
+    }
+}
+
 /// The project's open cases the signals may land in: `case_ids`, which hold a detection one of
 /// them may repeat, and those grouped by `grouping_keys`.
 async fn read_open_cases(
@@ -416,7 +462,7 @@ async fn read_open_cases(
     open_status_ids: &[Uuid],
     case_ids: &[Uuid],
     grouping_keys: &[String],
-) -> Result<BTreeMap<Uuid, OpenCase>, String> {
+) -> Result<OpenCases, String> {
     let rows = sqlx::query(
         r#"SELECT "_id", "securityCasePriorityId", "groupingKey", "entities",
                   "mitreTactics", "mitreTechniques"
@@ -435,31 +481,28 @@ async fn read_open_cases(
     .fetch_all(pool)
     .await
     .map_err(|e| format!("SecurityCase could not be read: {e}"))?;
-    let mut cases = BTreeMap::new();
+    let mut cases = OpenCases::default();
     for row in rows {
         let Ok(id) = row.try_get::<Uuid, _>("_id") else {
             continue;
         };
-        cases.insert(
+        cases.push(OpenCase {
             id,
-            OpenCase {
-                id,
-                priority_id: row.try_get("securityCasePriorityId").ok().flatten(),
-                grouping_key: row
-                    .try_get::<Option<String>, _>("groupingKey")
+            priority_id: row.try_get("securityCasePriorityId").ok().flatten(),
+            grouping_key: row
+                .try_get::<Option<String>, _>("groupingKey")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            entities: read_security_entities(
+                row.try_get::<Option<Value>, _>("entities")
                     .ok()
                     .flatten()
-                    .unwrap_or_default(),
-                entities: read_security_entities(
-                    row.try_get::<Option<Value>, _>("entities")
-                        .ok()
-                        .flatten()
-                        .as_ref(),
-                ),
-                mitre_tactics: text_list(row.try_get("mitreTactics").ok().flatten()),
-                mitre_techniques: text_list(row.try_get("mitreTechniques").ok().flatten()),
-            },
-        );
+                    .as_ref(),
+            ),
+            mitre_tactics: text_list(row.try_get("mitreTactics").ok().flatten()),
+            mitre_techniques: text_list(row.try_get("mitreTechniques").ok().flatten()),
+        });
     }
     Ok(cases)
 }
@@ -469,7 +512,7 @@ async fn read_open_cases(
 fn find_repeated<'a>(
     detections: &'a [KnownDetection],
     signal: &SecurityDetectionSignal,
-    open_cases: &BTreeMap<Uuid, OpenCase>,
+    open_cases: &OpenCases,
 ) -> Option<&'a KnownDetection> {
     let fingerprint = cut_short_detection_text(&signal.fingerprint);
     let in_open_case =
@@ -590,7 +633,7 @@ async fn record_signal(
     recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
     detections: &mut Vec<KnownDetection>,
-    open_cases: &mut BTreeMap<Uuid, OpenCase>,
+    open_cases: &mut OpenCases,
     result: &mut SecurityCaseIngestResult,
 ) -> Result<(), Failure> {
     if let Some(repeated) = find_repeated(detections, signal, open_cases).cloned() {
@@ -611,11 +654,7 @@ async fn record_signal(
 
     let grouping_key =
         security_case_grouping_key(signal.group_value.as_deref(), &signal.fingerprint);
-    if let Some(joined) = open_cases
-        .values()
-        .find(|case| case.grouping_key == grouping_key)
-        .map(|case| case.id)
-    {
+    if let Some(joined) = open_cases.find_by_grouping_key(&grouping_key) {
         let detection = join_case(recording, signal, joined, open_cases).await?;
         detections.push(detection);
         result.detections_added += 1;
@@ -623,7 +662,7 @@ async fn record_signal(
     }
 
     let (opened, detection) = open_case(recording, signal, &grouping_key).await?;
-    open_cases.insert(opened.id, opened);
+    open_cases.insert_front(opened);
     detections.push(detection);
     result.cases_opened += 1;
     result.detections_added += 1;
@@ -944,7 +983,7 @@ async fn join_case(
     recording: Recording<'_>,
     signal: &SecurityDetectionSignal,
     case_id: Uuid,
-    open_cases: &mut BTreeMap<Uuid, OpenCase>,
+    open_cases: &mut OpenCases,
 ) -> Result<KnownDetection, Failure> {
     let deps = recording.deps;
     // The timeline names the detection before what it changes on the case.
@@ -1002,7 +1041,7 @@ async fn widen_case(
     Recording { deps, values, .. }: Recording<'_>,
     case_id: Uuid,
     signal: &SecurityDetectionSignal,
-    open_cases: &mut BTreeMap<Uuid, OpenCase>,
+    open_cases: &mut OpenCases,
 ) -> Result<(), Failure> {
     let Some(case) = open_cases.get_mut(&case_id) else {
         return Ok(());
@@ -1061,7 +1100,7 @@ async fn record_repeat(
     signal: &SecurityDetectionSignal,
     detection: &KnownDetection,
     case_id: Uuid,
-    open_cases: &mut BTreeMap<Uuid, OpenCase>,
+    open_cases: &mut OpenCases,
     detections: &mut [KnownDetection],
 ) -> Result<(), Failure> {
     let deps = recording.deps;
@@ -1161,6 +1200,35 @@ mod tests {
         assert_eq!(
             detection_added_markdown("x", "High"),
             "⚡ New detection: **x** (High)."
+        );
+    }
+
+    #[test]
+    fn open_cases_join_newest_by_read_order_not_smallest_uuid() {
+        let older_small_id = Uuid::from_u128(1);
+        let newer_large_id = Uuid::from_u128(u128::MAX - 1);
+        let opened_now_id = Uuid::from_u128(u128::MAX);
+        let make = |id| OpenCase {
+            id,
+            priority_id: None,
+            grouping_key: "entity:alice".to_string(),
+            entities: Vec::new(),
+            mitre_tactics: Vec::new(),
+            mitre_techniques: Vec::new(),
+        };
+        let mut cases = OpenCases::default();
+        // SQL returns newest first (`ORDER BY createdAt DESC`): newer_large_id before older_small_id.
+        cases.push(make(newer_large_id));
+        cases.push(make(older_small_id));
+        assert_eq!(
+            cases.find_by_grouping_key("entity:alice"),
+            Some(newer_large_id)
+        );
+        // A case opened later in the same batch goes to the front.
+        cases.insert_front(make(opened_now_id));
+        assert_eq!(
+            cases.find_by_grouping_key("entity:alice"),
+            Some(opened_now_id)
         );
     }
 }

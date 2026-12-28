@@ -405,6 +405,8 @@ pub async fn unname_records(
         case_ids.insert(id);
     }
 
+    delete_case_step_checks(pool, project_id, &valid_names).await?;
+
     let _ =
         rederive_case_priorities(pool, service, project_id, &detections.match_case_ids, now).await;
 
@@ -954,6 +956,11 @@ pub async fn unname_cases(
             continue;
         }
 
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| format!("unnameCases tx begin {id}: {e}"))?;
+
         sqlx::query(
             r#"UPDATE "SecurityCase"
                SET "title" = $3,
@@ -970,14 +977,78 @@ pub async fn unname_cases(
         .bind(&next_entities)
         .bind(&next_gk)
         .bind(&next_desc)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| format!("unnameCases update {id}: {e}"))?;
+
+        sqlx::query(
+            r#"DELETE FROM "SecurityCaseStepCheck"
+               WHERE "projectId" = $1
+                 AND "securityCaseId" = $2
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM unnest($3::text[]) AS erased(name)
+                     WHERE strpos(lower(COALESCE("stepKey", '')), lower(erased.name)) > 0
+                        OR strpos(lower(COALESCE("evidence"::text, '')), lower(erased.name)) > 0
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS erased(name)
+                     WHERE strpos(lower(COALESCE("evidence"::text, '')), lower(erased.name)) > 0
+                   )
+                 )"#,
+        )
+        .bind(project_id)
+        .bind(id)
+        .bind(names_of(names))
+        .bind(json_names_of(names))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("unnameCases delete step checks {id}: {e}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("unnameCases tx commit {id}: {e}"))?;
 
         changed_ids.push(id);
     }
 
     Ok(changed_ids)
+}
+
+/// Deletes any remaining `SecurityCaseStepCheck` rows in `project_id` whose `stepKey` or
+/// `evidence` still names an erased person (including cases already rewritten in an earlier
+/// pass), so the next check pass re-checks the step under the token.
+pub async fn delete_case_step_checks(
+    pool: &PgPool,
+    project_id: Uuid,
+    names: &[ErasedName],
+) -> Result<u64, String> {
+    let raw_names = names_of(names);
+    if raw_names.is_empty() {
+        return Ok(0);
+    }
+    let result = sqlx::query(
+        r#"DELETE FROM "SecurityCaseStepCheck"
+           WHERE "projectId" = $1
+             AND (
+               EXISTS (
+                 SELECT 1 FROM unnest($2::text[]) AS erased(name)
+                 WHERE strpos(lower(COALESCE("stepKey", '')), lower(erased.name)) > 0
+                    OR strpos(lower(COALESCE("evidence"::text, '')), lower(erased.name)) > 0
+               )
+               OR EXISTS (
+                 SELECT 1 FROM unnest($3::text[]) AS erased(name)
+                 WHERE strpos(lower(COALESCE("evidence"::text, '')), lower(erased.name)) > 0
+               )
+             )"#,
+    )
+    .bind(project_id)
+    .bind(&raw_names)
+    .bind(json_names_of(names))
+    .execute(pool)
+    .await
+    .map_err(|e| format!("deleteCaseStepChecks: {e}"))?;
+    Ok(result.rows_affected())
 }
 
 /// Deletes the erased user's `SecurityEntityRisk` rows directly (`deleteEntityRisk`).

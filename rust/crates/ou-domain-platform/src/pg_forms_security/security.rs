@@ -1278,8 +1278,8 @@ impl PgPlatformStore {
             return Ok(());
         };
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let prev_row: Option<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT "projectId", "lastFetchedAt"
+        let prev_row: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "projectId"
                FROM "SecurityBlocklistFeed"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -1288,20 +1288,10 @@ impl PgPlatformStore {
         .await
         .map_err(failed)?;
 
-        if let Some((project_uuid, prev_fetched_at)) = prev_row {
-            let interval_secs: Option<i32> = prev_fetched_at.and_then(|prev| {
-                let delta = (fetched_at - prev).num_seconds();
-                (delta > 0).then(|| i32::try_from(delta).unwrap_or(i32::MAX))
-            });
-
+        if let Some(project_uuid) = prev_row {
             sqlx::query(
                 r#"UPDATE "SecurityBlocklistFeed"
                    SET "lastFetchedAt" = $2,
-                       "usualFetchIntervalInSeconds" = CASE
-                           WHEN $3::int4 IS NULL THEN "usualFetchIntervalInSeconds"
-                           WHEN "usualFetchIntervalInSeconds" IS NULL THEN $3
-                           ELSE (("usualFetchIntervalInSeconds" * 3 + $3) / 4)::integer
-                       END,
                        "stoppedReadingToldAt" = NULL,
                        "version" = "version" + 1,
                        "updatedAt" = now()
@@ -1309,7 +1299,6 @@ impl PgPlatformStore {
             )
             .bind(feed_uuid)
             .bind(fetched_at)
-            .bind(interval_secs)
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
