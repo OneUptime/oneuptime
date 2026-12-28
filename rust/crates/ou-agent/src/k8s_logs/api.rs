@@ -30,6 +30,12 @@ const IDLE_CONNECTIONS: usize = 8;
 /// How much of an error's text is told.
 const TOLD_CHARS: usize = 300;
 
+/// Maximum response body size read for a single Kubernetes API JSON answer (32 MiB).
+const MAX_API_ANSWER_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum error body size read when formatting a non-2xx API error (64 KiB).
+const MAX_API_ERROR_BYTES: usize = 64 * 1024;
+
 /// A question the API did not answer as asked.
 #[derive(Debug)]
 pub(crate) struct ApiError {
@@ -139,6 +145,7 @@ impl KubernetesApi {
         let http = connecting_within(builder, CONNECT_WITHIN)
             .http1_only()
             .pool_max_idle_per_host(IDLE_CONNECTIONS)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|error| cannot_use(told(&error)))?;
@@ -291,8 +298,16 @@ async fn opened(request: RequestBuilder, answer_within: Duration) -> Result<Resp
     if status.is_success() {
         return Ok(response);
     }
-    let said = timeout(CONNECT_WITHIN, response.text()).await;
-    let said = said.ok().and_then(Result::ok).unwrap_or_default();
+    let mut response = response;
+    let said_bytes = timeout(
+        CONNECT_WITHIN,
+        read_bounded_prefix(&mut response, MAX_API_ERROR_BYTES),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    let said = String::from_utf8_lossy(&said_bytes).into_owned();
     // Kubernetes says why in the `message` of a Status object.
     let said = serde_json::from_str::<Value>(&said)
         .ok()
@@ -305,13 +320,50 @@ async fn opened(request: RequestBuilder, answer_within: Duration) -> Result<Resp
     })
 }
 
-/// Sends a request and gives its whole answer.
+async fn read_bounded_prefix(
+    response: &mut Response,
+    limit: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut out = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        let room = limit.saturating_sub(out.len());
+        if room == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Sends a request and gives its whole answer, bounded to [`MAX_API_ANSWER_BYTES`].
 pub(crate) async fn answer_to(request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
     let answer = async {
-        let response = opened(request, ANSWER_WITHIN).await?;
-        let body = response.bytes().await;
-        body.map(Into::into)
-            .map_err(|error| ApiError::new(told(&error)))
+        let mut response = opened(request, ANSWER_WITHIN).await?;
+        if response
+            .content_length()
+            .is_some_and(|len| len as usize > MAX_API_ANSWER_BYTES)
+        {
+            return Err(ApiError::new(format!(
+                "Kubernetes API response exceeded {MAX_API_ANSWER_BYTES} bytes"
+            )));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| ApiError::new(told(&error)))?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_API_ANSWER_BYTES {
+                return Err(ApiError::new(format!(
+                    "Kubernetes API response exceeded {MAX_API_ANSWER_BYTES} bytes"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     };
     timeout(ANSWER_WITHIN, answer).await.unwrap_or_else(|_| {
         Err(ApiError::new(format!(

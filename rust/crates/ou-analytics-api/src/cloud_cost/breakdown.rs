@@ -251,14 +251,22 @@ pub fn compare(current: Breakdown, previous: Breakdown) -> Comparison {
             previous_amount: 0.0,
         })
         .collect();
+    let mut share_index: HashMap<String, usize> = shares
+        .iter()
+        .enumerate()
+        .map(|(idx, share)| (share.key.clone(), idx))
+        .collect();
     for share in previous.shares {
-        match shares.iter_mut().find(|known| known.key == share.key) {
-            Some(known) => known.previous_amount = share.amount,
-            None => shares.push(ComparedShare {
+        if let Some(&idx) = share_index.get(&share.key) {
+            shares[idx].previous_amount = share.amount;
+        } else {
+            let idx = shares.len();
+            share_index.insert(share.key.clone(), idx);
+            shares.push(ComparedShare {
                 key: share.key,
                 amount: 0.0,
                 previous_amount: share.amount,
-            }),
+            });
         }
     }
     let mut rest: Vec<ComparedRest> = current

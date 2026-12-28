@@ -30,6 +30,9 @@ const CLUSTER_LABELS: [&str; 2] = ["cluster_id", "cluster"];
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 const PEAKS_WITHIN: Duration = Duration::from_secs(120);
 
+/// Maximum response body size read from a Prometheus query (32 MiB).
+const MAX_PROMETHEUS_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 /// A Prometheus to read memory peaks from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Prometheus {
@@ -462,9 +465,26 @@ async fn ask(
         None => request,
     };
     let failed = |error: reqwest::Error| format!("did not answer: {}", told(&error.without_url()));
-    let answer = request.send().await.map_err(failed)?;
+    let mut answer = request.send().await.map_err(failed)?;
     let status = answer.status();
-    let text = answer.text().await.map_err(failed)?;
+    if answer
+        .content_length()
+        .is_some_and(|len| len as usize > MAX_PROMETHEUS_RESPONSE_BYTES)
+    {
+        return Err(format!(
+            "answered with more than {MAX_PROMETHEUS_RESPONSE_BYTES} bytes"
+        ));
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(failed)? {
+        if raw.len().saturating_add(chunk.len()) > MAX_PROMETHEUS_RESPONSE_BYTES {
+            return Err(format!(
+                "answered with more than {MAX_PROMETHEUS_RESPONSE_BYTES} bytes"
+            ));
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&raw);
     if !status.is_success() {
         let text: String = text.trim().chars().take(200).collect();
         let answered = format!("answered HTTP {status} {}", without_quotes(&text));

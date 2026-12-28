@@ -12,6 +12,7 @@ use ou_config::each_once;
 use ou_db_pg::{DbError, PgRow};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
+use std::fmt;
 
 /// `OpenStackCollectionMethod.Agent`: the OpenStack agent sends the data.
 pub(super) const AGENT: &str = "Agent";
@@ -287,7 +288,7 @@ pub(super) fn normalize_options(value: &Value) -> Result<Value, DbError> {
 }
 
 /// `OpenStackCredential`: one of the two kinds a probe logs in with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Credential {
     /// The better of the two: it can be limited to reading, and can expire.
     Application { id: String, secret: String },
@@ -298,6 +299,32 @@ pub(super) enum Credential {
         project_name: String,
         project_domain_name: String,
     },
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Application { id, .. } => f
+                .debug_struct("Credential::Application")
+                .field("id", id)
+                .field("secret", &"[REDACTED]")
+                .finish(),
+            Self::Password {
+                username,
+                user_domain_name,
+                project_name,
+                project_domain_name,
+                ..
+            } => f
+                .debug_struct("Credential::Password")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .field("user_domain_name", user_domain_name)
+                .field("project_name", project_name)
+                .field("project_domain_name", project_domain_name)
+                .finish(),
+        }
+    }
 }
 
 impl Credential {
@@ -680,5 +707,23 @@ mod tests {
             kept,
             Some(vec!["RegionOne".to_string(), "RegionTwo".to_string()])
         );
+    }
+
+    #[test]
+    fn credential_debug_redacts_secrets() {
+        let app = Credential::Application {
+            id: "app-id-1".to_string(),
+            secret: "app-secret-value".to_string(),
+        };
+        assert!(!format!("{app:?}").contains("app-secret-value"));
+
+        let pw = Credential::Password {
+            username: "admin".to_string(),
+            password: "pw-secret-value".to_string(),
+            user_domain_name: "Default".to_string(),
+            project_name: "proj".to_string(),
+            project_domain_name: "Default".to_string(),
+        };
+        assert!(!format!("{pw:?}").contains("pw-secret-value"));
     }
 }

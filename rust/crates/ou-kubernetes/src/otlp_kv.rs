@@ -159,12 +159,12 @@ pub fn kv_string_list(kv_list: Option<&Value>, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The plain strings of an `arrayValue` (its truthy `stringValue`s), as the parser's
-/// command / args / accessModes loops read them.
+/// The plain strings of an `arrayValue` (its truthy `stringValue` / `string_value`s), as the
+/// parser's command / args / accessModes loops read them.
 pub fn array_strings(array_value: Option<&Value>) -> Vec<String> {
     entries(array_value)
         .iter()
-        .filter_map(|item| item.get("stringValue"))
+        .filter_map(|item| field(item, "stringValue", "string_value"))
         .filter(|text| is_truthy(Some(text)))
         .map(to_js_string)
         .collect()
@@ -257,5 +257,13 @@ mod tests {
         assert_eq!(rec.get("flag"), Some(&json!("false")));
         let snake_items = array_items(kv_node(Some(&edge), "snake_arr"));
         assert_eq!(snake_items.len(), 1);
+        let snake_strs = json!({
+            "values": [
+                {"string_value": "sh"},
+                {"stringValue": "-c"},
+                {"string_value": ""}
+            ]
+        });
+        assert_eq!(array_strings(Some(&snake_strs)), vec!["sh", "-c"]);
     }
 }

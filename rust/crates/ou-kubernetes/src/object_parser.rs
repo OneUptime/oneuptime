@@ -416,7 +416,11 @@ pub fn parse_pod_object(object: &Value) -> Option<ParsedObject> {
                         kind = key.to_string();
                         if let Some(inner) = entry
                             .get("value")
-                            .and_then(|value| value.get("kvlistValue"))
+                            .and_then(|value| {
+                                value
+                                    .get("kvlistValue")
+                                    .or_else(|| value.get("kvlist_value"))
+                            })
                             .filter(|inner| crate::js::is_truthy(Some(inner)))
                         {
                             source = [

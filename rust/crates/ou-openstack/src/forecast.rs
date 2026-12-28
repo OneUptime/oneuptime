@@ -3,6 +3,7 @@
 //! used, by least squares, against what there is. Past a year out it says it is not growing,
 //! because nobody plans around a line that far off.
 
+use crate::capacity::compare_f64_asc;
 use crate::capacity_series::{series_key, SeriesRow};
 use crate::capacity_snapshot::{CapacityForecastRow, FORECAST_MINIMUM_HOURS};
 use ou_kubernetes::js_builtins::serialize_number;
@@ -55,11 +56,7 @@ pub fn sort_growth_samples(samples: &[GrowthSample]) -> Vec<GrowthSample> {
         .copied()
         .filter(|sample| sample.time.is_finite() && sample.value.is_finite())
         .collect();
-    sorted.sort_by(|first, second| {
-        (first.time - second.time)
-            .partial_cmp(&0.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    sorted.sort_by(|first, second| compare_f64_asc(first.time, second.time));
     sorted
 }
 
