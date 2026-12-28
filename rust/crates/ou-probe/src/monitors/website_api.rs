@@ -20,13 +20,13 @@ use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestF
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::Utc;
-use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use indexmap::IndexMap;
 use ou_config::js_json;
 use ou_http_kit::{
-    causes, classify_ip, given_up_after, header_texts, most_telling, multipart_form_of_text,
-    pinned_client_direct, trusting_process_roots, unanswered_reason, AddressTier, NotConnected,
-    SsrfError, SsrfPolicy,
+    causes, classify_ip, clean_header_name, clean_header_value, ensure_empty_body_content_length,
+    given_up_after, header_texts, most_telling, multipart_form_of_text, pinned_client_direct,
+    trusting_process_roots, unanswered_reason, AddressTier, NotConnected, SsrfError, SsrfPolicy,
 };
 use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;
@@ -960,11 +960,14 @@ async fn prepare_http_attempt_request(
     let mut req_headers = HeaderMap::new();
     for (k, _) in &header_pairs {
         let val_filled = filled_iter.next().unwrap_or_default();
-        if let (Ok(hn), Ok(hv)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&val_filled),
-        ) {
-            req_headers.insert(hn, hv);
+        match clean_header_name(k) {
+            Ok(Some(hn)) => {
+                req_headers.insert(hn, clean_header_value(&val_filled));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return Err(body_not_sent("INVALID_REQUEST_HEADER", &err));
+            }
         }
     }
 
@@ -1342,10 +1345,12 @@ async fn run_single_http_attempt(
 
         let remaining = remaining_attempt_budget(attempt_deadline)?;
         let send_start = Instant::now();
+        let mut hop_headers = pinned.headers.clone();
+        ensure_empty_body_content_length(&hop.method, &mut hop_headers, hop.body.as_ref());
         let mut req = pinned
             .client
             .request(hop.method.clone(), pinned.url.clone())
-            .headers(pinned.headers.clone());
+            .headers(hop_headers);
         if let Some(ref b) = hop.body {
             // Node's ApiMonitor/axios sends bodies on GET too; only HEAD omits a body.
             if hop.method != Method::HEAD {

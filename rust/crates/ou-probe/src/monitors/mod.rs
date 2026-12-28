@@ -1381,13 +1381,19 @@ fn extract_port(val: Option<&Value>) -> Option<u16> {
     }
 }
 
-fn extract_string_map(val: Option<&Value>) -> BTreeMap<String, String> {
+/// Extracts HTTP request headers from a monitor step JSON object, converting strings,
+/// numbers, and booleans to text as Node's axios does (#21665).
+fn extract_request_headers(val: Option<&Value>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     if let Some(map) = val.and_then(Value::as_object) {
         for (k, v) in map {
-            if let Some(s) = v.as_str() {
-                out.insert(k.clone(), s.to_string());
-            }
+            let text = match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            out.insert(k.clone(), text);
         }
     }
     out
@@ -4212,11 +4218,18 @@ mod tests {
     }
 
     #[test]
-    fn string_maps_keep_only_string_values() {
-        let map = extract_string_map(Some(&json!({ "a": "1", "b": 2, "c": null })));
-        assert_eq!(map, BTreeMap::from([("a".to_string(), "1".to_string())]));
-        assert!(extract_string_map(Some(&json!("not a map"))).is_empty());
-        assert!(extract_string_map(None).is_empty());
+    fn request_headers_keep_strings_numbers_and_booleans() {
+        let map = extract_request_headers(Some(&json!({ "a": "1", "b": 2, "c": true, "d": null })));
+        assert_eq!(
+            map,
+            BTreeMap::from([
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string()),
+                ("c".to_string(), "true".to_string()),
+            ])
+        );
+        assert!(extract_request_headers(Some(&json!("not a map"))).is_empty());
+        assert!(extract_request_headers(None).is_empty());
     }
 
     #[test]

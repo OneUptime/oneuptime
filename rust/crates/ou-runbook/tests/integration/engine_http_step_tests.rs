@@ -359,7 +359,7 @@ async fn the_output_reads_as_node_writes_it() -> TestResult {
         "{output}"
     );
     assert!(
-        output.ends_with("\nBody: {\n  \"count\": 2,\n  \"status\": \"ok\"\n}"),
+        output.ends_with("\nBody: {\n  \"status\": \"ok\",\n  \"count\": 2\n}"),
         "{output}"
     );
     // A JSON string is the text it holds.
@@ -608,7 +608,8 @@ async fn the_steps_headers_go_as_axios_sends_them() -> TestResult {
         "{}",
         result.output
     );
-    // A name or a value Node's http module will not send fails the step.
+    // A name Node's http module will not send fails the step; values with line breaks or
+    // Latin-1 accents are cleaned and sent as axios does (#21665).
     assert_eq!(
         refusal(
             &worker,
@@ -617,13 +618,147 @@ async fn the_steps_headers_go_as_axios_sends_them() -> TestResult {
         .await,
         "Header name must be a valid HTTP token [\"bad name\"]"
     );
-    assert_eq!(
-        refusal(
-            &worker,
-            json!({ "url": url, "headers": { "x-split": "a\r\nb" } })
-        )
-        .await,
-        "Invalid character in header content [\"x-split\"]"
+    let cleaned = worker
+        .execute_http_step(&http_step(json!({
+            "url": url,
+            "headers": { "x-team": "a\r\nb", "  x-accent  ": "h\u{e9}" },
+        })))
+        .await;
+    assert!(cleaned.success, "{cleaned:?}");
+    assert!(
+        cleaned.output.contains("x-team=ab"),
+        "expected cleaned header value, got {}",
+        cleaned.output
+    );
+    server.abort();
+    Ok(())
+}
+
+/// Regression tests for #21664 and #21665:
+/// - Empty POST/PUT/PATCH sends `Content-Length: 0` (passes 411-enforcing servers).
+/// - `Content-Type: application/x-www-form-urlencoded` encodes a JSON object body as form fields.
+/// - JSON body with runbook variables and JSON response bodies preserve key order and integer numbers.
+#[tokio::test]
+async fn http_step_form_encoding_content_length_zero_and_json_key_order(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String, String)>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_req = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                if let Ok(mut guard) = seen_req.lock() {
+                    guard.push((
+                        first_line.clone(),
+                        head.to_ascii_lowercase(),
+                        body.to_string(),
+                    ));
+                }
+                let reply_body = r#"{"n":1,"f":2,"e":3}"#;
+                let has_len_zero = head.to_ascii_lowercase().contains("\r\ncontent-length: 0");
+                let reply = if first_line.contains("/require-len") && !has_len_zero {
+                    "HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                        reply_body.len()
+                    )
+                };
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let worker = DefaultWorkerStepExecutor {
+        ssrf_policy: SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("hook.test".to_string())],
+            ..SsrfPolicy::default()
+        },
+        fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        app_version: "18.8.0".to_string(),
+    };
+
+    // 1. Empty POST sends Content-Length: 0 to a 411-enforcing endpoint.
+    let empty_post = worker
+        .execute_http_step(&http_step(json!({
+            "url": format!("http://hook.test:{port}/require-len"),
+            "method": "POST",
+        })))
+        .await;
+    assert!(empty_post.success, "{empty_post:?}");
+    // JSON response preserves server key order: n, f, e (not alphabetical e, f, n).
+    let pos_n = empty_post.output.find("\"n\"");
+    let pos_f = empty_post.output.find("\"f\"");
+    let pos_e = empty_post.output.find("\"e\"");
+    assert!(
+        pos_n.is_some() && pos_n < pos_f && pos_f < pos_e,
+        "expected response key order n, f, e in {}",
+        empty_post.output
+    );
+
+    // 2. Form-urlencoded JSON body is encoded as `a=1&b=x+y`.
+    let form_post = worker
+        .execute_http_step(&http_step(json!({
+            "url": format!("http://hook.test:{port}/form"),
+            "method": "POST",
+            "headersJson": r#"{"Content-Type":"application/x-www-form-urlencoded"}"#,
+            "body": r#"{"a":1,"b":"x y"}"#,
+        })))
+        .await;
+    assert!(form_post.success, "{form_post:?}");
+
+    // 3. Variable substitution in JSON body preserves author key order and `1e3` -> `1000`.
+    let project_id = Uuid::new_v4();
+    let var = RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: "HOST".to_string(),
+        is_secret: false,
+        value: Some("db01".to_string()),
+        secret_value: None,
+        is_available_to_global_runners: false,
+        allow_all_project_runners: false,
+        runner_ids: Vec::new(),
+    };
+    let (status, _, _) = run_http_step_with_variables(
+        worker,
+        json!({
+            "url": format!("http://hook.test:{port}/vars"),
+            "method": "POST",
+            "headersJson": r#"{"Content-Type":"application/json"}"#,
+            "body": r#"{"find":"users","filter":{"z":1e3,"host":"{{global.variables.HOST}}","b":2}}"#,
+        }),
+        vec![var],
+    )
+    .await?;
+    assert_eq!(status, RunbookExecutionStatus::Completed);
+
+    let recorded = seen.lock().map(|g| g.clone()).unwrap_or_default();
+    assert!(
+        recorded
+            .iter()
+            .any(|(line, _, body)| line.contains("/form") && body == "a=1&b=x+y"),
+        "expected form-encoded body, got {recorded:?}"
+    );
+    assert!(
+        recorded.iter().any(|(line, _, body)| {
+            line.contains("/vars")
+                && body == r#"{"find":"users","filter":{"z":1000,"host":"db01","b":2}}"#
+        }),
+        "expected key-order-preserving JSON body with 1000, got {recorded:?}"
     );
     server.abort();
     Ok(())
