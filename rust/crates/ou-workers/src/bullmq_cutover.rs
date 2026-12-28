@@ -46,16 +46,18 @@ use taking::{NodeQueue, Place, BULLMQ_PREFIX};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-/// The queues whose jobs are taken over: records' follow-ups first, as they page people.
-const TAKEN_OVER: [QueueName; 3] = [
+/// The queues whose jobs are taken over: records' follow-ups first, as they page people,
+/// plus `AuditLogWrite` (including failed entries kept until retried, `#21809`).
+const TAKEN_OVER: [QueueName; 4] = [
     QueueName::RecordCreatedFollowUp,
     QueueName::Workflow,
     QueueName::Telemetry,
+    QueueName::AuditLogWrite,
 ];
 
 /// The other queues of a Node.js release (`#14396`): what they hold is made up for by the next run
 /// of a schedule or the next report of a probe, or is lost.
-const LEFT_BEHIND: [&str; 10] = [
+const LEFT_BEHIND: [&str; 9] = [
     "Worker",
     "WorkerCritical",
     "WorkerNotifications",
@@ -65,7 +67,6 @@ const LEFT_BEHIND: [&str; 10] = [
     "SessionReplay",
     "MarketingEvent",
     "AIInvestigation",
-    "AuditLogWrite",
 ];
 
 /// How often, and how often in all, a server looks for work left behind: longer than a rolling
@@ -304,7 +305,8 @@ impl Cutover {
 }
 
 /// Where BullMQ keeps the jobs of a queue that are taken over. A workflow run that a worker began
-/// is not run again, and one that sleeps is woken up from PostgreSQL.
+/// is not run again, and one that sleeps is woken up from PostgreSQL. `AuditLogWrite` also keeps
+/// failed entries in BullMQ's `failed` set until retried (`#21809`).
 fn places_of(name: QueueName) -> &'static [Place] {
     const ALL: [Place; 6] = [
         Place::Taken,
@@ -314,8 +316,18 @@ fn places_of(name: QueueName) -> &'static [Place] {
         Place::Due,
         Place::Abandoned,
     ];
+    const WITH_FAILED: [Place; 7] = [
+        Place::Taken,
+        Place::Waiting,
+        Place::Paused,
+        Place::Prioritized,
+        Place::Due,
+        Place::Abandoned,
+        Place::Failed,
+    ];
     match name {
         QueueName::Workflow => &ALL[..4],
+        QueueName::AuditLogWrite => &WITH_FAILED,
         _ => &ALL,
     }
 }
@@ -502,6 +514,15 @@ mod tests {
     use super::*;
     use fred::interfaces::KeysInterface;
     use ou_cache::ValkeyCacheBackend;
+
+    #[test]
+    fn audit_log_write_is_taken_over_with_failed_entries() {
+        assert!(TAKEN_OVER.contains(&QueueName::AuditLogWrite));
+        assert!(!LEFT_BEHIND.contains(&"AuditLogWrite"));
+        assert!(places_of(QueueName::AuditLogWrite).contains(&Place::Failed));
+        assert!(!places_of(QueueName::Workflow).contains(&Place::Failed));
+        assert!(!places_of(QueueName::Telemetry).contains(&Place::Failed));
+    }
 
     #[test]
     fn report_formats_clear_cutover_warning_only_when_work_exists() {

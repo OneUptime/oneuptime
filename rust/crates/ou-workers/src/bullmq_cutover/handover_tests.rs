@@ -696,3 +696,73 @@ async fn the_command_of_the_upgrade_notes_lists_the_queues_that_hold_jobs() -> T
     assert!(said.is_empty(), "{said:?}");
     Ok(())
 }
+
+/// Regression for #21809: failed `AuditLogWrite` jobs kept in `bull:AuditLogWrite:failed`
+/// for retry on a Node.js release are taken over into PostgreSQL `ou_jobs` on cutover instead
+/// of being silently abandoned.
+#[tokio::test]
+async fn failed_audit_log_write_jobs_are_taken_over_from_valkey() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let url = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+    PgQueueBackend::new(pool.clone()).ensure_schema().await?;
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("test-audit-cutover-{}", Uuid::new_v4().simple());
+    let job_id = "audit-failed-1";
+    let row_id = Uuid::now_v7().to_string();
+    let project_id = Uuid::new_v4().to_string();
+    let payload_json = json!({
+        "rows": [{
+            "_id": row_id,
+            "projectId": project_id,
+            "action": "Create"
+        }]
+    })
+    .to_string();
+    let now_ms = Utc::now().timestamp_millis().to_string();
+    let client = valkey.client();
+    let script = r#"
+        redis.call('HSET', KEYS[1], 'name', 'AuditLogWrite', 'data', ARGV[1], 'timestamp', ARGV[2])
+        redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
+        redis.call('PEXPIRE', KEYS[1], 600000)
+        redis.call('PEXPIRE', KEYS[2], 600000)
+        return 1
+    "#;
+    let _: i64 = client
+        .eval(
+            script,
+            vec![
+                format!("{prefix}:AuditLogWrite:{job_id}"),
+                format!("{prefix}:AuditLogWrite:failed"),
+            ],
+            vec![payload_json, now_ms, job_id.to_string()],
+        )
+        .await?;
+
+    let mut deps = test_deps(pool.clone());
+    deps.valkey = Some(Arc::clone(&valkey));
+    let queue = Arc::new(PgQueueBackend::new(pool.clone()));
+    let mut server = Cutover::new(deps, queue, None);
+    server.prefix = prefix.clone();
+    server.look().await?;
+
+    let jobs = queued(&pool).await?;
+    let expected_key = format!("node:AuditLogWrite:{job_id}");
+    let (queued_in, queued_payload) = jobs
+        .get(&expected_key)
+        .ok_or("AuditLogWrite failed job was not carried over into ou_jobs")?;
+    assert_eq!(queued_in, "AuditLogWrite");
+    assert_eq!(queued_payload["jobName"], "AuditLogWrite");
+    assert_eq!(queued_payload["data"]["rows"][0]["_id"], row_id);
+    assert_eq!(queued_payload["data"]["rows"][0]["action"], "Create");
+
+    // Removed from BullMQ's failed set once queued in PostgreSQL.
+    let remaining: i64 = client
+        .eval(
+            "return redis.call('ZCARD', KEYS[1])",
+            vec![format!("{prefix}:AuditLogWrite:failed")],
+            Vec::<String>::new(),
+        )
+        .await?;
+    assert_eq!(remaining, 0);
+    Ok(())
+}

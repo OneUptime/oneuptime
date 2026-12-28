@@ -93,6 +93,9 @@ pub(super) enum Place {
     Due,
     /// Those a worker took and has let go of since: it is gone.
     Abandoned,
+    /// Those that failed and were kept in BullMQ's `failed` set until retried
+    /// (such as `AuditLogWrite` entries when ClickHouse refused inserts, `#21809`).
+    Failed,
 }
 
 impl Place {
@@ -104,6 +107,7 @@ impl Place {
             Self::Prioritized => "prioritized",
             Self::Due => "delayed",
             Self::Abandoned => "active",
+            Self::Failed => "failed",
         }
     }
 
@@ -149,9 +153,10 @@ impl NodeQueue<'_> {
         format!("{}:{}:{of}", self.prefix, self.name)
     }
 
-    /// Whether a Node.js release ever used this queue in this Valkey.
+    /// Whether a Node.js release ever used this queue in this Valkey (or left
+    /// retriable failed jobs in its `failed` set).
     pub(super) async fn is_known(&self) -> Result<bool, ValkeyError> {
-        self.exists(self.key("meta")).await
+        Ok(self.exists(self.key("meta")).await? || self.exists(self.key("failed")).await?)
     }
 
     /// Whether the job `id` is there, wherever it is.

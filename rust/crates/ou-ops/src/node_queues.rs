@@ -21,7 +21,12 @@ const QUEUES_ANSWER_MARK: &str = "oneuptime-queues-answer:";
 const WAIT_SECONDS: u64 = 120;
 const ANSWERS_WITHIN_SECONDS: u64 = 60;
 /// The old queues that the new release reads and does itself.
-const QUEUES_TAKEN_OVER: [&str; 3] = ["RecordCreatedFollowUp", "Telemetry", "Workflow"];
+const QUEUES_TAKEN_OVER: [&str; 4] = [
+    "AuditLogWrite",
+    "RecordCreatedFollowUp",
+    "Telemetry",
+    "Workflow",
+];
 
 /// What is queued: the jobs of each queue that has any, and whether they are
 /// in a Valkey of their own (`VALKEY_QUEUE_HOST`).

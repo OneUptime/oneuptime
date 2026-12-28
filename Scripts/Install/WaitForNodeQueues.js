@@ -47,7 +47,12 @@ const WAIT_SECONDS = 2 * 60;
 const ANSWERS_WITHIN_MS = 60 * 1000;
 
 // The queues the new release goes on with (bullmq_cutover.rs in ou-workers).
-const QUEUES_TAKEN_OVER = ["RecordCreatedFollowUp", "Telemetry", "Workflow"];
+const QUEUES_TAKEN_OVER = [
+  "AuditLogWrite",
+  "RecordCreatedFollowUp",
+  "Telemetry",
+  "Workflow",
+];
 
 const defaultRunCommand = (command, args, options) => {
   return spawnSync(command, args, {
