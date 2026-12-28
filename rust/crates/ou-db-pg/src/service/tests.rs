@@ -4848,3 +4848,252 @@ async fn project_create_checks_plan_gated_columns_against_the_new_projects_plan(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn hashed_string_password_envelopes_unwrap_before_hooks_and_decrypt_legacy_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct ApiTokenFlagHook {
+        seen_create_tokens: Arc<Mutex<Vec<Option<String>>>>,
+        seen_update_tokens: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    #[async_trait]
+    impl ModelHooks for ApiTokenFlagHook {
+        async fn on_before_create(
+            &self,
+            _ctx: HookContext<'_>,
+            mut create_by: CreateBy,
+        ) -> Result<OnCreate, DbError> {
+            let token = create_by
+                .data
+                .get("apiToken")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            self.seen_create_tokens.lock().push(token.clone());
+            let is_set = token.as_deref().is_some_and(|s| !s.trim().is_empty());
+            create_by
+                .data
+                .insert("isApiTokenSet".to_string(), Value::Bool(is_set));
+            Ok(OnCreate::new(create_by))
+        }
+
+        async fn on_before_update(
+            &self,
+            _ctx: HookContext<'_>,
+            mut update_by: UpdateBy,
+        ) -> Result<OnUpdate, DbError> {
+            if let Some(raw) = update_by.data.get("apiToken") {
+                let token = raw.as_str().map(ToString::to_string);
+                self.seen_update_tokens.lock().push(token.clone());
+                if token.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                    update_by
+                        .data
+                        .insert("isApiTokenSet".to_string(), Value::Bool(true));
+                }
+            }
+            Ok(OnUpdate::new(update_by))
+        }
+    }
+
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let seen_create = Arc::new(Mutex::new(Vec::new()));
+    let seen_update = Arc::new(Mutex::new(Vec::new()));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "XcpNgConnection",
+        Arc::new(ApiTokenFlagHook {
+            seen_create_tokens: seen_create.clone(),
+            seen_update_tokens: seen_update.clone(),
+        }),
+    )?;
+    let service = PgService::new(
+        exec.clone(),
+        PgServiceConfig {
+            encryption_secret: "current-secret-key-21288".to_string(),
+            previous_encryption_secret: Some("previous-secret-key-21288".to_string()),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let root = InteractionProps::root();
+    let xcp = find_table("XcpNgConnection").ok_or("XcpNgConnection")?;
+    let threat = find_table("ThreatIntelFeed").ok_or("ThreatIntelFeed")?;
+    let user_tbl = find_table("User").ok_or("User")?;
+
+    // 1. Create with HashedString password envelope: hook sees plain string, DB stores ciphertext.
+    let created = service
+        .create(
+            xcp,
+            json!({
+                "projectId": P1,
+                "name": "lab-host",
+                "apiToken": { "_type": "HashedString", "value": "xcp-token-1" }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        seen_create.lock().as_slice(),
+        &[Some("xcp-token-1".to_string())]
+    );
+    assert_eq!(created.record["isApiTokenSet"], json!(true));
+    assert_eq!(created.record["apiToken"], json!("xcp-token-1"));
+    let created_id = validate_uuid(created.record["_id"].as_str().ok_or("id")?)?;
+    let raw_row = exec
+        .all_rows("XcpNgConnection")
+        .into_iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == created.record["_id"].as_str())
+        .ok_or("raw row")?;
+    let raw_cipher = raw_row["apiToken"].as_str().ok_or("stored string")?;
+    assert!(raw_cipher.starts_with(ENCRYPTED_VALUE_PREFIX));
+    assert!(!raw_cipher.contains("HashedString"));
+
+    // 2. Update with empty HashedString preserves existing ciphertext; non-empty updates it.
+    service
+        .update_one_by_id(
+            xcp,
+            created_id,
+            json!({ "apiToken": { "_type": "HashedString", "value": "" } })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            None,
+            &root,
+        )
+        .await?;
+    let after_empty = service
+        .find_one_by_id(xcp, created_id, None, &root)
+        .await?
+        .ok_or("after empty")?;
+    assert_eq!(after_empty["apiToken"], json!("xcp-token-1"));
+
+    service
+        .update_one_by_id(
+            xcp,
+            created_id,
+            json!({ "apiToken": { "_type": "HashedString", "value": "xcp-token-2" } })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            None,
+            &root,
+        )
+        .await?;
+    assert_eq!(
+        seen_update.lock().as_slice(),
+        &[Some(String::new()), Some("xcp-token-2".to_string())]
+    );
+    let after_update = service
+        .find_one_by_id(xcp, created_id, None, &root)
+        .await?
+        .ok_or("after update")?;
+    assert_eq!(after_update["apiToken"], json!("xcp-token-2"));
+
+    // 3. Create with empty or already-encrypted HashedString keeps plain strings, not JSON objects.
+    let pre_encrypted = encrypt("pre-sealed-token", "current-secret-key-21288");
+    let created_edge = service
+        .create(
+            threat,
+            json!({
+                "projectId": P1,
+                "name": { "_type": "HashedString", "value": "feed-plain-name" },
+                "apiToken": { "_type": "HashedString", "value": pre_encrypted },
+                "basicAuthPassword": { "_type": "HashedString", "value": "" }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let edge_id = created_edge.record["_id"].as_str().ok_or("edge id")?;
+    let raw_edge = exec
+        .all_rows("ThreatIntelFeed")
+        .into_iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(edge_id))
+        .ok_or("raw edge")?;
+    assert_eq!(raw_edge["name"], json!("feed-plain-name"));
+    assert_eq!(raw_edge["apiToken"], json!(pre_encrypted));
+    assert_eq!(raw_edge["basicAuthPassword"], json!(""));
+    assert_eq!(created_edge.record["apiToken"], json!("pre-sealed-token"));
+
+    // 4. Legacy pre-repair HashedString envelopes stored in encrypted columns decrypt on read
+    // under both current and previous keys, and pre-encryption envelopes unwrap to plaintext.
+    let legacy_cur_id = Uuid::new_v4();
+    let legacy_cur_env = json!({
+        "_type": "HashedString",
+        "value": encrypt("legacy-current-secret", "current-secret-key-21288")
+    })
+    .to_string();
+    let legacy_prev_id = Uuid::new_v4();
+    let legacy_prev_env = json!({
+        "_type": "HashedString",
+        "value": encrypt("legacy-previous-secret", "previous-secret-key-21288")
+    })
+    .to_string();
+    let legacy_plain_id = Uuid::new_v4();
+    let legacy_plain_env = json!({
+        "_type": "HashedString",
+        "value": "legacy-unencrypted-secret"
+    })
+    .to_string();
+    for (id, name, val) in [
+        (legacy_cur_id, "cur", legacy_cur_env),
+        (legacy_prev_id, "prev", legacy_prev_env),
+        (legacy_plain_id, "plain", legacy_plain_env),
+    ] {
+        exec.seed_row(
+            "ThreatIntelFeed",
+            json!({ "_id": id.to_string(), "projectId": P1, "name": name, "apiToken": val })
+                .as_object()
+                .cloned()
+                .ok_or("seed")?,
+        );
+    }
+    let got_cur = service
+        .find_one_by_id(threat, legacy_cur_id, None, &root)
+        .await?
+        .ok_or("got_cur")?;
+    assert_eq!(got_cur["apiToken"], json!("legacy-current-secret"));
+    let got_prev = service
+        .find_one_by_id(threat, legacy_prev_id, None, &root)
+        .await?
+        .ok_or("got_prev")?;
+    assert_eq!(got_prev["apiToken"], json!("legacy-previous-secret"));
+    let got_plain = service
+        .find_one_by_id(threat, legacy_plain_id, None, &root)
+        .await?
+        .ok_or("got_plain")?;
+    assert_eq!(got_plain["apiToken"], json!("legacy-unencrypted-secret"));
+
+    // 5. Hashed column (User.password) still hashes HashedString envelope with scrypt + salt.
+    let created_user = service
+        .create(
+            user_tbl,
+            json!({
+                "email": "pw-envelope@example.com",
+                "password": { "_type": "HashedString", "value": "StrongPass123!" }
+            })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let user_id = created_user.record["_id"].as_str().ok_or("user id")?;
+    let raw_user = exec
+        .all_rows("User")
+        .into_iter()
+        .find(|r| r.get("_id").and_then(Value::as_str) == Some(user_id))
+        .ok_or("raw user")?;
+    let stored_hash = raw_user["password"].as_str().ok_or("stored hash")?;
+    assert!(stored_hash.starts_with("scrypt$"), "{stored_hash}");
+    Ok(())
+}

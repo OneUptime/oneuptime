@@ -26,11 +26,12 @@ use crate::record_privacy::{
 use crate::rows_kept::{rows_kept, RowsKept};
 use crate::server_products::ServerProducts;
 use crate::table_permission::column_write_refusal;
+use crate::typed_columns::unwrap_hashed_string_for_unhashed_column;
 use crate::written_rows::RowsWritten;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
     decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
-    ENCRYPTED_VALUE_PREFIX,
+    unwrap_hashed_string_envelope, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -696,7 +697,7 @@ impl PgService {
                 .find(|(tbl, src, _, _)| *tbl == table.table_name && *src == col.name)
                 .copied();
 
-            let Some(val) = row.get(col.name).cloned() else {
+            let Some(mut val) = row.get(col.name).cloned() else {
                 continue;
             };
             // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
@@ -709,6 +710,12 @@ impl PgService {
                 );
                 row.insert(col.name.to_string(), stored);
                 continue;
+            }
+            if val.is_object() {
+                unwrap_hashed_string_for_unhashed_column(col, &mut val);
+                if val.is_string() {
+                    row.insert(col.name.to_string(), val.clone());
+                }
             }
             let raw_str_opt = match &val {
                 Value::Null => None,
@@ -823,12 +830,18 @@ impl PgService {
             let Some(val) = row.get(col.name).and_then(Value::as_str) else {
                 continue;
             };
-            // Pass through plaintext / non-SaltedAES values unchanged
-            if !val.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            let unwrapped = unwrap_hashed_string_envelope(val);
+            let candidate = unwrapped.as_deref().unwrap_or(val);
+            // Pass through plaintext / non-SaltedAES values unchanged, unwrapping any legacy
+            // HashedString JSON envelope to its inner string (Node's EncryptedColumnValue.decrypt).
+            if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                if let Some(plain) = unwrapped {
+                    row.insert(col.name.to_string(), Value::String(plain));
+                }
                 continue;
             }
             if let Ok(plain) = decrypt_with_rotation(
-                val,
+                candidate,
                 &self.config.encryption_secret,
                 self.config.previous_encryption_secret.as_deref(),
             ) {
