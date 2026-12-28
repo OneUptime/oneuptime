@@ -124,6 +124,7 @@ pub(super) struct Log {
     pub(super) workspace_type: Option<String>,
     pub(super) channel_id: Option<String>,
     pub(super) channel_name: Option<String>,
+    pub(super) thread_id: Option<String>,
 }
 
 /// An incident's status page subscribers: counted, never listed.
@@ -459,7 +460,7 @@ fn own_columns_of(kind: LogKind) -> &'static [&'static str] {
         LogKind::Push => &["deviceName"],
         LogKind::Telegram => &["toChatId"],
         LogKind::Webhook => &["webhookUrl"],
-        LogKind::Workspace => &["workspaceType", "channelId", "channelName"],
+        LogKind::Workspace => &["workspaceType", "channelId", "channelName", "threadId"],
     }
 }
 
@@ -504,6 +505,7 @@ fn log_of(kind: LogKind, row: &PgRow) -> Log {
         workspace_type: text(row, "workspaceType"),
         channel_id: text(row, "channelId"),
         channel_name: text(row, "channelName"),
+        thread_id: text(row, "threadId"),
     }
 }
 

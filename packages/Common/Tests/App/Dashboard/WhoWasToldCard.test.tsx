@@ -447,6 +447,29 @@ describe("the request", () => {
 });
 
 describe("WhoWasToldCard", () => {
+  test("the channel opens the original Slack post", async () => {
+    const result: WhoWasToldResult = answer({
+      logs: [
+        log({
+          kind: WhoWasToldLogKind.Workspace,
+          status: WorkspaceNotificationStatus.Success,
+          workspaceType: WorkspaceType.Slack,
+          channelName: "#incidents",
+        }),
+      ],
+    });
+    const url: string = "https://slack.com/archives/C1/p1700000001000002";
+    result.channels[0]!.messageUrl = url;
+    get.mockResolvedValue(result);
+    renderCard();
+
+    const link: HTMLElement = await screen.findByRole("link", {
+      name: "#incidents",
+    });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
   test("loads in the shape of its rows, then says who was told, one line each", async () => {
     get.mockResolvedValue(acknowledgedByAna());
     renderCard();
@@ -582,6 +605,7 @@ describe("WhoWasToldCard", () => {
     const slack: HTMLElement = screen.getByTestId("who-was-told-channel");
     expect(slack).toHaveAttribute("data-status", "Failed");
     expect(slack).toHaveTextContent("#incidents");
+    expect(within(slack).queryByRole("link")).toBeNull();
     expect(within(slack).getByTestId("who-was-told-reason")).toHaveTextContent(
       "archived",
     );

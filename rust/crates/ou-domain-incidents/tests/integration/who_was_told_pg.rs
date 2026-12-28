@@ -357,7 +357,7 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
     run_sql(&w, nameless).await?;
     for (kind, slug) in KINDS {
         let record = w.open(kind, Severity::Critical, &[]).await?;
-        let logs: [(&str, &[(&str, &str)]); 11] = [
+        let logs: [(&str, &[(&str, &str)]); 12] = [
             (
                 "EmailLog",
                 &[
@@ -417,6 +417,17 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
                     ("status", "Success"),
                 ],
             ),
+            (
+                "WorkspaceNotificationLog",
+                &[
+                    ("workspaceType", "Slack"),
+                    ("actionType", "SendMessage"),
+                    ("channelId", "C123"),
+                    ("channelName", "#incidents"),
+                    ("threadId", "1700000001.000002"),
+                    ("status", "Success"),
+                ],
+            ),
             // The rest is no message to anybody of the project.
             (
                 "WorkspaceNotificationLog",
@@ -469,7 +480,8 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
                 "+14155550188",
                 "98765",
                 "hooks.example.com",
-                "Incidents"
+                "Incidents",
+                "#incidents"
             ],
             "{told}"
         );
@@ -481,14 +493,19 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
                 "WhatsApp",
                 "Telegram",
                 "Webhook",
-                "Microsoft Teams"
+                "Microsoft Teams",
+                "Slack"
             ],
             "{told}"
         );
         assert_eq!(
             of("channels", "status"),
-            ["Told", "Told", "Sending", "Told", "Failed", "Told"],
+            ["Told", "Told", "Sending", "Told", "Failed", "Told", "Told"],
             "{told}"
+        );
+        assert_eq!(
+            told["channels"][6]["messageUrl"],
+            "https://slack.com/archives/C123/p1700000001000002"
         );
         let why = &told["channels"][4]["notifications"][0]["statusMessage"];
         assert_eq!(why, "It answered 500.", "{told}");
@@ -503,11 +520,11 @@ async fn each_log_tells_whom_or_what_its_notifications_went_to() -> TestResult {
         let told = Asked::by(&w, [emails]).about(slug, record).await?;
         assert_eq!(each(&told["people"], "name"), ["Ada Lovelace"], "{told}");
         assert_eq!(told["channels"], json!([]), "{told}");
-        assert_eq!(told["hiddenNotificationCount"], 7, "{told}");
+        assert_eq!(told["hiddenNotificationCount"], 8, "{told}");
         let told = Asked::by(&w, []).about(slug, record).await?;
         assert_eq!(told["people"], json!([]), "{told}");
         assert_eq!(told["channels"], json!([]), "{told}");
-        assert_eq!(told["hiddenNotificationCount"], 8, "{told}");
+        assert_eq!(told["hiddenNotificationCount"], 9, "{told}");
     }
     Ok(())
 }

@@ -622,7 +622,18 @@ const ChannelRow: FunctionComponent<{
             className="min-w-0 text-sm font-medium text-gray-900 [overflow-wrap:anywhere]"
             dir="auto"
           >
-            {group.name || getChannelName(group.channel, translator)}
+            {group.messageUrl ? (
+              <a
+                href={group.messageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={LINK_CLASS_NAME}
+              >
+                {group.name}
+              </a>
+            ) : (
+              group.name || getChannelName(group.channel, translator)
+            )}
           </span>
           <Chip chip={STATUS_CHIPS[group.status]} />
         </div>

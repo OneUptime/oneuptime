@@ -6,6 +6,7 @@ use super::log_status::{Delivery, LogKind, StatusLine};
 use super::read::{Log, Run, Step, Subscribers, Why};
 use crate::paging_feed::channels::OnCallPageChannel;
 use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_SKIPPED};
+use ou_notifications::workspace_channel_links::is_slack_id;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -62,6 +63,8 @@ pub(super) struct Channel {
     pub(super) name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) workspace_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) message_url: Option<String>,
     pub(super) status: Standing,
     pub(super) first_at: String,
     pub(super) last_at: String,
@@ -243,6 +246,24 @@ impl Person {
     }
 }
 
+/// Slack records the posted message's timestamp as the thread id.
+fn slack_message_url(log: &Log) -> Option<String> {
+    if log.workspace_type.as_deref() != Some("Slack") || log.status != "Success" {
+        return None;
+    }
+    let channel = log.channel_id.as_deref()?;
+    let (seconds, micros) = log.thread_id.as_deref()?.split_once('.')?;
+    (channel.starts_with(['C', 'G'])
+        && is_slack_id(channel)
+        && seconds.len() == 10
+        && micros.len() == 6
+        && seconds
+            .bytes()
+            .chain(micros.bytes())
+            .all(|b| b.is_ascii_digit()))
+    .then(|| format!("https://slack.com/archives/{channel}/p{seconds}{micros}"))
+}
+
 impl Channel {
     /// The channel among `channels` that `log` went to.
     fn among<'a>(channels: &'a mut HashMap<String, Self>, log: &Log) -> &'a mut Self {
@@ -256,17 +277,23 @@ impl Channel {
         };
         let id = id.map(|id| id.to_lowercase()).unwrap_or_default();
         let key = format!("{channel}|{id}");
-        channels.entry(key.clone()).or_insert_with(|| Self {
+        let group = channels.entry(key.clone()).or_insert_with(|| Self {
             key,
             channel,
             name: name.cloned().unwrap_or_default(),
             workspace_type: log.workspace_type.clone(),
+            message_url: None,
             status: Standing::Sending,
             first_at: String::new(),
             last_at: String::new(),
             notifications: Vec::new(),
             failed_count: 0,
-        })
+        });
+        // Logs arrive oldest first. Keep the original post when later updates arrive.
+        if group.message_url.is_none() {
+            group.message_url = slack_message_url(log);
+        }
+        group
     }
 
     /// Where it stands, once all its notifications are there.

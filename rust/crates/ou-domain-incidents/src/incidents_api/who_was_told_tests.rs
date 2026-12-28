@@ -74,6 +74,7 @@ fn log(id: &str, kind: LogKind, status: &str) -> Log {
         workspace_type: None,
         channel_id: None,
         channel_name: None,
+        thread_id: None,
     }
 }
 
@@ -521,6 +522,39 @@ fn a_notification_that_did_not_arrive_says_why() {
         (&ana["status"], &ana["failedCount"]),
         (&json!("Told"), &json!(1))
     );
+}
+
+#[test]
+fn a_channel_links_to_its_first_successful_slack_post() {
+    let post = |status: &str, ts: &str| Log {
+        thread_id: Some(ts.into()),
+        ..in_slack(ts, status)
+    };
+    let logs = vec![
+        post("Error", "1700000000.000001"),
+        post("Success", "1700000001.000002"),
+        post("Success", "1700000002.000003"),
+    ];
+    assert_eq!(
+        told(vec![], logs)["channels"][0]["messageUrl"],
+        "https://slack.com/archives/C1/p1700000001000002"
+    );
+    for log in [
+        in_slack("old", "Success"),
+        post("Success", "1700000001.00?002"),
+        Log {
+            channel_id: Some("D123".into()),
+            ..post("Success", "1700000001.000002")
+        },
+        Log {
+            workspace_type: Some("MicrosoftTeams".into()),
+            ..post("Success", "1700000001.000002")
+        },
+    ] {
+        assert!(told(vec![], vec![log])["channels"][0]
+            .get("messageUrl")
+            .is_none());
+    }
 }
 
 #[test]

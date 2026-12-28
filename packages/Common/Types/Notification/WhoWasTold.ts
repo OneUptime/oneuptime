@@ -249,6 +249,8 @@ export interface WhoWasToldChannelGroup {
   // "#incidents", "hooks.example.com", "ops@example.com" - as written.
   name: string;
   workspaceType?: WorkspaceType | undefined;
+  // First successful Slack post in this channel, when the log has its timestamp.
+  messageUrl?: string | undefined;
   status: WhoWasToldStatus;
   firstAt: string;
   lastAt: string;
