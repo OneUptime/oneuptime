@@ -924,6 +924,294 @@ fn watched_pid_beyond_the_top_is_appended() {
     );
 }
 
+#[cfg(unix)]
+struct FifoReadTrap {
+    path: std::path::PathBuf,
+    opened: Arc<std::sync::atomic::AtomicBool>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+#[cfg(unix)]
+impl FifoReadTrap {
+    fn new(
+        path: std::path::PathBuf,
+        payload: &'static str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let status = std::process::Command::new("mkfifo").arg(&path).status()?;
+        if !status.success() {
+            return Err(format!("mkfifo failed for {}", path.display()).into());
+        }
+        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let bg_path = path.clone();
+        let bg_opened = Arc::clone(&opened);
+        let bg_done = Arc::clone(&done);
+        let handle = std::thread::spawn(move || {
+            if let Ok(mut file) = fs::File::create(&bg_path) {
+                if !bg_done.load(std::sync::atomic::Ordering::SeqCst) {
+                    bg_opened.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let _ = std::io::Write::write_all(&mut file, payload.as_bytes());
+            }
+        });
+        Ok(Self {
+            path,
+            opened,
+            done,
+            handle,
+        })
+    }
+
+    fn finish(self) -> Result<bool, Box<dyn std::error::Error>> {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let was_opened = self.opened.load(std::sync::atomic::Ordering::SeqCst);
+        if !was_opened {
+            let _ = fs::File::open(&self.path);
+        }
+        self.handle
+            .join()
+            .map_err(|_| "fifo trap thread panicked")?;
+        Ok(was_opened)
+    }
+}
+
+#[cfg(unix)]
+fn pid_stat_with_comm_and_rss(pid: i32, comm: &str, rss_pages: u64) -> String {
+    format!(
+        "{pid} ({comm}) S 1 {pid} {pid} 0 -1 4194304 10 0 0 0 100 30 0 0 20 0 4 0 500 10000 {rss_pages} 0"
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn read_processes_does_not_open_cmdline_or_status_for_non_selected_pids() -> TestResult {
+    let root = tempdir()?;
+    write_file(
+        &root.path().join("passwd"),
+        "root:x:0:0:root:/root:/bin/sh\n",
+    )?;
+    // Top-2 by RSS: pid 10 (5000 pages) and pid 20 (4000 pages).
+    // Below top-2: pid 30 (300 pages, watched by name), pid 50 (50 pages, neither top nor watched).
+    write_file(
+        &root.path().join("10/stat"),
+        &pid_stat_with_comm_and_rss(10, "top-a", 5000),
+    )?;
+    fs::write(root.path().join("10/cmdline"), b"/usr/bin/top-a\0--run\0")?;
+    write_file(&root.path().join("10/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    write_file(
+        &root.path().join("20/stat"),
+        &pid_stat_with_comm_and_rss(20, "top-b", 4000),
+    )?;
+    fs::write(root.path().join("20/cmdline"), b"/usr/bin/top-b\0")?;
+    write_file(&root.path().join("20/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    write_file(
+        &root.path().join("30/stat"),
+        &pid_stat_with_comm_and_rss(30, "postgres", 300),
+    )?;
+    fs::write(
+        root.path().join("30/cmdline"),
+        b"/usr/lib/postgresql/bin/postgres\0-D\0/data\0",
+    )?;
+    write_file(&root.path().join("30/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    write_file(
+        &root.path().join("50/stat"),
+        &pid_stat_with_comm_and_rss(50, "idle-worker", 50),
+    )?;
+    let cmdline_trap = FifoReadTrap::new(root.path().join("50/cmdline"), "/usr/bin/idle-worker\0")?;
+    let status_trap = FifoReadTrap::new(root.path().join("50/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    let reader = LinuxMetricsReader::new(root.path(), root.path());
+    let watched = WatchedProcesses {
+        names: vec!["postgres".to_string()],
+        ..WatchedProcesses::default()
+    };
+    let (procs, listed) = reader.read_processes(1 << 30, Some(&watched), 2);
+    let opened_cmdline = cmdline_trap.finish()?;
+    let opened_status = status_trap.finish()?;
+
+    assert_eq!(listed, 4);
+    let procs = procs.ok_or("expected selected processes")?;
+    assert_eq!(pids(&procs), vec![10, 20, 30]);
+    assert_eq!(procs[2].name, "postgres");
+    assert_eq!(procs[2].username, "root");
+    assert!(
+        !opened_cmdline,
+        "non-selected PID 50's /proc/50/cmdline must not be opened"
+    );
+    assert!(
+        !opened_status,
+        "non-selected PID 50's /proc/50/status must not be opened"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn read_processes_watched_truncated_comm_checks_only_prefix_matches_and_skips_status_on_miss(
+) -> TestResult {
+    let root = tempdir()?;
+    write_file(
+        &root.path().join("passwd"),
+        "root:x:0:0:root:/root:/bin/sh\n",
+    )?;
+    // Top-1 by RSS: pid 10 (5000 pages).
+    write_file(
+        &root.path().join("10/stat"),
+        &pid_stat_with_comm_and_rss(10, "top-a", 5000),
+    )?;
+    fs::write(root.path().join("10/cmdline"), b"/usr/bin/top-a\0")?;
+    write_file(&root.path().join("10/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Below top-1, truncated 15-byte comm matching watched name after cmdline resolution.
+    write_file(
+        &root.path().join("20/stat"),
+        &pid_stat_with_comm_and_rss(20, "prometheus-node", 400),
+    )?;
+    fs::write(
+        root.path().join("20/cmdline"),
+        b"/usr/bin/prometheus-node-exporter\0--collector.systemd\0",
+    )?;
+    write_file(&root.path().join("20/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Below top-1, truncated 15-byte comm whose prefix cannot match "prometheus-node-exporter".
+    write_file(
+        &root.path().join("30/stat"),
+        &pid_stat_with_comm_and_rss(30, "unrelated-longp", 300),
+    )?;
+    let miss_cmdline_trap = FifoReadTrap::new(
+        root.path().join("30/cmdline"),
+        "/usr/bin/unrelated-longproc\0",
+    )?;
+    let miss_status_trap = FifoReadTrap::new(root.path().join("30/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Below top-1, same 15-byte prefix but different full binary name: cmdline checked, status skipped.
+    write_file(
+        &root.path().join("40/stat"),
+        &pid_stat_with_comm_and_rss(40, "prometheus-node", 500),
+    )?;
+    fs::write(
+        root.path().join("40/cmdline"),
+        b"/usr/bin/prometheus-node-other\0",
+    )?;
+    let prefix_miss_status_trap =
+        FifoReadTrap::new(root.path().join("40/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    let reader = LinuxMetricsReader::new(root.path(), root.path());
+    let watched = WatchedProcesses {
+        names: vec!["prometheus-node-exporter".to_string()],
+        ..WatchedProcesses::default()
+    };
+    let (procs, listed) = reader.read_processes(1 << 30, Some(&watched), 1);
+    let opened_miss_cmdline = miss_cmdline_trap.finish()?;
+    let opened_miss_status = miss_status_trap.finish()?;
+    let opened_prefix_miss_status = prefix_miss_status_trap.finish()?;
+
+    assert_eq!(listed, 4);
+    let procs = procs.ok_or("expected selected processes")?;
+    assert_eq!(pids(&procs), vec![10, 20]);
+    assert_eq!(procs[1].name, "prometheus-node-exporter");
+    assert_eq!(procs[1].username, "root");
+    assert!(
+        !opened_miss_cmdline,
+        "truncated comm with unrelated prefix must not open cmdline"
+    );
+    assert!(
+        !opened_miss_status,
+        "truncated comm with unrelated prefix must not open status"
+    );
+    assert!(
+        !opened_prefix_miss_status,
+        "prefix-matching cmdline that does not match watched name must not open status"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn read_processes_watched_command_and_pid_below_top_skip_status_of_unmatched_pids() -> TestResult {
+    let root = tempdir()?;
+    write_file(
+        &root.path().join("passwd"),
+        "root:x:0:0:root:/root:/bin/sh\n",
+    )?;
+    write_file(
+        &root.path().join("10/stat"),
+        &pid_stat_with_comm_and_rss(10, "top-a", 5000),
+    )?;
+    fs::write(root.path().join("10/cmdline"), b"/usr/bin/top-a\0")?;
+    write_file(&root.path().join("10/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Unmatched remainder process: cmdline is checked for watched.commands, status is NOT opened.
+    write_file(
+        &root.path().join("20/stat"),
+        &pid_stat_with_comm_and_rss(20, "idle-b", 400),
+    )?;
+    fs::write(
+        root.path().join("20/cmdline"),
+        b"/usr/bin/idle-b\0--quiet\0",
+    )?;
+    let idle_status_trap = FifoReadTrap::new(root.path().join("20/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Matched by watched command.
+    write_file(
+        &root.path().join("30/stat"),
+        &pid_stat_with_comm_and_rss(30, "python3", 300),
+    )?;
+    fs::write(root.path().join("30/cmdline"), b"python3\0worker.py\0")?;
+    write_file(&root.path().join("30/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Matched by watched PID.
+    write_file(
+        &root.path().join("40/stat"),
+        &pid_stat_with_comm_and_rss(40, "helper", 200),
+    )?;
+    fs::write(root.path().join("40/cmdline"), b"/usr/bin/helper\0")?;
+    write_file(&root.path().join("40/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    // Lower-ranked unmatched process after all watched filters are satisfied: neither file opened.
+    write_file(
+        &root.path().join("50/stat"),
+        &pid_stat_with_comm_and_rss(50, "tail", 100),
+    )?;
+    let tail_cmdline_trap = FifoReadTrap::new(root.path().join("50/cmdline"), "/usr/bin/tail\0")?;
+    let tail_status_trap = FifoReadTrap::new(root.path().join("50/status"), "Uid:\t0\t0\t0\t0\n")?;
+
+    let reader = LinuxMetricsReader::new(root.path(), root.path());
+    let watched = WatchedProcesses {
+        commands: vec!["python3 worker.py".to_string()],
+        pids: vec!["40".to_string()],
+        ..WatchedProcesses::default()
+    };
+    let (procs, listed) = reader.read_processes(1 << 30, Some(&watched), 1);
+    let opened_idle_status = idle_status_trap.finish()?;
+    let opened_tail_cmdline = tail_cmdline_trap.finish()?;
+    let opened_tail_status = tail_status_trap.finish()?;
+
+    assert_eq!(listed, 5);
+    let procs = procs.ok_or("expected selected processes")?;
+    assert_eq!(pids(&procs), vec![10, 30, 40]);
+    assert_eq!(procs[1].command, "python3 worker.py");
+    assert_eq!(procs[1].username, "root");
+    assert_eq!(procs[2].username, "root");
+    assert!(!opened_idle_status, "unmatched PID 20 must not open status");
+    assert!(
+        !opened_tail_cmdline,
+        "PID 50 after all watched filters are satisfied must not open cmdline"
+    );
+    assert!(
+        !opened_tail_status,
+        "PID 50 after all watched filters are satisfied must not open status"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn verification_without_an_agent_version_sends_no_version_header() -> TestResult {
     let (base, state) = start_server_monitor(StatusCode::OK, StatusCode::OK).await?;

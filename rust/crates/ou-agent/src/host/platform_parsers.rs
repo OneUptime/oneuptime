@@ -380,6 +380,10 @@ impl LinuxMetricsReader {
 
     /// Collects top-100 processes (sorted by `cpu_percent DESC`, `memory_bytes DESC`, `pid ASC`)
     /// plus any extra matching `watched` processes from the remainder.
+    ///
+    /// Pass 1 reads only `/proc/<pid>/stat` for every running PID so ranking and total process
+    /// count cost one file read per process; `/proc/<pid>/cmdline` and `/proc/<pid>/status` are
+    /// read only for the top-N reported processes and watched-filter candidates (`#21312`).
     pub fn read_processes(
         &self,
         total_memory_bytes: u64,
@@ -391,110 +395,215 @@ impl LinuxMetricsReader {
         };
         let boot_time = self.prev_cpu.lock().as_ref().map_or(0, |s| s.boot_time);
         let now = Instant::now();
-        let mut prev_map = self.prev_procs.lock();
-        let mut next_readings = HashMap::new();
-        let mut all_procs: Vec<ServerProcess> = Vec::new();
+        let mut ranked: Vec<RankedLinuxProcess> = Vec::new();
         let mut total_listed = 0u64;
 
-        for entry in entries.flatten() {
-            let fname = entry.file_name();
-            let Some(name_str) = fname.to_str() else {
-                continue;
-            };
-            if name_str.is_empty() || !name_str.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            let Ok(pid) = name_str.parse::<i32>() else {
-                continue;
-            };
-            if pid <= 0 {
-                continue;
-            }
-            total_listed += 1;
-            let pid_dir = entry.path();
-            let Ok(stat_raw) = fs::read_to_string(pid_dir.join("stat")) else {
-                continue;
-            };
-            let Some(stat) = parse_proc_pid_stat(&stat_raw) else {
-                continue;
-            };
-            let create_time_ms = i64::try_from(
-                stat.start_ticks.saturating_mul(1000) / self.clock_ticks_per_sec.max(1)
-                    + boot_time.saturating_mul(1000),
-            )
-            .unwrap_or(0);
-            let cpu_seconds = (stat.user_ticks.saturating_add(stat.system_ticks)) as f64
-                / (self.clock_ticks_per_sec.max(1) as f64);
-            let current = ProcessCpuReading {
-                create_time_ms,
-                cpu_seconds,
-                at: now,
-            };
-            let cpu_percent = prev_map
-                .get(&pid)
-                .filter(|prev| prev.create_time_ms == current.create_time_ms)
-                .and_then(|prev| {
-                    let dt = current.at.saturating_duration_since(prev.at).as_secs_f64();
-                    let du = current.cpu_seconds - prev.cpu_seconds;
-                    if dt > 0.0 && du >= 0.0 {
-                        Some(du / dt * 100.0)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0.0);
-            next_readings.insert(pid, current);
+        {
+            let mut prev_map = self.prev_procs.lock();
+            let mut next_readings = HashMap::new();
 
-            let memory_bytes = stat.resident_pages.saturating_mul(self.page_size);
-            let memory_percent = if total_memory_bytes > 0 {
-                (100.0 * (memory_bytes as f64) / (total_memory_bytes as f64)) as f32
-            } else {
-                0.0
-            };
-            let raw_cmdline = fs::read(pid_dir.join("cmdline")).ok();
-            let name = resolve_process_name(&stat.comm, raw_cmdline.as_deref());
-            let cmdline = raw_cmdline
-                .map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes)
-                        .replace('\0', " ")
-                        .trim()
-                        .to_string();
-                    truncate_utf8_bytes(&text, MAX_PROCESS_CMDLINE_BYTES).to_string()
-                })
-                .unwrap_or_default();
-            let username = fs::read_to_string(pid_dir.join("status"))
-                .ok()
-                .and_then(|s| parse_proc_status_uid(&s))
-                .and_then(|uid| self.passwd_cache.get(&uid).cloned())
-                .unwrap_or_default();
-            all_procs.push(ServerProcess {
-                pid,
-                name,
-                command: cmdline,
-                cpu_percent,
-                memory_bytes,
-                memory_percent,
-                status: linux_process_state_word(stat.state),
-                threads: stat.threads,
-                create_time_ms,
-                username,
-            });
+            for entry in entries.flatten() {
+                let fname = entry.file_name();
+                let Some(name_str) = fname.to_str() else {
+                    continue;
+                };
+                if name_str.is_empty() || !name_str.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let Ok(pid) = name_str.parse::<i32>() else {
+                    continue;
+                };
+                if pid <= 0 {
+                    continue;
+                }
+                total_listed += 1;
+                let pid_dir = entry.path();
+                let Ok(stat_raw) = fs::read_to_string(pid_dir.join("stat")) else {
+                    continue;
+                };
+                let Some(stat) = parse_proc_pid_stat(&stat_raw) else {
+                    continue;
+                };
+                let create_time_ms = i64::try_from(
+                    stat.start_ticks.saturating_mul(1000) / self.clock_ticks_per_sec.max(1)
+                        + boot_time.saturating_mul(1000),
+                )
+                .unwrap_or(0);
+                let cpu_seconds = (stat.user_ticks.saturating_add(stat.system_ticks)) as f64
+                    / (self.clock_ticks_per_sec.max(1) as f64);
+                let current = ProcessCpuReading {
+                    create_time_ms,
+                    cpu_seconds,
+                    at: now,
+                };
+                let cpu_percent = prev_map
+                    .get(&pid)
+                    .filter(|prev| prev.create_time_ms == current.create_time_ms)
+                    .and_then(|prev| {
+                        let dt = current.at.saturating_duration_since(prev.at).as_secs_f64();
+                        let du = current.cpu_seconds - prev.cpu_seconds;
+                        if dt > 0.0 && du >= 0.0 {
+                            Some(du / dt * 100.0)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0.0);
+                next_readings.insert(pid, current);
+
+                let memory_bytes = stat.resident_pages.saturating_mul(self.page_size);
+                let memory_percent = if total_memory_bytes > 0 {
+                    (100.0 * (memory_bytes as f64) / (total_memory_bytes as f64)) as f32
+                } else {
+                    0.0
+                };
+                ranked.push(RankedLinuxProcess {
+                    pid,
+                    pid_dir,
+                    comm: stat.comm,
+                    state: stat.state,
+                    threads: stat.threads,
+                    create_time_ms,
+                    cpu_percent,
+                    memory_bytes,
+                    memory_percent,
+                });
+            }
+
+            *prev_map = next_readings;
         }
 
-        *prev_map = next_readings;
-        if all_procs.is_empty() {
+        if ranked.is_empty() {
             return (None, total_listed);
         }
 
-        all_procs.sort_by(|a, b| {
+        ranked.sort_by(|a, b| {
             b.cpu_percent
                 .total_cmp(&a.cpu_percent)
                 .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
                 .then_with(|| a.pid.cmp(&b.pid))
         });
 
-        let selected = select_top_and_watched_processes(all_procs, watched, max_reported);
+        let selected = self.enrich_top_and_watched_processes(ranked, watched, max_reported);
         (Some(selected), total_listed)
+    }
+
+    fn enrich_top_and_watched_processes(
+        &self,
+        ranked: Vec<RankedLinuxProcess>,
+        watched: Option<&WatchedProcesses>,
+        max_reported: usize,
+    ) -> Vec<ServerProcess> {
+        let cap = if max_reported == 0 {
+            ranked.len()
+        } else {
+            max_reported.min(ranked.len())
+        };
+        let mut iter = ranked.into_iter();
+        let mut selected: Vec<ServerProcess> = iter
+            .by_ref()
+            .take(cap)
+            .map(|proc| self.enrich_linux_process(proc))
+            .collect();
+
+        let Some(watch) = watched else {
+            return selected;
+        };
+
+        let mut names: HashSet<String> = watch
+            .names
+            .iter()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let mut commands: HashSet<String> = watch
+            .commands
+            .iter()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let mut pids: HashSet<String> = watch
+            .pids
+            .iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+
+        for p in &selected {
+            names.remove(&p.name.trim().to_lowercase());
+            commands.remove(&p.command.trim().to_lowercase());
+            pids.remove(&p.pid.to_string());
+        }
+
+        for cand in iter {
+            if names.is_empty() && commands.is_empty() && pids.is_empty() {
+                break;
+            }
+            let pid_str = cand.pid.to_string();
+            let pid_hit = pids.contains(&pid_str);
+            let comm_key = cand.comm.trim().to_lowercase();
+            let comm_truncated = cand.comm.len() >= LINUX_TASK_COMM_TRUNCATED_LEN;
+            let short_name_hit = !comm_truncated && names.contains(&comm_key);
+            let needs_cmdline_for_name = comm_truncated
+                && !names.is_empty()
+                && (!cand.comm.is_ascii()
+                    || names.iter().any(|wanted| wanted.starts_with(&comm_key)));
+            if !pid_hit && !short_name_hit && commands.is_empty() && !needs_cmdline_for_name {
+                continue;
+            }
+
+            let raw_cmdline = fs::read(cand.pid_dir.join("cmdline")).ok();
+            let name = resolve_process_name(&cand.comm, raw_cmdline.as_deref());
+            let command = format_linux_cmdline(raw_cmdline.as_deref());
+
+            let mut matched = false;
+            if pids.remove(&pid_str) {
+                matched = true;
+            }
+            if names.remove(&name.trim().to_lowercase()) {
+                matched = true;
+            }
+            if commands.remove(&command.trim().to_lowercase()) {
+                matched = true;
+            }
+            if matched {
+                selected.push(self.finish_linux_process(cand, name, command));
+            }
+        }
+
+        selected
+    }
+
+    fn enrich_linux_process(&self, proc: RankedLinuxProcess) -> ServerProcess {
+        let raw_cmdline = fs::read(proc.pid_dir.join("cmdline")).ok();
+        let name = resolve_process_name(&proc.comm, raw_cmdline.as_deref());
+        let command = format_linux_cmdline(raw_cmdline.as_deref());
+        self.finish_linux_process(proc, name, command)
+    }
+
+    fn finish_linux_process(
+        &self,
+        proc: RankedLinuxProcess,
+        name: String,
+        command: String,
+    ) -> ServerProcess {
+        let username = fs::read_to_string(proc.pid_dir.join("status"))
+            .ok()
+            .and_then(|s| parse_proc_status_uid(&s))
+            .and_then(|uid| self.passwd_cache.get(&uid).cloned())
+            .unwrap_or_default();
+        ServerProcess {
+            pid: proc.pid,
+            name,
+            command,
+            cpu_percent: proc.cpu_percent,
+            memory_bytes: proc.memory_bytes,
+            memory_percent: proc.memory_percent,
+            status: linux_process_state_word(proc.state),
+            threads: proc.threads,
+            create_time_ms: proc.create_time_ms,
+            username,
+        }
     }
 
     /// Builds a complete [`ServerMonitorReport`] snapshot.
@@ -538,13 +647,42 @@ impl LinuxMetricsReader {
     }
 }
 
+/// Linux `/proc/<pid>/stat` `comm` length at which the kernel truncates the executable name
+/// (`TASK_COMM_LEN - 1` = 15 bytes).
+const LINUX_TASK_COMM_TRUNCATED_LEN: usize = 15;
+
+/// Lightweight process record populated from `/proc/<pid>/stat` alone during pass 1 of a Linux
+/// process scan (`#21312`).
+struct RankedLinuxProcess {
+    pid: i32,
+    pid_dir: PathBuf,
+    comm: String,
+    state: char,
+    threads: i32,
+    create_time_ms: i64,
+    cpu_percent: f64,
+    memory_bytes: u64,
+    memory_percent: f32,
+}
+
+fn format_linux_cmdline(raw_cmdline: Option<&[u8]>) -> String {
+    raw_cmdline
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(bytes)
+                .replace('\0', " ")
+                .trim()
+                .to_string();
+            truncate_utf8_bytes(&text, MAX_PROCESS_CMDLINE_BYTES).to_string()
+        })
+        .unwrap_or_default()
+}
+
 /// Linux `/proc/<pid>/stat` `comm` is capped at `TASK_COMM_LEN - 1` (15 bytes).
 /// When `comm` hits that 15-byte truncation boundary (e.g. `prometheus-node` for
 /// `prometheus-node-exporter`), recover the full executable basename from
 /// `/proc/<pid>/cmdline` `argv[0]` (or `argv[1]` for interpreted scripts) when
 /// it starts with `comm` (`#14430` #4).
 pub fn resolve_process_name(comm: &str, raw_cmdline: Option<&[u8]>) -> String {
-    const LINUX_TASK_COMM_TRUNCATED_LEN: usize = 15;
     if comm.len() < LINUX_TASK_COMM_TRUNCATED_LEN {
         return comm.to_string();
     }
