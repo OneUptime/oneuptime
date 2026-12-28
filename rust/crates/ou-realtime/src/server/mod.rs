@@ -86,6 +86,15 @@ pub const DEFAULT_MAX_ROOMS_PER_SOCKET: usize = 1_000;
 /// Default of [`SocketLimits::max_sessions_without_room`].
 const DEFAULT_MAX_SESSIONS_WITHOUT_ROOM: usize = 10_000;
 
+/// Maximum Engine.IO packets accepted in a single HTTP long-polling POST batch.
+pub const MAX_PACKETS_PER_POLLING_BATCH: usize = 512;
+
+/// Maximum in-flight relayed HTTP long-polling requests tracked per replica.
+const MAX_PENDING_RELAYS: usize = 4_096;
+
+/// Maximum pre-write readability snapshots retained per replica.
+const MAX_READERS_BEFORE_ENTRIES: usize = 10_000;
+
 /// Per-socket payload, outbound queue, and room membership caps enforced by
 /// [`RealtimeServer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +236,10 @@ struct ConnectedSocket {
     /// It connected on long-polling, and was counted so: its move to a
     /// WebSocket is counted too (Node's `socket.conn.once("upgrade")`).
     connected_on_polling: AtomicBool,
+    /// Monotonic generation for the single active HTTP long-poll GET on this socket.
+    /// When a newer poll arrives, any earlier waiting poll sees its generation
+    /// superseded and releases immediately with a Noop packet.
+    poll_generation: AtomicU64,
 }
 
 impl ConnectedSocket {
@@ -248,7 +261,20 @@ impl ConnectedSocket {
             closed: AtomicBool::new(false),
             upgrading: AtomicBool::new(false),
             connected_on_polling: AtomicBool::new(false),
+            poll_generation: AtomicU64::new(0),
         }
+    }
+
+    /// Claims ownership of the single active HTTP long-poll GET for this socket,
+    /// waking any older waiting poll so it exits immediately without consuming packets.
+    fn begin_poll(&self) -> u64 {
+        let generation = self.poll_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.wakeup.notify_waiters();
+        generation
+    }
+
+    fn is_current_poll(&self, generation: u64) -> bool {
+        self.poll_generation.load(Ordering::SeqCst) == generation
     }
 
     fn send_engine(&self, packet: EnginePacket) {
@@ -383,20 +409,25 @@ struct PendingRelay<'a> {
 }
 
 impl<'a> PendingRelay<'a> {
-    fn new(
+    fn try_new(
         relays: &'a Mutex<HashMap<String, RelayWaiter>>,
+        max_pending: usize,
         request_id: String,
         accepted: oneshot::Sender<()>,
         answered: oneshot::Sender<EngineAnswer>,
-    ) -> Self {
-        relays.lock().insert(
+    ) -> Option<Self> {
+        let mut guard = relays.lock();
+        if guard.len() >= max_pending {
+            return None;
+        }
+        guard.insert(
             request_id.clone(),
             RelayWaiter {
                 accepted: Some(accepted),
                 answered,
             },
         );
-        Self { relays, request_id }
+        Some(Self { relays, request_id })
     }
 }
 
@@ -1341,14 +1372,12 @@ impl RealtimeServer {
             .collect();
         let anyone = !readable.is_empty();
         if anyone {
-            let mut kept = self.readers_before.lock();
-            kept.retain(|_, before| before.at.elapsed() < READERS_BEFORE_KEPT_FOR);
-            kept.insert(
+            keep_readers_before(
+                &mut self.readers_before.lock(),
                 request_id.clone(),
-                ReadersBefore {
-                    at: Instant::now(),
-                    readable,
-                },
+                readable,
+                Instant::now(),
+                MAX_READERS_BEFORE_ENTRIES,
             );
         }
         let answer = ReadersBeforeAnswer {
@@ -1603,6 +1632,32 @@ pub async fn publish_postmortem_settle_effects(
         )
         .await;
     }
+}
+
+/// Stores a pre-write readability snapshot, pruning expired entries and evicting the oldest
+/// entry if `max_entries` would otherwise be exceeded.
+fn keep_readers_before(
+    kept: &mut HashMap<String, ReadersBefore>,
+    request_id: String,
+    readable: HashMap<String, HashSet<String>>,
+    now: Instant,
+    max_entries: usize,
+) {
+    kept.retain(|_, before| now.saturating_duration_since(before.at) < READERS_BEFORE_KEPT_FOR);
+    if max_entries == 0 {
+        kept.clear();
+        return;
+    }
+    if kept.len() >= max_entries && !kept.contains_key(&request_id) {
+        if let Some(oldest_key) = kept
+            .iter()
+            .min_by_key(|(_, before)| before.at)
+            .map(|(key, _)| key.clone())
+        {
+            kept.remove(&oldest_key);
+        }
+    }
+    kept.insert(request_id, ReadersBefore { at: now, readable });
 }
 
 /// Publishes `message` on `bus`. One that cannot be published is said in the log: the pages read
