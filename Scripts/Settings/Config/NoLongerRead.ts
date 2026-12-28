@@ -20,7 +20,7 @@ const MIGRATIONS_ARE_SQL_FILES: string =
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
  * The Node.js server read about 970 settings; the Rust server that took
- * its place in 18.8.0 reads the ones that still set something. Each one
+ * its place in 19.0.0 reads the ones that still set something. Each one
  * here sets nothing any more, so it is in no template, compose file or
  * chart value, and:
  *

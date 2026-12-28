@@ -799,7 +799,7 @@ is 200 from 1.24 on, and 0 before. Ask your provider the same of a managed
 pooled endpoint. Behind a pooler that keeps none, a pod does not become ready,
 and its log says `the connection pooler in front of it does not keep prepared
 statements`, with what to set: the pods of the release before serve meanwhile.
-The Node.js releases, before 18.8.0, ran behind such a pooler.
+The Node.js releases, before 19.0.0, ran behind such a pooler.
 
 **The connections that stay one session.** Each pod that runs background jobs
 hears of new jobs on one connection of its own (`LISTEN`), and the migrations
@@ -886,7 +886,7 @@ past that stays in its queue, where another pod may take it. A job that needs
 a second connection asks the pool for it as a request does, and fails after
 `DATABASE_CONNECTION_TIMEOUT_MS`. The Node.js releases let a job wait longer
 (`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing reads since
-18.8.0), as a pod ran far more jobs at once than it had connections for. Raise
+19.0.0), as a pod ran far more jobs at once than it had connections for. Raise
 `DATABASE_CONNECTION_TIMEOUT_MS` through `extraEnv` when jobs fail for want
 of a connection.
 
@@ -951,7 +951,7 @@ New backend connections pick it up; PgBouncer opens them as it needs them, or
 restart PgBouncer to start over. A connection that sends its own
 `statement_timeout` keeps it. The migration Job connects directly and sends
 none, so the role's setting holds its statements too, as the app's own timeout
-held them before 18.8.0. A `psql` session for long manual work under that role
+held them before 19.0.0. A `psql` session for long manual work under that role
 can lift it with `SET statement_timeout = 0`.
 Moving the chart's PostgreSQL onto CloudNativePG keeps the setting: the move
 copies the database's and its roles' settings
@@ -990,8 +990,7 @@ started before the agent attached to it, or that was running when the agent
 restarted. Replacing a connection costs one new connection, once per
 connection every 10 minutes. A connection idle for 30 seconds is closed
 (`DATABASE_IDLE_TIMEOUT_MS`, `30000` by default; `0` keeps it), so a pod
-holds the connections it uses, not the most it ever opened. Releases 18.8.0
-up to this one kept an idle connection 10 minutes and replaced one at 30.
+holds the connections it uses, not the most it ever opened.
 
 #### JIT compiling behind the pooler
 
@@ -1002,8 +1001,7 @@ plan and run it, and seven run for every incident or alert created. Creating
 incidents and alerts kept 3.7 to 4.8 cores of Postgres busy with JIT on, and
 0.7 to 0.8 with it off. The app turns JIT off on its own connections, with
 `jit=off` in the `options` startup parameter, unless `DATABASE_DISABLE_JIT=false`
-(as the Node release did; releases 18.8.0 up to this one sent it only when set
-to `true`). PgBouncer drops that parameter, so the chart's
+(as the Node release did). PgBouncer drops that parameter, so the chart's
 own Postgres has `jit = off` in its configuration
 (`postgresql.primary.configuration`, `postgresOperator.cnpg.parameters`). For
 an `externalPostgres`, set it on the database:

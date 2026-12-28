@@ -1,6 +1,6 @@
 # OneUptime 이전
 
-자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [이전하기 전에](#이전하기-전에): 모든 이전이 지키는 순서와 그 이유.
@@ -165,7 +165,7 @@ Docker Compose 서버가 실행하는 버전을 찾은 다음, 그 버전의 차
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ done
 
 ### 새 클러스터에 같은 버전 설치하기
 
-기존 클러스터에서 `helm list -n $NAMESPACE`를 실행하면 릴리스가 실행하는 차트가 `oneuptime-18.8.0`처럼 나옵니다. 새 클러스터에 그 버전을 OneUptime 자체 파드는 일단 끈 채로 설치하세요:
+기존 클러스터에서 `helm list -n $NAMESPACE`를 실행하면 릴리스가 실행하는 차트가 `oneuptime-19.0.0`처럼 나옵니다. 새 클러스터에 그 버전을 OneUptime 자체 파드는 일단 끈 채로 설치하세요:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

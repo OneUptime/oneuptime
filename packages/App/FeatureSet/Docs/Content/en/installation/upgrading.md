@@ -6,7 +6,7 @@ Upgrade a self-hosted OneUptime — Docker Compose, or Kubernetes with Helm — 
 - [How to upgrade](#how-to-upgrade): The procedure, for Docker Compose and Kubernetes.
 - [Notes for each version](#find-the-notes-for-your-version): What each major version asks of you, at a glance.
 - [Community and Enterprise Edition images](#community-and-enterprise-edition-images): Which image to run from 14 on.
-- [Upgrading from OneUptime 17 → 18](#upgrading-from-oneuptime-17-18): The newest major version.
+- [Upgrading from OneUptime 18 → 19](#upgrading-from-oneuptime-18-19): The newest major version.
 :::
 
 ## How to upgrade
@@ -126,7 +126,8 @@ Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Healt
 
 | Upgrade | What you must do |
 | --- | --- |
-| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. From 18.8.0, start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. Make the files you give a probe readable by its user. Compare daily ingestion budgets with Telemetry Usage. |
+| [18 → 19](#upgrading-from-oneuptime-18-19) | Start a browser runner beside a probe of your own that checks synthetic monitors, check that a connection pooler of yours keeps prepared statements, change the command your Kubernetes backups report with, and let your probes in by their new name. Make the files you give a probe readable by its user. Compare daily ingestion budgets with Telemetry Usage. |
+| [17 → 18](#upgrading-from-oneuptime-17-18) | Let a probe that runs synthetic monitors of apps inside your network reach private addresses. Change an OpenID Connect provider that says addresses are not verified. Give the API keys, Terraform configurations and workflows that write runbooks, code repositories, Runners or the project's secrets the permissions these take now. |
 | [16 → 17](#upgrading-from-oneuptime-16-17) | In API scripts, move a row with its move request instead of writing its `order`, and add one in the middle of a list by creating it, then moving it. Terraform and OpenTofu need no change. |
 | [15 → 16](#upgrading-from-oneuptime-15-16) | Upgrade the Terraform provider with the server, and take the SCIM bearer tokens, webhook addresses and SNMP credentials 16 no longer gives out of API reads. Update your Runners. Replace every server of 15 soon, and roll back only within a day. |
 | [14 → 15](#upgrading-from-oneuptime-14-15) | Copy the master API key first if you read it from the Admin Dashboard. Upgrade the Terraform provider with the server, and take the credentials 15 no longer gives out of API reads. Behind a proxy, let it reach your identity provider, calendars, MCP servers and backup storage. Check Incoming Request monitors that receive plain text. Replace every server of 14 soon. |
@@ -165,7 +166,7 @@ Your `config.env` began as a copy of `config.example.env`, so it holds the defau
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, up to 18.4.0 | `true` | Over TLS, OneUptime accepts only a certificate signed for `DATABASE_HOST` by the CA in `DATABASE_SSL_CA`, or by a public CA. | Sets the new default, unless `config.env` turns on TLS to PostgreSQL: then says so, and leaves it |
-| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it. While a release before 18.8.0 runs, says so and leaves it for that update, as its queued jobs are in that Valkey |
+| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it. While a release before 19.0.0 runs, says so and leaves it for that update, as its queued jobs are in that Valkey |
 
 The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#update-the-quickstart) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
@@ -199,7 +200,7 @@ What a move means for an upgrade, and for going back:
 
 - PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
 - ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
-- Valkey holds cached values and, in releases before 18.8.0, the job queues, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
+- Valkey holds cached values and, in releases before 19.0.0, the job queues, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
 
 `npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
 
@@ -267,7 +268,7 @@ On the stable channel, the [update check](/docs/self-hosted/update-checks) offer
 
 ### Rolling back
 
-Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data. A release before 18.8.0 does not go on with everything that was under way: [Going back to a release before 18.8.0](#going-back-to-a-release-before-1880) says what it leaves behind.
+Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data. A release before 19.0.0 does not go on with everything that was under way: [Going back to a release before 19.0.0](#going-back-to-a-release-before-1900) says what it leaves behind.
 
 | Install | What to run | What stays | When to restore instead |
 | --- | --- | --- | --- |
@@ -311,9 +312,9 @@ helm rollback my-oneuptime
 
 With CloudNativePG, `helm.sh/resource-policy: keep` leaves the chart's `Cluster`, with its volumes, in place through `helm rollback` and `helm uninstall`. CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`), as the chart's [PostgreSQL notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) describe.
 
-#### Going back to a release before 18.8.0
+#### Going back to a release before 19.0.0
 
-The releases before 18.8.0 run on Node.js, and do not look where the releases since keep work that is due later. Scheduled workflows, runbook schedules, maintenance windows, announcements and reminders go on. This does not:
+The releases before 19.0.0 run on Node.js, and do not look where the releases since keep work that is due later. Scheduled workflows, runbook schedules, maintenance windows, announcements and reminders go on. This does not:
 
 - **Workflow runs that wait**, on a **Sleep** block or for an approval, are never woken. Each stays **Waiting**, and ends with **Error** 10 minutes after it was due, without its remaining steps. `npm run rollback` lists them before it goes back, and **Workflows → Runs** shows each project's own. Run those workflows again by hand.
 - **An incident of the last minute before the switch** can page its on-call people up to 6 minutes after it was declared.
@@ -442,36 +443,17 @@ settings that used to show an upgrade prompt.
   and the global SSO endpoints) keep their exact paths and are served by both
   editions in every license state.
 
-## Upgrading from OneUptime 17 → 18
+## Upgrading from OneUptime 18 → 19
 
-OneUptime 18 monitors XCP-ng: an agent beside Xen Orchestra adds each pool's
-hosts, VMs and storage, with their pages, a monitor and alert templates. See
-[XCP-ng](/docs/telemetry/xcp-ng). It also holds more of what a project's
-members do to what their roles allow: the addresses a synthetic monitor's
-browser loads, a sign-in with an address the identity provider has not
-verified, and what a workflow, an API key or Terraform may write to runbooks,
-code repositories, Runners and the project's secrets. Upgrade from 17 — if
-you are still on 16, do 16 → 17 first.
+OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of
+Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor
+browsers in their own `browser-runner` container. Upgrade from 18 — if you are
+still on 17, do 17 → 18 first.
 
-### What you need to do for 18
+### What you need to do for 19
 
-1. **If a synthetic monitor checks an app inside your network, let its probe
-   reach private addresses.** Set `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`
-   on the probe that runs it, or `probes.<key>.allowPrivateNetworkMonitors`
-   to `true` with the Helm chart, and restart the probe. A page on loopback,
-   on a link-local address or at the cloud metadata endpoint is refused on
-   every probe: point such a monitor at an address of the app its probe can
-   reach.
-2. **If your OpenID Connect provider says an address is not verified, change
-   it before you upgrade.** OneUptime 18 signs nobody in with an address
-   whose `email_verified` is `false`. Change the provider as
-   [Email addresses your identity provider has not verified](/docs/identity/sso#email-addresses-your-identity-provider-has-not-verified)
-   says.
-3. **Give the API keys, Terraform configurations and workflows that write
-   runbooks, code repositories, Runners or the project's secrets the
-   permissions those writes take now.** The other changes below say which.
-4. **If a probe you run yourself checks synthetic monitors, start a browser
-   runner beside it.** From 18.8.0, the probe's image has no browsers: they
+1. **If a probe you run yourself checks synthetic monitors, start a browser
+   runner beside it.** From 19.0.0, the probe's image has no browsers: they
    run in a second container, `oneuptime/browser-runner`. Docker Compose
    starts one beside `probe-1`, and the Helm chart one in each probe's pod,
    so those need nothing. For a probe you started with `docker run`, the
@@ -482,8 +464,8 @@ you are still on 16, do 16 → 17 first.
    [Docker Compose](/docs/installation/docker-compose) says. A synthetic
    monitor that none of its probes can check says so on its page, and its
    owners are told once.
-5. **If a connection pooler of yours stands in front of PostgreSQL, check
-   that it keeps prepared statements.** From 18.8.0, OneUptime does not
+2. **If a connection pooler of yours stands in front of PostgreSQL, check
+   that it keeps prepared statements.** From 19.0.0, OneUptime does not
    start behind a pooler in transaction mode that keeps none. PgBouncer
    keeps them from 1.21 on, with `max_prepared_statements` above 0: its
    default is 200 from 1.24 on, and 0 before. Ask your provider the same
@@ -496,7 +478,7 @@ you are still on 16, do 16 → 17 first.
    `externalPostgres.direct` on Helm, to PostgreSQL's own address too:
    OneUptime hears there of new background jobs, and without it each
    starts up to 10 seconds late.
-6. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the
+3. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the
    upgrade, change what the message names.** OneUptime checks the
    certificate of a datastore it reaches over TLS, as before. It does not
    start while it refuses PostgreSQL's, and goes on without a Valkey or a
@@ -532,8 +514,8 @@ you are still on 16, do 16 → 17 first.
    `DNS:db.example.com` above. And a CA that may sign only for certain names
    (`nameConstraints`) is held to them whatever way the certificate names the
    datastore: make one that may sign for it.
-7. **If your Kubernetes backups tell OneUptime how they went, change the
-   command they do it with right after the upgrade.** From 18.8.0, the image
+4. **If your Kubernetes backups tell OneUptime how they went, change the
+   command they do it with right after the upgrade.** From 19.0.0, the image
    has no Node.js. In your backup jobs, change
    `node scripts/backup-check-in.js` to `oneuptime backup-check-in`, and leave
    what follows it as it is. In Velero's hook, change `node` and
@@ -544,80 +526,80 @@ you are still on 16, do 16 → 17 first.
    out of date. What the chart reports of CloudNativePG's backups needs no
    change. See
    [Tell OneUptime about your backups](/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
-8. **If a firewall or a bot filter lets your probes in by their name, let the
-   new name in before you upgrade.** From 18.8.0, the checks of Website and
+5. **If a firewall or a bot filter lets your probes in by their name, let the
+   new name in before you upgrade.** From 19.0.0, the checks of Website and
    API monitors carry the `User-Agent` `OneUptime-Probe/<version>`, such as
-   `OneUptime-Probe/18.8.0`. Up to 18.7 it was `axios/<version>`. A rule that
+   `OneUptime-Probe/19.0.0`. Up to 18.7 it was `axios/<version>`. A rule that
    knows only the old name turns the checks away as soon as the probe is
    updated, and the monitors go offline though the website is up. An API
    monitor that sets a `User-Agent` header of its own goes on sending that.
-9. **If you run OneUptime from manifests or `docker run` commands of your own,
+6. **If you run OneUptime from manifests or `docker run` commands of your own,
    with a cache named `redis`, set `VALKEY_HOST=redis` before you upgrade.**
    Up to 18.7, OneUptime looked for its cache at `redis` when neither
-   `VALKEY_HOST` nor `REDIS_HOST` was set. From 18.8.0 it then runs without a
+   `VALKEY_HOST` nor `REDIS_HOST` was set. From 19.0.0 it then runs without a
    cache of that kind, and each replica keeps its counts, locks and live
    updates to itself. With Docker Compose and the Helm chart, there is nothing
    to do.
-10. **If you give a probe files of your own, such as a Kerberos ticket or a
-    certificate, make them readable by user `65532`.** From 18.8.0, a probe
-    runs as that user. Up to 18.7 it ran as root, so a file that only root
-    may read is closed to it now. Change that before you upgrade the probe:
-    on the host, `sudo chown 65532 <file>` does it. In Kubernetes,
-    `fsGroup: 65532` in the pod's `securityContext` does it for the files of
-    a Secret or a ConfigMap, and the Helm chart sets it.
+7. **If you give a probe files of your own, such as a Kerberos ticket or a
+   certificate, make them readable by user `65532`.** From 19.0.0, a probe
+   runs as that user. Up to 18.7 it ran as root, so a file that only root
+   may read is closed to it now. Change that before you upgrade the probe:
+   on the host, `sudo chown 65532 <file>` does it. In Kubernetes,
+   `fsGroup: 65532` in the pod's `securityContext` does it for the files of
+   a Secret or a ConfigMap, and the Helm chart sets it.
 
-    If a monitor signs in to SQL Server with Windows Integrated
-    Authentication, its checks fail until the probe has a keytab or a ticket
-    that it may read, and the monitor goes offline. Give the probe a keytab
-    and name it in `KRB5_CLIENT_KTNAME`, as
-    [SQL Monitor](/docs/monitor/sql-monitor) says under **Windows Integrated
-    Authentication**: the probe then gets its tickets itself, and renews
-    them. If you renew a ticket yourself, do it as that user, and name the
-    ticket in `KRB5CCNAME`: the probe no longer looks at `/tmp/krb5cc_0`,
-    where root's is. Only the probe's own image, `oneuptime/probe`, can sign
-    in this way now. A probe on Windows, or one that runs outside that
-    image, no longer can. It needs no ODBC driver, so take
-    `SQL_SERVER_ODBC_DRIVER` out of its settings.
+   If a monitor signs in to SQL Server with Windows Integrated
+   Authentication, its checks fail until the probe has a keytab or a ticket
+   that it may read, and the monitor goes offline. Give the probe a keytab
+   and name it in `KRB5_CLIENT_KTNAME`, as
+   [SQL Monitor](/docs/monitor/sql-monitor) says under **Windows Integrated
+   Authentication**: the probe then gets its tickets itself, and renews
+   them. If you renew a ticket yourself, do it as that user, and name the
+   ticket in `KRB5CCNAME`: the probe no longer looks at `/tmp/krb5cc_0`,
+   where root's is. Only the probe's own image, `oneuptime/probe`, can sign
+   in this way now. A probe on Windows, or one that runs outside that
+   image, no longer can. It needs no ODBC driver, so take
+   `SQL_SERVER_ODBC_DRIVER` out of its settings.
 
-    If you start a probe with `no-new-privileges`, as the Compose files up
-    to 18.7 did, leave it out, or update Docker to 26 or later: before 26,
-    Docker gives a user other than root no right to ping with it. Ping and
-    IP monitors then try a connection to port 80 instead, which many hosts
-    do not answer, and discovery scans find nothing.
-    [Custom Probes](/docs/probe/custom-probe) says under **What a probe
-    needs to ping** what else gives a probe that right.
-11. **If you set daily ingestion budgets, compare them with Telemetry Usage
-    before you upgrade.** From 18.8.0, a budget counts the rows that
-    telemetry is stored in, as **Telemetry Usage** and billing do. Up to
-    18.7 it counted what arrived. In a request, the attributes of a service
-    or a host stand once for all its records; once stored, every row repeats
-    them. So the same telemetry can count many times what it did, and a
-    budget that was enough for a day can be used up by noon. That signal is
-    then refused until the budget resets, and what is refused is lost.
-    [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard has
-    counted what is stored all along: take each signal's heaviest day from
-    it, and raise a budget that is smaller, under **Settings → Server →
-    Ingestion Budgets** or on the project's own **Ingestion Budgets** page.
-    The budgets of ingestion keys, teams and labels count the same way. Rate
-    limits go on counting what arrives.
-12. **If a dashboard or an alert of your own reads a metric that only
-    Node.js has, change it.** OneUptime no longer runs on Node.js, so from
-    18.8.0 on it no longer records
-    `process.runtime.nodejs.memory.heap.used`,
-    `process.runtime.nodejs.memory.heap.total`,
-    `process.runtime.nodejs.memory.heap.limit`,
-    `process.runtime.nodejs.memory.heap.utilization`,
-    `process.runtime.nodejs.memory.external`,
-    `process.runtime.nodejs.memory.array_buffers`,
-    `process.runtime.nodejs.gc.duration`,
-    `process.runtime.nodejs.active_resources`,
-    `oneuptime.process.uncaught_exception.count` and
-    `oneuptime.process.unhandled_rejection.count`. An alert on one of them
-    never fires again. Watch `process.runtime.nodejs.memory.rss` against the
-    container's memory limit instead. The other metrics keep their names:
-    see [Monitor OneUptime](/docs/self-hosted/monitor-oneuptime).
-13. **If people call a Twilio number to reach whoever is on call, change
-    that number after you upgrade.** From 18.8.0, Twilio tells OneUptime
+   If you start a probe with `no-new-privileges`, as the Compose files up
+   to 18.7 did, leave it out, or update Docker to 26 or later: before 26,
+   Docker gives a user other than root no right to ping with it. Ping and
+   IP monitors then try a connection to port 80 instead, which many hosts
+   do not answer, and discovery scans find nothing.
+   [Custom Probes](/docs/probe/custom-probe) says under **What a probe
+   needs to ping** what else gives a probe that right.
+8. **If you set daily ingestion budgets, compare them with Telemetry Usage
+   before you upgrade.** From 19.0.0, a budget counts the rows that
+   telemetry is stored in, as **Telemetry Usage** and billing do. Up to
+   18.7 it counted what arrived. In a request, the attributes of a service
+   or a host stand once for all its records; once stored, every row repeats
+   them. So the same telemetry can count many times what it did, and a
+   budget that was enough for a day can be used up by noon. That signal is
+   then refused until the budget resets, and what is refused is lost.
+   [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard has
+   counted what is stored all along: take each signal's heaviest day from
+   it, and raise a budget that is smaller, under **Settings → Server →
+   Ingestion Budgets** or on the project's own **Ingestion Budgets** page.
+   The budgets of ingestion keys, teams and labels count the same way. Rate
+   limits go on counting what arrives.
+9. **If a dashboard or an alert of your own reads a metric that only
+   Node.js has, change it.** OneUptime no longer runs on Node.js, so from
+   19.0.0 on it no longer records
+   `process.runtime.nodejs.memory.heap.used`,
+   `process.runtime.nodejs.memory.heap.total`,
+   `process.runtime.nodejs.memory.heap.limit`,
+   `process.runtime.nodejs.memory.heap.utilization`,
+   `process.runtime.nodejs.memory.external`,
+   `process.runtime.nodejs.memory.array_buffers`,
+   `process.runtime.nodejs.gc.duration`,
+   `process.runtime.nodejs.active_resources`,
+   `oneuptime.process.uncaught_exception.count` and
+   `oneuptime.process.unhandled_rejection.count`. An alert on one of them
+   never fires again. Watch `process.runtime.nodejs.memory.rss` against the
+   container's memory limit instead. The other metrics keep their names:
+   see [Monitor OneUptime](/docs/self-hosted/monitor-oneuptime).
+10. **If people call a Twilio number to reach whoever is on call, change
+    that number after you upgrade.** From 19.0.0, Twilio tells OneUptime
     when a call is over, so a caller who hangs up while a message is read to
     them is a missed call at once. A number you add to an incoming call
     policy from then on is set up for it. Each number you added before needs
@@ -627,17 +609,14 @@ you are still on 16, do 16 → 17 first.
     after 26 hours. See
     [Incoming Call Policy](/docs/on-call/incoming-call-policy).
 
-### Other changes in 18
+### Other changes in 19
 
-These change how OneUptime behaves after the upgrade. Read them if your
-self-hosted server must keep notification or run logs longer than 30 or 90
-days, or the whole checks behind incidents and alerts longer than 90 days, a
-synthetic monitor checks a private address, people sign in with OpenID
-Connect or paste images into records, or API keys, Terraform or workflows
-write runbooks, code repositories, Runners or the project's secrets, or a
-master admin turned off ClickHouse's disk notification.
+These change how OneUptime behaves after the upgrade. Read them if you update
+from a Node.js release with queued jobs, run the app on a read-only root file
+system, send RFC 3164 syslog or MySQL or SQL Server connections, script the
+CLI or MCP server, or run the Kubernetes or infrastructure agent.
 
-:::details Read the other changes in 18
+:::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
   finish its queued jobs first.** Those releases kept their background jobs in
   Valkey (BullMQ); OneUptime now keeps them in PostgreSQL. On Docker Compose,
@@ -659,7 +638,7 @@ master admin turned off ClickHouse's disk notification.
   twice. Only where the queues have a Valkey of their own outside the chart
   (`externalValkey.queue.host`), add `deployment.updateStrategy.type: Recreate`
   for that upgrade: there the new servers do not see the old ones.
-- **From 18.8.0, the app keeps the telemetry it accepts on disk until
+- **From 19.0.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
   container whose file system is read-only, as with
   `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, set
@@ -667,7 +646,7 @@ master admin turned off ClickHouse's disk notification.
   directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
   24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
   stored when the container stops.
-- **From 18.8.0, a syslog message whose time names no zone is stored at the
+- **From 19.0.0, a syslog message whose time names no zone is stored at the
   time it arrives, when the two are more than 5 minutes apart.** That is an
   RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
   its time was read as UTC, and the log of a device set to its local time was
@@ -699,12 +678,12 @@ master admin turned off ClickHouse's disk notification.
   the error names the setting to change.
   [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql)
   lists what each value does.
-- **From 18.8.0, Data Observability and Data Security do not sign in to SQL
+- **From 19.0.0, Data Observability and Data Security do not sign in to SQL
   Server with a Windows account.** A database whose connection string names one
   (`User Id=DOMAIN\user` or `Authentication=NTLM`) is no longer read, and its
   page says so. Give it a
   [read-only SQL Server login](/docs/data-observability/connect#a-read-only-login-per-engine).
-- **From 18.8.0, the `oneuptime` CLI prints a date in JSON and YAML as an
+- **From 19.0.0, the `oneuptime` CLI prints a date in JSON and YAML as an
   object, as the API sends it.** Up to 18.7 it was text. A record's
   `"createdAt": "2026-10-14T09:12:44.000Z"` is now
   `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`, so
@@ -712,7 +691,7 @@ master admin turned off ClickHouse's disk notification.
   `oneuptime incident list -o json | jq -r '.[].createdAt.value'`. With
   `jq -r '.[] | .createdAt.value? // .createdAt'`, a script reads the dates of
   either CLI.
-- **From 18.8.0, `list` and `get` of the `oneuptime` CLI leave secret fields
+- **From 19.0.0, `list` and `get` of the `oneuptime` CLI leave secret fields
   out.** Up to 18.7 they printed them: an ingestion key's `secretKey`, an LLM
   provider's `apiKey`, the `clientSecret` of a single sign-on. A script that
   reads such a field names it:
@@ -758,11 +737,53 @@ master admin turned off ClickHouse's disk notification.
   accounts, sort the list under **Admin Dashboard → Users** by **Email**: they
   come first, with no address. Open each one, choose **Edit User** and enter
   its address again.
-- **From 18.8.0, the `get_` and `list_` tools of the MCP server leave secret
+- **From 19.0.0, the `get_` and `list_` tools of the MCP server leave secret
   fields out.** Up to 18.7 they answered with them: a workflow's
   `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
   `embeddedOverallStatusToken`. An agent that needs such a field names it in
   `select`.
+:::
+
+## Upgrading from OneUptime 17 → 18
+
+OneUptime 18 monitors XCP-ng: an agent beside Xen Orchestra adds each pool's
+hosts, VMs and storage, with their pages, a monitor and alert templates. See
+[XCP-ng](/docs/telemetry/xcp-ng). It also holds more of what a project's
+members do to what their roles allow: the addresses a synthetic monitor's
+browser loads, a sign-in with an address the identity provider has not
+verified, and what a workflow, an API key or Terraform may write to runbooks,
+code repositories, Runners and the project's secrets. Upgrade from 17 — if
+you are still on 16, do 16 → 17 first.
+
+### What you need to do for 18
+
+1. **If a synthetic monitor checks an app inside your network, let its probe
+   reach private addresses.** Set `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`
+   on the probe that runs it, or `probes.<key>.allowPrivateNetworkMonitors`
+   to `true` with the Helm chart, and restart the probe. A page on loopback,
+   on a link-local address or at the cloud metadata endpoint is refused on
+   every probe: point such a monitor at an address of the app its probe can
+   reach.
+2. **If your OpenID Connect provider says an address is not verified, change
+   it before you upgrade.** OneUptime 18 signs nobody in with an address
+   whose `email_verified` is `false`. Change the provider as
+   [Email addresses your identity provider has not verified](/docs/identity/sso#email-addresses-your-identity-provider-has-not-verified)
+   says.
+3. **Give the API keys, Terraform configurations and workflows that write
+   runbooks, code repositories, Runners or the project's secrets the
+   permissions those writes take now.** The other changes below say which.
+
+### Other changes in 18
+
+These change how OneUptime behaves after the upgrade. Read them if your
+self-hosted server must keep notification or run logs longer than 30 or 90
+days, or the whole checks behind incidents and alerts longer than 90 days, a
+synthetic monitor checks a private address, people sign in with OpenID
+Connect or paste images into records, or API keys, Terraform or workflows
+write runbooks, code repositories, Runners or the project's secrets, or a
+master admin turned off ClickHouse's disk notification.
+
+:::details Read the other changes in 18
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of
@@ -3511,8 +3532,8 @@ These are not oversights, and none of them need action:
   compare against. Renaming that key would discard every instance's history.
 - **The default hostname stayed `redis`** up to 18.7, for hand-written manifests
   and bare `docker run` setups that set neither `VALKEY_HOST` nor `REDIS_HOST`.
-  From 18.8.0 there is none: see
-  [What you need to do for 18](#what-you-need-to-do-for-18).
+  From 19.0.0 there is none: see
+  [What you need to do for 19](#what-you-need-to-do-for-19).
 - Internal class names and Postgres column names, which no reader sees and whose
   rename would cost a migration.
 

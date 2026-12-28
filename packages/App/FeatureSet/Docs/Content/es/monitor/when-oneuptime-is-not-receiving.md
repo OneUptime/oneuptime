@@ -19,7 +19,7 @@ flowchart TB
 
 Algunos tardan más de esos 2 minutos en volver a informar, así que OneUptime los espera antes de darlos por callados:
 
-- Un agente de infraestructura de una versión anterior a 18.8.0 puede hacer una pausa de 5 minutos antes de volver a intentarlo. Su servidor se da por fuera de línea, como muy pronto, 6 minutos después de que OneUptime vuelve a recibir. Lo mismo vale para una sonda de una de esas versiones que se inició durante la interrupción.
+- Un agente de infraestructura de una versión anterior a 19.0.0 puede hacer una pausa de 5 minutos antes de volver a intentarlo. Su servidor se da por fuera de línea, como muy pronto, 6 minutos después de que OneUptime vuelve a recibir. Lo mismo vale para una sonda de una de esas versiones que se inició durante la interrupción.
 - Un trabajo cron, o cualquier otra cosa que envía según un horario, no envía nada dos veces. Lo que envió durante la interrupción se pierde, y lo siguiente llega cuando toca. Los monitores de solicitudes entrantes y de correos entrantes lo esperan otro tanto del tiempo que llevaba sin llegar nada cuando OneUptime volvió, pero no más que los minutos de sus criterios, y una hora como máximo.
 
 A lo que ya llevaba demasiado tiempo callado antes de la interrupción no se le espera.
@@ -64,7 +64,7 @@ OneUptime empieza a llevar este registro cuando actualiza a una versión que lo 
 
 Los datos que esperan tienen un límite parecido. La cola cuenta mientras OneUptime trabaja en ella. La telemetría pendiente de guardar cuenta durante una hora, y durante una hora más en cuanto ClickHouse vuelve a aceptarla. Después, los monitores juzgan sin lo que aún espera, así que una cola o una base de datos atascada no puede silenciarlos por mucho tiempo, y el log del servidor dice cuándo dejan de esperar la telemetría.
 
-OneUptime también registra la telemetría que aceptó y después perdió porque ClickHouse la rechazó hasta que OneUptime desistió. Ese tiempo se deja fuera como el resto. Las versiones anteriores a 18.8.0 guardaban en Valkey la telemetría aceptada y los trabajos en cola, así que sus registros también pueden decir que la telemetría esperó allí demasiado, que Valkey perdió lo que tenía, con las colas que tenían trabajos en ese momento, o que no se pudieron leer las reglas de depuración de un proyecto. Estado de OneUptime, en el Admin Dashboard, muestra ambos registros de la última semana, cada vez con cuándo empezó y terminó, cuánto duró y por qué. Su lista de lo que requiere atención, `npm run doctor` y `diagnose.sh` nombran cada uno durante un día después, y el paquete de soporte guarda el último mes de ambos.
+OneUptime también registra la telemetría que aceptó y después perdió porque ClickHouse la rechazó hasta que OneUptime desistió. Ese tiempo se deja fuera como el resto. Las versiones anteriores a 19.0.0 guardaban en Valkey la telemetría aceptada y los trabajos en cola, así que sus registros también pueden decir que la telemetría esperó allí demasiado, que Valkey perdió lo que tenía, con las colas que tenían trabajos en ese momento, o que no se pudieron leer las reglas de depuración de un proyecto. Estado de OneUptime, en el Admin Dashboard, muestra ambos registros de la última semana, cada vez con cuándo empezó y terminó, cuánto duró y por qué. Su lista de lo que requiere atención, `npm run doctor` y `diagnose.sh` nombran cada uno durante un día después, y el paquete de soporte guarda el último mes de ambos.
 
 ## Próximos pasos
 

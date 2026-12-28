@@ -1,6 +1,6 @@
 # انتقال OneUptime
 
-یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [پیش از انتقال](#پیش-از-انتقال): ترتیبی که هر انتقال نگه می‌دارد، و چرا.
@@ -165,7 +165,7 @@ PostgreSQL، ClickHouse یا Valkey خودتان، که `DATABASE_HOST`، `CLICK
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ done
 
 ### همان نسخه را روی خوشهٔ جدید نصب کنید
 
-`helm list -n $NAMESPACE` روی خوشهٔ قدیمی چارتی را که release اجرا می‌کند نشان می‌دهد، مانند `oneuptime-18.8.0`. همان نسخه را روی خوشهٔ جدید نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند:
+`helm list -n $NAMESPACE` روی خوشهٔ قدیمی چارتی را که release اجرا می‌کند نشان می‌دهد، مانند `oneuptime-19.0.0`. همان نسخه را روی خوشهٔ جدید نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

@@ -1,6 +1,6 @@
 # Перенос OneUptime
 
-Перенесите самостоятельно размещённый OneUptime вместе с его пользователями, мониторами, инцидентами, сохранёнными учётными данными и зондами на новый сервер Docker Compose, из Docker Compose в Kubernetes, в новый кластер Kubernetes или со встроенного PostgreSQL на PostgreSQL, которым управляет ваш облачный провайдер. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Перенесите самостоятельно размещённый OneUptime вместе с его пользователями, мониторами, инцидентами, сохранёнными учётными данными и зондами на новый сервер Docker Compose, из Docker Compose в Kubernetes, в новый кластер Kubernetes или со встроенного PostgreSQL на PostgreSQL, которым управляет ваш облачный провайдер. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Перед переносом](#перед-переносом): Порядок, которого придерживается каждый перенос, и почему.
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ done
 
 ### Установите ту же версию в новом кластере
 
-`helm list -n $NAMESPACE` в старом кластере показывает чарт, на котором работает релиз, например `oneuptime-18.8.0`. Установите эту версию в новом кластере, пока без собственных подов OneUptime:
+`helm list -n $NAMESPACE` в старом кластере показывает чарт, на котором работает релиз, например `oneuptime-19.0.0`. Установите эту версию в новом кластере, пока без собственных подов OneUptime:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

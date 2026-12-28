@@ -110,7 +110,7 @@ const ROOM_FOR_DATABASES_BYTES = 2 * 1000 * 1000 * 1000;
 
 /*
  * What git writes for one more release: its objects, which took 174 MiB from
- * 18.7.6 to 18.8.0 and 192 from 18.6.0, and the files that changed.
+ * 18.7.6 to 19.0.0 and 192 from 18.6.0, and the files that changed.
  */
 const ROOM_FOR_FILES_BYTES = 500 * 1000 * 1000;
 

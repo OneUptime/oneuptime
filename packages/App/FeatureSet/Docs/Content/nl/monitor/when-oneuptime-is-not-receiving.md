@@ -19,7 +19,7 @@ flowchart TB
 
 Sommige hebben langer nodig dan deze 2 minuten om weer iets te melden. OneUptime wacht op ze voordat ze als stil gelden:
 
-- Een infrastructuuragent uit een release vóór 18.8.0 kan 5 minuten pauzeren voordat hij het opnieuw probeert. Zijn server geldt op zijn vroegst 6 minuten nadat OneUptime weer ontvangt als offline. Hetzelfde geldt voor een sonde uit zo'n release die tijdens de onderbreking is gestart.
+- Een infrastructuuragent uit een release vóór 19.0.0 kan 5 minuten pauzeren voordat hij het opnieuw probeert. Zijn server geldt op zijn vroegst 6 minuten nadat OneUptime weer ontvangt als offline. Hetzelfde geldt voor een sonde uit zo'n release die tijdens de onderbreking is gestart.
 - Een cronjob, of iets anders dat volgens een schema verstuurt, verstuurt niets twee keer. Wat tijdens de onderbreking is verstuurd, is verloren, en het volgende komt wanneer het tijd is. Monitoren voor inkomende verzoeken en inkomende e-mail wachten daar nog eens zo lang op als er niets was gekomen toen OneUptime terug was, maar niet langer dan de minuten in hun criteria, en hooguit een uur.
 
 Op wat vóór de onderbreking al te lang stil was, wordt niet gewacht.
@@ -64,7 +64,7 @@ OneUptime begint deze registratie bij te houden wanneer u upgradet naar een vers
 
 Voor gegevens die wachten geldt een vergelijkbare grens. De wachtrij telt zolang OneUptime eraan werkt. Telemetrie die nog moet worden opgeslagen, telt een uur, en nog een uur zodra ClickHouse haar weer aanneemt. Daarna oordelen monitoren zonder wat nog wacht, zodat een wachtrij of database die vastzit ze niet lang stil kan houden, en het log van de server zegt wanneer ze niet langer op telemetrie wachten.
 
-OneUptime legt ook telemetrie vast die het accepteerde en daarna verloor, omdat ClickHouse die weigerde tot OneUptime het opgaf. Ook die tijd wordt buiten beschouwing gelaten. Releases vóór 18.8.0 bewaarden geaccepteerde telemetrie en taken in de wachtrij in Valkey, dus hun registraties kunnen ook zeggen dat telemetrie daar te lang wachtte, dat Valkey verloor wat hij vasthield, met de wachtrijen die toen taken bevatten, of dat de opschoonregels van een project niet konden worden gelezen. OneUptime-gezondheid in het Admin Dashboard toont beide registraties van de afgelopen week, elk voorval met wanneer het begon en eindigde, hoe lang het duurde en waarom. De lijst van wat aandacht nodig heeft, `npm run doctor` en `diagnose.sh` noemen elk voorval tot een dag erna, en het ondersteuningspakket bevat de laatste maand van beide.
+OneUptime legt ook telemetrie vast die het accepteerde en daarna verloor, omdat ClickHouse die weigerde tot OneUptime het opgaf. Ook die tijd wordt buiten beschouwing gelaten. Releases vóór 19.0.0 bewaarden geaccepteerde telemetrie en taken in de wachtrij in Valkey, dus hun registraties kunnen ook zeggen dat telemetrie daar te lang wachtte, dat Valkey verloor wat hij vasthield, met de wachtrijen die toen taken bevatten, of dat de opschoonregels van een project niet konden worden gelezen. OneUptime-gezondheid in het Admin Dashboard toont beide registraties van de afgelopen week, elk voorval met wanneer het begon en eindigde, hoe lang het duurde en waarom. De lijst van wat aandacht nodig heeft, `npm run doctor` en `diagnose.sh` noemen elk voorval tot een dag erna, en het ondersteuningspakket bevat de laatste maand van beide.
 
 ## Volgende stappen
 

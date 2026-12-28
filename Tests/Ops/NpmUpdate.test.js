@@ -786,7 +786,7 @@ describe("the major-version guard", () => {
       "https://oneuptime.com/docs/installation/upgrading",
     );
 
-    for (let major = 15; major <= 18; major += 1) {
+    for (let major = 15; major <= 19; major += 1) {
       expect(page).toContain(
         `\n## Upgrading from OneUptime ${major - 1} → ${major}\n`,
       );
@@ -3845,7 +3845,7 @@ describe("defaults a release changed on purpose (#12836)", () => {
   test("the release that runs still has its queued jobs in Valkey: this update leaves VALKEY_HOST, and the next one empties it (#16933)", () => {
     // The checkout a git pull has moved already, as this Update.js runs.
     return inWorkspace(
-      "18.8.0",
+      "19.0.0",
       "HOST=oneuptime.example.com\nVALKEY_HOST=valkey\n",
       async (directory) => {
         const valkeyHost = () => {
@@ -3859,7 +3859,7 @@ describe("defaults a release changed on purpose (#12836)", () => {
         );
         expect(valkeyHost()).toBe("valkey");
 
-        const next = await runUpdate(directory, { running: "18.8.0" });
+        const next = await runUpdate(directory, { running: "19.0.0" });
 
         expect(next.code).toBe(0);
         expect(valkeyHost()).toBe("");
@@ -3869,19 +3869,19 @@ describe("defaults a release changed on purpose (#12836)", () => {
 
   test("with nothing running, VALKEY_HOST is emptied at once: no Valkey would run for the app to reach", () => {
     return inWorkspace(
-      "18.8.0",
+      "19.0.0",
       "HOST=oneuptime.example.com\nAPP_TAG=18.7.6\nVALKEY_HOST=valkey\n",
       async (directory) => {
         const result = await runUpdate(directory, {
-          env: { ONEUPTIME_UPDATE_TO: "18.8.0" },
+          env: { ONEUPTIME_UPDATE_TO: "19.0.0" },
           rules: upToDate([
             [
-              "rev-parse --verify --quiet refs/tags/18.8.0^{commit}",
+              "rev-parse --verify --quiet refs/tags/19.0.0^{commit}",
               answer(`${LATEST}\n`),
             ],
             [
-              "show 18.8.0:package.json",
-              answer(JSON.stringify({ version: "18.8.0" })),
+              "show 19.0.0:package.json",
+              answer(JSON.stringify({ version: "19.0.0" })),
             ],
           ]),
         });

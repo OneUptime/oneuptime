@@ -4,9 +4,9 @@ import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I1
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * Ingestion budgets count what is stored from 18.8.0 on, no longer what
+ * Ingestion budgets count what is stored from 19.0.0 on, no longer what
  * arrives (#18806), so a budget from before is used up sooner. Every
- * language's upgrade guide says so among the steps for 18, before the
+ * language's upgrade guide says so among the steps for 19, before the
  * upgrade, and names where the right number stands: Telemetry Usage has
  * counted what is stored all along. The page on budgets does so too.
  */
@@ -16,11 +16,11 @@ const NUMBERED_STEP: RegExp = /\n(?=\d+\. )/;
 
 describe("ingestion budgets count what is stored", () => {
   test.each([...SUPPORTED_DOCS_LANGUAGE_CODES])(
-    "%s: the steps for 18 say it, and where the right number stands",
+    "%s: the steps for 19 say it, and where the right number stands",
     (language: string) => {
       const steps: Array<string> = sectionAtEnglishPlace(
         language,
-        "What you need to do for 18",
+        "What you need to do for 19",
       )
         .split(NUMBERED_STEP)
         .filter((step: string): boolean => {
@@ -28,7 +28,7 @@ describe("ingestion budgets count what is stored", () => {
         });
 
       expect(steps).toHaveLength(1);
-      expect(steps[0]).toContain("18.8.0");
+      expect(steps[0]).toContain("19.0.0");
       expect(steps[0]).toContain("18.7");
     },
   );

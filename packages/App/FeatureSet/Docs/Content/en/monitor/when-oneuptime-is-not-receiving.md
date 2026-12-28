@@ -19,7 +19,7 @@ flowchart TB
 
 Some take longer than these 2 minutes to report again, so OneUptime waits for them before it calls them silent:
 
-- An infrastructure agent from a release before 18.8.0 may pause for 5 minutes before it tries again. Its server is called offline no sooner than 6 minutes after OneUptime receives again. The same goes for a probe from such a release that was started during the gap.
+- An infrastructure agent from a release before 19.0.0 may pause for 5 minutes before it tries again. Its server is called offline no sooner than 6 minutes after OneUptime receives again. The same goes for a probe from such a release that was started during the gap.
 - A cron job, or anything else that sends on a schedule, sends nothing twice. What it sent during the gap is lost, and the next one comes when it is due. Incoming Request and Incoming Email monitors wait for that as long again as nothing had come when OneUptime was back, but no longer than the minutes in their criteria, and an hour at most.
 
 What had been silent for too long before the gap is not waited for.
@@ -64,7 +64,7 @@ OneUptime starts keeping this record when you upgrade to a version that has it, 
 
 Data that waits has a similar limit. The queue counts for as long as OneUptime works on it. Telemetry that waits to be stored counts for an hour, and for one more hour once ClickHouse takes it in again. After that, monitors judge without what still waits, so a queue or a database that is stuck cannot silence them for long, and the server's log says when they no longer wait for telemetry.
 
-OneUptime also records telemetry it accepted and then lost because ClickHouse refused it until OneUptime gave up. That time is left out like the rest. Releases before 18.8.0 kept accepted telemetry and queued jobs in Valkey, so their records can also say that telemetry waited there too long, that Valkey lost what it held, with the queues that held jobs then, or that a project's scrub rules could not be read. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
+OneUptime also records telemetry it accepted and then lost because ClickHouse refused it until OneUptime gave up. That time is left out like the rest. Releases before 19.0.0 kept accepted telemetry and queued jobs in Valkey, so their records can also say that telemetry waited there too long, that Valkey lost what it held, with the queues that held jobs then, or that a project's scrub rules could not be read. OneUptime Health in the Admin Dashboard shows both records for the last week, each time with when it started and ended, how long it lasted and why. Its list of what needs attention, `npm run doctor` and `diagnose.sh` name each one for a day after it, and the support bundle holds the last month of both.
 
 ## Next steps
 

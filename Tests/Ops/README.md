@@ -404,7 +404,7 @@ the app's reading of the placeholder in `packages/Common`
 ### `MissingValkey.test.js`
 
 `Scripts/Install/MissingValkey.js`, a step of `npm start` before
-`docker compose up`. A `config.env` from before 18.8.0 names the bundled
+`docker compose up`. A `config.env` from before 19.0.0 names the bundled
 Valkey, which Compose no longer starts by itself, so on a new server OneUptime
 waited for it and never started (#17210). With the `config.env` of 12.0.0 and
 of 18.7.6 and no container, the step empties the setting and says so; where

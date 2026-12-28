@@ -2432,7 +2432,7 @@ check_valkey() {
   local pod
 
   # OneUptime keeps its background jobs in PostgreSQL. The Node.js releases
-  # before 18.8.0 keep them in Valkey (BullMQ), maybe in one of their own
+  # before 19.0.0 keep them in Valkey (BullMQ), maybe in one of their own
   # (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS or legacy REDIS_QUEUE_*), which
   # their app or worker pod names. What such a release left in Valkey is
   # nobody's work once a later one runs, so the queues are looked for only

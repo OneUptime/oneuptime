@@ -1,6 +1,6 @@
 # 迁移 OneUptime
 
-把自托管的 OneUptime 连同它的用户、监视器、事件、存储的凭据和探测器一起迁移：迁移到新的 Docker Compose 服务器、从 Docker Compose 迁移到 Kubernetes、迁移到新的 Kubernetes 集群，或者从自带的 PostgreSQL 迁移到云服务商运行的 PostgreSQL。Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+把自托管的 OneUptime 连同它的用户、监视器、事件、存储的凭据和探测器一起迁移：迁移到新的 Docker Compose 服务器、从 Docker Compose 迁移到 Kubernetes、迁移到新的 Kubernetes 集群，或者从自带的 PostgreSQL 迁移到云服务商运行的 PostgreSQL。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [迁移之前](#迁移之前): 每次迁移都遵循的顺序，以及原因。
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ done
 
 ### 在新集群上安装同一版本
 
-在旧集群上运行 `helm list -n $NAMESPACE`，会显示该 release 运行的 chart，例如 `oneuptime-18.8.0`。在新集群上安装该版本，暂时关闭 OneUptime 自己的 Pod：
+在旧集群上运行 `helm list -n $NAMESPACE`，会显示该 release 运行的 chart，例如 `oneuptime-19.0.0`。在新集群上安装该版本，暂时关闭 OneUptime 自己的 Pod：
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

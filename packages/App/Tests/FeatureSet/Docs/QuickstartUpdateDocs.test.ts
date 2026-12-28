@@ -12,7 +12,7 @@ import path from "path";
 
 /*
  * What the docs say of the quickstart's Valkey (#18705): the quickstart runs
- * none since 18.8.0, its app takes over what the Valkey of an older release
+ * none since 19.0.0, its app takes over what the Valkey of an older release
  * still holds, and the container of that Valkey is removed by hand. Whoever
  * wants a Valkey names the profile and the host.
  */
@@ -101,7 +101,7 @@ describe("the quickstart's Valkey in the docs", () => {
     (language: string) => {
       const heading: string = updateSection(language).heading;
       const notes: Array<string> = listItems(
-        sectionAtEnglishPlace(language, "Other changes in 18"),
+        sectionAtEnglishPlace(language, "Other changes in 19"),
       ).filter((item: string): boolean => {
         return item.includes("BullMQ");
       });

@@ -338,7 +338,7 @@ describe("the must-do list of a major", () => {
   test("is there for every major the guide has today", () => {
     const guide = fs.readFileSync(path.join(REPO_ROOT, GUIDE), "utf8");
 
-    for (const major of [14, 15, 16, 17, 18]) {
+    for (const major of [14, 15, 16, 17, 18, 19]) {
       expect({ major, listed: hasMustDoList(guide, major) }).toEqual({
         major,
         listed: true,

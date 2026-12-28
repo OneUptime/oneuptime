@@ -19,7 +19,7 @@ flowchart TB
 
 Manche brauchen länger als diese 2 Minuten, bis sie sich wieder melden. OneUptime wartet auf sie, bevor sie als still gelten:
 
-- Ein Infrastruktur-Agent aus einer Version vor 18.8.0 wartet womöglich 5 Minuten, bevor er es erneut versucht. Sein Server gilt frühestens 6 Minuten, nachdem OneUptime wieder empfängt, als offline. Dasselbe gilt für eine Sonde aus einer solchen Version, die während der Lücke gestartet wurde.
+- Ein Infrastruktur-Agent aus einer Version vor 19.0.0 wartet womöglich 5 Minuten, bevor er es erneut versucht. Sein Server gilt frühestens 6 Minuten, nachdem OneUptime wieder empfängt, als offline. Dasselbe gilt für eine Sonde aus einer solchen Version, die während der Lücke gestartet wurde.
 - Ein Cronjob, oder was sonst nach einem Zeitplan sendet, sendet nichts zweimal. Was er während der Lücke gesendet hat, ist verloren, und das Nächste kommt, wenn es an der Zeit ist. Monitore für eingehende Anfragen und eingehende E-Mails warten darauf noch einmal so lange, wie bei der Rückkehr von OneUptime schon nichts gekommen war, aber nicht länger als die Minuten in ihren Kriterien und höchstens eine Stunde.
 
 Auf das, was schon vor der Lücke zu lange still war, wird nicht gewartet.
@@ -64,7 +64,7 @@ OneUptime beginnt mit dieser Aufzeichnung, wenn Sie auf eine Version aktualisier
 
 Für wartende Daten gilt eine ähnliche Grenze. Die Warteschlange zählt, solange OneUptime sie abarbeitet. Telemetrie, die noch gespeichert werden muss, zählt eine Stunde lang, und eine weitere Stunde, sobald ClickHouse sie wieder annimmt. Danach urteilen Monitore ohne das, was noch wartet, sodass eine Warteschlange oder Datenbank, die feststeckt, sie nicht lange zum Schweigen bringen kann, und das Log des Servers sagt, wann sie nicht mehr auf Telemetrie warten.
 
-OneUptime zeichnet auch Telemetrie auf, die es angenommen und dann verloren hat, weil ClickHouse sie ablehnte, bis OneUptime aufgab. Diese Zeit wird wie die übrige ausgelassen. Versionen vor 18.8.0 hielten angenommene Telemetrie und eingereihte Jobs in Valkey, daher können ihre Aufzeichnungen auch besagen, dass Telemetrie dort zu lange gewartet hat, dass Valkey verloren hat, was es hielt, samt den Warteschlangen, die damals Jobs hielten, oder dass die Scrub-Regeln eines Projekts nicht gelesen werden konnten. „OneUptime-Zustand“ im Admin-Dashboard zeigt beide Aufzeichnungen der letzten Woche, jedes Mal mit Beginn, Ende, Dauer und Grund. Seine Liste dessen, was Aufmerksamkeit braucht, `npm run doctor` und `diagnose.sh` nennen jeden Fall noch einen Tag danach, und das Support-Paket enthält den letzten Monat beider Aufzeichnungen.
+OneUptime zeichnet auch Telemetrie auf, die es angenommen und dann verloren hat, weil ClickHouse sie ablehnte, bis OneUptime aufgab. Diese Zeit wird wie die übrige ausgelassen. Versionen vor 19.0.0 hielten angenommene Telemetrie und eingereihte Jobs in Valkey, daher können ihre Aufzeichnungen auch besagen, dass Telemetrie dort zu lange gewartet hat, dass Valkey verloren hat, was es hielt, samt den Warteschlangen, die damals Jobs hielten, oder dass die Scrub-Regeln eines Projekts nicht gelesen werden konnten. „OneUptime-Zustand“ im Admin-Dashboard zeigt beide Aufzeichnungen der letzten Woche, jedes Mal mit Beginn, Ende, Dauer und Grund. Seine Liste dessen, was Aufmerksamkeit braucht, `npm run doctor` und `diagnose.sh` nennen jeden Fall noch einen Tag danach, und das Support-Paket enthält den letzten Monat beider Aufzeichnungen.
 
 ## Nächste Schritte
 

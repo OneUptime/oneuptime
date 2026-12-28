@@ -79,7 +79,7 @@ Once the pods are running, this checks OneUptime from inside the cluster, and pr
 {{- if eq (toString (get . "name")) $appName }}
 {{- $liveVersion := include "oneuptime.imageReleaseVersion" (get . "image") }}
 {{- if $liveVersion }}
-{{- $isFromNode = semverCompare "<18.8.0" $liveVersion }}
+{{- $isFromNode = semverCompare "<19.0.0" $liveVersion }}
 {{- else }}
 {{- range (get . "env" | default list) }}
 {{- if eq (toString (get . "name")) "AVERAGE_LOG_ROW_SIZE_IN_BYTES" }}
@@ -90,7 +90,7 @@ Once the pods are running, this checks OneUptime from inside the cluster, and pr
 {{- end }}
 {{- end }}
 {{- $newVersion := include "oneuptime.imageReleaseVersion" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app")) }}
-{{- if and $newVersion (semverCompare "<18.8.0" ($newVersion | default "0.0.0")) }}
+{{- if and $newVersion (semverCompare "<19.0.0" ($newVersion | default "0.0.0")) }}
 {{- $isFromNode = false }}
 {{- end }}
 {{- if $isFromNode }}
