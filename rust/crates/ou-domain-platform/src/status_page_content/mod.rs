@@ -723,6 +723,28 @@ pub(super) static SHOWN_MAINTENANCE: Selection = Selection {
     ],
 };
 
+/// Minimal six-field selection for `timelineScheduledMaintenanceEvents` in the overview
+/// (`_id`, `title`, `startsAt`, `endsAt`, `currentScheduledMaintenanceState`, `monitors`),
+/// matching Node's `StatusPageAPI.getTimelineScheduledMaintenanceEvents`.
+pub(super) static TIMELINE_MAINTENANCE: Selection = Selection {
+    table: "ScheduledMaintenance",
+    columns: &["title", "endsAt", "startsAt"],
+    related: &[
+        Related::One {
+            name: "currentScheduledMaintenanceState",
+            key: "currentScheduledMaintenanceStateId",
+            selection: &MAINTENANCE_STATE_SELECT,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "ScheduledMaintenanceMonitor",
+            owner: "scheduledMaintenanceId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+    ],
+};
+
 pub(super) static SHOWN_MAINTENANCE_WITH_LABELS: Selection = Selection {
     table: "ScheduledMaintenance",
     columns: SHOWN_MAINTENANCE.columns,

@@ -682,13 +682,13 @@ pub(crate) async fn shown_scheduled_maintenance_events(
             .await?
     };
 
-    // Keep events list untouched; serialize using Node's exact keys.
+    let page_monitors = monitors_on_page(&resources, &groups);
     let _ = &mut events;
     Ok(json!({
         "historyInDays": hist_days,
         "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &public_notes),
         "scheduledMaintenanceStates": rows_json(&MAINTENANCE_STATE_SELECT, &states),
-        "scheduledMaintenanceEvents": rows_json(maint_selection, &events),
+        "scheduledMaintenanceEvents": serialize_maintenances(maint_selection, &events, &page_monitors, false),
         "statusPageResources": rows_json(&AFFECTED_RESOURCE, &resources),
         "scheduledMaintenanceStateTimelines": rows_json(&MAINTENANCE_STATE_TIMELINE, &state_timelines),
         "monitorsInGroup": monitors_in_group_json(&groups),

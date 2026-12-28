@@ -231,3 +231,240 @@ async fn a_persons_picture_is_one_they_uploaded() -> TestResult {
     assert_eq!(kept.as_deref(), Some(ADAS));
     Ok(())
 }
+
+#[tokio::test]
+async fn deleting_project_monitor_rules_or_nested_groups_hides_published_images() -> TestResult {
+    let (_database, pool, service) = ou_testkit::or_skip!(seeded().await?);
+    let root = InteractionProps::root();
+    let page_id = Uuid::parse_str(PAGE)?;
+    let project_id = Uuid::parse_str(PROJECT)?;
+    let other_project_id = Uuid::parse_str(OTHER)?;
+
+    let insert_public_file = |id: Uuid, pid: Uuid, token: &str| {
+        let pool = pool.clone();
+        let token = token.to_string();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "File" (_id, version, "projectId", "createdByUserId", name, file, "fileType", slug, "isPublic", "imageAccessToken")
+                   VALUES ($1, 1, $2, $3::uuid, 'img.png', '\x89504e47', 'image/png', $4, true, $5)"#,
+            )
+            .bind(id)
+            .bind(pid)
+            .bind(ADA)
+            .bind(id.to_string())
+            .bind(&token)
+            .execute(&pool)
+            .await
+        }
+    };
+    let is_public = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(r#"SELECT "isPublic" FROM "File" WHERE _id = $1"#)
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+        }
+    };
+
+    // Files for all three deletion scenarios plus one shared image and one file in OTHER project.
+    let f_mon_rule = Uuid::new_v4();
+    let f_grp_rule = Uuid::new_v4();
+    let f_nested_res = Uuid::new_v4();
+    let f_deep_res = Uuid::new_v4();
+    let f_nested_rule_res = Uuid::new_v4();
+    let f_still_shown = Uuid::new_v4();
+    let f_proj_only = Uuid::new_v4();
+    let f_other_proj = Uuid::new_v4();
+
+    let tok_mon_rule = "aa111111111111111111111111111111";
+    let tok_grp_rule = "bb222222222222222222222222222222";
+    let tok_nested_res = "cc333333333333333333333333333333";
+    let tok_deep_res = "dd444444444444444444444444444444";
+    let tok_nested_rule_res = "ee555555555555555555555555555555";
+    let tok_still_shown = "ff666666666666666666666666666666";
+    let tok_proj_only = "11777777777777777777777777777777";
+    let tok_other_proj = "22888888888888888888888888888888";
+
+    for (fid, pid, tok) in [
+        (f_mon_rule, project_id, tok_mon_rule),
+        (f_grp_rule, project_id, tok_grp_rule),
+        (f_nested_res, project_id, tok_nested_res),
+        (f_deep_res, project_id, tok_deep_res),
+        (f_nested_rule_res, project_id, tok_nested_rule_res),
+        (f_still_shown, project_id, tok_still_shown),
+        (f_proj_only, project_id, tok_proj_only),
+        (f_other_proj, other_project_id, tok_other_proj),
+    ] {
+        insert_public_file(fid, pid, tok).await?;
+    }
+
+    let img = |tok: &str| format!("![x](/api/file/image/access-token/{tok})");
+
+    // Live unrelated resource keeping `tok_still_shown` published.
+    let live_res = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "displayName", "displayDescription", "order")
+           VALUES ($1, 1, $2, $3, 'Live', $4, 1)"#,
+    )
+    .bind(live_res)
+    .bind(project_id)
+    .bind(page_id)
+    .bind(img(tok_still_shown))
+    .execute(&pool)
+    .await?;
+
+    // (2a) Deleting StatusPageMonitorRule hides images on its cascaded StatusPageResource.
+    let mon_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageMonitorRule" (_id, version, "projectId", "statusPageId", name)
+           VALUES ($1, 1, $2, $3, 'Rule 1')"#,
+    )
+    .bind(mon_rule_id)
+    .bind(project_id)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "statusPageMonitorRuleId", "displayName", "displayDescription", "order")
+           VALUES ($1, 1, $2, $3, $4, 'Rule Res', $5, 2)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(page_id)
+    .bind(mon_rule_id)
+    .bind(format!("{} {}", img(tok_mon_rule), img(tok_still_shown)))
+    .execute(&pool)
+    .await?;
+    service
+        .delete_one_by_id(table("StatusPageMonitorRule")?, mon_rule_id, false, &root)
+        .await?;
+    assert!(
+        !is_public(f_mon_rule).await?,
+        "StatusPageMonitorRule delete must hide its resource image"
+    );
+    assert!(
+        is_public(f_still_shown).await?,
+        "image still shown elsewhere must stay public"
+    );
+
+    // (2b) Deleting StatusPageMonitorGroupRule hides images on its cascaded StatusPageResource.
+    let grp_rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageMonitorGroupRule" (_id, version, "projectId", "statusPageId", name)
+           VALUES ($1, 1, $2, $3, 'Group Rule 1')"#,
+    )
+    .bind(grp_rule_id)
+    .bind(project_id)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "statusPageMonitorGroupRuleId", "displayName", "displayDescription", "order")
+           VALUES ($1, 1, $2, $3, $4, 'Group Rule Res', $5, 3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(page_id)
+    .bind(grp_rule_id)
+    .bind(img(tok_grp_rule))
+    .execute(&pool)
+    .await?;
+    service
+        .delete_one_by_id(
+            table("StatusPageMonitorGroupRule")?,
+            grp_rule_id,
+            false,
+            &root,
+        )
+        .await?;
+    assert!(
+        !is_public(f_grp_rule).await?,
+        "StatusPageMonitorGroupRule delete must hide its resource image"
+    );
+
+    // (3) Deleting parent StatusPageGroup g1 hides images on g1 > g2 > resource,
+    // g1 > g2 > g3 > resource, and g1 > g2 > StatusPageMonitorRule > resource.
+    let g1 = Uuid::new_v4();
+    let g2 = Uuid::new_v4();
+    let g3 = Uuid::new_v4();
+    let g2_rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageGroup" (_id, version, "projectId", "statusPageId", "parentStatusPageGroupId", name, slug, "order")
+           VALUES
+             ($1, 1, $4, $5, NULL, 'G1', 'g1', 1),
+             ($2, 1, $4, $5, $1,   'G2', 'g2', 2),
+             ($3, 1, $4, $5, $2,   'G3', 'g3', 3)"#,
+    )
+    .bind(g1)
+    .bind(g2)
+    .bind(g3)
+    .bind(project_id)
+    .bind(page_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageMonitorRule" (_id, version, "projectId", "statusPageId", "statusPageGroupId", name)
+           VALUES ($1, 1, $2, $3, $4, 'G2 Rule')"#,
+    )
+    .bind(g2_rule)
+    .bind(project_id)
+    .bind(page_id)
+    .bind(g2)
+    .execute(&pool)
+    .await?;
+    for (gid, rid, desc, ord) in [
+        (Some(g2), None, img(tok_nested_res), 4),
+        (Some(g3), None, img(tok_deep_res), 5),
+        (None, Some(g2_rule), img(tok_nested_rule_res), 6),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource" (_id, version, "projectId", "statusPageId", "statusPageGroupId", "statusPageMonitorRuleId", "displayName", "displayDescription", "order")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Nested Res', $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(page_id)
+        .bind(gid)
+        .bind(rid)
+        .bind(desc)
+        .bind(ord)
+        .execute(&pool)
+        .await?;
+    }
+    service
+        .delete_one_by_id(table("StatusPageGroup")?, g1, false, &root)
+        .await?;
+    assert!(
+        !is_public(f_nested_res).await?,
+        "g1 > g2 > resource image must become private"
+    );
+    assert!(
+        !is_public(f_deep_res).await?,
+        "g1 > g2 > g3 > resource image must become private"
+    );
+    assert!(
+        !is_public(f_nested_rule_res).await?,
+        "g1 > g2 > rule > resource image must become private"
+    );
+    assert!(is_public(f_still_shown).await?);
+
+    // (1) Deleting Project hides every remaining public file of that project while leaving
+    // files of OTHER project untouched.
+    service
+        .delete_one_by_id(table("Project")?, project_id, false, &root)
+        .await?;
+    assert!(
+        !is_public(f_proj_only).await?,
+        "deleting Project must mark its public files private"
+    );
+    assert!(
+        !is_public(f_still_shown).await?,
+        "deleting Project must mark all its remaining public files private"
+    );
+    assert!(
+        is_public(f_other_proj).await?,
+        "deleting Project must not affect another project's files"
+    );
+    Ok(())
+}
