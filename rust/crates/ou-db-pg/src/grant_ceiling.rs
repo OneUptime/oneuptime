@@ -953,6 +953,49 @@ pub async fn assert_can_lift_team_blocks(
     Ok(())
 }
 
+/// Refuses `props` deleting `team_ids` of `project_id` unless they could grant every block
+/// permission row of those teams: deleting a team drops its memberships and cascades its block
+/// rows, so without this guard deleting a blocking team would lift blocks the caller cannot lift
+/// through `TeamMember` or `TeamPermission` deletion.
+pub async fn assert_can_delete_teams_with_blocks(
+    service: &PgService,
+    team_ids: &[String],
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin || team_ids.is_empty() {
+        return Ok(());
+    }
+    if can_grant_every_permission_in(props, project_id) {
+        return Ok(());
+    }
+    for block in team_rows(service, team_ids, project_id, true).await? {
+        if may_give_team_permission_in(
+            props,
+            project_id,
+            &block.permission,
+            block.scope,
+            &block.label_ids,
+            None,
+        ) {
+            continue;
+        }
+        let team = block
+            .team_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map_or_else(
+                || "this team".to_string(),
+                |name| format!("the {name} team"),
+            );
+        let permission = permission_title_for_sentence(&block.permission);
+        return Err(DbError::NotAuthorized(format!(
+            "You cannot delete {team}: it blocks {permission} for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block."
+        )));
+    }
+    Ok(())
+}
+
 /// Refuses `props` giving a team of `project_id` the custom role `role_id` unless they could
 /// give the team each permission of the role directly, at its scope and labels (Node's
 /// `TeamCustomRoleService.assertCanGiveRole`), naming the role and the first permission they
