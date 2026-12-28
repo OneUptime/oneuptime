@@ -201,11 +201,17 @@ async fn of_two_pages_claiming_a_cursor_at_once_one_speaks_for_it() -> TestResul
     let replica_a = postmortem.replica(&valkey_a);
     let replica_b = postmortem.replica(&valkey_b);
 
+    let cap = MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM as u64;
+    let mut of_a = 0usize;
+    let mut of_b = 0usize;
     for client_id in 1..=100 {
+        let group = (client_id - 1) / cap;
+        let page_a = format!("page-a-{group}");
+        let page_b = format!("page-b-{group}");
         let entries = [here(client_id)];
         let (by_a, by_b) = tokio::join!(
-            postmortem.claim(&replica_a, "page-a", &entries),
-            postmortem.claim(&replica_b, "page-b", &entries),
+            postmortem.claim(&replica_a, &page_a, &entries),
+            postmortem.claim(&replica_b, &page_b, &entries),
         );
         assert_eq!(
             by_a.len() + by_b.len(),
@@ -213,9 +219,11 @@ async fn of_two_pages_claiming_a_cursor_at_once_one_speaks_for_it() -> TestResul
             "cursor {client_id}: {by_a:?} and {by_b:?}"
         );
     }
-    let of_a = released_clients(&replica_a.release_socket("page-a"));
-    let of_b = released_clients(&replica_b.release_socket("page-b"));
-    assert_eq!(of_a.len() + of_b.len(), 100);
+    for group in 0..=(99 / cap) {
+        of_a += released_clients(&replica_a.release_socket(&format!("page-a-{group}"))).len();
+        of_b += released_clients(&replica_b.release_socket(&format!("page-b-{group}"))).len();
+    }
+    assert_eq!(of_a + of_b, 100);
     Ok(())
 }
 
@@ -265,33 +273,51 @@ async fn a_late_release_takes_nobody_elses_claim() -> TestResult {
     let (Some(valkey_a), Some(valkey_b)) = (connection().await?, connection().await?) else {
         return Ok(());
     };
-    let postmortem = Postmortem::new();
-    let replica_a = postmortem.replica(&valkey_a);
-    let replica_b = postmortem.replica(&valkey_b);
-    // Released a few hundred keys at a time.
-    let cursors: Vec<AwarenessEntry> = (1..=450).map(here).collect();
-    assert_eq!(
-        postmortem.claim(&replica_a, "page-a", &cursors).await.len(),
-        450
-    );
+    let first = Postmortem::new();
+    let replica_a = first.replica(&valkey_a);
+    let replica_b = first.replica(&valkey_b);
+    let rooms: Vec<Postmortem> = std::iter::once(first)
+        .chain((1..30).map(|_| Postmortem {
+            key_prefix: String::new(),
+            ..Postmortem::new()
+        }))
+        .collect();
+    let key_prefix = rooms[0].key_prefix.clone();
+    let rooms: Vec<Postmortem> = rooms
+        .into_iter()
+        .map(|mut room| {
+            room.key_prefix = key_prefix.clone();
+            room
+        })
+        .collect();
+    // Released across multiple rooms and script batches while staying within the per-room cap.
+    for (room_idx, room) in rooms.iter().enumerate() {
+        let base = (room_idx as u64) * 15;
+        let cursors: Vec<AwarenessEntry> = (1..=15).map(|n| here(base + n)).collect();
+        assert_eq!(room.claim(&replica_a, "page-a", &cursors).await.len(), 15);
+    }
 
     // The first of them expired meanwhile, and a page of another replica speaks for it now.
-    valkey_b.delete(&postmortem.key(1)).await?;
-    assert_eq!(
-        postmortem.claim(&replica_b, "page-b", &[here(1)]).await,
-        [1]
-    );
+    valkey_b.delete(&rooms[0].key(1)).await?;
+    assert_eq!(rooms[0].claim(&replica_b, "page-b", &[here(1)]).await, [1]);
     assert_eq!(
         released_clients(&replica_a.release_socket("page-a")).len(),
         450
     );
-    for client_id in [2, 200, 201, 400, 401, 450] {
-        postmortem
+    for (room_idx, client_id) in [
+        (0, 2),
+        (13, 200),
+        (13, 201),
+        (26, 400),
+        (26, 401),
+        (29, 450),
+    ] {
+        rooms[room_idx]
             .wait_for_owner(&valkey_b, client_id, None)
             .await?;
     }
     assert_eq!(
-        valkey_b.get(&postmortem.key(1)).await?.as_deref(),
+        valkey_b.get(&rooms[0].key(1)).await?.as_deref(),
         Some("page-b")
     );
     Ok(())
@@ -650,6 +676,170 @@ async fn a_server_with_the_replicas_valkey_keeps_its_claims_there() -> TestResul
         assert!(Instant::now() < until, "{key} was never given up");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_single_socket_cannot_claim_more_awareness_clients_than_the_room_cap() -> TestResult {
+    let postmortem = Postmortem::new();
+    let replica = AwarenessOwnershipStore::new(None);
+    let cap = MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM as u64;
+
+    let first_half: Vec<AwarenessEntry> = (1..=8).map(here).collect();
+    let second_half: Vec<AwarenessEntry> = (9..=cap).map(here).collect();
+    assert_eq!(
+        postmortem.claim(&replica, "page-a", &first_half).await,
+        (1..=8).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        postmortem.claim(&replica, "page-a", &second_half).await,
+        (9..=cap).collect::<Vec<_>>()
+    );
+
+    // Extra distinct clients from the same socket are dropped, while updates to owned clients work.
+    let overflow: Vec<AwarenessEntry> = (cap + 1..=cap + 16).map(here).collect();
+    assert!(postmortem
+        .claim(&replica, "page-a", &overflow)
+        .await
+        .is_empty());
+    assert_eq!(postmortem.claim(&replica, "page-a", &[here(1)]).await, [1]);
+
+    // Another socket in the same room can claim the overflow client IDs.
+    assert_eq!(
+        postmortem.claim(&replica, "page-b", &[here(cap + 1)]).await,
+        [cap + 1]
+    );
+
+    // Leaving one owned client frees a slot for one new client.
+    assert_eq!(
+        postmortem
+            .claim(&replica, "page-a", &[gone(2), here(cap + 2), here(cap + 3)])
+            .await,
+        [2, cap + 2]
+    );
+    assert_eq!(
+        released_clients(&replica.release_socket("page-a")).len(),
+        MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn capped_socket_claims_never_allocate_extra_valkey_keys() -> TestResult {
+    let Some(valkey) = connection().await? else {
+        return Ok(());
+    };
+    let postmortem = Postmortem::new();
+    let replica = postmortem.replica(&valkey);
+    let cap = MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM as u64;
+
+    let initial: Vec<AwarenessEntry> = (1..=cap).map(here).collect();
+    assert_eq!(
+        postmortem.claim(&replica, "page-a", &initial).await,
+        (1..=cap).collect::<Vec<_>>()
+    );
+
+    // Further distinct clients are refused locally before calling Valkey: zero keys created.
+    let extra: Vec<AwarenessEntry> = (cap + 1..=cap + 16).map(here).collect();
+    assert!(postmortem
+        .claim(&replica, "page-a", &extra)
+        .await
+        .is_empty());
+    for client_id in cap + 1..=cap + 16 {
+        assert_eq!(
+            valkey.get(&postmortem.key(client_id)).await?,
+            None,
+            "capped client {client_id} must not allocate a Valkey key"
+        );
+    }
+
+    // Updates to already-owned clients and leaves still succeed through Valkey.
+    assert_eq!(
+        postmortem
+            .claim(&replica, "page-a", &[gone(1), here(cap + 1), here(cap + 2)])
+            .await,
+        [1, cap + 1]
+    );
+    postmortem.wait_for_owner(&valkey, 1, None).await?;
+    postmortem
+        .wait_for_owner(&valkey, cap + 1, Some("page-a"))
+        .await?;
+    assert_eq!(valkey.get(&postmortem.key(cap + 2)).await?, None);
+
+    // Concurrent claims from the same socket also cannot exceed the cap.
+    let postmortem_concurrent = Postmortem::new();
+    let replica_concurrent = postmortem_concurrent.replica(&valkey);
+    let batch_a: Vec<AwarenessEntry> = (1..=cap).map(here).collect();
+    let batch_b: Vec<AwarenessEntry> = (cap + 1..=cap * 2).map(here).collect();
+    let (kept_a, kept_b) = tokio::join!(
+        postmortem_concurrent.claim(&replica_concurrent, "page-c", &batch_a),
+        postmortem_concurrent.claim(&replica_concurrent, "page-c", &batch_b),
+    );
+    assert_eq!(
+        kept_a.len() + kept_b.len(),
+        MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM
+    );
+    let mut keys_in_valkey = 0usize;
+    for client_id in 1..=cap * 2 {
+        if valkey
+            .get(&postmortem_concurrent.key(client_id))
+            .await?
+            .is_some()
+        {
+            keys_in_valkey += 1;
+        }
+    }
+    assert_eq!(keys_in_valkey, MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM);
+
+    let _ = replica.release_socket("page-a");
+    let _ = replica_concurrent.release_socket("page-c");
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_awareness_batches_on_one_websocket_are_bounded_on_broadcast_and_disconnect(
+) -> TestResult {
+    let postmortem = Postmortem::new();
+    let documents = Arc::new(InMemoryPostmortemDocumentStore::default());
+    documents.set_incident(&postmortem.incident_id, Some("Disk full."));
+    let server = RealtimeServerBuilder::new(
+        Arc::new(TokenAuthProvider),
+        documents,
+        RealtimeBus::in_memory(),
+    )
+    .start()
+    .await?;
+    let (port, handle) = spawn_server(server).await?;
+    let mut alice = connect_and_handshake(port, ALICE).await?;
+    let mut bob = connect_and_handshake(port, BOB).await?;
+    join_postmortem(&mut alice, 1, TENANT, &postmortem.incident_id, &[]).await?;
+    join_postmortem(&mut bob, 1, TENANT, &postmortem.incident_id, &[]).await?;
+
+    let cap = MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM as u64;
+    let first_batch: Vec<AwarenessEntry> = (1..=cap).map(here).collect();
+    let second_batch: Vec<AwarenessEntry> = (cap + 1..=cap + 16).map(here).collect();
+    let third_batch: Vec<AwarenessEntry> = (cap + 17..=cap + 32).map(here).collect();
+
+    say(&mut alice, &postmortem, &first_batch).await?;
+    let heard = hear(&mut bob).await?;
+    assert_eq!(heard.len(), MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM);
+
+    // Subsequent distinct batches beyond the per-socket cap must be dropped (nothing broadcast).
+    say(&mut alice, &postmortem, &second_batch).await?;
+    say(&mut alice, &postmortem, &third_batch).await?;
+
+    // Updating an existing client proves the server already processed the dropped batches above.
+    say(&mut alice, &postmortem, &[here(1)]).await?;
+    assert_eq!(hear(&mut bob).await?, [(1, true)]);
+
+    // Disconnecting Alice emits a bounded leave update containing only the capped client IDs.
+    alice.close(None).await?;
+    while let Some(Ok(_)) = alice.next().await {}
+    let left = hear(&mut bob).await?;
+    assert_eq!(left.len(), MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM);
+    assert!(left.iter().all(|(id, present)| *id <= cap && !present));
+
     handle.abort();
     Ok(())
 }

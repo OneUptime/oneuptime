@@ -9,6 +9,9 @@ use std::collections::HashMap;
 /// Maximum awareness clients allowed in a single update (`MAX_AWARENESS_CLIENTS_PER_UPDATE`).
 pub const MAX_AWARENESS_CLIENTS_PER_UPDATE: usize = 16;
 
+/// Maximum distinct awareness clients a single socket may hold in one postmortem room.
+pub const MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM: usize = 16;
+
 /// Curated palette matching Node's `DISTINCT_COLORS` (`Common/Utils/DistinctColor.ts`).
 pub const DISTINCT_COLORS: [&str; 10] = [
     "#6366f1", // Indigo500
@@ -287,6 +290,11 @@ impl AwarenessOwnershipTracker {
                 }
                 socket_entry.clients.remove(&entry.client_id);
             } else {
+                if !socket_entry.clients.contains_key(&entry.client_id)
+                    && socket_entry.clients.len() >= MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM
+                {
+                    continue;
+                }
                 room_speakers.insert(entry.client_id, socket_id.to_string());
                 socket_entry.clients.insert(entry.client_id, entry.clock);
             }
@@ -398,6 +406,14 @@ impl AwarenessOwnershipTracker {
                 self.socket_rooms.remove(&key);
             }
         }
+    }
+
+    /// The client IDs `socket_id` currently speaks for in `room_id`.
+    pub(super) fn owned_clients(&self, socket_id: &str, room_id: &str) -> Vec<u64> {
+        self.socket_rooms
+            .get(&(socket_id.to_string(), room_id.to_string()))
+            .map(|claims| claims.clients.keys().copied().collect())
+            .unwrap_or_default()
     }
 
     /// The rooms with a cursor of this replica's in them.
@@ -538,5 +554,69 @@ mod tests {
             }],
         );
         assert_eq!(claimed_by_b.len(), 1);
+    }
+
+    #[test]
+    fn awareness_ownership_caps_distinct_clients_per_socket_and_room() {
+        let mut tracker = AwarenessOwnershipTracker::default();
+        let room_a = "proj-PostmortemDocument-inc-a";
+        let room_b = "proj-PostmortemDocument-inc-b";
+        let active = |client_id: u64, clock: u64| AwarenessEntry {
+            client_id,
+            clock,
+            state: Some(Map::new()),
+        };
+        let cap = MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM as u64;
+
+        // Fill sock-a up to the per-socket cap across multiple batches.
+        let batch_1: Vec<AwarenessEntry> = (1..=8).map(|id| active(id, 1)).collect();
+        let batch_2: Vec<AwarenessEntry> = (9..=cap).map(|id| active(id, 1)).collect();
+        assert_eq!(
+            tracker
+                .claim(room_a, "proj", "inc-a", "sock-a", &batch_1)
+                .len(),
+            8
+        );
+        assert_eq!(
+            tracker
+                .claim(room_a, "proj", "inc-a", "sock-a", &batch_2)
+                .len(),
+            (cap - 8) as usize
+        );
+
+        // Additional new client IDs on sock-a in room_a are dropped, while updates to already-owned
+        // client IDs still succeed.
+        let overflow_and_update = vec![active(cap + 1, 1), active(1, 5), active(cap + 2, 1)];
+        let kept = tracker.claim(room_a, "proj", "inc-a", "sock-a", &overflow_and_update);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].client_id, 1);
+        assert_eq!(kept[0].clock, 5);
+
+        // Dropped client IDs remain free for another socket in the same room.
+        let claimed_by_b = tracker.claim(room_a, "proj", "inc-a", "sock-b", &[active(cap + 1, 1)]);
+        assert_eq!(claimed_by_b.len(), 1);
+
+        // sock-a has an independent cap in another postmortem room.
+        let other_room = tracker.claim(room_b, "proj", "inc-b", "sock-a", &[active(cap + 10, 1)]);
+        assert_eq!(other_room.len(), 1);
+
+        // Leaving an owned client frees one slot, allowing one new claim and dropping the next.
+        let leave_and_claim = vec![
+            AwarenessEntry {
+                client_id: 2,
+                clock: 2,
+                state: None,
+            },
+            active(cap + 3, 1),
+            active(cap + 4, 1),
+        ];
+        let kept = tracker.claim(room_a, "proj", "inc-a", "sock-a", &leave_and_claim);
+        let kept_ids: Vec<u64> = kept.iter().map(|entry| entry.client_id).collect();
+        assert_eq!(kept_ids, vec![2, cap + 3]);
+
+        // Release returns at most the cap in room_a.
+        let released = tracker.release_room("sock-a", room_a);
+        let released_count = released.map_or(0, |r| r.clients.len());
+        assert_eq!(released_count, MAX_AWARENESS_CLIENTS_PER_SOCKET_PER_ROOM);
     }
 }
