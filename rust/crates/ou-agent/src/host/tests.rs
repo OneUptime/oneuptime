@@ -1673,6 +1673,119 @@ async fn host_collector_honors_proxy_port_username_and_password_end_to_end() -> 
     Ok(())
 }
 
+#[test]
+fn read_host_caches_static_facts_across_polls_while_updating_uptime_and_process_count() -> TestResult
+{
+    let root = tempdir()?;
+    write_file(
+        &root.path().join("os-release"),
+        "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"22.04\"\n",
+    )?;
+    write_file(&root.path().join("sys/kernel/osrelease"), "6.8.0-initial\n")?;
+    write_file(&root.path().join("machine-id"), "host-id-initial\n")?;
+    write_file(&root.path().join("1/cgroup"), "0::/docker/abc123\n")?;
+    write_file(&root.path().join("cpuinfo"), "processor\t: 0\n")?;
+    write_file(&root.path().join("uptime"), "100.50 90.00\n")?;
+
+    let reader = LinuxMetricsReader::new(root.path(), root.path());
+    let first = reader.read_host(10);
+    assert_eq!(first.platform, "ubuntu");
+    assert_eq!(first.platform_family, "debian");
+    assert_eq!(first.platform_version, "22.04");
+    assert_eq!(first.kernel_version, "6.8.0-initial");
+    assert_eq!(first.host_id, "host-id-initial");
+    assert_eq!(first.virtualization_system, "docker");
+    assert_eq!(first.virtualization_role, "guest");
+    assert_eq!(first.uptime_seconds, 100);
+    assert_eq!(first.num_processes, 10);
+
+    // Mutate every static host file as well as dynamic /proc/uptime.
+    write_file(
+        &root.path().join("os-release"),
+        "ID=alpine\nVERSION_ID=\"3.20\"\n",
+    )?;
+    write_file(&root.path().join("sys/kernel/osrelease"), "6.9.0-changed\n")?;
+    write_file(&root.path().join("machine-id"), "host-id-changed\n")?;
+    write_file(&root.path().join("1/cgroup"), "0::/\n")?;
+    write_file(&root.path().join("uptime"), "130.90 120.00\n")?;
+
+    let second = reader.read_host(15);
+    assert_eq!(
+        second.platform, "ubuntu",
+        "static OS platform should stay cached within the 1-hour TTL"
+    );
+    assert_eq!(second.platform_family, "debian");
+    assert_eq!(second.platform_version, "22.04");
+    assert_eq!(
+        second.kernel_version, "6.8.0-initial",
+        "static kernel version should stay cached within the 1-hour TTL"
+    );
+    assert_eq!(
+        second.host_id, "host-id-initial",
+        "static host_id should stay cached within the 1-hour TTL"
+    );
+    assert_eq!(second.virtualization_system, "docker");
+    assert_eq!(second.virtualization_role, "guest");
+    // Dynamic fields must still refresh on every tick.
+    assert_eq!(second.uptime_seconds, 130);
+    assert_eq!(second.num_processes, 15);
+    Ok(())
+}
+
+#[test]
+fn read_host_refreshes_cached_static_facts_once_max_age_elapses() -> TestResult {
+    let root = tempdir()?;
+    write_file(
+        &root.path().join("os-release"),
+        "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"22.04\"\n",
+    )?;
+    write_file(&root.path().join("sys/kernel/osrelease"), "6.8.0-initial\n")?;
+    write_file(&root.path().join("machine-id"), "host-id-initial\n")?;
+    write_file(&root.path().join("1/cgroup"), "0::/docker/abc123\n")?;
+    write_file(&root.path().join("uptime"), "100.0 90.0\n")?;
+
+    let reader = LinuxMetricsReader::new(root.path(), root.path());
+    let start = Instant::now();
+    let initial = reader.read_host_at(10, start);
+    assert_eq!(initial.platform, "ubuntu");
+    assert_eq!(initial.kernel_version, "6.8.0-initial");
+
+    write_file(
+        &root.path().join("os-release"),
+        "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n",
+    )?;
+    write_file(
+        &root.path().join("sys/kernel/osrelease"),
+        "6.11.0-upgraded\n",
+    )?;
+    write_file(&root.path().join("machine-id"), "host-id-upgraded\n")?;
+    write_file(&root.path().join("1/cgroup"), "0::/\n")?;
+    write_file(&root.path().join("uptime"), "3699.0 3500.0\n")?;
+
+    // Just before the 1-hour expiry: cached static facts still stand.
+    let before_expiry = reader.read_host_at(
+        11,
+        start + LINUX_HOST_FACTS_MAX_AGE - Duration::from_secs(1),
+    );
+    assert_eq!(before_expiry.platform_version, "22.04");
+    assert_eq!(before_expiry.kernel_version, "6.8.0-initial");
+    assert_eq!(before_expiry.host_id, "host-id-initial");
+    assert_eq!(before_expiry.virtualization_system, "docker");
+    assert_eq!(before_expiry.uptime_seconds, 3699);
+
+    // At 1 hour: static facts are re-read from disk.
+    write_file(&root.path().join("uptime"), "3700.0 3501.0\n")?;
+    let after_expiry = reader.read_host_at(12, start + LINUX_HOST_FACTS_MAX_AGE);
+    assert_eq!(after_expiry.platform_version, "24.04");
+    assert_eq!(after_expiry.kernel_version, "6.11.0-upgraded");
+    assert_eq!(after_expiry.host_id, "host-id-upgraded");
+    assert_eq!(after_expiry.virtualization_system, "");
+    assert_eq!(after_expiry.virtualization_role, "");
+    assert_eq!(after_expiry.uptime_seconds, 3700);
+    assert_eq!(after_expiry.num_processes, 12);
+    Ok(())
+}
+
 /// The words the troubleshooting guide quotes name the proxy, whose URL may hold a password:
 /// the agent's log can be read by every user of the host.
 #[tokio::test]
