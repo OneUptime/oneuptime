@@ -340,6 +340,7 @@ fn a_request_across_projects_reads_private_records_as_their_owner_only() {
 fn side_effects_are_checked_against_what_the_caller_holds() {
     let note = |private: bool, public: bool, cause: bool| StateTransitionSideEffects {
         private_note: private.then(|| "note".to_string()),
+        legacy_internal_note: None,
         public_note: public.then(|| "note".to_string()),
         written_root_cause: cause.then(|| "cause".to_string()),
     };
@@ -497,6 +498,39 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
         ),
         Ok(())
     );
+
+    // Legacy `internalNote` on Alert requires internal note permission and keeps exact indentation.
+    let legacy_only = StateTransitionSideEffects {
+        legacy_internal_note: Some("    code by internalNote".to_string()),
+        ..StateTransitionSideEffects::default()
+    };
+    assert!(legacy_only.has_private_note());
+    assert_eq!(
+        legacy_only.private_notes(),
+        vec!["    code by internalNote"]
+    );
+    assert!(assert_side_effect_permissions(
+        Kind::Alert,
+        PROJ,
+        &user_in(USER_A, PROJ, &["CreateAlertStateTimeline"]),
+        &legacy_only,
+    )
+    .is_err());
+    assert_eq!(
+        assert_side_effect_permissions(
+            Kind::Alert,
+            PROJ,
+            &user_in(USER_A, PROJ, &["CreateAlertInternalNote"]),
+            &legacy_only,
+        ),
+        Ok(())
+    );
+    let both = StateTransitionSideEffects {
+        legacy_internal_note: Some("legacy".to_string()),
+        private_note: Some("modern".to_string()),
+        ..StateTransitionSideEffects::default()
+    };
+    assert_eq!(both.private_notes(), vec!["legacy", "modern"]);
 }
 
 #[test]

@@ -463,10 +463,6 @@ pub(super) const DIFFERENT_HIDDEN_STATUS_PAGES_MESSAGE: &str = "These incidents 
 /// (`CreatedNotificationHold.HELD_FOR_AT_MOST_MINUTES`).
 pub(super) const HELD_FOR_AT_MOST_MINUTES: u32 = 5;
 
-/// What the shared reference check says of a record of another project, which an owner's
-/// create skips as Node's `OwnerAddOutcome.NotProjectRecord` does.
-pub(super) const NOT_IN_PROJECT: &str = " references records that are not in this project: ";
-
 /// Where a new incident or alert starts (Node's `StartingStage`): open, acknowledged or
 /// resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

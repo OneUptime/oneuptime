@@ -155,16 +155,21 @@ pub(crate) async fn extract_and_check_state_change_side_effects(
     let read_non_empty = |key: &str| -> Option<String> {
         misc.get(key)
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
+    };
+    let legacy_internal_note = if record_kind == StateTimelineRecordKind::Alert {
+        read_non_empty("internalNote")
+    } else {
+        None
     };
     let effects = StateTransitionSideEffects {
         private_note: read_non_empty("privateNote"),
+        legacy_internal_note,
         public_note: read_non_empty("publicNote"),
         written_root_cause: read_non_empty("writtenRootCause"),
     };
-    if effects.private_note.is_some()
+    if effects.has_private_note()
         || effects.public_note.is_some()
         || effects.written_root_cause.is_some()
     {
@@ -235,8 +240,10 @@ pub(crate) async fn apply_state_change_side_effects(
     let posted = post_note_of_change(ctx, &change, posted_at.clone()).await;
     unsaved.note(Part::PublicNote, posted);
 
-    // 3. Private / internal note posted as the caller.
-    if let Some(note) = &effects.private_note {
+    // 3. Private / internal notes posted as the caller (for alerts, both legacy `internalNote`
+    // and `privateNote` when both are sent, matching Node's `AlertStateTimelineService`).
+    let private_notes = effects.private_notes();
+    if !private_notes.is_empty() {
         let (notes, record_column) = match record_kind {
             StateTimelineRecordKind::Incident => ("IncidentInternalNote", "incidentId"),
             StateTimelineRecordKind::Alert => ("AlertInternalNote", "alertId"),
@@ -248,21 +255,27 @@ pub(crate) async fn apply_state_change_side_effects(
                 ("ScheduledMaintenanceInternalNote", "scheduledMaintenanceId")
             }
         };
-        let row = object([
-            ("projectId", json!(project_id)),
-            (record_column, json!(record_id)),
-            ("note", json!(note)),
-            ("postedAt", posted_at),
-        ]);
-        let posted = match table(notes) {
-            Ok(table) => {
-                let posting = ctx.service.create(table, row, caller_props, Vec::new());
-                posting.await.map(|_| ())
+        let mut posted: Result<(), DbError> = Ok(());
+        for note in private_notes {
+            let row = object([
+                ("projectId", json!(project_id)),
+                (record_column, json!(record_id)),
+                ("note", json!(note)),
+                ("postedAt", posted_at.clone()),
+            ]);
+            let one = match table(notes) {
+                Ok(table) => {
+                    let posting = ctx.service.create(table, row, caller_props, Vec::new());
+                    posting.await.map(|_| ())
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = one {
+                tracing::error!(table = notes, record_id, project_id, %error, "Failed posting privateNote side effect after state change");
+                if posted.is_ok() {
+                    posted = Err(error);
+                }
             }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = &posted {
-            tracing::error!(table = notes, record_id, project_id, %error, "Failed posting privateNote side effect after state change");
         }
         unsaved.note(Part::PrivateNote, posted);
     }

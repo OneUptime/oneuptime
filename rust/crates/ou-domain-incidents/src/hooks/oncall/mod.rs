@@ -43,9 +43,11 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
 };
 use ou_db_pg::{
-    announce_insert, announce_update, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    announce_insert, announce_update, project_reference_table,
+    validate_references_belong_to_project, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, ProjectScopedReference,
+    SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
@@ -1083,6 +1085,147 @@ fn is_named(data: &PgRow) -> bool {
     }
 }
 
+/// Validates every target ID (`users`, `teams`, `onCallSchedules`, `nextInRotationSchedules`)
+/// before the parent `OnCallDutyPolicyEscalationRule` row is inserted so a refused target never
+/// leaves a partial escalation level behind.
+#[allow(clippy::too_many_arguments)]
+async fn check_escalation_rule_targets(
+    ctx: HookContext<'_>,
+    child_table_name: &str,
+    id_column: &str,
+    project_id: &str,
+    policy_id: &str,
+    placeholder_rule_id: &str,
+    ids: &[String],
+    page_next_in_rotation: Option<bool>,
+    caller_props: &InteractionProps,
+) -> Result<(), DbError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let child_tbl = table(child_table_name)?;
+    let actor_id = caller_props.user_id.as_deref();
+    let ref_col = project_reference_table(child_table_name).and_then(|ref_tbl| {
+        ref_tbl
+            .columns
+            .iter()
+            .find(|col| col.id_column == Some(id_column) || col.column == id_column)
+    });
+    let mut scoped_refs = Vec::with_capacity(ids.len());
+
+    for id in ids {
+        let mut perm_row = object([
+            ("projectId", json!(project_id)),
+            ("onCallDutyPolicyId", json!(policy_id)),
+            (
+                "onCallDutyPolicyEscalationRuleId",
+                json!(placeholder_rule_id),
+            ),
+            (id_column, json!(id)),
+        ]);
+        if let Some(next_in_rotation) = page_next_in_rotation {
+            perm_row.insert("pageNextInRotation".to_string(), json!(next_in_rotation));
+        }
+        if let Some(uid) = actor_id {
+            perm_row.insert("createdByUserId".to_string(), json!(uid));
+        }
+        ctx.service.rbac().check_create_permission(
+            child_tbl,
+            &perm_row,
+            caller_props,
+            Vec::new(),
+        )?;
+        ctx.service
+            .check_create_scope_of(child_tbl, &perm_row, caller_props, None)
+            .await?;
+
+        let named_row = object([
+            ("projectId", json!(project_id)),
+            ("onCallDutyPolicyId", json!(policy_id)),
+            (id_column, json!(id)),
+        ]);
+        ctx.service
+            .check_named_records_of(child_tbl, &named_row, caller_props)
+            .await?;
+
+        if let Some(col) = ref_col {
+            scoped_refs.push(ProjectScopedReference::new(
+                col.model_name,
+                id.as_str(),
+                col.target,
+            ));
+        }
+    }
+
+    if !scoped_refs.is_empty() {
+        validate_references_belong_to_project(
+            ctx.service,
+            Some(project_id),
+            &scoped_refs,
+            Some(&child_tbl.record_in_sentence()),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn create_escalation_rule_targets(
+    ctx: HookContext<'_>,
+    (project_id, policy_id, rule_id): (&str, &str, &str),
+    (users, teams, schedules, next_in_rotation): (&[String], &[String], &[String], &[String]),
+    caller_props: &InteractionProps,
+) -> Result<(), DbError> {
+    let actor_id = caller_props.user_id.as_deref();
+    let base_row = |id_column: &str, target_id: &str| {
+        let mut data = object([
+            ("projectId", json!(project_id)),
+            ("onCallDutyPolicyId", json!(policy_id)),
+            ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
+            (id_column, json!(target_id)),
+        ]);
+        if let Some(uid) = actor_id {
+            data.insert("createdByUserId".to_string(), json!(uid));
+        }
+        data
+    };
+
+    if !users.is_empty() {
+        let tbl = table("OnCallDutyPolicyEscalationRuleUser")?;
+        for user_id in users {
+            ctx.service
+                .create(tbl, base_row("userId", user_id), caller_props, Vec::new())
+                .await?;
+        }
+    }
+
+    if !teams.is_empty() {
+        let tbl = table("OnCallDutyPolicyEscalationRuleTeam")?;
+        for team_id in teams {
+            ctx.service
+                .create(tbl, base_row("teamId", team_id), caller_props, Vec::new())
+                .await?;
+        }
+    }
+
+    if !schedules.is_empty() || !next_in_rotation.is_empty() {
+        let tbl = table("OnCallDutyPolicyEscalationRuleSchedule")?;
+        for (list, next_in_rotation_flag) in [(schedules, false), (next_in_rotation, true)] {
+            for schedule_id in list {
+                let mut data = base_row("onCallDutyPolicyScheduleId", schedule_id);
+                data.insert(
+                    "pageNextInRotation".to_string(),
+                    json!(next_in_rotation_flag),
+                );
+                ctx.service
+                    .create(tbl, data, caller_props, Vec::new())
+                    .await?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[async_trait]
 impl ModelHooks for EscalationRuleHooks {
     async fn on_before_create(
@@ -1181,8 +1324,98 @@ impl ModelHooks for EscalationRuleHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// Validates all `users`, `teams`, `onCallSchedules`, and `nextInRotationSchedules` named in
+    /// `miscDataProps` before the escalation rule row is inserted, so a refused member/team/
+    /// schedule never leaves an orphan rule behind.
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let misc = &on_create.create_by.misc_data_props;
+        let users = read_misc_id_list(misc, "users", "user")?;
+        let teams = read_misc_id_list(misc, "teams", "team")?;
+        let schedules = read_misc_id_list(misc, "onCallSchedules", "on-call schedule")?;
+        let next_in_rotation = next_in_rotation_schedule_ids(misc)?;
+        if users.is_empty()
+            && teams.is_empty()
+            && schedules.is_empty()
+            && next_in_rotation.is_empty()
+        {
+            return Ok(());
+        }
+
+        let Some(project_id) = project_of(
+            &on_create.create_by.data,
+            on_create.create_by.props.tenant_id.as_deref(),
+        ) else {
+            return Ok(());
+        };
+        let Some(policy_id) = on_create
+            .create_by
+            .data
+            .get("onCallDutyPolicyId")
+            .and_then(read_id)
+        else {
+            return Ok(());
+        };
+        let caller_props = &on_create.create_by.props;
+        let placeholder_rule_id = Uuid::new_v4().to_string();
+
+        check_escalation_rule_targets(
+            ctx,
+            "OnCallDutyPolicyEscalationRuleUser",
+            "userId",
+            &project_id,
+            &policy_id,
+            &placeholder_rule_id,
+            &users,
+            None,
+            caller_props,
+        )
+        .await?;
+        check_escalation_rule_targets(
+            ctx,
+            "OnCallDutyPolicyEscalationRuleTeam",
+            "teamId",
+            &project_id,
+            &policy_id,
+            &placeholder_rule_id,
+            &teams,
+            None,
+            caller_props,
+        )
+        .await?;
+        check_escalation_rule_targets(
+            ctx,
+            "OnCallDutyPolicyEscalationRuleSchedule",
+            "onCallDutyPolicyScheduleId",
+            &project_id,
+            &policy_id,
+            &placeholder_rule_id,
+            &schedules,
+            Some(false),
+            caller_props,
+        )
+        .await?;
+        check_escalation_rule_targets(
+            ctx,
+            "OnCallDutyPolicyEscalationRuleSchedule",
+            "onCallDutyPolicyScheduleId",
+            &project_id,
+            &policy_id,
+            &placeholder_rule_id,
+            &next_in_rotation,
+            Some(true),
+            caller_props,
+        )
+        .await
+    }
+
     /// Creates join rows for `users`, `teams`, `onCallSchedules`, and `nextInRotationSchedules`
-    /// handed over in `miscDataProps` (`#14414` Finding 1).
+    /// handed over in `miscDataProps` (`#14414` Finding 1). If adding any child fails after the
+    /// rule row was written (for example due to a concurrent delete), the newly created rule is
+    /// removed so no partial level is left behind.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -1216,78 +1449,34 @@ impl ModelHooks for EscalationRuleHooks {
         let schedules =
             read_misc_id_list(misc, "onCallSchedules", "on-call schedule").unwrap_or_default();
         let next_in_rotation = next_in_rotation_schedule_ids(misc).unwrap_or_default();
-
         let caller_props = &on_create.create_by.props;
-        let actor_id = on_create.create_by.props.user_id.as_deref();
 
-        if !users.is_empty() {
-            let tbl = table("OnCallDutyPolicyEscalationRuleUser")?;
-            for user_id in users {
-                let mut data = object([
-                    ("projectId", json!(project_id)),
-                    ("onCallDutyPolicyId", json!(policy_id)),
-                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                    ("userId", json!(user_id)),
-                ]);
-                if let Some(uid) = actor_id {
-                    data.insert("createdByUserId".to_string(), json!(uid));
+        if let Err(err) = create_escalation_rule_targets(
+            ctx,
+            (&project_id, &policy_id, &rule_id),
+            (&users, &teams, &schedules, &next_in_rotation),
+            caller_props,
+        )
+        .await
+        {
+            if let Ok(rule_uuid) = Uuid::parse_str(&rule_id) {
+                if let Err(cleanup_err) = ctx
+                    .service
+                    .delete_by(
+                        ctx.table,
+                        DeleteBy::by_id(rule_uuid, InteractionProps::root()),
+                    )
+                    .await
+                {
+                    error!(
+                        rule_id = %rule_id,
+                        project_id = %project_id,
+                        error = %cleanup_err,
+                        "Failed removing newly created escalation rule after child target refusal"
+                    );
                 }
-                ctx.service
-                    .create(tbl, data, caller_props, Vec::new())
-                    .await?;
             }
-        }
-
-        if !teams.is_empty() {
-            let tbl = table("OnCallDutyPolicyEscalationRuleTeam")?;
-            for team_id in teams {
-                let mut data = object([
-                    ("projectId", json!(project_id)),
-                    ("onCallDutyPolicyId", json!(policy_id)),
-                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                    ("teamId", json!(team_id)),
-                ]);
-                if let Some(uid) = actor_id {
-                    data.insert("createdByUserId".to_string(), json!(uid));
-                }
-                ctx.service
-                    .create(tbl, data, caller_props, Vec::new())
-                    .await?;
-            }
-        }
-
-        if !schedules.is_empty() || !next_in_rotation.is_empty() {
-            let tbl = table("OnCallDutyPolicyEscalationRuleSchedule")?;
-            for schedule_id in schedules {
-                let mut data = object([
-                    ("projectId", json!(project_id)),
-                    ("onCallDutyPolicyId", json!(policy_id)),
-                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                    ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-                    ("pageNextInRotation", json!(false)),
-                ]);
-                if let Some(uid) = actor_id {
-                    data.insert("createdByUserId".to_string(), json!(uid));
-                }
-                ctx.service
-                    .create(tbl, data, caller_props, Vec::new())
-                    .await?;
-            }
-            for schedule_id in next_in_rotation {
-                let mut data = object([
-                    ("projectId", json!(project_id)),
-                    ("onCallDutyPolicyId", json!(policy_id)),
-                    ("onCallDutyPolicyEscalationRuleId", json!(rule_id)),
-                    ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-                    ("pageNextInRotation", json!(true)),
-                ]);
-                if let Some(uid) = actor_id {
-                    data.insert("createdByUserId".to_string(), json!(uid));
-                }
-                ctx.service
-                    .create(tbl, data, caller_props, Vec::new())
-                    .await?;
-            }
+            return Err(err);
         }
 
         Ok(created)

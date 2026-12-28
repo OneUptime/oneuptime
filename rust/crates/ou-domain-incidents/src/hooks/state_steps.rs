@@ -40,7 +40,12 @@ const HANDED_ON: [&str; 3] = ["data", CREATE_TO_GO_ON_WITH, "handedOn"];
 
 /// What a person typed with a state change. The change's own answer says what of it could not be
 /// saved, so no job keeps it.
-const TYPED_WITH_CHANGE: [&str; 3] = ["privateNote", "publicNote", "writtenRootCause"];
+const TYPED_WITH_CHANGE: [&str; 4] = [
+    "privateNote",
+    "internalNote",
+    "publicNote",
+    "writtenRootCause",
+];
 
 /// What a job hands on to the steps it goes on with.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
