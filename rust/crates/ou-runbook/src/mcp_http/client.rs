@@ -169,7 +169,7 @@ impl Client<'_> {
                 self.secrets.push(token.clone());
             }
             // The token's header replaces one of the same name.
-            headers.retain(|(name, _)| name != "Authorization");
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Authorization"));
             headers.push(("Authorization".to_string(), format!("Bearer {token}")));
         }
         headers.push(("User-Agent".to_string(), self.user_agent.clone()));
@@ -772,5 +772,111 @@ impl Client<'_> {
                 .await
         };
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, ending).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::post;
+    use axum::Router;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn oauth_bearer_header_replaces_authorization_headers_case_insensitively(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/token",
+            post(|| async { r#"{"access_token":"oauth-token-direct-123","expires_in":300}"# }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_env = BTreeMap::new();
+        let allowlist: Vec<AllowlistEntry> = ["127.0.0.1"]
+            .into_iter()
+            .filter_map(AllowlistEntry::parse)
+            .collect();
+        let trust_roots = TrustRoots::of_process();
+        let context = ProxyContext {
+            base_env: &base_env,
+            own_credentials: &[],
+            stdio_allowlist: &[],
+            temp_dir: Path::new("/tmp"),
+            egress_allowlist: &allowlist,
+            trust_roots: &trust_roots,
+        };
+        let target_url = url::Url::parse(&format!("http://127.0.0.1:{port}/mcp"))?;
+        let token_url = url::Url::parse(&format!("http://127.0.0.1:{port}/token"))?;
+        let target = HttpTarget {
+            url: target_url.clone(),
+            allow_private_network: true,
+        };
+        let oauth = OAuthClient {
+            token_url,
+            client_id: "cid".to_string(),
+            client_secret: "csecret".to_string(),
+            scope: None,
+            audience: None,
+        };
+        let mut secrets = Vec::new();
+        let mut client = Client {
+            url: &target_url,
+            egress: Egress::new(&target, &context),
+            headers: vec![
+                ("authorization".to_string(), "Bearer old-lower".to_string()),
+                ("AuThOrIzAtIoN".to_string(), "Bearer old-mixed".to_string()),
+                ("AUTHORIZATION".to_string(), "Bearer old-upper".to_string()),
+                ("X-Trace-Id".to_string(), "trace-42".to_string()),
+            ],
+            sign_in: Some(SignIn {
+                oauth: &oauth,
+                cache_key: format!("client-headers-test-{}", uuid::Uuid::new_v4()),
+            }),
+            user_agent: "Test-UA/1.0".to_string(),
+            secrets: &mut secrets,
+            max_bytes: 64 * 1024,
+            timeout: Duration::from_secs(5),
+            next_id: 1,
+            session_id: None,
+            handshake: None,
+            sse_session: None,
+            signing_in: Arc::default(),
+        };
+
+        let built = client
+            .headers(vec![("Accept", "application/json".to_string())])
+            .await
+            .map_err(|err| err.message)?;
+        drop(client);
+        server.abort();
+
+        let auth_headers: Vec<&(String, String)> = built
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .collect();
+        assert_eq!(
+            auth_headers,
+            vec![&(
+                "Authorization".to_string(),
+                "Bearer oauth-token-direct-123".to_string()
+            )]
+        );
+        assert!(built
+            .iter()
+            .any(|(name, value)| name == "X-Trace-Id" && value == "trace-42"));
+        assert!(built
+            .iter()
+            .any(|(name, value)| name == "User-Agent" && value == "Test-UA/1.0"));
+        assert!(built
+            .iter()
+            .any(|(name, value)| name == "Accept" && value == "application/json"));
+        assert!(secrets.iter().any(|s| s == "oauth-token-direct-123"));
+        Ok(())
     }
 }

@@ -1172,7 +1172,7 @@ pub(crate) fn extract_credentials(credential: Option<&Value>) -> Result<Credenti
                 match credentials
                     .headers
                     .iter_mut()
-                    .find(|(known, _)| known == name)
+                    .find(|(known, _)| known.eq_ignore_ascii_case(name))
                 {
                     Some(header) => header.1 = value.to_string(),
                     None => credentials
@@ -1255,6 +1255,47 @@ mod debug_redaction_tests {
         let stdio_printed = format!("{stdio:?}");
         assert!(stdio_printed.contains("[REDACTED]"));
         assert!(!stdio_printed.contains("stdio-env-secret-888"));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_credentials_deduplicates_custom_headers_case_insensitively(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let raw = serde_json::json!({
+            "credentialType": CREDENTIAL_TYPE,
+            "headers": {
+                "X-Api-Key": "first-api-secret-1111",
+                "x-api-key": "second-api-secret-2222",
+                "Authorization": "Bearer first-bearer-token",
+                " authorization ": "Bearer second-bearer-token",
+                "X-Tenant": "acme-corp",
+            }
+        });
+        let creds = extract_credentials(Some(&raw))?;
+        assert_eq!(creds.headers.len(), 3, "headers: {:?}", creds.headers);
+        let find = |target: &str| -> Vec<&str> {
+            creds
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(target))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        };
+        assert_eq!(find("x-api-key"), vec!["second-api-secret-2222"]);
+        // BTreeMap orders " authorization " (leading space) before "Authorization".
+        assert_eq!(find("authorization"), vec!["Bearer first-bearer-token"]);
+        assert_eq!(find("x-tenant"), vec!["acme-corp"]);
+        for secret in [
+            "first-api-secret-1111",
+            "second-api-secret-2222",
+            "first-bearer-token",
+            "second-bearer-token",
+        ] {
+            assert!(
+                creds.secret_values.iter().any(|value| value == secret),
+                "expected secret {secret} to be tracked for redaction"
+            );
+        }
         Ok(())
     }
 }
