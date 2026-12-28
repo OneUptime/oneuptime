@@ -548,18 +548,8 @@ pub(super) async fn send_capacity_resolved_to_master_admins(
                 &lang,
             )
         });
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(rendered.subject));
-        vars.insert("message".to_string(), json!(rendered.html));
-
-        let envelope = EmailEnvelope {
-            subject: rendered.subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: (lang != "en").then_some(lang),
-        };
+        let mut envelope = EmailEnvelope::simple_message(&rendered.subject, &rendered.html);
+        envelope.language = (lang != "en").then_some(lang);
         let about = NotificationAbout {
             user_id: Some(user_id),
             ..NotificationAbout::default()

@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::DbError;
+use ou_markdown::SafeHtml;
 use ou_notifications::project_messaging::project_name;
 use ou_notifications::project_notices::dashboard_url;
 use ou_workers::catalog::{DomainExecutorRegistry, JobDomain};
@@ -26,7 +27,7 @@ use crate::daily_limits::{
     ProjectAiDailyUsage,
 };
 use crate::notifications::{
-    billing_failure_notice_throttle_key, escape_html, AiAutoRechargeFailedOwnerNotice,
+    billing_failure_notice_throttle_key, AiAutoRechargeFailedOwnerNotice,
     AiCreditsUsedUpOwnerNotice, ProjectAiDailyLimitOwnerNotice, BILLING_FAILURE_NOTICE_WINDOW,
 };
 use crate::store::pg::PgAiStore;
@@ -249,7 +250,7 @@ impl Notice for AiRechargeFailedNotice {
         let name = project_name(&deps.pool, self.project_id).await;
         let subject = AiAutoRechargeFailedOwnerNotice::subject(name.map_err(failed)?.as_deref());
         telling
-            .email_project_owners(self.project_id, &subject, &escape_html(&self.body))
+            .email_project_owners(self.project_id, &subject, &SafeHtml::new().text(&self.body))
             .await?;
         if telling.has_told_somebody().await? {
             let noted = store.mark_failed_ai_balance_charge_notified(self.project_id);
@@ -269,7 +270,14 @@ pub(crate) struct RuleAsksAgainNotice {
     pub(crate) rule_id: Uuid,
     /// The email's subject, as it stands.
     pub(crate) subject: String,
-    /// What it says, as HTML.
+    /// Plain-text summary of why the rule asks again.
+    #[serde(default)]
+    pub(crate) summary: String,
+    /// Link to the project's AI rule settings page.
+    #[serde(default)]
+    pub(crate) settings_url: String,
+    /// Legacy fallback for notices written before structured fields were stored.
+    #[serde(default)]
     pub(crate) html: String,
 }
 
@@ -304,8 +312,16 @@ impl Notice for RuleAsksAgainNotice {
         if !asks {
             return Ok(());
         }
+        let html = if self.summary.is_empty() && !self.html.is_empty() {
+            SafeHtml::new().lines(&self.html)
+        } else {
+            SafeHtml::new()
+                .text(&self.summary)
+                .lit(" <br/> <br/> Review AI rule settings here: ")
+                .link(&self.settings_url, &self.settings_url)
+        };
         telling
-            .email_project_owners(self.project_id, &self.subject, &self.html)
+            .email_project_owners(self.project_id, &self.subject, &html)
             .await
     }
 }

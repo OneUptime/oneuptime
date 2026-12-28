@@ -34,7 +34,6 @@
 //! the message, carry on whatever happens here.
 
 use chrono::{DateTime, Utc};
-use ou_config::escape::escape_html;
 use ou_db_pg::owed_notices::change_owing;
 use ou_db_pg::project_people::{users_holding, ProjectPerson};
 use ou_db_pg::workspace_messaging::WorkspaceType;
@@ -42,6 +41,7 @@ use ou_db_pg::PgService;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::email_templates::SafeHtml;
 use crate::project_notices::BrokenConnectionNotice;
 use crate::workspace_app_health::MicrosoftTeamsPostOutcome;
 use crate::workspace_app_outcomes;
@@ -285,7 +285,7 @@ pub fn broken_email(
     workspace_type: WorkspaceType,
     broken_since: DateTime<Utc>,
     reason: &str,
-) -> (String, String) {
+) -> (String, SafeHtml) {
     let workspace = workspace_display_name(workspace_type);
     // What usually happened, and what to do first: a project connects Mattermost and Matrix with
     // its own bot's access token, Slack and Microsoft Teams by installing the app.
@@ -298,26 +298,26 @@ pub fn broken_email(
         format!("This usually means the {PRODUCT_NAME} app was removed from {workspace}, or its access was revoked. Connect {workspace} again in Project Settings > Workspace > {workspace}")
     };
     let mut parts = vec![
-        escape_html(&format!(
+        SafeHtml::new().text(&format!(
             "{workspace} has refused every post {PRODUCT_NAME} makes for {project_name} since {}, so the incidents, alerts and other updates your notification rules post there don't arrive. Pages by SMS, phone call, push and email still go out.",
             english_time(broken_since)
         )),
-        format!("{} said: {}", escape_html(workspace), escape_html(reason)),
-        escape_html(&format!(
+        SafeHtml::new().text(&format!("{workspace} said: {reason}")),
+        SafeHtml::new().text(&format!(
             "{cause}: the notification rules are kept, and post again once it is connected. {PRODUCT_NAME} emails you once each time the connection stops working."
         )),
     ];
     if let Some(dashboard) = dashboard_url.filter(|url| !url.trim().is_empty()) {
-        let link = escape_html(&format!(
+        let link = format!(
             "{}/{project_id}/settings/{}",
             dashboard.trim_end_matches('/'),
             integration_page(workspace_type)
-        ));
-        parts.push(format!("<a href=\"{link}\">{link}</a>"));
+        );
+        parts.push(SafeHtml::new().link(&link, &link));
     }
     (
         format!("{workspace} stopped taking {PRODUCT_NAME}'s posts for {project_name}"),
-        parts.join(" <br/> <br/> "),
+        SafeHtml::join(&parts, " <br/> <br/> "),
     )
 }
 

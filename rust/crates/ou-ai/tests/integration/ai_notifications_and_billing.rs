@@ -22,7 +22,7 @@ use ou_ai::llm::{
     StopReason,
 };
 use ou_ai::notifications::{
-    billing_failure_notice_throttle_key, escape_html, format_reset_timestamp_utc,
+    billing_failure_notice_throttle_key, format_reset_timestamp_utc,
     AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpOwnerNotice,
     AiNotificationSender, HttpOperatorSlackSender, OperatorSlackMessage, OperatorSlackNotice,
     ProjectAiDailyLimitOwnerNotice, RecordingAiNotificationSender,
@@ -46,6 +46,7 @@ use ou_ai::store::{
 use ou_ai::usage::AiUsage;
 use ou_billing::BalanceRecharged;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::escape::escape_html;
 use ou_config::EnvSource;
 use ou_db_pg::testing::owed_notices;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};

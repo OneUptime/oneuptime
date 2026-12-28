@@ -28,7 +28,7 @@ use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_code_host::declared_code::managed_as_code;
 use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::find_table;
-use ou_markdown::safe_html_escape;
+use ou_markdown::SafeHtml;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member};
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
@@ -589,35 +589,34 @@ pub fn purposes(notices: &[Notice], rules: &[Rule]) -> Vec<String> {
 }
 
 /// `getCloudTagEmailHtml`: the email's body, every value escaped.
-pub fn email_html(notices: &[Notice], tags_link: Option<&str>, rules: &[Rule]) -> String {
+pub fn email_html(notices: &[Notice], tags_link: Option<&str>, rules: &[Rule]) -> SafeHtml {
     let shown: Vec<&Notice> = notices.iter().take(EMAIL_MAX_RESOURCES).collect();
-    let mut paragraphs = vec![safe_html_escape(if notices.len() == 1 {
+    let mut paragraphs = vec![SafeHtml::new().text(if notices.len() == 1 {
         "This cloud resource was created without the tags your project requires. Tag it, or the code that declares it, so what it costs is counted for the right team."
     } else {
         "These cloud resources were created without the tags your project requires. Tag each one, or the code that declares it, so what they cost is counted for the right team."
     })];
     for notice in &shown {
-        let mut lines = vec![format!(
-            "<b>{}</b>",
-            safe_html_escape(&describe_resource(notice))
-        )];
+        let mut lines = vec![SafeHtml::new()
+            .lit("<b>")
+            .text(&describe_resource(notice))
+            .lit("</b>")];
         if let Some(actor) = notice
             .creator_actor
             .as_deref()
             .filter(|actor| !actor.is_empty())
         {
-            lines.push(safe_html_escape(&format!("Created by {actor}.")));
+            lines.push(SafeHtml::new().text(&format!("Created by {actor}.")));
         }
-        lines.push(safe_html_escape(&format!(
-            "Missing: {}.",
-            describe_missing(&notice.missing)
-        )));
+        lines.push(
+            SafeHtml::new().text(&format!("Missing: {}.", describe_missing(&notice.missing))),
+        );
         match notice
             .declared_code
             .as_deref()
             .filter(|code| !code.is_empty())
         {
-            Some(code) => lines.push(safe_html_escape(&format!(
+            Some(code) => lines.push(SafeHtml::new().text(&format!(
                 "Declared by {code}: add the tags there, or the next deploy takes them off again."
             ))),
             None => {
@@ -626,18 +625,20 @@ pub fn email_html(notices: &[Notice], tags_link: Option<&str>, rules: &[Rule]) -
                     .iter()
                     .filter_map(|item| item.command.as_deref())
                 {
-                    lines.push(format!(
-                        "{} <code>{}</code>",
-                        safe_html_escape("To tag it:"),
-                        safe_html_escape(command)
-                    ));
+                    lines.push(
+                        SafeHtml::new()
+                            .text("To tag it:")
+                            .lit(" <code>")
+                            .text(command)
+                            .lit("</code>"),
+                    );
                 }
             }
         }
-        paragraphs.push(lines.join(" <br/> "));
+        paragraphs.push(SafeHtml::join(&lines, " <br/> "));
     }
     if notices.len() > shown.len() {
-        paragraphs.push(safe_html_escape(&format!(
+        paragraphs.push(SafeHtml::new().text(&format!(
             "And {}.",
             count(notices.len() - shown.len(), "more", "more")
         )));
@@ -645,18 +646,19 @@ pub fn email_html(notices: &[Notice], tags_link: Option<&str>, rules: &[Rule]) -
     let shown_notices: Vec<Notice> = shown.iter().map(|notice| (*notice).clone()).collect();
     let purposes = purposes(&shown_notices, rules);
     if !purposes.is_empty() {
-        let mut lines = vec![safe_html_escape("What the tags are for:")];
-        lines.extend(purposes.iter().map(|line| safe_html_escape(line)));
-        paragraphs.push(lines.join(" <br/> "));
+        let mut lines = vec![SafeHtml::new().text("What the tags are for:")];
+        lines.extend(purposes.iter().map(|line| SafeHtml::new().text(line)));
+        paragraphs.push(SafeHtml::join(&lines, " <br/> "));
     }
     if let Some(link) = tags_link {
-        let link = safe_html_escape(link);
-        paragraphs.push(format!(
-            "{} <br/> <a href=\"{link}\">{link}</a>",
-            safe_html_escape("Every resource without its tags is on Cloud, Tags:")
-        ));
+        paragraphs.push(
+            SafeHtml::new()
+                .text("Every resource without its tags is on Cloud, Tags:")
+                .lit(" <br/> ")
+                .link(link, link),
+        );
     }
-    paragraphs.join(" <br/><br/> ")
+    SafeHtml::join(&paragraphs, " <br/><br/> ")
 }
 
 /// `readOwners`: the users and the members of the teams that own each resource.

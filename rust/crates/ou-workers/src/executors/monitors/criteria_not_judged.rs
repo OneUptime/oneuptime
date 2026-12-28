@@ -6,13 +6,13 @@
 //! so nobody would hear of an outage. The evaluation that finds a monitor like that for an hour
 //! queues this job.
 
-use super::owner_notices::{tell_owners, Notice, ToldMonitor};
+use super::owner_notices::{tell_owners, Notice, NoticeEmail, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
-use ou_config::escape::escape_html;
 use ou_jobs::EnqueueJob;
-use serde_json::{json, Map, Value};
+use ou_notifications::email_templates::SafeHtml;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// The job's name.
@@ -67,21 +67,53 @@ fn notice(monitor: &ToldMonitor, criteria: &[&str]) -> Notice {
          incidents or alerts, and resolve none.",
         named.join(", ")
     );
-    let message = format!(
-        "{} <br/> <br/> The logs of the monitor say which condition it is. If this goes on, \
-         narrow down what the condition looks at, have it look back over a shorter time, or make \
-         its expression do less. <br/> <br/> <a href=\"{link}\">{link}</a>",
-        escape_html(&sentence)
-    );
+    let message = SafeHtml::new()
+        .text(&sentence)
+        .lit(
+            " <br/> <br/> The logs of the monitor say which condition it is. If this goes on, \
+             narrow down what the condition looks at, have it look back over a shorter time, or \
+             make its expression do less. <br/> <br/> ",
+        )
+        .link(link, link);
     Notice {
-        email_template: "SimpleMessage.hbs",
-        email_vars: Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            ("message".to_string(), json!(message)),
-        ]),
+        email: NoticeEmail::Simple(message),
         push_tag: "monitor-criteria-not-judged",
         whatsapp: None,
         subject,
         sentence,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitor_destination::MonitorDestinationInfo;
+
+    #[test]
+    fn notice_escapes_monitor_name_criteria_and_link() -> Result<(), Box<dyn std::error::Error>> {
+        let monitor = ToldMonitor {
+            name: "API <prod>".to_string(),
+            description: String::new(),
+            monitor_type: "Website".to_string(),
+            checks: MonitorDestinationInfo {
+                monitor_destination: String::new(),
+                request_type: String::new(),
+                monitor_type: "Website".to_string(),
+            },
+            project_name: "Acme".to_string(),
+            link: "https://example.com/monitors/1?a=1&b=\"x\"".to_string(),
+            has_owners: false,
+        };
+        let built = notice(&monitor, &["Down <script>"]);
+        let NoticeEmail::Simple(html) = built.email else {
+            return Err("expected SimpleMessage".into());
+        };
+        assert!(html.contains("API &lt;prod&gt;"));
+        assert!(html.contains("Down &lt;script&gt;"));
+        assert!(
+            html.contains("<a href=\"https://example.com/monitors/1?a=1&amp;b=&quot;x&quot;\">")
+        );
+        assert!(!html.contains("<script>"));
+        Ok(())
     }
 }

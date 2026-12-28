@@ -1,18 +1,11 @@
 //! Stopped API key/SCIM owner notifications, incoming request redaction, and webhook masking.
 
 use super::*;
+use ou_notifications::email_templates::SafeHtml;
 
 // ============================================================================
 // 9. NotifyOwnersOfStoppedApiKeysAndScim (#132)
 // ============================================================================
-
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
 
 async fn load_project_owner_emails(pool: &PgPool, project_id: Uuid) -> Result<Vec<String>, String> {
     let perm_rows = sqlx::query(
@@ -241,46 +234,42 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
             dashboard_base.trim_end_matches('/')
         );
         let mut paragraphs = Vec::new();
-        paragraphs.push(format!(
-            "Your project {} is on the {} plan.",
-            escape_html(&project_name),
-            escape_html(plan_name)
-        ));
+        paragraphs.push(
+            SafeHtml::new()
+                .lit("Your project ")
+                .text(&project_name)
+                .lit(" is on the ")
+                .text(plan_name)
+                .lit(" plan."),
+        );
         if api_keys_count > 0 {
-            paragraphs.push(format!(
+            paragraphs.push(SafeHtml::new().text(&format!(
                 "It has {api_keys_count} active API key(s) that require the Growth plan or higher."
-            ));
+            )));
         }
         if scim_count > 0 {
-            paragraphs.push(format!(
+            paragraphs.push(SafeHtml::new().text(&format!(
                 "It has {scim_count} active SCIM connection(s) that require the Scale plan or higher."
-            ));
+            )));
         }
-        paragraphs.push(format!(
-            "Nothing was deleted. Upgrade the project in Project Settings &gt; Billing and Invoices &gt; Billing and they work fully again as they are: <br/> <a href=\"{}\">{}</a>",
-            escape_html(&billing_url),
-            escape_html(&billing_url)
-        ));
         paragraphs.push(
-            "Project Owners get this email once, because the project was already below the required plan.".to_string(),
+            SafeHtml::new()
+                .lit(
+                    "Nothing was deleted. Upgrade the project in Project Settings &gt; Billing \
+                     and Invoices &gt; Billing and they work fully again as they are: <br/> ",
+                )
+                .link(&billing_url, &billing_url),
         );
-        let message = paragraphs.join(" <br/> <br/> ");
+        paragraphs.push(SafeHtml::new().lit(
+            "Project Owners get this email once, because the project was already below the required plan.",
+        ));
+        let message = SafeHtml::join(&paragraphs, " <br/> <br/> ");
 
         let mut delivered = 0usize;
         for email in &owner_emails {
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), Value::String(subject.clone()));
-            vars.insert("message".to_string(), Value::String(message.clone()));
             let outgoing = OutgoingEmail {
                 to_email: email.clone(),
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_string()),
-                    vars,
-                    body: Some(String::new()),
-                    language: None,
-                },
+                envelope: EmailEnvelope::simple_message(&subject, &message),
                 ..OutgoingEmail::default()
             };
             let opts = EmailSendOptions {

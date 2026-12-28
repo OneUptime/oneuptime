@@ -299,11 +299,6 @@ impl AiNotificationSender for RecordingAiNotificationSender {
     }
 }
 
-/// Escapes HTML special characters matching `Common/Types/SafeHtml.ts`.
-pub fn escape_html(text: &str) -> String {
-    ou_config::escape::escape_html(text)
-}
-
 /// Escapes Slack mrkdwn special characters in untrusted text so project names like `<!channel>`
 /// cannot trigger channel mentions (`OperatorSlackNotice` + `FeedMarkdown.mdText`).
 fn escape_slack_mrkdwn_text(text: &str) -> String {
@@ -561,7 +556,7 @@ impl AiCreditsUsedUpOwnerNotice {
         dashboard_url: Option<&str>,
         project_id: Uuid,
         is_auto_recharge_on: bool,
-    ) -> String {
+    ) -> SafeHtml {
         Self::html_for_brand(
             dashboard_url,
             project_id,
@@ -575,29 +570,28 @@ impl AiCreditsUsedUpOwnerNotice {
         project_id: Uuid,
         is_auto_recharge_on: bool,
         brand: &InstallationBrand,
-    ) -> String {
+    ) -> SafeHtml {
         let action_sentence = if is_auto_recharge_on {
             PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE
         } else {
             PROJECT_AI_BALANCE_OWNER_SENTENCE
         };
-        let escaped_action = escape_html(action_sentence);
         let action_block = match Self::settings_link(dashboard_url, project_id) {
-            Some(link) => {
-                let escaped_link = escape_html(&link);
-                format!(
-                    "{escaped_action} <br/> <br/> <a href=\"{escaped_link}\">{escaped_link}</a>"
-                )
-            }
-            None => escaped_action,
+            Some(link) => SafeHtml::new()
+                .text(action_sentence)
+                .lit(" <br/> <br/> ")
+                .link(&link, &link),
+            None => SafeHtml::new().text(action_sentence),
         };
         let stopped = brand.text(PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE);
-        [
-            escape_html(&stopped),
-            action_block,
-            escape_html(PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE),
-        ]
-        .join(" <br/> <br/> ")
+        SafeHtml::join(
+            &[
+                SafeHtml::new().text(&stopped),
+                action_block,
+                SafeHtml::new().text(PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE),
+            ],
+            " <br/> <br/> ",
+        )
     }
 
     /// Writes down once per refill that the project's owners are owed the email
@@ -717,7 +711,7 @@ impl ProjectAiDailyLimitOwnerNotice {
         project_id: Uuid,
         status: &ProjectAiDailyLimitStatus,
         may_change_limits: bool,
-    ) -> String {
+    ) -> SafeHtml {
         Self::html_for_brand(
             dashboard_url,
             project_id,
@@ -733,7 +727,7 @@ impl ProjectAiDailyLimitOwnerNotice {
         status: &ProjectAiDailyLimitStatus,
         may_change_limits: bool,
         brand: &InstallationBrand,
-    ) -> String {
+    ) -> SafeHtml {
         let resets_at = format_reset_timestamp_utc(status.resets_at);
         let paused = if status.reached_limit == Some(ProjectAiDailyLimit::Spend) {
             format!("AI billed to the project's AI credits is paused until {resets_at}, when the day's count starts again.")
@@ -745,8 +739,8 @@ impl ProjectAiDailyLimitOwnerNotice {
         };
         let reached = reached_sentence(status.reached_limit, &status.limits, &status.usage);
         let mut paragraphs = vec![
-            escape_html(&format!("{reached} {paused}")),
-            escape_html("Incidents and alerts that are not investigated while it is paused are investigated after the reset, if they are still open."),
+            SafeHtml::new().text(&format!("{reached} {paused}")),
+            SafeHtml::new().text("Incidents and alerts that are not investigated while it is paused are investigated after the reset, if they are still open."),
         ];
 
         let settings_link = if may_change_limits {
@@ -756,23 +750,24 @@ impl ProjectAiDailyLimitOwnerNotice {
         };
 
         if !may_change_limits {
-            paragraphs.push(escape_html(&who_can_change_sentence()));
+            paragraphs.push(SafeHtml::new().text(&who_can_change_sentence()));
         } else if let Some(link) = settings_link {
-            let escaped_link = escape_html(&link);
-            paragraphs.push(format!(
-                "{} <br/> <a href=\"{escaped_link}\">{escaped_link}</a>",
-                escape_html(&format!(
-                    "To raise or remove the limit, go to {PROJECT_AI_DAILY_LIMITS_LOCATION}:"
-                ))
-            ));
+            paragraphs.push(
+                SafeHtml::new()
+                    .text(&format!(
+                        "To raise or remove the limit, go to {PROJECT_AI_DAILY_LIMITS_LOCATION}:"
+                    ))
+                    .lit(" <br/> ")
+                    .link(&link, &link),
+            );
         } else {
-            paragraphs.push(escape_html(&format!(
+            paragraphs.push(SafeHtml::new().text(&format!(
                 "To raise or remove the limit, go to {PROJECT_AI_DAILY_LIMITS_LOCATION}."
             )));
         }
 
-        paragraphs.push(escape_html(PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE));
-        paragraphs.join(" <br/> <br/> ")
+        paragraphs.push(SafeHtml::new().text(PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE));
+        SafeHtml::join(&paragraphs, " <br/> <br/> ")
     }
 }
 

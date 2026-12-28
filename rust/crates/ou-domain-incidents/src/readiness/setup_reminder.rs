@@ -4,7 +4,7 @@
 //! administrator, and links to the page where it is set up.
 
 use super::{PersonReadiness, Status};
-use ou_config::escape::escape_html;
+use ou_notifications::email_templates::SafeHtml;
 
 /// How many missing things the email lists; the rest are counted.
 const MAX_LISTED: usize = 6;
@@ -14,7 +14,7 @@ const MAX_LISTED: usize = 6;
 pub(crate) struct SetupReminder {
     pub(crate) subject: String,
     /// HTML: the project's name and the reasons in it are escaped.
-    pub(crate) message: String,
+    pub(crate) message: SafeHtml,
 }
 
 impl PersonReadiness {
@@ -43,7 +43,6 @@ impl SetupReminder {
             format!("Finish your on-call notification setup in {project}")
         };
 
-        let project = escape_html(project);
         // What is wrong, said to somebody a policy reaches and to somebody none does.
         let (on_call, not_on_call) = match person.status {
             Status::NotReachable => (
@@ -64,34 +63,48 @@ impl SetupReminder {
             ),
         };
         let opening = if person.reached_via.is_empty() {
-            format!("You are a member of {project} and can be added to an on-call rotation at any time.{not_on_call}")
+            SafeHtml::new()
+                .lit("You are a member of ")
+                .text(project)
+                .lit(" and can be added to an on-call rotation at any time.")
+                .lit(not_on_call)
         } else {
-            format!("You are on an on-call rotation in {project}{on_call}")
+            SafeHtml::new()
+                .lit("You are on an on-call rotation in ")
+                .text(project)
+                .lit(on_call)
         };
 
-        let reasons = person.reasons.iter().take(MAX_LISTED);
-        let mut missing: String = reasons
-            .map(|reason| format!("<li>{}</li>", escape_html(reason)))
-            .collect();
+        let mut missing = SafeHtml::new().lit("Here is what is missing:<ul>");
+        for reason in person.reasons.iter().take(MAX_LISTED) {
+            missing = missing.lit("<li>").text(reason).lit("</li>");
+        }
         let more = person.reasons.len().saturating_sub(MAX_LISTED);
         if more > 0 {
-            missing.push_str(&format!(
-                "<li>and {more} more, listed in your settings</li>"
-            ));
+            missing = missing
+                .lit("<li>")
+                .text(&format!("and {more} more, listed in your settings"))
+                .lit("</li>");
         }
-        let link = escape_html(&format!(
+        missing = missing.lit("</ul>");
+        let link = format!(
             "{dashboard}/{project_id}/user-settings/{}",
             page_to_fix(person)
-        ));
+        );
+        let only_you = SafeHtml::new()
+            .lit("Only you can change this - notification methods and on-call rules live on your own account, so nobody in ")
+            .text(project)
+            .lit(" can set them up for you: ")
+            .link(&link, &link);
+        let asked_by = SafeHtml::new()
+            .lit("An administrator of ")
+            .text(project)
+            .lit(
+                " asked us to send you this. You will not get another copy for at least 24 hours.",
+            );
         Self {
             subject,
-            message: [
-                opening,
-                format!("Here is what is missing:<ul>{missing}</ul>"),
-                format!("Only you can change this - notification methods and on-call rules live on your own account, so nobody in {project} can set them up for you: <a href=\"{link}\">{link}</a>"),
-                format!("An administrator of {project} asked us to send you this. You will not get another copy for at least 24 hours."),
-            ]
-            .join("<br/><br/>"),
+            message: SafeHtml::join(&[opening, missing, only_you, asked_by], "<br/><br/>"),
         }
     }
 }
@@ -172,13 +185,15 @@ mod tests {
         let facts = somebody(false, &["incidents", "alerts"]);
         let link = "https://oneuptime.example.com/dashboard/p1/user-settings/notification-methods";
         let what = format!("<br/><br/>Here is what is missing:<ul><li>No verified notification method - cannot be paged</li><li>Added Email but never verified - unverified methods are never used</li></ul><br/><br/>Only you can change this - notification methods and on-call rules live on your own account, so nobody in Project &lt;X&gt; can set them up for you: <a href=\"{link}\">{link}</a><br/><br/>An administrator of Project &lt;X&gt; asked us to send you this. You will not get another copy for at least 24 hours.");
+        let on_rotation = to(&readiness(&facts, vec![ReachedVia::Schedule]));
+        // The email's template escapes the subject.
         assert_eq!(
-            to(&readiness(&facts, vec![ReachedVia::Schedule])),
-            SetupReminder {
-                // The email's template escapes the subject.
-                subject: "Action needed: nothing can page you in Project <X>".to_string(),
-                message: format!("You are on an on-call rotation in Project &lt;X&gt;, and right now there is no way for us to page you. If an incident is routed to you, it reaches nobody and the escalation simply runs down.{what}"),
-            }
+            on_rotation.subject,
+            "Action needed: nothing can page you in Project <X>"
+        );
+        assert_eq!(
+            on_rotation.message,
+            format!("You are on an on-call rotation in Project &lt;X&gt;, and right now there is no way for us to page you. If an incident is routed to you, it reaches nobody and the escalation simply runs down.{what}")
         );
         assert_eq!(
             to(&readiness(&facts, Vec::new())).message,

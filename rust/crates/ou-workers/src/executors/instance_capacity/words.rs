@@ -26,7 +26,7 @@ use ou_i18n::figures::{
     format_bytes_in_language, format_number, format_percent_floored, write_unit,
 };
 use ou_i18n::ServerTranslator;
-use ou_markdown::escape::safe_html_escape;
+use ou_markdown::SafeHtml;
 use serde_json::{json, Map, Value};
 
 const QUEUE_WAIT_WORTH_SAYING_MS: f64 = 60.0 * 1000.0;
@@ -95,7 +95,7 @@ pub struct CapacityWarningEmail {
 #[derive(Debug, Clone)]
 pub struct CapacityResolvedEmail {
     pub subject: String,
-    pub html: String,
+    pub html: SafeHtml,
 }
 
 fn plain_if_record(text: String, for_person: bool) -> String {
@@ -1135,13 +1135,11 @@ pub fn render_capacity_resolved_email(
         }
         None => String::new(),
     };
-    let escaped = safe_html_escape(&format!("{base_msg}{lasted}"));
-    let html = if base_url.is_empty() {
-        escaped
-    } else {
-        let link = safe_html_escape(&format!("{base_url}/admin/health/capacity"));
-        format!("{escaped} <br/> <br/> <a href=\"{link}\">{link}</a>")
-    };
+    let mut html = SafeHtml::new().text(&format!("{base_msg}{lasted}"));
+    if !base_url.is_empty() {
+        let link = format!("{base_url}/admin/health/capacity");
+        html = html.lit(" <br/> <br/> ").link(&link, &link);
+    }
     CapacityResolvedEmail { subject, html }
 }
 

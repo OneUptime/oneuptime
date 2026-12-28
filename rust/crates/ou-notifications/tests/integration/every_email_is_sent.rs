@@ -2,6 +2,7 @@
 //! an email somebody waits for: send it, or take the template out with the setting and the
 //! documentation that promise it.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -106,6 +107,28 @@ fn is_name_of(named: &str, template: &str) -> bool {
     !start.is_empty() && template.starts_with(start) && template.ends_with(end)
 }
 
+/// Drops `TEMPLATE_SOURCES` from `email_templates.rs`: the templates' own list sends nothing,
+/// while builders in the same file (such as `EmailEnvelope::simple_message`) count when callers
+/// name them.
+fn without_template_list(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut in_list = false;
+    for line in text.lines() {
+        if !in_list && line.trim_start().starts_with("pub const TEMPLATE_SOURCES") {
+            in_list = true;
+        }
+        if in_list {
+            if line.trim_end().ends_with(';') {
+                in_list = false;
+            }
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept
+}
+
 #[test]
 fn every_email_is_sent_by_code_that_runs() -> Result<(), Box<dyn Error>> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -122,11 +145,16 @@ fn every_email_is_sent_by_code_that_runs() -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    // The templates' own list sends nothing.
-    files.retain(|file| !file.ends_with("ou-notifications/src/email_templates.rs"));
     let mut code = Vec::with_capacity(files.len());
     for file in files {
-        code.push(code_of(&std::fs::read_to_string(file)?));
+        let source = std::fs::read_to_string(&file)?;
+        // The templates' own list sends nothing; builders in the same file still count when called.
+        let source = if file.ends_with("ou-notifications/src/email_templates.rs") {
+            without_template_list(&source)
+        } else {
+            source
+        };
+        code.push(code_of(&source));
     }
     let sent = sent_by(&code);
     let of_nobody: Vec<&str> = TEMPLATE_SOURCES
@@ -194,4 +222,107 @@ fn a_template_that_nothing_sends_is_found() {
             "{files:?}"
         );
     }
+
+    // `TEMPLATE_SOURCES` itself never marks templates as sent, while a public builder in the same
+    // file counts only when another file calls it.
+    let templates_file = concat!(
+        "pub const TEMPLATE_SOURCES: &[(&str, &str)] = node_files!(\n",
+        "    \"\",\n",
+        "    \"\",\n",
+        "    [\n",
+        "        \"Ready.hbs\",\n",
+        "        \"Unused.hbs\",\n",
+        "    ]\n",
+        ");\n",
+        "impl Envelope {\n",
+        "    pub fn simple_message() {\n",
+        "        send(\"Ready.hbs\");\n",
+        "    }\n",
+        "}\n",
+    );
+    let uncalled = vec![code_of(&without_template_list(templates_file))];
+    let uncalled_sent = sent_by(&uncalled);
+    assert!(!uncalled_sent.iter().any(|named| is_name_of(named, "Ready")));
+    assert!(!uncalled_sent
+        .iter()
+        .any(|named| is_name_of(named, "Unused")));
+
+    let called = vec![
+        code_of(&without_template_list(templates_file)),
+        code_of("fn notify() {\n    Envelope::simple_message();\n}\n"),
+    ];
+    let called_sent = sent_by(&called);
+    assert!(called_sent.iter().any(|named| is_name_of(named, "Ready")));
+    assert!(!called_sent.iter().any(|named| is_name_of(named, "Unused")));
+}
+
+/// Every production Rust file under `root` (skipping `tests/` directories and `*_test(s).rs`),
+/// recursively.
+fn collect_prod_rust_files(root: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name == "tests" || name == "target" {
+                continue;
+            }
+            collect_prod_rust_files(&path, out)?;
+        } else if name.ends_with(".rs")
+            && name != "tests.rs"
+            && !name.ends_with("_test.rs")
+            && !name.ends_with("_tests.rs")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Only `ou-notifications/src/email_templates.rs` names `SimpleMessage.hbs` in production code:
+/// every sender builds a `SimpleMessage` email through `EmailEnvelope::simple_message`, whose body
+/// is `SafeHtml`.
+#[test]
+fn only_email_templates_names_simple_message() -> Result<(), Box<dyn Error>> {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    for rel in ["rust/crates", "rust/bins", "ee/Rust"] {
+        let dir = repo_root.join(rel);
+        if dir.exists() {
+            collect_prod_rust_files(&dir, &mut files)?;
+        }
+    }
+    let mut hits = BTreeSet::new();
+    for path in files {
+        let source = std::fs::read_to_string(&path)?;
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed == "#[cfg(test)]"
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| next.trim_start().starts_with("mod "))
+            {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if line.contains("\"SimpleMessage.hbs\"") {
+                let rel = path
+                    .strip_prefix(&repo_root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                hits.insert(rel);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        hits,
+        BTreeSet::from(["rust/crates/ou-notifications/src/email_templates.rs".to_string()]),
+        "production code must build SimpleMessage emails via EmailEnvelope::simple_message(&subject, &SafeHtml)"
+    );
+    Ok(())
 }

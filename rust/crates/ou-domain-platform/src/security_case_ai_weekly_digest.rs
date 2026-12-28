@@ -25,10 +25,10 @@ use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -302,17 +302,13 @@ pub fn weekly_digest_lines(digest: &WeeklyDigestNumbers, ai_name: &str) -> Vec<S
     lines
 }
 
-fn escape_html(text: &str) -> String {
-    ou_config::escape::escape_html(text)
-}
-
 /// HTML body placed inside `SimpleMessage.hbs` (`getSecurityCaseAiWeeklyDigestHtml`).
 pub fn weekly_digest_html(
     project_name: &str,
     digest: &WeeklyDigestNumbers,
     overview_link: Option<&str>,
     ai_name: &str,
-) -> String {
+) -> SafeHtml {
     let trimmed = project_name.trim();
     let project_label = if trimmed.is_empty() {
         "your project"
@@ -324,28 +320,29 @@ pub fn weekly_digest_html(
     } else {
         trimmed
     };
-    let bullets = weekly_digest_lines(digest, ai_name)
+    let bullet_lines: Vec<SafeHtml> = weekly_digest_lines(digest, ai_name)
         .into_iter()
-        .map(|line| format!("&bull; {}", escape_html(&line)))
-        .collect::<Vec<_>>()
-        .join(" <br/> ");
+        .map(|line| SafeHtml::new().lit("&bull; ").text(&line))
+        .collect();
+    let bullets = SafeHtml::join(&bullet_lines, " <br/> ");
     let mut paragraphs = vec![
-        escape_html(&format!(
+        SafeHtml::new().text(&format!(
             "Here is what {ai_name} did on the security cases of {project_label} in the last {WEEKLY_DIGEST_DAYS}{NBSP}days."
         )),
         bullets,
     ];
     if let Some(link) = overview_link.filter(|l| !l.trim().is_empty()) {
-        let escaped = escape_html(link);
-        paragraphs.push(format!(
-            "{} <br/> <a href=\"{escaped}\">{escaped}</a>",
-            escape_html("Every case is on Security Events, Overview:"),
-        ));
+        paragraphs.push(
+            SafeHtml::new()
+                .text("Every case is on Security Events, Overview:")
+                .lit(" <br/> ")
+                .link(link, link),
+        );
     }
-    paragraphs.push(escape_html(&format!(
+    paragraphs.push(SafeHtml::new().text(&format!(
         "You get this email because you are a Project Owner or Security Admin of {footer_project}. It comes each Monday after a week in which {ai_name} worked your security cases."
     )));
-    paragraphs.join(" <br/> <br/> ")
+    SafeHtml::join(&paragraphs, " <br/> <br/> ")
 }
 
 /// One recipient of a project's weekly digest.
@@ -587,24 +584,13 @@ pub async fn send_for_project(
         &ai_name,
     );
 
+    let envelope = EmailEnvelope::simple_message(&subject, &message);
     let emails: Vec<OwedEmail> = recipients
         .into_iter()
-        .map(|recipient| {
-            let envelope = EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars: Map::from_iter([
-                    ("subject".to_owned(), Value::String(subject.clone())),
-                    ("message".to_owned(), Value::String(message.clone())),
-                ]),
-                ..EmailEnvelope::default()
-            };
-            OwedEmail {
-                project_id: Some(project_id.to_string()),
-                user_id: Some(recipient.user_id.to_string()),
-                ..OwedEmail::new(recipient.email, envelope)
-            }
+        .map(|recipient| OwedEmail {
+            project_id: Some(project_id.to_string()),
+            user_id: Some(recipient.user_id.to_string()),
+            ..OwedEmail::new(recipient.email, envelope.clone())
         })
         .collect();
     deps.effective_mail_service()

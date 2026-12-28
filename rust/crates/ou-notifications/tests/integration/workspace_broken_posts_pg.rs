@@ -223,7 +223,7 @@ pub(crate) async fn owed_emails(service: &PgService, pool: &PgPool) -> TestResul
             emails.push(OwedEmail {
                 to: person.email.unwrap_or_default(),
                 subject: email.subject.clone(),
-                html: email.html.clone(),
+                html: email.html.as_str().to_owned(),
             });
         }
     }

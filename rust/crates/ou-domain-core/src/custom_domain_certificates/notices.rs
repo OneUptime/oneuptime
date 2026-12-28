@@ -33,7 +33,7 @@ use ou_admin::custom_domain_renewals::{
     CERTIFICATE_RENEWAL_FAILING_FOR_IN_HOURS,
 };
 use ou_admin::tls_certificates::TlsCertificateSettings;
-use ou_markdown::safe_html_escape;
+use ou_markdown::SafeHtml;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::JobDomain;
 use ou_workers::cron::HandlerError;
@@ -549,14 +549,18 @@ pub fn custom_domains_link(
 /// The email's body, as the HTML the owners' email places it in (`getHtml`): each domain,
 /// soonest to stop working first, with the page it serves, why, when it stops opening over
 /// HTTPS, and its Custom Domains page.
-pub fn html(dashboard_url: Option<&str>, project_id: Uuid, told: &[(NoticeRow, Notice)]) -> String {
+pub fn html(
+    dashboard_url: Option<&str>,
+    project_id: Uuid,
+    told: &[(NoticeRow, Notice)],
+) -> SafeHtml {
     let mut told: Vec<&(NoticeRow, Notice)> = told.iter().collect();
     told.sort_by(|a, b| {
         a.1.stops_working_at
             .cmp(&b.1.stops_working_at)
             .then_with(|| a.0.domain.cmp(&b.0.domain))
     });
-    let mut paragraphs = vec![safe_html_escape(if told.len() == 1 {
+    let mut paragraphs = vec![SafeHtml::new().text(if told.len() == 1 {
         "A custom domain of your project is about to stop opening over HTTPS, for a cause only your project can fix."
     } else {
         "Custom domains of your project are about to stop opening over HTTPS, for causes only your project can fix."
@@ -568,35 +572,34 @@ pub fn html(dashboard_url: Option<&str>, project_id: Uuid, told: &[(NoticeRow, N
             format!("{} {}", row.kind.words(), row.page_name)
         };
         let mut lines = vec![
-            format!(
-                "<b>{}</b> {}",
-                safe_html_escape(&row.domain),
-                safe_html_escape(&format!("({page})"))
-            ),
-            safe_html_escape(&why(notice)),
-            safe_html_escape(&format!(
+            SafeHtml::new()
+                .lit("<b>")
+                .text(&row.domain)
+                .lit("</b> ")
+                .text(&format!("({page})")),
+            SafeHtml::new().text(&why(notice)),
+            SafeHtml::new().text(&format!(
                 "It stops opening over HTTPS on {}.",
                 format_notice_time(&notice.stops_working_at)
             )),
         ];
         match custom_domains_link(dashboard_url, project_id, row.kind, row.page_id) {
-            Some(link) => {
-                let href = safe_html_escape(&link);
-                lines.push(format!(
-                    "{} <a href=\"{href}\">{href}</a>",
-                    safe_html_escape("Custom Domains:")
-                ));
-            }
-            None => lines.push(safe_html_escape(&format!(
-                "Open the Custom Domains page of the {page}."
-            ))),
+            Some(link) => lines.push(
+                SafeHtml::new()
+                    .text("Custom Domains:")
+                    .lit(" ")
+                    .link(&link, &link),
+            ),
+            None => lines.push(
+                SafeHtml::new().text(&format!("Open the Custom Domains page of the {page}.")),
+            ),
         }
-        paragraphs.push(lines.join(" <br/> "));
+        paragraphs.push(SafeHtml::join(&lines, " <br/> "));
     }
-    paragraphs.push(safe_html_escape(
+    paragraphs.push(SafeHtml::new().text(
         "Once the cause is fixed, OneUptime renews free certificates by itself. Project Owners get this email once for each domain and each change, at most once a day; the project's Setup health lists the domains too.",
     ));
-    paragraphs.join(" <br/> <br/> ")
+    SafeHtml::join(&paragraphs, " <br/> <br/> ")
 }
 
 /// What a project's owners are owed of the domains a run found something new of, until each of

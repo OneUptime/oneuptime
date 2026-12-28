@@ -9,7 +9,7 @@ use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
 };
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -34,13 +34,21 @@ pub(super) struct ToldMonitor {
     pub(super) has_owners: bool,
 }
 
+/// The email part of a monitor owner notice.
+pub(super) enum NoticeEmail {
+    Simple(SafeHtml),
+    Template {
+        template: &'static str,
+        vars: Map<String, Value>,
+    },
+}
+
 /// What a notice says.
 pub(super) struct Notice {
     pub(super) subject: String,
     /// What an SMS, a call and a push say.
     pub(super) sentence: String,
-    pub(super) email_template: &'static str,
-    pub(super) email_vars: Map<String, Value>,
+    pub(super) email: NoticeEmail,
     pub(super) push_tag: &'static str,
     /// Only what has a template that Meta approved goes to WhatsApp.
     pub(super) whatsapp: Option<UserWhatsAppPayload>,
@@ -165,8 +173,18 @@ pub(super) async fn requests(
         Some(&monitor.link),
     )
     .with_tag(notice.push_tag);
-    let mut vars = notice.email_vars;
-    push.carry_data_in(&mut vars);
+    let mut email_envelope = match notice.email {
+        NoticeEmail::Simple(message) => EmailEnvelope::simple_message(&notice.subject, &message),
+        NoticeEmail::Template { template, vars } => EmailEnvelope {
+            subject: notice.subject.clone(),
+            is_subject_literal: true,
+            template_type: Some(template.to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+    };
+    push.carry_data_in(&mut email_envelope.vars);
 
     Ok(owners
         .into_iter()
@@ -175,14 +193,7 @@ pub(super) async fn requests(
             user_id,
             event_type: EVENT_NO_PROBE_MONITORS.to_string(),
             channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject: notice.subject.clone(),
-                is_subject_literal: true,
-                template_type: Some(notice.email_template.to_string()),
-                vars: vars.clone(),
-                body: None,
-                language: None,
-            },
+            email_envelope: email_envelope.clone(),
             sms_message: sms(&notice.sentence),
             call_message: call(&notice.sentence),
             push_title: push.title.clone(),

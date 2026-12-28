@@ -25,7 +25,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::{JobWithRecord, BEHIND_THE_OTHERS};
 use ou_db_pg::DbError;
-use ou_markdown::safe_html_escape;
+use ou_markdown::SafeHtml;
 use ou_model_hooks::resource_defaults::{
     domain_not_allowed_message, free_plan_subscriber_limit, is_email_at_allowed_domain,
     subscriber_phone, SubscriberContactLimit,
@@ -1449,14 +1449,17 @@ pub(super) fn notice_date(at: DateTime<Utc>) -> String {
 /// The team's email about a subscriber it added unsubscribing, as Node's
 /// `StatusPageSubscriberUnsubscribeNotice.build` wrote it: its subject, and the HTML message of
 /// the `SimpleMessage` email, every value in it escaped.
-pub(super) fn team_unsubscribe_notice_email(notice: &TeamUnsubscribeNotice) -> (String, String) {
-    let escape = safe_html_escape;
+pub(super) fn team_unsubscribe_notice_email(notice: &TeamUnsubscribeNotice) -> (String, SafeHtml) {
     let channel_name = notice_channel_name(&notice.channel);
     let contact = js_trim(&notice.contact);
     let who = if contact.is_empty() {
-        format!("A {channel_name}")
+        SafeHtml::new().text(&format!("A {channel_name}"))
     } else {
-        format!("The {channel_name} <strong>{}</strong>", escape(contact))
+        SafeHtml::new()
+            .text(&format!("The {channel_name} "))
+            .lit("<strong>")
+            .text(contact)
+            .lit("</strong>")
     };
     let how = if notice.source == "unsubscribe-link" {
         "using the unsubscribe link in a notification"
@@ -1468,20 +1471,28 @@ pub(super) fn team_unsubscribe_notice_email(notice: &TeamUnsubscribeNotice) -> (
         .as_deref()
         .map(js_trim)
         .filter(|name| !name.is_empty())
-        .map(escape)
-        .unwrap_or_else(|| "Someone on your team".to_string());
+        .unwrap_or("Someone on your team");
     let added_on = notice
         .added_at
-        .map(|at| format!(" on {}", escape(&notice_date(at))))
+        .map(|at| format!(" on {}", notice_date(at)))
         .unwrap_or_default();
-    let page = escape(&notice.status_page_name);
-    let list = escape(&notice.subscriber_list_url);
-    let at = escape(&notice_date(notice.unsubscribed_at));
-    let message = format!(
-        "<p>{who} unsubscribed from the status page <strong>{page}</strong> {how}, at {at}. It will not receive this page's notifications any more.</p>\
-         <p>{added_by} added this subscriber{added_on}. Anyone who reads a shared address, such as a mailing list, can unsubscribe it for everyone who reads it. If that is what happened, add it back or add the people who still need these notifications.</p>\
-         <p>You are receiving this because you own this status page or added this subscriber. <a href=\"{list}\">View the status page's subscribers</a>.</p>"
-    );
+    let at = notice_date(notice.unsubscribed_at);
+    let message = SafeHtml::new()
+        .lit("<p>")
+        .push(&who)
+        .lit(" unsubscribed from the status page <strong>")
+        .text(&notice.status_page_name)
+        .lit("</strong> ")
+        .lit(how)
+        .lit(", at ")
+        .text(&at)
+        .lit(". It will not receive this page's notifications any more.</p><p>")
+        .text(added_by)
+        .lit(" added this subscriber")
+        .text(&added_on)
+        .lit(". Anyone who reads a shared address, such as a mailing list, can unsubscribe it for everyone who reads it. If that is what happened, add it back or add the people who still need these notifications.</p><p>You are receiving this because you own this status page or added this subscriber. <a href=\"")
+        .text(&notice.subscriber_list_url)
+        .lit("\">View the status page's subscribers</a>.</p>");
     let subject = format!(
         "A subscriber your team added unsubscribed from {}",
         notice.status_page_name

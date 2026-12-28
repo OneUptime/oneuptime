@@ -23,11 +23,11 @@ use ou_db_pg::project_people::{self, ProjectPerson};
 use ou_notifications::email::EmailError;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendError, EmailSendOptions, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_runtime::job_places::WaitsOutside;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::fmt;
@@ -112,7 +112,7 @@ pub struct ProjectOwnersEmail {
     pub project_id: Uuid,
     /// The email's subject, as it stands.
     pub subject: String,
-    /// What it says, as HTML.
+    /// What it says, as plain text (escaped and broken into lines when emailed).
     pub html: String,
 }
 
@@ -127,7 +127,11 @@ impl Notice for ProjectOwnersEmail {
         telling: &mut Telling<'_>,
     ) -> Result<(), HandlerError> {
         telling
-            .email_project_owners(self.project_id, &self.subject, &self.html)
+            .email_project_owners(
+                self.project_id,
+                &self.subject,
+                &SafeHtml::new().lines(&self.html),
+            )
             .await
     }
 }
@@ -510,7 +514,7 @@ impl Telling<'_> {
         &mut self,
         project_id: Uuid,
         subject: &str,
-        html: &str,
+        html: &SafeHtml,
     ) -> Result<(), HandlerError> {
         self.email_each_project_owner(project_id, &simple_message(subject, html))
             .await
@@ -688,19 +692,8 @@ fn is_never_sent(error: &EmailSendError) -> bool {
 }
 
 /// `html` as an email of OneUptime's own, under `subject` as it stands.
-pub fn simple_message(subject: &str, html: &str) -> EmailEnvelope {
-    let vars: Map<String, Value> = [("subject", subject), ("message", html)]
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), json!(value)))
-        .collect();
-    EmailEnvelope {
-        subject: subject.to_string(),
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        body: None,
-        language: None,
-    }
+pub fn simple_message(subject: &str, html: &SafeHtml) -> EmailEnvelope {
+    EmailEnvelope::simple_message(subject, html)
 }
 
 #[cfg(test)]
@@ -741,7 +734,11 @@ mod tests {
                 return Ok(());
             }
             telling
-                .email_project_owners(self.project_id, &self.name, "It has a name.")
+                .email_project_owners(
+                    self.project_id,
+                    &self.name,
+                    &SafeHtml::new().text("It has a name."),
+                )
                 .await
         }
     }
@@ -878,7 +875,11 @@ mod tests {
                 return Ok(());
             }
             telling
-                .email_project_owners(self.project_id, "Look at it", "It is so.")
+                .email_project_owners(
+                    self.project_id,
+                    "Look at it",
+                    &SafeHtml::new().text("It is so."),
+                )
                 .await
         }
     }
@@ -959,5 +960,36 @@ mod tests {
         let (first, longest) = retry_backoff_of(&QueueName::Worker.policy(), &payload);
         assert_eq!(first, Duration::from_secs(60));
         assert_eq!(longest, Duration::MAX);
+    }
+
+    #[tokio::test]
+    async fn project_owners_email_escapes_html_in_message() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mail = TestMail::default();
+        let deps = test_deps(pool.clone());
+        let deps = deps.clone().with_mail_service(mail.service(deps.service));
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_notice::<ProjectOwnersEmail>(&mut registry, &deps);
+        let (project_id, _) = seed_project(&pool, &["ada"]).await?;
+        let email = ProjectOwnersEmail {
+            project_id,
+            subject: "Failure <raw>".to_string(),
+            html: "Last error: <script>alert(1)</script>\nSecond line".to_string(),
+        };
+        email.owed("erasure-failed:test").write_down(&pool).await?;
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        let bodies = mail.bodies();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].contains("&lt;script&gt;alert(1)&lt;/script&gt;<br/>Second line"),
+            "body was: {}",
+            bodies[0]
+        );
+        assert!(
+            !bodies[0].contains("<script>"),
+            "raw script tag leaked into body: {}",
+            bodies[0]
+        );
+        Ok(())
     }
 }

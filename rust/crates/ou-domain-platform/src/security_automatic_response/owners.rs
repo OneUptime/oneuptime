@@ -18,8 +18,7 @@ use ou_domain_incidents::escalation::{
     DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets,
 };
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
-use ou_markdown::email::render_email_markdown;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -220,19 +219,8 @@ async fn emails(
     subject: &str,
     message_in_markdown: &str,
 ) -> Result<Vec<OwedEmail>, String> {
-    let envelope = EmailEnvelope {
-        subject: subject.to_string(),
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars: Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            (
-                "message".to_string(),
-                json!(render_email_markdown(message_in_markdown)),
-            ),
-        ]),
-        ..EmailEnvelope::default()
-    };
+    let body = SafeHtml::new().markdown(message_in_markdown);
+    let envelope = EmailEnvelope::simple_message(subject, &body);
     let owners = find(service, project_id).await?;
     let emails = owners.into_iter().filter_map(|owner| {
         let address = owner.email.as_deref().map(str::trim)?;

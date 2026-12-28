@@ -4,9 +4,9 @@
 //! server that fails would not deliver it. When, and to whom, is [`crate::project_notices`]' to
 //! say.
 
-use ou_config::escape::escape_html;
 use uuid::Uuid;
 
+use crate::email_templates::SafeHtml;
 use crate::project_sending::{FailingSender, Stopped};
 use crate::twilio_errors::{twilio_error_code_action, twilio_error_code_meaning, with_twilio_code};
 use crate::workspace_broken_state::english_time;
@@ -24,7 +24,7 @@ pub(crate) struct FailingNotice {
 
 impl FailingNotice {
     /// The email about it: its subject, and its message as HTML.
-    pub(crate) fn email(&self, project: &str, dashboard: Option<&str>) -> (String, String) {
+    pub(crate) fn email(&self, project: &str, dashboard: Option<&str>) -> (String, SafeHtml) {
         let Self { config, kind, .. } = self;
         let FailingSender {
             stopped,
@@ -63,20 +63,19 @@ impl FailingNotice {
             why,
             format!("Put it right in Project Settings > Notifications > Notification Channels > More settings > {table}, where the config's row says when it works again. You get one email each time it stops working."),
         ];
-        let mut parts: Vec<String> = parts
+        let mut parts: Vec<SafeHtml> = parts
             .iter()
             .filter(|part| !part.is_empty())
-            .map(|part| escape_html(part))
+            .map(|part| SafeHtml::new().text(part))
             .collect();
         if let Some(dashboard) = dashboard {
             let project = self.project_id;
             let link = format!("{dashboard}/{project}/settings/notification-settings#{anchor}");
-            let link = escape_html(&link);
-            parts.push(format!(r#"<a href="{link}">{link}</a>"#));
+            parts.push(SafeHtml::new().link(&link, &link));
         }
         (
             format!("{kind} config {config} isn't sending for {project}"),
-            parts.join(" <br/> <br/> "),
+            SafeHtml::join(&parts, " <br/> <br/> "),
         )
     }
 }

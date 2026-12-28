@@ -607,20 +607,11 @@ impl LiveSubscriberNotifier {
             return;
         };
         let (subject, message) = team_unsubscribe_notice_email(&notice);
+        let envelope = EmailEnvelope::simple_message(&subject, &message);
         for recipient in &notice.recipients {
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), json!(subject));
-            vars.insert("message".to_string(), json!(message));
             let email = OutgoingEmail {
                 to_email: recipient.email.clone(),
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
+                envelope: envelope.clone(),
                 project_log_subject: None,
                 cc_emails: Vec::new(),
                 reply_to_email: None,

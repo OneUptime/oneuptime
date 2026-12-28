@@ -14,7 +14,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_markdown::safe_html_escape;
+use ou_markdown::SafeHtml;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::JobDomain;
@@ -168,7 +168,7 @@ pub fn html(
     usual_interval_ms: Option<i64>,
     now: DateTime<Utc>,
     link: Option<&str>,
-) -> String {
+) -> SafeHtml {
     let since = describe_duration((now - last_fetched_at).num_milliseconds());
     let usually = usual_interval_ms
         .filter(|usual| *usual != 0)
@@ -180,25 +180,27 @@ pub fn html(
         })
         .unwrap_or_default();
     let mut paragraphs = vec![
-        safe_html_escape(&format!(
+        SafeHtml::new().text(&format!(
             "Your firewall stopped reading the blocklist feed {} {since} ago{usually}. Blocks made since then are not enforced there, and OneUptime cannot confirm the ones it holds until it reads the feed again.",
             feed_name.trim()
         )),
-        safe_html_escape(
+        SafeHtml::new().text(
             "Check that the firewall can still reach OneUptime, and that it still has the feed's secret: a secret replaced more than a day ago no longer works.",
         ),
     ];
     if let Some(link) = link {
-        let text = safe_html_escape(link);
-        paragraphs.push(format!(
-            "{} <br/> <a href=\"{text}\">{text}</a>",
-            safe_html_escape("The feed's page shows every fetch:")
-        ));
+        paragraphs.push(
+            SafeHtml::new()
+                .text("The feed's page shows every fetch:")
+                .lit(" <br/> ")
+                .link(link, link),
+        );
     }
-    paragraphs.push(safe_html_escape(
-        "Project Owners get this email once each time a firewall stops reading a feed.",
-    ));
-    paragraphs.join(" <br/> <br/> ")
+    paragraphs.push(
+        SafeHtml::new()
+            .text("Project Owners get this email once each time a firewall stops reading a feed."),
+    );
+    SafeHtml::join(&paragraphs, " <br/> <br/> ")
 }
 
 /// What a pass did (`SecurityBlocklistFeedHealthResult`).

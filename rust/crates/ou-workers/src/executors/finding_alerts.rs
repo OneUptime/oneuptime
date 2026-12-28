@@ -43,7 +43,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_admin::health_history::{self, iso, HistoryPeriod, MAX_PERIODS};
 use ou_admin::status_health::InstallationHealthLevel;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -1045,17 +1045,10 @@ pub trait ServerAlertSenders: Send + Sync {
     async fn email(&self, to: &str, title: &str, body: &str) -> bool;
 }
 
-/// Plain text as HTML (`SafeHtml.escape`).
-fn escape_html(text: &str) -> String {
-    ou_config::escape::escape_html(text)
-}
-
 /// A body of lines as the simple email's message: escaped, a line break
 /// for each line.
-pub fn email_message(body: &str) -> String {
-    escape_html(body)
-        .replace("\r\n", "\n")
-        .replace('\n', "<br>\n")
+pub fn email_message(body: &str) -> SafeHtml {
+    SafeHtml::new().lines_with(body, "<br>\n")
 }
 
 /// What a way says when it gave no reason (`SERVER_ALERT_NOT_SENT_REASONS.noReason`).
@@ -1281,17 +1274,7 @@ impl ServerSenders {
     /// An email through the server's own email settings: the simple
     /// message, its body escaped, each of its lines a line.
     pub async fn send_email(&self, to: &str, title: &str, body: &str) -> SendOutcome {
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(title));
-        vars.insert("message".to_string(), json!(email_message(body)));
-        let envelope = EmailEnvelope {
-            subject: title.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
+        let envelope = EmailEnvelope::simple_message(title, &email_message(body));
         SendOutcome::of(
             self.dispatcher
                 .send_email(to, envelope, &NotificationAbout::default(), None)

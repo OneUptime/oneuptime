@@ -8,6 +8,7 @@ use crate::test_helpers::{seed_person, seed_row, test_deps};
 use crate::testing::run_owed_notices;
 use ou_notifications::test_mail::TestMail;
 use ou_testkit::TestPgDatabase;
+use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;

@@ -291,7 +291,7 @@ pub use llm::{build_llm_ssrf_policy, format_answer_too_large_error, StaticDnsLoo
 #[cfg(any(test, feature = "testkit"))]
 pub use notifications::RecordingAiNotificationSender;
 pub use notifications::{
-    billing_failure_notice_throttle_key, cloud_marketplace_display_name, escape_html,
+    billing_failure_notice_throttle_key, cloud_marketplace_display_name,
     format_reset_timestamp_utc, AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice,
     AiCreditsUsedUpNoticeOutcome, AiCreditsUsedUpOwnerNotice, AiNotificationSender,
     DailyLimitNoticeTracker, HttpOperatorSlackSender, NoopAiNotificationSender,

@@ -26,9 +26,8 @@ use ou_admin::upgrade_report::{
     upgrade_report_subject, ReportedChange, UpgradeReport, UpgradeReportStart,
     UpgradeReportStartedBy, UPGRADE_REPORT_LOOKBACK_DAYS, UPGRADE_REPORT_STARTED_WITHIN_HOURS,
 };
-use ou_markdown::escape::safe_html_escape;
-use ou_notifications::email_templates::EmailEnvelope;
-use serde_json::{json, Map, Value};
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
+use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
@@ -135,13 +134,12 @@ async fn read_reported(pool: &PgPool, from: DateTime<Utc>) -> BTreeSet<String> {
 
 /// The body of the email: the report in sentences, then the page that keeps
 /// it (`getUpgradeReportEmailHtml`).
-pub fn upgrade_report_email_html(message: &str, link: &str) -> String {
-    let text = safe_html_escape(message);
+pub fn upgrade_report_email_html(message: &str, link: &str) -> SafeHtml {
+    let html = SafeHtml::new().text(message);
     if link.is_empty() {
-        return text;
+        return html;
     }
-    let link = safe_html_escape(link);
-    format!("{text} <br/> <br/> <a href=\"{link}\">{link}</a>")
+    html.lit(" <br/> <br/> ").link(link, link)
 }
 
 /// The Admin Dashboard's page at `route` (`getAdminDashboardHealthLink`):
@@ -158,27 +156,17 @@ fn admin_dashboard_link(deps: &ExecutorDeps, route: &str) -> String {
 
 /// One email of the report to each master admin with an address, through
 /// the server's own email (`sendResolvedEmailToMasterAdmins`): how many took it.
-async fn email_master_admins(deps: &ExecutorDeps, subject: &str, html: &str) -> usize {
+async fn email_master_admins(deps: &ExecutorDeps, subject: &str, html: &SafeHtml) -> usize {
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert("message".to_string(), json!(html));
+    let envelope = EmailEnvelope::simple_message(subject, html);
     let mut took = 0;
     for (user_id, email, _language) in load_master_admins(&deps.pool).await {
-        let envelope = EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars: vars.clone(),
-            body: None,
-            language: None,
-        };
         let about = NotificationAbout {
             user_id: Some(user_id),
             ..NotificationAbout::default()
         };
         if dispatcher
-            .send_email(&email, envelope, &about, None)
+            .send_email(&email, envelope.clone(), &about, None)
             .await
             .sent
         {
@@ -280,6 +268,7 @@ mod tests {
     use super::*;
     use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
     use ou_config::EnvSource;
+    use serde_json::json;
 
     #[tokio::test]
     async fn live_pg_upgrade_reports_covers_starts_email_links_and_db_error_fallbacks(

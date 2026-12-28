@@ -26,8 +26,7 @@ use crate::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail, EMAIL_SERVER_NOT_FOUND_MESSAGE,
 };
 use crate::email_settings::SERVER_EMAIL_NOT_SET_UP_MESSAGE;
-use crate::email_templates::EmailEnvelope;
-use crate::handlebars::escape_html;
+use crate::email_templates::{EmailEnvelope, SafeHtml};
 use crate::owed_emails::OwedEmail;
 
 /// Default link validity in days for `SetPassword` and `CompleteRegistration`.
@@ -62,11 +61,10 @@ impl NotificationAccountMailer {
         }
     }
 
-    /// Maps an [`AccountMail`] to Node's template filename (`EmailTemplateType`)
-    /// and its Handlebars variables.
-    pub fn template_and_vars(&self, mail: &AccountMail) -> (&'static str, Map<String, Value>) {
-        let mut vars = Map::new();
+    /// Maps an [`AccountMail`] to its [`EmailEnvelope`] (template + Handlebars variables).
+    pub fn account_envelope(&self, mail: &AccountMail) -> EmailEnvelope {
         let home = self.home_url.clone();
+        let mut vars = Map::new();
         vars.insert("homeUrl".to_string(), Value::String(home.clone()));
         let link = mail.link.as_deref().unwrap_or_default().to_string();
 
@@ -147,11 +145,18 @@ impl NotificationAccountMailer {
             }
             AccountMailKind::EmailVerified => "EmailVerified.hbs",
             AccountMailKind::SignUpPasswordRemoved => {
-                let new_password = escape_html(&format!("{home}/accounts/forgot-password"));
-                let message = format!("You just signed in to your {PRODUCT_NAME} account, which confirmed that this email address is yours. The account had a password already. It was set while nobody had confirmed the address, so we cannot tell whether you chose it or somebody else did. We removed it, and nobody can sign in with it any more.<br/><br/>You can go on signing in the way you just did. If you want to sign in with a password too, set a new one:<br/><br/><a href=\"{new_password}\">Set a new password</a>");
-                vars.insert("subject".to_string(), Value::String(mail.subject.clone()));
-                vars.insert("message".to_string(), Value::String(message));
-                "SimpleMessage.hbs"
+                let new_password = format!("{home}/accounts/forgot-password");
+                let message = SafeHtml::new()
+                    .text(&format!(
+                        "You just signed in to your {PRODUCT_NAME} account, which confirmed that this email address is yours. The account had a password already. It was set while nobody had confirmed the address, so we cannot tell whether you chose it or somebody else did. We removed it, and nobody can sign in with it any more."
+                    ))
+                    .lit("<br/><br/>You can go on signing in the way you just did. If you want to sign in with a password too, set a new one:<br/><br/>")
+                    .link(&new_password, "Set a new password");
+                let mut envelope = EmailEnvelope::simple_message(&mail.subject, &message);
+                envelope
+                    .vars
+                    .insert("homeUrl".to_string(), Value::String(home));
+                return envelope;
             }
             AccountMailKind::StatusPageForgotPassword => {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
@@ -195,7 +200,12 @@ impl NotificationAccountMailer {
             }
         };
 
-        (template, vars)
+        EmailEnvelope {
+            subject: mail.subject.clone(),
+            template_type: Some(template.to_string()),
+            vars,
+            ..EmailEnvelope::default()
+        }
     }
 
     /// Maps an [`ExtendedAccountMail`] to Node's template filename (`EmailTemplateType`)
@@ -562,15 +572,21 @@ impl NotificationAccountMailer {
         options
     }
 
-    /// Sends the email `mail` with its template's `vars`. A failure is logged, without the link
+    /// Sends the email `mail` with its `envelope`. A failure is logged, without the link
     /// it may carry: a link is a credential.
-    async fn deliver(&self, mail: &AccountMail, template: &'static str, vars: Map<String, Value>) {
+    async fn deliver(&self, mail: &AccountMail, envelope: EmailEnvelope) {
+        let template = envelope.template_type.clone().unwrap_or_default();
+        let email = OutgoingEmail {
+            to_email: mail.to.clone(),
+            envelope,
+            ..OutgoingEmail::default()
+        };
         let sent = self
             .mail_service
-            .send_template(&mail.to, &mail.subject, template, vars)
+            .send(&email, &EmailSendOptions::default())
             .await;
         if let Err(error) = sent {
-            tracing::warn!(kind = ?mail.kind, template, %error, "Failed to deliver account email");
+            tracing::warn!(kind = ?mail.kind, %template, %error, "Failed to deliver account email");
         }
     }
 }
@@ -655,14 +671,14 @@ fn map_mail_send_error(error: EmailSendError) -> AccountMailError {
 #[async_trait]
 impl AccountMailer for NotificationAccountMailer {
     async fn send(&self, mail: AccountMail) {
-        let (template, vars) = self.template_and_vars(&mail);
-        self.deliver(&mail, template, vars).await;
+        let envelope = self.account_envelope(&mail);
+        self.deliver(&mail, envelope).await;
     }
 
     async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars) {
-        let (template, mut vars) = self.template_and_vars(&mail);
-        insert_origin_vars(&mut vars, &origin);
-        self.deliver(&mail, template, vars).await;
+        let mut envelope = self.account_envelope(&mail);
+        insert_origin_vars(&mut envelope.vars, &origin);
+        self.deliver(&mail, envelope).await;
     }
 
     async fn send_security(&self, mail: AccountSecurityMail) {
@@ -682,16 +698,22 @@ impl AccountMailer for NotificationAccountMailer {
     }
 
     async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
-        let (template, vars) = self.template_and_vars(&mail);
+        let envelope = self.account_envelope(&mail);
+        let template = envelope.template_type.clone().unwrap_or_default();
+        let email = OutgoingEmail {
+            to_email: mail.to.clone(),
+            envelope,
+            ..OutgoingEmail::default()
+        };
         if let Err(error) = self
             .mail_service
-            .send_template(&mail.to, &mail.subject, template, vars)
+            .send(&email, &EmailSendOptions::default())
             .await
         {
             // Never log `mail.link` (it carries a credential token).
             tracing::warn!(
                 kind = ?mail.kind,
-                template,
+                %template,
                 %error,
                 "Failed to deliver account email"
             );
