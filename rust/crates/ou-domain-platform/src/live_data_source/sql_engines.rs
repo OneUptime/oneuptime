@@ -1000,27 +1000,27 @@ impl LiveDataSourceExecutor {
     }
 }
 
-/// How to connect to the PostgreSQL data source at `host`. A password it does not name is none, and
-/// not one that this server has for its own databases (`PGPASSWORD`, a password file).
+/// How to connect to the PostgreSQL data source at `host`. Every login, database, application, and
+/// TLS setting comes from the source itself, never from host `PG*` environment variables or
+/// password files.
 fn postgres_options_of(source: &DataSourceRecord, host: &str, port: u16) -> PgConnectOptions {
     // Without a name PostgreSQL would look for a database that is called as the login.
     let database = source.database_name.as_deref().map(str::trim);
     let database = database.filter(|name| !name.is_empty());
-    let options = PgConnectOptions::new_without_pgpass()
+    let username = source.username.as_deref().unwrap_or_default();
+    ou_postgres_relay::clean_options()
         .host(host)
         .port(port)
-        .database(database.unwrap_or("postgres"))
+        .username(username)
         .password(source.password.as_deref().unwrap_or_default())
+        .database(database.unwrap_or("postgres"))
+        .application_name("")
         .ssl_mode(postgres_ssl_mode(source.additional_options.as_ref()))
         .statement_cache_capacity(0)
         .options([
             ("default_transaction_read_only", "on"),
             ("statement_timeout", "30000"),
-        ]);
-    match source.username.as_deref() {
-        Some(user) if !user.is_empty() => options.username(user),
-        _ => options,
-    }
+        ])
 }
 
 /// The answer of Prometheus as JSON.
@@ -1187,6 +1187,7 @@ mod tests {
     };
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
+    use sqlx::ConnectOptions as _;
     use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1241,18 +1242,40 @@ mod tests {
     #[test]
     fn a_postgresql_source_signs_in_with_what_it_names_alone() {
         let mut source = base_source("PostgreSQL", "");
-        for (password, sent) in [
+        for (username, expected_user) in [
             (None, ""),
             (Some(""), ""),
-            (Some("of-the-source"), "of-the-source"),
+            (Some("source_reader"), "source_reader"),
         ] {
-            source.password = password.map(str::to_string);
-            let options = postgres_options_of(&source, "db.example.com", 5432);
-            let told = format!("{options:?}");
-            assert!(
-                told.contains(&format!("password: Some({sent:?})")),
-                "{told}"
-            );
+            for (password, sent) in [
+                (None, ""),
+                (Some(""), ""),
+                (Some("of-the-source"), "of-the-source"),
+            ] {
+                source.username = username.map(str::to_string);
+                source.password = password.map(str::to_string);
+                let options = postgres_options_of(&source, "db.example.com", 5432);
+                let told = format!("{options:?}");
+                assert_eq!(options.get_username(), expected_user, "{told}");
+                assert!(
+                    told.contains(&format!("password: Some({sent:?})")),
+                    "{told}"
+                );
+                assert_eq!(options.get_database(), Some("postgres"), "{told}");
+                assert_eq!(options.get_application_name(), Some(""), "{told}");
+                let url = options.to_url_lossy();
+                for key in ["sslrootcert", "sslcert", "sslkey"] {
+                    let value = url
+                        .query_pairs()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    assert!(
+                        value.is_empty(),
+                        "{key} must not inherit process TLS files: {value:?}"
+                    );
+                }
+            }
         }
     }
 

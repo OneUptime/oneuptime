@@ -40,24 +40,53 @@ const MOMENT: Duration = Duration::from_secs(1);
 /// PostgreSQL's code for a client that no line of its `pg_hba.conf` lets in.
 const NOT_LET_IN: &str = "28000";
 
+/// Connection options initialized with explicit defaults so nothing is inherited from `PG*`
+/// environment variables or `.pgpass` files. Empty inline TLS placeholders overwrite any
+/// `PGSSLROOTCERT`, `PGSSLCERT`, or `PGSSLKEY` values populated by
+/// [`PgConnectOptions::new_without_pgpass`] and are treated as unset by this relay.
+pub fn clean_options() -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .host("")
+        .port(5432)
+        .username("")
+        .password("")
+        .database("")
+        .application_name("")
+        .ssl_mode(PgSslMode::Prefer)
+        .ssl_root_cert_from_pem(Vec::new())
+        .ssl_client_cert_from_pem(Vec::new())
+        .ssl_client_key_from_pem(Vec::new())
+}
+
 /// Connects to the server `options` name as the driver does itself, and answers as it does when
 /// that fails.
 pub async fn connect(options: &PgConnectOptions) -> Result<PgConnection, sqlx::Error> {
-    reach(options, None).await
+    reach(options, None, false).await
 }
 
 /// The same at the first of `approved` that answers: addresses of the host `options` name, which
-/// the caller looked up and may connect to.
+/// the caller looked up and may connect to. Never reads process `PGSSL*` files or sends process
+/// `PGOPTIONS` settings.
 pub async fn connect_at(
     options: &PgConnectOptions,
     approved: &[IpAddr],
 ) -> Result<PgConnection, sqlx::Error> {
-    reach(options, Some(approved)).await
+    reach(options, Some(approved), true).await
+}
+
+/// Connects without inheriting process `PGHOSTADDR`, `PGSSL*` file paths, or `PGOPTIONS`,
+/// dialing `approved` when given or resolving the host in `options` otherwise.
+pub async fn connect_without_env(
+    options: &PgConnectOptions,
+    approved: Option<&[IpAddr]>,
+) -> Result<PgConnection, sqlx::Error> {
+    reach(options, approved, true).await
 }
 
 async fn reach(
     options: &PgConnectOptions,
     approved: Option<&[IpAddr]>,
+    isolate_env: bool,
 ) -> Result<PgConnection, sqlx::Error> {
     // The driver goes to such a socket whatever host it is given. A path as the host is another
     // matter (`way`). When the caller pinned approved IP addresses (`connect_at`), refuse any
@@ -72,9 +101,14 @@ async fn reach(
         return options.connect().await;
     }
     let is_preferred = matches!(options.get_ssl_mode(), PgSslMode::Prefer);
-    match through_a_port(options, approved).await {
+    match through_a_port(options, approved, isolate_env).await {
         Err(error) if is_preferred && is_because_of_tls(&error) => {
-            through_a_port(&options.clone().ssl_mode(PgSslMode::Disable), approved).await
+            through_a_port(
+                &options.clone().ssl_mode(PgSslMode::Disable),
+                approved,
+                isolate_env,
+            )
+            .await
         }
         connected => connected,
     }
@@ -93,8 +127,9 @@ fn is_because_of_tls(error: &sqlx::Error) -> bool {
 async fn through_a_port(
     options: &PgConnectOptions,
     approved: Option<&[IpAddr]>,
+    isolate_env: bool,
 ) -> Result<PgConnection, sqlx::Error> {
-    let server = way::to_server(options, approved).await?;
+    let server = way::to_server(options, approved, isolate_env).await?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let through = options
         .clone()
@@ -105,9 +140,13 @@ async fn through_a_port(
         // How many digits of a number the driver would ask for. What stands between it and a
         // server, like PgBouncer, may not know the setting and refuse the connection.
         .extra_float_digits(None);
+    let inherited_options = isolate_env
+        .then(|| std::env::var("PGOPTIONS").ok())
+        .flatten()
+        .filter(|value| !value.is_empty());
     // Given up on before the driver is signed in, the relay ends with this.
     let mut relaying = JoinSet::new();
-    relaying.spawn(relay(listener, server));
+    relaying.spawn(relay(listener, server, inherited_options));
     match through.connect().await {
         Ok(connection) => {
             relaying.detach_all();
@@ -124,7 +163,11 @@ async fn through_a_port(
 
 /// Carries what the driver says to `server`, and the answers back, until one of them is gone: why
 /// the server is, if its connection broke off.
-async fn relay(listener: TcpListener, server: Server) -> io::Result<()> {
+async fn relay(
+    listener: TcpListener,
+    server: Server,
+    inherited_options: Option<String>,
+) -> io::Result<()> {
     let (driver, _) = listener.accept().await?;
     drop(listener);
     // An answer goes on at once, as it comes on a connection of the driver's own.
@@ -134,7 +177,7 @@ async fn relay(listener: TcpListener, server: Server) -> io::Result<()> {
     let mut answering = pin!(answer(from_server, to_driver));
     let asked = tokio::select! {
         answered = &mut answering => return answered,
-        asked = ask(from_driver, to_server) => asked,
+        asked = ask(from_driver, to_server, inherited_options.as_deref()) => asked,
     };
     match asked {
         // The driver hung up.
@@ -148,9 +191,12 @@ async fn relay(listener: TcpListener, server: Server) -> io::Result<()> {
 async fn ask(
     mut driver: impl AsyncRead + Unpin,
     mut server: impl AsyncWrite + Unpin,
+    inherited_options: Option<&str>,
 ) -> io::Result<()> {
     // A driver that cannot be read, now or later, has hung up as well.
-    let mut said = greeting::from(&mut driver).await.unwrap_or_default();
+    let mut said = greeting::from(&mut driver, inherited_options)
+        .await
+        .unwrap_or_default();
     while !said.is_empty() {
         let told = async {
             server.write_all(&said).await?;

@@ -29,12 +29,15 @@ pub(crate) trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 
 /// Connects to the server `options` name, at one of the addresses `approved` where the caller has
-/// some, with TLS as they ask for it. What fails does so with the driver's own errors.
+/// some, with TLS as they ask for it. When `isolate_env` is true, file-based TLS certificates and
+/// keys (such as process `PGSSLROOTCERT`/`PGSSLCERT`/`PGSSLKEY`) and `hostaddr` (`PGHOSTADDR`) are
+/// ignored. What fails does so with the driver's own errors.
 pub(crate) async fn to_server(
     options: &PgConnectOptions,
     approved: Option<&[IpAddr]>,
+    isolate_env: bool,
 ) -> Result<Server, sqlx::Error> {
-    let way = Way::of(options);
+    let way = Way::of(options, isolate_env);
     let (host, port) = (
         options.get_host().trim_matches(['[', ']']),
         options.get_port(),
@@ -100,7 +103,7 @@ struct Way {
 }
 
 impl Way {
-    fn of(options: &PgConnectOptions) -> Self {
+    fn of(options: &PgConnectOptions, isolate_env: bool) -> Self {
         // Not every host and user can stand in a URL, and one that cannot ends in a panic.
         let url = options
             .clone()
@@ -112,12 +115,17 @@ impl Way {
             let mut pairs = url.query_pairs();
             let told = pairs.find(|(key, _)| key == name);
             told.map(|(_, value)| value.into_owned())
+                .filter(|value| !value.is_empty())
         };
+        let tls_entry =
+            |name: &str| told(name).filter(|value| !isolate_env || !value.starts_with("file: "));
         Self {
-            address: told("hostaddr").and_then(|address| address.parse().ok()),
-            authorities: told("sslrootcert"),
-            certificate: told("sslcert"),
-            key: told("sslkey"),
+            address: (!isolate_env)
+                .then(|| told("hostaddr").and_then(|address| address.parse().ok()))
+                .flatten(),
+            authorities: tls_entry("sslrootcert"),
+            certificate: tls_entry("sslcert"),
+            key: tls_entry("sslkey"),
         }
     }
 
