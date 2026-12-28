@@ -1226,6 +1226,13 @@ pub(super) async fn handle_status_page_saml_start(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::BadData("SSO Config not found".to_string()))?;
+    sign_in_resource(
+        &state,
+        PrivateResourceKind::StatusPage,
+        &status_page_id,
+        &meta,
+    )
+    .await?;
     assert_saml_provider_startable(&provider, false)?;
     let sp = SamlServiceProvider::for_status_page_sso(
         state.config.protocol,
@@ -1443,12 +1450,7 @@ pub(super) async fn finish_private_saml_acs(
         now,
     )
     .await?;
-    if matches!(
-        res_kind,
-        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
-    ) {
-        sign_in_resource(state, res_kind, resource_id, meta).await?;
-    }
+    sign_in_resource(state, res_kind, resource_id, meta).await?;
     issue_private_sso_login_code_redirect(
         state,
         res_kind,

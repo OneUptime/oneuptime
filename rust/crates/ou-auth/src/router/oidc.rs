@@ -152,6 +152,7 @@ pub(super) async fn exchange_oidc_code(
     }
 
     let name_claim = state.store.find_oidc_name_claim(&provider.id).await?;
+    let returned_iss = query.get("iss").map(String::as_str);
     let outcome = complete_oidc_code_exchange_with_name_claim(
         state.oidc_fetcher.as_ref(),
         &provider.discovery_url,
@@ -163,6 +164,7 @@ pub(super) async fn exchange_oidc_code(
         &stored.nonce,
         provider.email_claim_name(),
         name_claim.as_deref(),
+        returned_iss,
         None,
     )
     .await
@@ -574,6 +576,13 @@ pub(super) async fn handle_status_page_oidc_start(
 ) -> Result<Response, AuthError> {
     let scope = OidcScope::StatusPage;
     let provider = private_oidc_provider(&state, scope, &status_page_id, &provider_id).await?;
+    sign_in_resource(
+        &state,
+        PrivateResourceKind::StatusPage,
+        &status_page_id,
+        &meta,
+    )
+    .await?;
     assert_oidc_provider_startable(scope, &provider)?;
     let cb = format!(
         "{}/status-page-oidc-callback/{status_page_id}/{provider_id}",
@@ -644,12 +653,10 @@ pub(super) async fn sign_in_with_private_oidc(
 ) -> Result<Response, AuthError> {
     let provider = private_oidc_provider(state, scope, resource_id, provider_id).await?;
     let outcome = exchange_oidc_code(state, scope, &provider, redirect_uri, query, stored).await?;
-    if matches!(
-        kind,
-        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
-    ) {
-        sign_in_resource(state, kind, resource_id, meta).await?;
+    if let Some(refusal) = OidcEmailVerificationGate::check(outcome.email_verification) {
+        return Ok(message_page::response(refusal.title, refusal.message));
     }
+    sign_in_resource(state, kind, resource_id, meta).await?;
     issue_private_sso_login_code_redirect(
         state,
         kind,

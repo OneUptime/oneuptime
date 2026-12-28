@@ -4,7 +4,9 @@
 //! sign-on has added them to its project's teams. One whose permissions cannot
 //! be built fails, as Node's does, and makes no session.
 
-use crate::common::{saml_provider, user, App, Idp, TestResult, HOST, PROJECT, TEAM};
+use crate::common::{
+    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, PROVIDER, TEAM,
+};
 use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -369,16 +371,40 @@ async fn a_full_project_takes_nobody_who_signs_in() -> TestResult {
     let [ada, bo, cy] = accounts.as_slice() else {
         return Err("three accounts".into());
     };
+    app.store
+        .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
+        .await?;
 
     let (status, _, _) = app.saml_sign_in(&idp, &ada.email).await?;
     assert_eq!(status, StatusCode::FOUND);
-    let (status, headers, page) = app.saml_sign_in(&idp, &bo.email).await?;
+    // Bo is not an active member of PROJECT: even with a stale consent row, Bo cannot
+    // sign in directly and confirming via mailbox hits the seat limit.
+    let (status, headers, _) = app.saml_sign_in(&idp, &bo.email).await?;
     assert_eq!(status, StatusCode::OK);
-    let body = String::from_utf8_lossy(&page);
-    assert!(body.contains("No room in this project."));
-    assert!(body.contains("Ask a Project Owner"));
     assert!(headers.get(header::SET_COOKIE).is_none());
     assert!(app.store.list_user_sessions(&bo.id).await?.is_empty());
+    let link = app
+        .extended_outbox()
+        .await?
+        .into_iter()
+        .find(|mail| mail.to == bo.email)
+        .and_then(|mail| mail.link)
+        .ok_or("confirmation link for bo")?;
+    let token = query_value(&link, "token")?;
+    let signature = query_value(&link, "signature")?;
+    let (status, _, confirm_bytes) = app
+        .post_form(
+            &format!("/api/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}"),
+            &[("token", token.as_str()), ("signature", signature.as_str())],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let confirm_html = String::from_utf8(confirm_bytes)?;
+    assert!(
+        confirm_html.contains("No room in this project.")
+            && confirm_html.contains("Ask a Project Owner"),
+        "{confirm_html}"
+    );
     assert!(app.store.user_projects(&bo.id).await?.is_empty());
 
     app.store

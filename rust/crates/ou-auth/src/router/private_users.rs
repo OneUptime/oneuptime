@@ -96,6 +96,35 @@ pub(super) fn private_resource_not_found(kind: PrivateResourceKind) -> AuthError
     }
 }
 
+/// Verifies the caller's IP address is allowed by `details.ip_allowlist`.
+pub(super) fn check_private_resource_ip(
+    kind: PrivateResourceKind,
+    details: &PrivateResourceDetails,
+    meta: &RequestMeta,
+) -> Result<(), AuthError> {
+    let client_ip = meta.client_ip.as_deref();
+    if ip_allowlist_allows(&details.ip_allowlist, client_ip) {
+        return Ok(());
+    }
+    Err(AuthError::Forbidden(match (kind, client_ip) {
+        (PrivateResourceKind::StatusPage, Some(ip)) => {
+            format!("Your IP address {ip} is blocked from accessing this status page.")
+        }
+        (PrivateResourceKind::StatusPage, None) => {
+            "Unable to verify IP address for status page access.".to_string()
+        }
+        (PrivateResourceKind::Dashboard, Some(ip)) => {
+            format!("Your IP address {ip} is blocked from accessing this dashboard.")
+        }
+        (PrivateResourceKind::Dashboard, None) => {
+            "Unable to verify IP address for dashboard access.".to_string()
+        }
+        (PrivateResourceKind::Form, _) => {
+            "This form can only be opened from an allowed network.".to_string()
+        }
+    }))
+}
+
 /// `kind`'s `resource_id`, when it exists, is active, and asks its visitors to
 /// sign in as private users (not public and not master-password protected) (#13939).
 pub(super) async fn sign_in_resource(
@@ -111,26 +140,7 @@ pub(super) async fn sign_in_resource(
         .filter(|d| !d.is_archived)
         .ok_or_else(|| private_resource_not_found(kind))?;
     // Before an address is looked at: a visitor the page itself is closed to signs in nowhere.
-    let client_ip = meta.client_ip.as_deref();
-    if !ip_allowlist_allows(&details.ip_allowlist, client_ip) {
-        return Err(AuthError::Forbidden(match (kind, client_ip) {
-            (PrivateResourceKind::StatusPage, Some(ip)) => {
-                format!("Your IP address {ip} is blocked from accessing this status page.")
-            }
-            (PrivateResourceKind::StatusPage, None) => {
-                "Unable to verify IP address for status page access.".to_string()
-            }
-            (PrivateResourceKind::Dashboard, Some(ip)) => {
-                format!("Your IP address {ip} is blocked from accessing this dashboard.")
-            }
-            (PrivateResourceKind::Dashboard, None) => {
-                "Unable to verify IP address for dashboard access.".to_string()
-            }
-            (PrivateResourceKind::Form, _) => {
-                "This form can only be opened from an allowed network.".to_string()
-            }
-        }));
-    }
+    check_private_resource_ip(kind, &details, meta)?;
     if !details.config.require_sign_in || details.has_master_password {
         let message = match kind {
             PrivateResourceKind::StatusPage => {
@@ -491,25 +501,53 @@ pub(super) async fn private_refresh_common(
             private_refresh_refusal(state, kind, resource_id, &cookies, message, cookie_protocol);
         Ok(refusal)
     };
+    let is_status_page = kind == PrivateResourceKind::StatusPage;
     let cookie_name = private_refresh_token_cookie(kind, resource_id);
     let Some(token) = cookies.get(&cookie_name).filter(|t| !t.is_empty()) else {
+        if is_status_page && has_master_password_access(state, resource_id, &cookies) {
+            if let Some(details) = state
+                .store
+                .find_private_resource_details(kind, resource_id)
+                .await?
+            {
+                if details.is_archived {
+                    let removed =
+                        private_session_removal_cookies(kind, resource_id, cookie_protocol);
+                    return Ok(attach_cookies(
+                        private_resource_not_found(kind).into_response(),
+                        &removed,
+                    ));
+                }
+                if let Err(err) = check_private_resource_ip(kind, &details, meta) {
+                    let removed =
+                        private_session_removal_cookies(kind, resource_id, cookie_protocol);
+                    return Ok(attach_cookies(err.into_response(), &removed));
+                }
+            }
+        }
         return refuse(words.signed_out);
     };
-    if matches!(
-        kind,
-        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
-    ) {
-        if let Err(err) = sign_in_resource(state, kind, resource_id, meta).await {
-            let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
-            return Ok(attach_cookies(err.into_response(), &removed));
+    if let Err(err) = sign_in_resource(state, kind, resource_id, meta).await {
+        let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
+        if is_status_page && has_master_password_access(state, resource_id, &cookies) {
+            if let Some(details) = state
+                .store
+                .find_private_resource_details(kind, resource_id)
+                .await?
+                .filter(|d| !d.is_archived && d.has_master_password)
+            {
+                if check_private_resource_ip(kind, &details, meta).is_ok() {
+                    return Ok(json_with_cookies(StatusCode::OK, json!({}), &removed));
+                }
+            }
         }
+        return Ok(attach_cookies(err.into_response(), &removed));
     }
     let store = &state.store;
     let now = Utc::now();
     // A status page finds a session that has expired, to end it; a
     // dashboard or form looks only for one that has not.
     let found = store.find_live_private_session(kind, token).await?;
-    let is_status_page = kind == PrivateResourceKind::StatusPage;
     let Some(session) = found.filter(|s| is_status_page || s.expires_at > now) else {
         return refuse(words.expired);
     };
@@ -966,12 +1004,7 @@ pub(super) async fn private_exchange_code_common(
         "Login Code",
         None,
     )?;
-    if matches!(
-        kind,
-        PrivateResourceKind::Dashboard | PrivateResourceKind::Form
-    ) {
-        sign_in_resource(state, kind, resource_id, meta).await?;
-    }
+    sign_in_resource(state, kind, resource_id, meta).await?;
     let stored_payload = state
         .challenges
         .take(&format!("private-login-code-{kind:?}-{resource_id}-{code}"))
@@ -1141,6 +1174,7 @@ pub(super) async fn handle_sp_reset_password(
 pub(super) async fn magic_link_status_page(
     state: &IdentityAppState,
     sp_id: &str,
+    meta: &RequestMeta,
 ) -> Result<PrivateResourceDetails, AuthError> {
     let refused = |message: &str| AuthError::BadData(message.to_string());
     let details = state
@@ -1149,6 +1183,7 @@ pub(super) async fn magic_link_status_page(
         .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| refused("Status Page not found"))?;
+    check_private_resource_ip(PrivateResourceKind::StatusPage, &details, meta)?;
     if !details.config.require_sign_in || details.has_master_password {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE));
     }
@@ -1173,7 +1208,7 @@ pub(super) async fn handle_sp_send_magic_link(
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
-    let details = magic_link_status_page(&state, sp_id).await?;
+    let details = magic_link_status_page(&state, sp_id, &meta).await?;
     let limits = &state.message_limits;
     let kind = MessageKind::StatusPageMagicLink;
     limits.assert_may_send(&client, kind, email).await?;
@@ -1256,7 +1291,7 @@ pub(super) async fn handle_sp_login_magic_link(
     let token = field_str(data, "token")
         .filter(|token| is_hyphenated_uuid(token))
         .ok_or_else(invalid)?;
-    magic_link_status_page(&state, &sp_id).await?;
+    magic_link_status_page(&state, &sp_id, &meta).await?;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let kind = PrivateResourceKind::StatusPage;
     let user = state

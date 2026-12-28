@@ -616,12 +616,17 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
         let mut inner = self.inner.write();
-        let key = inner.webauthn.iter_mut().find(|key| key.id == id);
-        let is_kept = key.is_some();
-        if let Some(key) = key {
-            key.counter = counter;
+        if inner.is_webauthn_counter_miss {
+            return Ok(false);
         }
-        Ok(is_kept)
+        let Some(key) = inner.webauthn.iter_mut().find(|key| key.id == id) else {
+            return Ok(false);
+        };
+        if (counter > 0 || key.counter > 0) && counter <= key.counter {
+            return Ok(false);
+        }
+        key.counter = counter;
+        Ok(true)
     }
 
     async fn list_totp_authenticators(
@@ -1132,11 +1137,14 @@ impl IdentityStore for InMemoryIdentityStore {
         project_id: &str,
         user_id: &str,
     ) -> Result<bool, AuthError> {
-        Ok(self
-            .inner
-            .read()
+        let guard = self.inner.read();
+        Ok(guard
             .sso_consents
-            .contains(&(project_id.to_string(), user_id.to_string())))
+            .contains(&(project_id.to_string(), user_id.to_string()))
+            && guard
+                .project_members
+                .get(project_id)
+                .is_some_and(|members| members.contains(user_id)))
     }
 
     async fn grant_project_sso_consent(

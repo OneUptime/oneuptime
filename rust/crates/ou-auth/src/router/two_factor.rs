@@ -288,7 +288,11 @@ pub(super) async fn handle_verify_webauthn_auth(
     };
     // Spend any carried sign-in link BEFORE persisting the updated authenticator counter (#14490).
     spend_link_carried(&state, &mut user, data).await?;
-    state.store.set_webauthn_counter(&cred.id, new_cnt).await?;
+    if !state.store.set_webauthn_counter(&cred.id, new_cnt).await? {
+        return Err(AuthError::BadData(
+            "Security key not registered for user.".to_string(),
+        ));
+    }
     finish_second_step(&state, &mut user).await;
 
     let device = extract_device_info(&headers, Some(&body));

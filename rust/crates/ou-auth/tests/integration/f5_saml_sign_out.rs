@@ -323,7 +323,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let acs = format!("/api/identity/status-page-idp-login/{STATUS_PAGE}/{STATUS_PAGE_SSO}");
     let response = STANDARD.encode(idp.response(&sp, "viewer@example.com")?);
     let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::StatusPage,
         resource_id: STATUS_PAGE.to_string(),
