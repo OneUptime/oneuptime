@@ -1,27 +1,18 @@
-//! Exhaustive Wave 3 tests: State timelines, atomic numbering, SLA computation, postmortem CRDT &
-//! compaction, and the Wave 3 HTTP routes but those that approve public notes
-//! (`incidents::public_note_approvals`).
+//! Wave 3 tests: SLA computation, postmortem CRDT & compaction, and the Wave 3 HTTP routes but
+//! those that approve public notes (`incidents::public_note_approvals`).
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_db_pg::{
-    InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission, UserType,
-};
-use ou_domain_incidents::postmortem::create_state_change_feed_items;
+use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeRecord, FileRecord,
     IncidentRecord, IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
-    NumberKind, NumberSequenceConfig, PostmortemActionItemRecord, PrivacyScope, ProjectRecord,
-    StateDefinition, StateTimelineRecordKind, StatusPageSummary,
-};
-use ou_domain_incidents::state_timeline::{
-    can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
-    StateTransitionRequest, StateTransitionSideEffects,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -156,223 +147,6 @@ async fn seed_states(
     Ok(())
 }
 
-async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants() -> TestResult {
-    let states = default_states();
-    let s1 = StateMoveState::from(&states[0]);
-    let s2 = StateMoveState::from(&states[1]);
-    let s3 = StateMoveState::from(&states[2]);
-
-    assert!(StateMoveUtil::get_move_refusal(
-        StateTimelineRecordKind::Incident,
-        Some(&s2),
-        &s2,
-        None,
-        false
-    )
-    .is_some_and(|m| m.contains("cannot be same as previous state")));
-    assert!(StateMoveUtil::get_move_refusal(
-        StateTimelineRecordKind::Incident,
-        Some(&s3),
-        &s1,
-        None,
-        false
-    )
-    .is_some_and(|m| m.contains("cannot transition to Investigating state from Resolved state")));
-    assert!(StateMoveUtil::get_move_refusal(
-        StateTimelineRecordKind::Incident,
-        Some(&s3),
-        &s1,
-        None,
-        true
-    )
-    .is_none());
-
-    // Privacy filter.
-    let priv_scope = PrivacyScope {
-        is_private: true,
-        owner_user_ids: vec![USER_OWNER.to_string()],
-        owner_team_ids: Vec::new(),
-    };
-    let mut owner_props = InteractionProps {
-        user_type: UserType::User,
-        user_id: Some(USER_OWNER.to_string()),
-        tenant_id: Some(PROJ_ID.to_string()),
-        ..Default::default()
-    };
-    owner_props.user_tenant_access_permission.insert(
-        PROJ_ID.to_string(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
-            is_sso_sign_in_awaited: false,
-        },
-    );
-    let mut member_props = InteractionProps {
-        user_type: UserType::User,
-        user_id: Some(USER_OTHER.to_string()),
-        tenant_id: Some(PROJ_ID.to_string()),
-        ..Default::default()
-    };
-    member_props.user_tenant_access_permission.insert(
-        PROJ_ID.to_string(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectMember")],
-            is_sso_sign_in_awaited: false,
-        },
-    );
-    assert!(can_access_related_record(
-        &priv_scope,
-        PROJ_ID,
-        &owner_props,
-        &[]
-    ));
-    assert!(!can_access_related_record(
-        &priv_scope,
-        PROJ_ID,
-        &member_props,
-        &[]
-    ));
-
-    // NumberPrefixUtil & atomic numbering.
-    assert_eq!(NumberPrefixUtil::format_number(Some("INC-"), 42), "INC-42");
-    assert_eq!(NumberPrefixUtil::format_number(None, 7), "#7");
-
-    let (resolver, _owner_jwt) = build_wave3_auth()?;
-    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
-        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
-    let t0 = Utc
-        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
-        .single()
-        .ok_or("dt")?;
-    clock.set(t0);
-
-    let mut proj = ProjectRecord::new(PROJ_ID, "Prod");
-    proj.sequences.insert(
-        NumberKind::Incident,
-        NumberSequenceConfig {
-            counter: 0,
-            starts_at: Some(100),
-            prefix: Some("INC-".to_string()),
-        },
-    );
-    inc_store.upsert_project(proj).await?;
-    seed_states(inc_store.as_ref(), StateTimelineRecordKind::Incident).await?;
-
-    let n1 = state
-        .timeline_engine
-        .take_next_number(PROJ_ID, NumberKind::Incident)
-        .await?;
-    assert_eq!(n1.counter, 100);
-    assert_eq!(n1.number_with_prefix, "INC-100");
-    let n2 = state
-        .timeline_engine
-        .take_next_number(PROJ_ID, NumberKind::Incident)
-        .await?;
-    assert_eq!(n2.counter, 101);
-    assert_eq!(n2.number_with_prefix, "INC-101");
-
-    // Transition Created -> Acknowledged -> Resolved, reject duplicate & backward, allow grouping reopen.
-    let root_props = InteractionProps {
-        is_root: true,
-        ..Default::default()
-    };
-
-    let r1 = state
-        .timeline_engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: PROJ_ID.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                target_state_id: ST_CREATED.to_string(),
-                starts_at: Some(t0),
-                is_grouping_rule_reopen: false,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &root_props,
-        )
-        .await?;
-    assert_eq!(r1.state_id, ST_CREATED);
-
-    clock.advance(Duration::minutes(5));
-    let r2 = state
-        .timeline_engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: PROJ_ID.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                target_state_id: ST_ACK.to_string(),
-                starts_at: None,
-                is_grouping_rule_reopen: false,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &root_props,
-        )
-        .await?;
-    assert_eq!(r2.state_id, ST_ACK);
-
-    // Backward move rejected normally.
-    assert!(state
-        .timeline_engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: PROJ_ID.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                target_state_id: ST_CREATED.to_string(),
-                starts_at: None,
-                is_grouping_rule_reopen: false,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &root_props,
-        )
-        .await
-        .is_err());
-
-    // Backward move allowed ONLY with server-internal `is_grouping_rule_reopen = true`.
-    clock.advance(Duration::minutes(5));
-    let r3 = state
-        .timeline_engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: PROJ_ID.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                target_state_id: ST_RES.to_string(),
-                starts_at: None,
-                is_grouping_rule_reopen: false,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &root_props,
-        )
-        .await?;
-    assert_eq!(r3.state_id, ST_RES);
-    clock.advance(Duration::minutes(2));
-    let reopen = state
-        .timeline_engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: PROJ_ID.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: INC_1.to_string(),
-                target_state_id: ST_CREATED.to_string(),
-                starts_at: None,
-                is_grouping_rule_reopen: true,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &root_props,
-        )
-        .await?;
-    assert_eq!(reopen.state_id, ST_CREATED);
-
-    let remaining = inc_store
-        .list_timeline_rows(StateTimelineRecordKind::Incident, INC_1)
-        .await?;
-    assert_eq!(remaining.len(), 4);
-    assert_eq!(remaining[3].id, reopen.id);
-    Ok(())
-}
-
 #[test]
 fn incident_sla_computation_at_risk_and_precedence() -> TestResult {
     let t0 = Utc
@@ -424,7 +198,7 @@ fn incident_sla_computation_at_risk_and_precedence() -> TestResult {
 }
 
 // In memory only: it reads who was told and AI activity, which the Rust store does not read
-// from Node's tables yet; the postmortem tests in `domain` run over them.
+// from Node's tables yet.
 #[tokio::test]
 async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
     let (resolver, owner_jwt) = build_wave3_auth()?;
@@ -628,22 +402,6 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
             subtitle: Some("https://api.example.com".to_string()),
         })
         .await?;
-
-    // Batched feed items helper.
-    create_state_change_feed_items(
-        inc_store.as_ref(),
-        PROJ_ID,
-        "Incident",
-        vec![(
-            INC_1.to_string(),
-            "Resolved".to_string(),
-            Some(USER_OWNER.to_string()),
-        )],
-        t0,
-    )
-    .await?;
-    let feeds = inc_store.list_feed_items("Incident", INC_1).await?;
-    assert!(!feeds.is_empty());
 
     // Exercise all Wave 3 HTTP routes via Axum router!
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
@@ -923,7 +681,3 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
 
     Ok(())
 }
-
-ou_domain_incidents::twin_tests!(
-    state_timeline_monotonicity_numbering_privacy_and_deletion_invariants,
-);

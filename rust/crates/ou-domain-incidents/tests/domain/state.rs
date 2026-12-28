@@ -31,9 +31,9 @@ use ou_domain_incidents::state::{
     OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, PostmortemActionItemRecord,
     ProjectReadinessSettings, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
-    TranscriptProvider, UserReadinessProfile, AUTHENTICATION_REQUIRED_MESSAGE,
-    READ_ONLY_CREDENTIAL_MESSAGE, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider, UserReadinessProfile,
+    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_notifications::provider_webhooks::InMemoryTwilioAccounts;
 use ou_notifications::twilio_requests::{TwilioCallbackChecks, TwilioSigner};
@@ -818,103 +818,6 @@ async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
 // The incidents store
 // ---------------------------------------------------------------------------
 
-fn row(
-    id: &str,
-    starts: chrono::DateTime<Utc>,
-    ends: Option<chrono::DateTime<Utc>>,
-) -> StateTimelineRow {
-    StateTimelineRow {
-        id: id.to_string(),
-        project_id: PROJ.to_string(),
-        record_kind: Kind::Incident,
-        record_id: "d1111111-1111-4111-8111-111111111111".to_string(),
-        state_id: ST_CREATED.to_string(),
-        state_name: "Created".to_string(),
-        is_created_state: true,
-        is_resolved_state: false,
-        starts_at: starts,
-        ends_at: ends,
-        deleted_at: None,
-    }
-}
-
-async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() -> TestResult {
-    let (_, store, ..) = in_memory();
-    let t0 = at(2026, 5, 1, 0, 0)?;
-    let record = "d1111111-1111-4111-8111-111111111111";
-    for r in [
-        row("0000000a-0000-4000-8000-00000000000e", t0, None),
-        row("0000000a-0000-4000-8000-00000000000d", t0, None),
-        row(
-            "0000000a-0000-4000-8000-00000000000c",
-            t0,
-            Some(t0 + Duration::hours(2)),
-        ),
-        row(
-            "0000000a-0000-4000-8000-00000000000b",
-            t0,
-            Some(t0 + Duration::hours(1)),
-        ),
-        row(
-            "0000000a-0000-4000-8000-00000000000a",
-            t0 - Duration::hours(1),
-            None,
-        ),
-    ] {
-        store.save_timeline_row(r).await?;
-    }
-    let mut deleted = row("0000000a-0000-4000-8000-00000000000f", t0, None);
-    deleted.deleted_at = Some(t0);
-    store.save_timeline_row(deleted).await?;
-
-    let ids: Vec<String> = store
-        .list_timeline_rows(Kind::Incident, &record.to_uppercase())
-        .await?
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(
-        ids,
-        vec![
-            "0000000a-0000-4000-8000-00000000000a",
-            "0000000a-0000-4000-8000-00000000000b",
-            "0000000a-0000-4000-8000-00000000000c",
-            "0000000a-0000-4000-8000-00000000000d",
-            "0000000a-0000-4000-8000-00000000000e",
-        ]
-    );
-    // Rows that start together: an ended row before the open ones, and two open rows
-    // told apart by id.
-    let other = "d2222222-2222-4222-8222-222222222222";
-    for (id, ends_at) in [
-        (
-            "0000000b-0000-4000-8000-000000000000",
-            Some(t0 + Duration::hours(1)),
-        ),
-        ("0000000b-0000-4000-8000-000000000002", None),
-        ("0000000b-0000-4000-8000-000000000001", None),
-    ] {
-        let mut stored = row(id, t0, ends_at);
-        stored.record_id = other.to_string();
-        store.save_timeline_row(stored).await?;
-    }
-    let ids: Vec<String> = store
-        .list_timeline_rows(Kind::Incident, other)
-        .await?
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(
-        ids,
-        vec![
-            "0000000b-0000-4000-8000-000000000000",
-            "0000000b-0000-4000-8000-000000000001",
-            "0000000b-0000-4000-8000-000000000002",
-        ]
-    );
-    Ok(())
-}
-
 async fn records_are_listed_newest_first_per_project() -> TestResult {
     let (_, store, ..) = in_memory();
     let t0 = at(2026, 5, 1, 0, 0)?;
@@ -1513,7 +1416,6 @@ async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() 
 }
 
 ou_domain_incidents::twin_tests!(
-    timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id,
     records_are_listed_newest_first_per_project,
     the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order,
     policies_and_schedules_are_listed_by_name_then_id,

@@ -11,23 +11,14 @@ use ou_domain_incidents::sla::{
     IncidentSlaBreachCheck, IncidentSlaBreachType, IncidentSlaEngine as Sla, IncidentSlaRecord,
     IncidentSlaStatus as Status, DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE,
 };
-use ou_domain_incidents::state::{StateTimelineRecordKind as Kind, StateTimelineRow};
+use ou_domain_incidents::state::StateTimelineRow;
 
 const INC: &str = "d1111111-1111-4111-8111-111111111111";
 
-fn row(state_id: &str, starts_at: DateTime<Utc>, is_created: bool) -> StateTimelineRow {
+fn row(state_id: &str, starts_at: DateTime<Utc>) -> StateTimelineRow {
     StateTimelineRow {
-        id: format!("{state_id}-{}", starts_at.timestamp()),
-        project_id: PROJ.to_string(),
-        record_kind: Kind::Incident,
-        record_id: INC.to_string(),
         state_id: state_id.to_string(),
-        state_name: String::new(),
-        is_created_state: is_created,
-        is_resolved_state: state_id == ST_RES,
         starts_at,
-        ends_at: None,
-        deleted_at: None,
     }
 }
 
@@ -63,10 +54,10 @@ fn an_incident_is_responded_to_by_its_first_acknowledged_row() -> TestResult {
     }
     states.push(state(triage, "In triage", Some(1), false, false));
     let timeline = [
-        row(ST_RES, t0 + Duration::minutes(30), false),
-        row(ST_CREATED, t0, true),
-        row(triage, t0 + Duration::minutes(5), false),
-        row(ST_ACK, t0 + Duration::minutes(10), false),
+        row(ST_RES, t0 + Duration::minutes(30)),
+        row(ST_CREATED, t0),
+        row(triage, t0 + Duration::minutes(5)),
+        row(ST_ACK, t0 + Duration::minutes(10)),
     ];
     assert_eq!(
         Sla::get_responded_at(&timeline, &states),
@@ -85,16 +76,13 @@ fn an_incident_is_responded_to_by_its_first_acknowledged_row() -> TestResult {
 fn an_incident_is_resolved_by_its_latest_resolve() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
     let states = three_states();
-    assert_eq!(
-        Sla::get_resolved_at(&[row(ST_CREATED, t0, true)], &states),
-        None
-    );
+    assert_eq!(Sla::get_resolved_at(&[row(ST_CREATED, t0)], &states), None);
     // Reopened and resolved again: the second resolve.
     let timeline = [
-        row(ST_CREATED, t0, true),
-        row(ST_RES, t0 + Duration::minutes(20), false),
-        row(ST_ACK, t0 + Duration::minutes(40), false),
-        row(ST_RES, t0 + Duration::minutes(60), false),
+        row(ST_CREATED, t0),
+        row(ST_RES, t0 + Duration::minutes(20)),
+        row(ST_ACK, t0 + Duration::minutes(40)),
+        row(ST_RES, t0 + Duration::minutes(60)),
     ];
     assert_eq!(
         Sla::get_resolved_at(&timeline, &states),
@@ -111,9 +99,9 @@ fn moving_on_from_one_resolved_state_to_another_is_no_new_resolve() -> TestResul
     let mut states = three_states();
     states.push(state(ST_CLOSED, "Closed", Some(4), false, false));
     let timeline = [
-        row(ST_CREATED, t0, true),
-        row(ST_RES, t0 + Duration::minutes(20), false),
-        row(ST_CLOSED, t0 + Duration::minutes(50), false),
+        row(ST_CREATED, t0),
+        row(ST_RES, t0 + Duration::minutes(20)),
+        row(ST_CLOSED, t0 + Duration::minutes(50)),
     ];
     assert_eq!(
         Sla::get_resolved_at(&timeline, &states),
@@ -122,19 +110,16 @@ fn moving_on_from_one_resolved_state_to_another_is_no_new_resolve() -> TestResul
     Ok(())
 }
 
+/// A row whose state the project no longer has is in no resolved state.
 #[test]
-fn a_row_is_resolved_by_the_projects_states_not_by_what_it_stored() -> TestResult {
-    // A row whose state the project no longer has is in no resolved state, whatever
-    // flag it was saved with.
+fn a_row_of_a_state_that_is_gone_resolves_nothing() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
-    let mut gone = row(
+    let gone = row(
         "c9999999-9999-4999-8999-999999999999",
         t0 + Duration::minutes(5),
-        false,
     );
-    gone.is_resolved_state = true;
     assert_eq!(
-        Sla::get_resolved_at(&[row(ST_CREATED, t0, true), gone], &three_states()),
+        Sla::get_resolved_at(&[row(ST_CREATED, t0), gone], &three_states()),
         None
     );
     Ok(())

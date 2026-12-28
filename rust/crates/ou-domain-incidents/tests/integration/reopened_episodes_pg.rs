@@ -11,7 +11,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
-use ou_db_pg::{CreateBy, InteractionProps, PgRow};
+use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow};
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, RestrictionTimes, RestrictionType, WallClockTime,
@@ -339,6 +339,41 @@ async fn an_episode_that_moves_on_from_resolved_keeps_its_time_pg() -> TestResul
         resolve(&w, episodes, episode).await?;
         assert!(
             resolved_at(&w, episodes, episode).await? > first,
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A person moves an episode on and never back, whatever the request says of itself: only a grouping
+/// rule opens one again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_does_not_open_an_episode_again_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    for (kind, episodes) in GROUPED {
+        grouping_rule(&w, kind, &[], json!({})).await?;
+        let (_, episode) = one_more(&w, kind).await?;
+        resolve(&w, episodes, episode).await?;
+
+        let (timeline, episode_column, state_column) = episodes.state_timeline();
+        let created = episodes.state(State::Created);
+        let back = PgRow::from_iter([
+            ("projectId".to_string(), json!(PROJECT)),
+            (episode_column.to_string(), json!(episode)),
+            (state_column.to_string(), json!(created)),
+        ]);
+        let mut back = CreateBy::new(back, signed_in(DAN));
+        let by_a_rule = ("isGroupingRuleReopen".to_string(), json!(true));
+        back.misc_data_props.extend([by_a_rule]);
+        let timeline = find_table(timeline).ok_or("no such table")?;
+        let refused = w.service.create_with(timeline, back).await.err();
+        assert!(
+            matches!(&refused, Some(DbError::BadData(why)) if why.contains("cannot transition to")),
+            "{kind:?}: {refused:?}"
+        );
+        assert_eq!(
+            w.state_of(episodes, episode).await?,
+            Some(episodes.state(State::Resolved)),
             "{kind:?}"
         );
     }

@@ -1,21 +1,16 @@
-//! StateMoveUtil, the delete rules, the private-record filter, number prefixes
-//! and the StateTimelineEngine (src/state_timeline.rs).
+//! StateMoveUtil, the delete rules, the private-record filter, number prefixes and what may be
+//! sent with a change of state (src/state_timeline.rs).
 
 use crate::common::{
-    api_key_in, at, episode, in_memory, incident, root, state, three_states, user_in, with_rows,
-    TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A, USER_B,
+    api_key_in, root, user_in, with_rows, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1,
+    TEAM_2, USER_A, USER_B,
 };
-use chrono::Duration;
 use ou_db_pg::{InteractionProps, PermissionScope, UserPermission, UserType};
-use ou_domain_incidents::state::{
-    DomainError, EpisodeKind, IncidentsStore, NumberKind, NumberSequenceConfig, PrivacyScope,
-    ProjectRecord, StateTimelineRecordKind as Kind,
-};
+use ou_domain_incidents::state::{DomainError, PrivacyScope, StateTimelineRecordKind as Kind};
 use ou_domain_incidents::state_timeline::{
-    can_access_related_record, only_state_delete_message, NumberPrefixUtil, StateMoveState,
-    StateMoveUtil, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
+    assert_side_effect_permissions, can_access_related_record, only_state_delete_message,
+    NumberPrefixUtil, StateMoveState, StateMoveUtil, StateTransitionSideEffects,
 };
-use std::sync::Arc;
 
 const ALL_KINDS: [Kind; 5] = [
     Kind::Incident,
@@ -338,248 +333,8 @@ fn a_request_across_projects_reads_private_records_as_their_owner_only() {
 }
 
 // ---------------------------------------------------------------------------
-// StateTimelineEngine
+// What is sent with a change of state
 // ---------------------------------------------------------------------------
-
-fn request(
-    kind: Kind,
-    record: &str,
-    target: &str,
-    starts_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> StateTransitionRequest {
-    StateTransitionRequest {
-        project_id: PROJ.to_string(),
-        record_kind: kind,
-        record_id: record.to_string(),
-        target_state_id: target.to_string(),
-        starts_at,
-        is_grouping_rule_reopen: false,
-        side_effects: StateTransitionSideEffects::default(),
-    }
-}
-
-const INC: &str = "d1111111-1111-4111-8111-111111111111";
-const EP: &str = "f1111111-1111-4111-8111-111111111111";
-
-async fn seeded_states(store: &dyn IncidentsStore, kind: Kind) -> TestResult {
-    for s in three_states() {
-        store.upsert_state(kind, s).await?;
-    }
-    Ok(())
-}
-
-async fn a_transition_to_a_state_the_project_does_not_have_is_refused() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    let missing = "c9999999-9999-4999-8999-999999999999";
-    assert_eq!(
-        domain
-            .timeline_engine
-            .transition_state(request(Kind::Incident, INC, missing, None), &root())
-            .await,
-        Err(DomainError::BadData(
-            "Target state not found in project.".to_string()
-        ))
-    );
-    Ok(())
-}
-
-async fn a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_state() -> TestResult
-{
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    store.upsert_incident(incident(INC, t0)).await?;
-    let engine = &domain.timeline_engine;
-
-    let created = engine
-        .transition_state(request(Kind::Incident, INC, ST_CREATED, Some(t0)), &root())
-        .await?;
-    let resolved_at = t0 + Duration::minutes(30);
-    let resolved = engine
-        .transition_state(
-            request(Kind::Incident, INC, ST_RES, Some(resolved_at)),
-            &root(),
-        )
-        .await?;
-    assert!(resolved.is_resolved_state);
-    assert_eq!(resolved.ends_at, None);
-
-    // Acknowledged, backdated between the two.
-    let acked_at = t0 + Duration::minutes(10);
-    let acked = engine
-        .transition_state(
-            request(Kind::Incident, INC, ST_ACK, Some(acked_at)),
-            &root(),
-        )
-        .await?;
-    assert_eq!(acked.starts_at, acked_at);
-    assert_eq!(acked.ends_at, Some(resolved_at));
-
-    let rows = store.list_timeline_rows(Kind::Incident, INC).await?;
-    let ids: Vec<&str> = rows.iter().map(|r| r.state_id.as_str()).collect();
-    assert_eq!(ids, vec![ST_CREATED, ST_ACK, ST_RES]);
-    assert_eq!(rows[0].id, created.id);
-    assert_eq!(rows[0].ends_at, Some(acked_at));
-    // The incident is still resolved: the backdated row is not the latest.
-    let current = store.get_incident(INC).await?.ok_or("incident")?;
-    assert_eq!(current.current_incident_state_id, ST_RES);
-
-    // A backdated row may not repeat the state after it.
-    assert_eq!(
-        engine
-            .transition_state(
-                request(
-                    Kind::Incident,
-                    INC,
-                    ST_RES,
-                    Some(t0 + Duration::minutes(20))
-                ),
-                &root()
-            )
-            .await,
-        Err(DomainError::BadData(
-            "Incident state cannot be same as next state.".to_string()
-        ))
-    );
-    Ok(())
-}
-
-async fn episode_resolved_at(
-    store: &dyn IncidentsStore,
-    kind: EpisodeKind,
-) -> Result<(String, Option<chrono::DateTime<chrono::Utc>>), crate::common::AnyError> {
-    let ep = store.get_episode(kind, EP).await?.ok_or("episode")?;
-    Ok((ep.current_state_id, ep.resolved_at))
-}
-
-async fn an_episode_is_resolved_when_it_first_reaches_a_resolved_state() -> TestResult {
-    let (domain, store, _, _, _, clock, _) = in_memory();
-    for kind in [Kind::IncidentEpisode, Kind::AlertEpisode] {
-        seeded_states(store.as_ref(), kind).await?;
-        // Placed after the resolved state, unflagged: resolved too (ResolvedStateUtil).
-        store
-            .upsert_state(kind, state(ST_CLOSED, "Closed", Some(4), false, false))
-            .await?;
-    }
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    let now = at(2026, 6, 2, 9, 0)?;
-    store
-        .upsert_episode(episode(EP, EpisodeKind::Incident, t0))
-        .await?;
-    store
-        .upsert_episode(episode(EP, EpisodeKind::Alert, t0))
-        .await?;
-    let engine = &domain.timeline_engine;
-    for (kind, episode_kind) in [
-        (Kind::IncidentEpisode, EpisodeKind::Incident),
-        (Kind::AlertEpisode, EpisodeKind::Alert),
-    ] {
-        clock.set(now);
-        engine
-            .transition_state(request(kind, EP, ST_CREATED, Some(t0)), &root())
-            .await?;
-        assert_eq!(
-            episode_resolved_at(store.as_ref(), episode_kind).await?,
-            (ST_CREATED.to_string(), None)
-        );
-        // Stamped with the time it is resolved at (getCurrentDate), not its row's start.
-        engine
-            .transition_state(
-                request(kind, EP, ST_RES, Some(t0 + Duration::hours(1))),
-                &root(),
-            )
-            .await?;
-        assert_eq!(
-            episode_resolved_at(store.as_ref(), episode_kind).await?,
-            (ST_RES.to_string(), Some(now))
-        );
-        // Moving on from one resolved state to another keeps that time.
-        clock.advance(Duration::hours(1));
-        engine
-            .transition_state(
-                request(kind, EP, ST_CLOSED, Some(t0 + Duration::hours(2))),
-                &root(),
-            )
-            .await?;
-        assert_eq!(
-            episode_resolved_at(store.as_ref(), episode_kind).await?,
-            (ST_CLOSED.to_string(), Some(now))
-        );
-        // Reopened into a state that is not resolved: cleared.
-        let mut reopen = request(kind, EP, ST_ACK, Some(t0 + Duration::hours(3)));
-        reopen.is_grouping_rule_reopen = true;
-        engine.transition_state(reopen, &root()).await?;
-        assert_eq!(
-            episode_resolved_at(store.as_ref(), episode_kind).await?,
-            (ST_ACK.to_string(), None)
-        );
-    }
-    Ok(())
-}
-
-async fn a_change_that_brings_a_root_cause_writes_it_to_the_incident() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    seeded_states(store.as_ref(), Kind::Alert).await?;
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    store.upsert_incident(incident(INC, t0)).await?;
-    let engine = &domain.timeline_engine;
-
-    let mut with_cause = request(Kind::Incident, INC, ST_CREATED, Some(t0));
-    with_cause.side_effects.written_root_cause = Some("A bad deploy.".to_string());
-    engine.transition_state(with_cause, &root()).await?;
-    let written = store.get_incident(INC).await?.ok_or("incident")?;
-    assert_eq!(written.root_cause.as_deref(), Some("A bad deploy."));
-
-    // An incident the store does not hold has nothing to write it to.
-    let ghost = "d9999999-9999-4999-8999-999999999999";
-    let mut ghost_change = request(Kind::Incident, ghost, ST_CREATED, Some(t0));
-    ghost_change.side_effects.written_root_cause = Some("Unknown.".to_string());
-    engine.transition_state(ghost_change, &root()).await?;
-    assert!(store.get_incident(ghost).await?.is_none());
-
-    // An alert has no root cause to write: the change is saved, nothing else.
-    let mut alert_change = request(Kind::Alert, INC, ST_CREATED, Some(t0));
-    alert_change.side_effects.written_root_cause = Some("Ignored.".to_string());
-    engine.transition_state(alert_change, &root()).await?;
-    assert_eq!(
-        store
-            .get_incident(INC)
-            .await?
-            .ok_or("incident")?
-            .root_cause
-            .as_deref(),
-        Some("A bad deploy.")
-    );
-    Ok(())
-}
-
-async fn a_grouping_reopen_goes_back_up_the_list_only_for_the_server() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    let t0 = at(2026, 6, 1, 10, 0)?;
-    let engine = &domain.timeline_engine;
-    engine
-        .transition_state(request(Kind::Incident, INC, ST_RES, Some(t0)), &root())
-        .await?;
-    let mut reopen = request(
-        Kind::Incident,
-        INC,
-        ST_CREATED,
-        Some(t0 + Duration::minutes(1)),
-    );
-    reopen.is_grouping_rule_reopen = true;
-    // A person may not claim to be a grouping rule.
-    let admin = user_in(USER_A, PROJ, &["ProjectAdmin"]);
-    assert!(matches!(
-        engine.transition_state(reopen.clone(), &admin).await,
-        Err(DomainError::BadData(_))
-    ));
-    let reopened = engine.transition_state(reopen, &root()).await?;
-    assert_eq!(reopened.state_id, ST_CREATED);
-    Ok(())
-}
 
 #[test]
 fn side_effects_are_checked_against_what_the_caller_holds() {
@@ -589,7 +344,7 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
         written_root_cause: cause.then(|| "cause".to_string()),
     };
     let check = |kind: Kind, props: &InteractionProps, effects: &StateTransitionSideEffects| {
-        StateTimelineEngine::assert_side_effect_permissions(kind, PROJ, props, effects)
+        assert_side_effect_permissions(kind, PROJ, props, effects)
     };
 
     // Root and master admins post anything.
@@ -636,10 +391,9 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
     // the record kind takes it.
     let nobody = user_in(USER_A, PROJ, &["ProjectUser"]);
     let takes = |kind: Kind| match kind {
-        Kind::Incident => (true, true, true),
-        Kind::Alert => (true, false, true),
-        Kind::IncidentEpisode | Kind::AlertEpisode => (true, false, false),
-        Kind::ScheduledMaintenance => (false, true, false),
+        Kind::Incident | Kind::IncidentEpisode => (true, true, true),
+        Kind::Alert | Kind::AlertEpisode => (true, false, true),
+        Kind::ScheduledMaintenance => (true, true, false),
     };
     for kind in ALL_KINDS {
         let (private, public, cause) = takes(kind);
@@ -691,7 +445,15 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
         check(Kind::IncidentEpisode, &incident, &note(true, false, false)),
         private_refusal
     );
-    let incident_episode = user_in(USER_A, PROJ, &["CreateIncidentEpisodeInternalNote"]);
+    let incident_episode = user_in(
+        USER_A,
+        PROJ,
+        &[
+            "CreateIncidentEpisodeInternalNote",
+            "CreateIncidentEpisodePublicNote",
+            "EditIncidentEpisode",
+        ],
+    );
     assert_eq!(
         check(
             Kind::IncidentEpisode,
@@ -711,7 +473,14 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
         check(Kind::AlertEpisode, &alert_episode, &note(true, true, true)),
         Ok(())
     );
-    let maintenance = user_in(USER_A, PROJ, &["CreateScheduledMaintenancePublicNote"]);
+    let maintenance = user_in(
+        USER_A,
+        PROJ,
+        &[
+            "CreateScheduledMaintenanceInternalNote",
+            "CreateScheduledMaintenancePublicNote",
+        ],
+    );
     assert_eq!(
         check(
             Kind::ScheduledMaintenance,
@@ -730,66 +499,6 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
     );
 }
 
-async fn a_refused_side_effect_stops_the_change_before_anything_is_written() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    let mut change = request(Kind::Incident, INC, ST_CREATED, None);
-    change.side_effects.public_note = Some("We are on it.".to_string());
-    assert!(matches!(
-        domain
-            .timeline_engine
-            .transition_state(change, &user_in(USER_A, PROJ, &["ProjectUser"]))
-            .await,
-        Err(DomainError::NotAuthorized(_))
-    ));
-    assert!(store
-        .list_timeline_rows(Kind::Incident, INC)
-        .await?
-        .is_empty());
-    Ok(())
-}
-
-/// A record's lock is kept while it is held, and let go after: the locks of the records a
-/// server has touched do not pile up (#13875).
-async fn the_engine_holds_no_lock_for_a_record_nobody_is_changing() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    seeded_states(store.as_ref(), Kind::Incident).await?;
-    seeded_states(store.as_ref(), Kind::Alert).await?;
-    let engine = StateTimelineEngine::new(store.clone(), domain.clock.clone());
-    assert_eq!(
-        format!("{engine:?}"),
-        "StateTimelineEngine { active_locks: 0 }"
-    );
-    engine
-        .transition_state(
-            request(Kind::Incident, INC, ST_CREATED, Some(at(2026, 1, 1, 0, 0)?)),
-            &root(),
-        )
-        .await?;
-    engine
-        .transition_state(
-            request(Kind::Alert, INC, ST_CREATED, Some(at(2026, 1, 1, 0, 0)?)),
-            &root(),
-        )
-        .await?;
-    engine
-        .transition_state(
-            request(
-                Kind::Alert,
-                &INC.to_uppercase(),
-                ST_ACK,
-                Some(at(2026, 1, 1, 1, 0)?),
-            ),
-            &root(),
-        )
-        .await?;
-    assert_eq!(
-        format!("{engine:?}"),
-        "StateTimelineEngine { active_locks: 0 }"
-    );
-    let _ = Arc::clone(&store);
-    Ok(())
-}
 #[test]
 fn a_number_is_its_prefix_as_stored_then_the_number() {
     assert_eq!(NumberPrefixUtil::format_number(Some("INC-"), 42), "INC-42");
@@ -802,65 +511,3 @@ fn a_number_is_its_prefix_as_stored_then_the_number() {
     );
     assert_eq!(NumberPrefixUtil::format_number(Some(" "), 3), " 3");
 }
-
-async fn numbers_are_taken_one_after_another_from_where_the_project_starts() -> TestResult {
-    let (domain, store, ..) = in_memory();
-    // A project that is not there has no numbers to give.
-    assert_eq!(
-        domain
-            .timeline_engine
-            .take_next_number(PROJ, NumberKind::Incident)
-            .await,
-        Err(DomainError::NotFound("Project not found.".to_string()))
-    );
-
-    let mut project = ProjectRecord::new(PROJ, "Prod");
-    project.sequences.insert(
-        NumberKind::Alert,
-        NumberSequenceConfig {
-            counter: 7,
-            starts_at: Some(3),
-            prefix: Some(String::new()),
-        },
-    );
-    project.sequences.remove(&NumberKind::SecurityCase);
-    store.upsert_project(project).await?;
-
-    let first = domain
-        .timeline_engine
-        .take_next_number(PROJ, NumberKind::Incident)
-        .await?;
-    assert_eq!(first.counter, 1);
-    assert_eq!(first.prefix.as_deref(), Some("INC-"));
-    assert_eq!(first.number_with_prefix, "INC-1");
-
-    // A start below the counter is passed already; an empty prefix is none.
-    let alert = domain
-        .timeline_engine
-        .take_next_number(PROJ, NumberKind::Alert)
-        .await?;
-    assert_eq!(alert.counter, 8);
-    assert_eq!(alert.prefix, None);
-    assert_eq!(alert.number_with_prefix, "#8");
-
-    // A kind the project has no counter for starts one at 1, with no prefix.
-    let case = domain
-        .timeline_engine
-        .take_next_number(PROJ, NumberKind::SecurityCase)
-        .await?;
-    assert_eq!(
-        (case.counter, case.prefix, case.number_with_prefix.as_str()),
-        (1, None, "#1")
-    );
-    Ok(())
-}
-ou_domain_incidents::twin_tests!(
-    a_transition_to_a_state_the_project_does_not_have_is_refused,
-    a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_state,
-    an_episode_is_resolved_when_it_first_reaches_a_resolved_state,
-    a_change_that_brings_a_root_cause_writes_it_to_the_incident,
-    a_grouping_reopen_goes_back_up_the_list_only_for_the_server,
-    a_refused_side_effect_stops_the_change_before_anything_is_written,
-    the_engine_holds_no_lock_for_a_record_nobody_is_changing,
-    numbers_are_taken_one_after_another_from_where_the_project_starts,
-);

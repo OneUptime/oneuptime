@@ -168,6 +168,18 @@ async fn an_alert_starts_in_the_state_it_names_or_its_projects_created_state() -
     assert_eq!(second["currentAlertStateId"], json!(ALERT_ACKNOWLEDGED));
     assert_eq!(second["alertNumberWithPrefix"], json!("#2"));
 
+    // Numbers that are to start where the project is past already go on, and a prefix without a
+    // character is none.
+    sqlx::query(
+        r#"UPDATE "Project" SET "alertNumbersStartAt" = 2, "alertNumberPrefix" = ''
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let third = create(&service, "Alert", alert(None), &ada).await?;
+    assert_eq!(third["alertNumberWithPrefix"], json!("#3"));
+
     for (alert, state) in [
         (id(&first), ALERT_CREATED),
         (id(&second), ALERT_ACKNOWLEDGED),

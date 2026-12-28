@@ -14,7 +14,6 @@ pub(super) struct ProjectRow {
     pub(super) limit_alerts_to_one_episode: bool,
     pub(super) disable_on_call_notification_fallback: bool,
     pub(super) require_phone_method_for_on_call: bool,
-    pub(super) sequences: HashMap<String, (i64, Option<i64>, Option<String>)>,
 }
 
 #[derive(Deserialize)]
@@ -152,18 +151,6 @@ pub(super) struct NoteRow {
     pub(super) attachment_ids: Vec<String>,
     pub(super) is_published: bool,
     pub(super) created_by_user_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct FeedRow {
-    pub(super) id: String,
-    pub(super) project_id: String,
-    pub(super) record_id: String,
-    pub(super) feed_info_in_markdown: String,
-    pub(super) user_id: Option<String>,
-    pub(super) event_type: String,
-    pub(super) created_at: DateTime<Utc>,
 }
 
 #[derive(Deserialize)]
@@ -495,8 +482,6 @@ pub(super) fn alert_select(filter: &str) -> String {
 /// flapping (Node flags flapping on alert episodes only).
 pub(super) fn episode_select(kind: EpisodeKind, filter: &str) -> String {
     let t = episode_table(kind);
-    let tl = timeline_table(t.timeline);
-    let st = state_table(t.timeline);
     let (postmortem, visible, flapping, pages) = match kind {
         EpisodeKind::Incident => (
             r#"COALESCE(e."postmortemNote", '')"#,
@@ -508,10 +493,11 @@ pub(super) fn episode_select(kind: EpisodeKind, filter: &str) -> String {
         ),
         EpisodeKind::Alert => ("''", "false", r#"e."isFlapping""#, "'[]'::jsonb"),
     };
-    let kind_name = match kind {
-        EpisodeKind::Incident => "Incident",
-        EpisodeKind::Alert => "Alert",
+    let (kind_name, states) = match kind {
+        EpisodeKind::Incident => ("Incident", StateTimelineRecordKind::IncidentEpisode),
+        EpisodeKind::Alert => ("Alert", StateTimelineRecordKind::AlertEpisode),
     };
+    let st = state_table(states);
     format!(
         r#"SELECT jsonb_build_object(
             'id', e."_id", 'projectId', e."projectId", 'kind', '{kind_name}', 'title', e."title",
@@ -536,9 +522,9 @@ pub(super) fn episode_select(kind: EpisodeKind, filter: &str) -> String {
         rule = t.rule,
         last = t.last_added,
         table = t.table,
-        tl_table = tl.table,
-        tl_state = tl.state,
-        tl_record = tl.record,
+        tl_table = t.timeline,
+        tl_state = t.timeline_state,
+        tl_record = t.member_episode,
         st_table = st.table,
         created = st.created,
         users = owners(t.owner_users, t.member_episode, "userId", "e"),

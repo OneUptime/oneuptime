@@ -176,7 +176,7 @@ pub async fn start_sla_for_incident(
     };
 
     let states = load_state_definitions(pool, "IncidentState", project_id).await?;
-    let tl_rows = read_timeline_of(pool, project_id, incident_id, &states).await?;
+    let tl_rows = read_timeline_of(pool, project_id, incident_id).await?;
     let now = Utc::now();
     let start = IncidentSlaEngine::compute_start(
         declared_at,
@@ -196,10 +196,9 @@ async fn read_timeline_of(
     pool: &PgPool,
     project_id: Uuid,
     incident_id: Uuid,
-    states: &[StateDefinition],
 ) -> Result<Vec<StateTimelineRow>, DomainError> {
-    let lines: Vec<(Uuid, Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
-        r#"SELECT "_id", "incidentStateId", "startsAt"
+    let lines: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "incidentStateId", "startsAt"
            FROM "IncidentStateTimeline"
            WHERE "incidentId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
            ORDER BY "startsAt" ASC NULLS LAST, "createdAt" ASC"#,
@@ -209,23 +208,10 @@ async fn read_timeline_of(
     .fetch_all(pool)
     .await
     .map_err(|e| pg_failed("IncidentStateTimeline.sla", e))?;
-    let lines = lines.into_iter().filter_map(|(id, state_id, starts_at)| {
-        let state_id = state_id.to_string();
-        let is_created_state = states
-            .iter()
-            .any(|state| state.id.eq_ignore_ascii_case(&state_id) && state.is_created_state);
+    let lines = lines.into_iter().filter_map(|(state_id, starts_at)| {
         Some(StateTimelineRow {
-            id: id.to_string(),
-            project_id: project_id.to_string(),
-            record_kind: crate::state::StateTimelineRecordKind::Incident,
-            record_id: incident_id.to_string(),
-            state_id,
-            state_name: String::new(),
-            is_created_state,
-            is_resolved_state: false,
+            state_id: state_id.to_string(),
             starts_at: starts_at?,
-            ends_at: None,
-            deleted_at: None,
         })
     });
     Ok(lines.collect())
@@ -354,7 +340,7 @@ pub async fn on_incident_state_changed_sla(
     if sla_rows.is_empty() {
         return Ok(());
     }
-    let timeline = read_timeline_of(pool, project_id, incident_id, &states).await?;
+    let timeline = read_timeline_of(pool, project_id, incident_id).await?;
     let was_responded_at = IncidentSlaEngine::get_responded_at(&timeline, &states);
     let was_resolved_at = IncidentSlaEngine::get_resolved_at(&timeline, &states);
 

@@ -29,7 +29,9 @@ pub(super) use crate::rules::{
 pub(super) use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, StateDefinition, StateTimelineRecordKind,
 };
-pub(super) use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
+pub(super) use crate::state_timeline::{
+    assert_side_effect_permissions, StateTransitionSideEffects,
+};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
@@ -166,16 +168,12 @@ pub(crate) async fn extract_and_check_state_change_side_effects(
         || effects.public_note.is_some()
         || effects.written_root_cause.is_some()
     {
-        StateTimelineEngine::assert_side_effect_permissions(
-            record_kind,
-            project_id,
-            props,
-            &effects,
-        )
-        .map_err(|err| match err {
-            crate::state::DomainError::NotAuthorized(msg) => DbError::NotAuthorized(msg),
-            other => DbError::BadData(other.to_string()),
-        })?;
+        assert_side_effect_permissions(record_kind, project_id, props, &effects).map_err(
+            |err| match err {
+                crate::state::DomainError::NotAuthorized(msg) => DbError::NotAuthorized(msg),
+                other => DbError::BadData(other.to_string()),
+            },
+        )?;
     }
     refuse_note_on_private_record(ctx, record_kind, record_id, &effects).await?;
     Ok(effects)

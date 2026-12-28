@@ -574,8 +574,6 @@ pub struct IncidentsDomainState {
     public_base_url: RwLock<Option<String>>,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
-    /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
-    pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
     /// Escalation execution & merged-page engine.
     pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
     /// The products switched off on this server, by key (`ServerProducts`, read by
@@ -699,10 +697,6 @@ impl IncidentsDomainState {
         clock: Arc<dyn DomainClock>,
         shared: IncidentsSharedParts,
     ) -> Arc<Self> {
-        let timeline_engine = Arc::new(crate::state_timeline::StateTimelineEngine::new(
-            Arc::clone(&incidents_store),
-            Arc::clone(&clock),
-        ));
         let escalation_engine = Arc::new(
             crate::escalation::EscalationEngine::new(
                 Arc::clone(&oncall_store),
@@ -723,7 +717,6 @@ impl IncidentsDomainState {
             twilio_checks: RwLock::new(None),
             public_base_url: RwLock::new(None),
             clock,
-            timeline_engine,
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),
