@@ -445,6 +445,28 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
             .map_err(|_| "expected valid gzip JSON object to inflate")?;
     assert_eq!(parsed, json!({ "ok": true, "count": 42 }));
 
+    // UTF-8 BOM, lone surrogate escapes (cut UTF-16 emoji), and overflow numbers are accepted
+    // both plain and gzipped.
+    let surrogate_plain = br#"{"success":true,"output":"bad \ud83d","n":1e400}"#;
+    let parsed_surrogate = inflate_ingest_json_body(
+        &HeaderMap::new(),
+        surrogate_plain,
+        MAX_INGEST_DECOMPRESSED_BODY_BYTES,
+    )
+    .map_err(|_| "expected lone surrogate JSON to parse")?;
+    assert_eq!(
+        parsed_surrogate,
+        json!({ "success": true, "output": "bad \u{fffd}", "n": null })
+    );
+    let bom_gz = gzip_bytes(b"\xef\xbb\xbf{\"success\":true,\"output\":\"cut \\ud83d\"}")?;
+    let parsed_bom =
+        inflate_ingest_json_body(&gzip_hdrs, &bom_gz, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
+            .map_err(|_| "expected gzipped BOM + lone surrogate JSON to parse")?;
+    assert_eq!(
+        parsed_bom,
+        json!({ "success": true, "output": "cut \u{fffd}" })
+    );
+
     // Empty body with Content-Encoding: gzip -> 400.
     let err_empty = inflate_ingest_json_body(&gzip_hdrs, b"", MAX_INGEST_DECOMPRESSED_BODY_BYTES)
         .err()

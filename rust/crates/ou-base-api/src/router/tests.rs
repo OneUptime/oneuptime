@@ -2003,6 +2003,32 @@ async fn base_api_router_enforces_server_products_write_refusal(
 }
 
 #[test]
+fn parse_bodies_accept_utf8_bom_lone_surrogates_and_overflow_numbers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bom_body = Bytes::from_static(b"\xef\xbb\xbf{\"data\":{\"name\":\"L1\"}}");
+    let parsed = parse_sanitized_body(&bom_body)?;
+    assert_eq!(parsed["data"]["name"], json!("L1"));
+
+    let surrogate_body = Bytes::from_static(br#"{"data":{"description":"cut \ud83d"}}"#);
+    let parsed = parse_sanitized_body(&surrogate_body)?;
+    assert_eq!(parsed["data"]["description"], json!("cut \u{fffd}"));
+
+    let overflow_body = Bytes::from_static(br#"{"data":{"score":1e400}}"#);
+    let parsed = parse_sanitized_body(&overflow_body)?;
+    assert_eq!(parsed["data"]["score"], Value::Null);
+
+    // Tables with `bytea` columns go through `parse_record_body` and must accept the same shapes.
+    let file_table = find_pg_table("File").ok_or("File table missing")?;
+    let file_bom = Bytes::from_static(b"\xef\xbb\xbf{\"data\":{\"name\":\"cut \\ud83d\"}}");
+    let parsed_file = parse_record_body(file_table, &file_bom)?;
+    assert_eq!(parsed_file["data"]["name"], json!("cut \u{fffd}"));
+
+    // Invalid raw UTF-8 bytes are still refused.
+    assert!(parse_sanitized_body(&Bytes::from_static(b"{\"a\":\"\xff\"}")).is_err());
+    Ok(())
+}
+
+#[test]
 fn many_ids_of_an_ownership_request_are_read_in_a_time_in_line_with_their_number() {
     let ids = ou_testkit::very_many_ids();
     let body = Map::from_iter([("ids".to_string(), json!(ids))]);

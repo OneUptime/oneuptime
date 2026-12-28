@@ -87,7 +87,8 @@ async fn read_and_answered(request: Request, next: Next) -> Response {
 }
 
 /// Whether Node's App reads `body` and the framework's reader does not: none at all, a form, and
-/// JSON in another character set or behind a byte order mark.
+/// JSON in another character set, behind a byte order mark, or with JavaScript-valid JSON escapes
+/// or numbers (such as lone surrogate escapes or `1e400`) that `serde_json` refuses.
 fn is_read_by_node_alone(headers: &HeaderMap, body: &[u8]) -> bool {
     match media_type_of(headers).as_str() {
         _ if body.is_empty() => true,
@@ -97,7 +98,9 @@ fn is_read_by_node_alone(headers: &HeaderMap, body: &[u8]) -> bool {
                 .get(CONTENT_TYPE)
                 .and_then(|kind| kind.to_str().ok());
             let charset = kind.and_then(charset_of);
-            body.starts_with(b"\xef\xbb\xbf") || charset.is_some_and(|named| named != "utf-8")
+            body.starts_with(b"\xef\xbb\xbf")
+                || charset.is_some_and(|named| named != "utf-8")
+                || (std::str::from_utf8(body).is_ok() && js_json::readable(body).is_some())
         }
         _ => false,
     }
@@ -359,6 +362,18 @@ mod tests {
                 Some("application/json"),
                 b"\xef\xbb\xbf{\"days\":7}",
                 r#"{"days":7}"#,
+            ),
+            (
+                "/any",
+                Some("application/json"),
+                br#"{"description":"cut \ud83d"}"#,
+                "{\"description\":\"cut \u{fffd}\"}",
+            ),
+            (
+                "/any",
+                Some("application/json"),
+                br#"{"limit":1e400}"#,
+                r#"{"limit":null}"#,
             ),
             (
                 "/any",
