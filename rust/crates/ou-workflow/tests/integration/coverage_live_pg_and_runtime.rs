@@ -291,6 +291,14 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .is_err());
 
     let microsoft = FakeMicrosoft::start().await?;
+    microsoft.answers(
+        "/v1.0/teams/team-1/channels",
+        json!({
+            "value": [
+                { "id": "19:chan-ops@thread.tacv2", "displayName": "Ops Alerts" }
+            ]
+        }),
+    );
     let gw_backend = LiveIntegrationBackend::new()
         .with_gateway_client(Arc::new(CallAndSmsGatewayClient::new(
             format!("{mock_url}/gw"),
@@ -306,15 +314,12 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .with_webhook_retry_delays([Duration::from_millis(1), Duration::from_millis(1)])
         .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth(Some(WorkspaceAuthRecord {
             auth_token: "xoxb-test-token".to_string(),
-            workspace_project_id: None,
+            auth_token_expires_at: None,
+            workspace_project_id: Some("tenant-1".to_string()),
             misc_data: Some(json!({
                 "serviceUrl": mock_url,
                 "availableTeams": {
-                    "team-1": {
-                        "channels": [
-                            { "id": "19:chan-ops@thread.tacv2", "displayName": "Ops Alerts" }
-                        ]
-                    }
+                    "team-1": { "id": "team-1", "name": "Platform" }
                 }
             })),
         }))));
@@ -379,7 +384,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await
         .is_err());
 
-    // Teams connected workspace (both by displayName and direct `19:` ID), unknown channel, missing auth, webhook
+    // Teams connected workspace (both by displayName via Graph and direct `19:` ID), unknown channel, missing auth, webhook
     let teams_by_name = gw_backend
         .execute_integration(
             "microsoft-teams-send-message-to-channel",
@@ -388,6 +393,13 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         )
         .await?;
     assert_eq!(teams_by_name.get("delivered"), Some(&json!(true)));
+    assert_eq!(
+        teams_by_name.get("channel"),
+        Some(&json!("19:chan-ops@thread.tacv2"))
+    );
+    assert!(microsoft
+        .reads()
+        .contains(&"/v1.0/teams/team-1/channels".to_string()));
 
     let teams_direct = gw_backend
         .execute_integration(

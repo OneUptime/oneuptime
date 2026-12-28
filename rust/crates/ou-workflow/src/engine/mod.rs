@@ -403,6 +403,10 @@ impl WorkflowEngine {
         now: DateTime<Utc>,
     ) -> Result<(), WorkflowError> {
         let log = self.store.get_log(&record.workflow_log_id).await?;
+        let is_test_run = log.as_ref().is_some_and(|log| log.is_test_run);
+        let run_only_component_id = log
+            .as_ref()
+            .and_then(|log| log.step_trace.single_step_component_id.clone());
         let status = match record.status {
             ApprovalStatus::Dismissed => "dismissed",
             _ => "approved",
@@ -413,10 +417,10 @@ impl WorkflowEngine {
                     workflow_id: record.workflow_id.clone(),
                     workflow_log_id: Some(record.workflow_log_id.clone()),
                     data: JsObject::new().into(),
-                    is_test_run: log.is_some_and(|log| log.is_test_run),
+                    is_test_run,
                     is_dry_run: false,
                     call_chain: Vec::new(),
-                    run_only_component_id: None,
+                    run_only_component_id,
                     pinned_step_outputs: BTreeMap::new(),
                     resume_state: None,
                     started_by_user_id: None,

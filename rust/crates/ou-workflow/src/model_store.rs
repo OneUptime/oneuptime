@@ -537,6 +537,22 @@ impl BaseModelStore for PgBaseModelStore {
             Some(requested) => normalize_requested_select(requested),
             None => self.readable_columns(table, &props),
         };
+        if limit == 0 {
+            let _ = self
+                .service
+                .rbac()
+                .check_query_permissions(
+                    table,
+                    query,
+                    Some(&effective_select),
+                    None,
+                    &props,
+                    DatabaseRequestType::Read,
+                    None,
+                )
+                .map_err(stored_db)?;
+            return Ok(Vec::new());
+        }
         let rows = self
             .reachable_rows(table, &props, query, &effective_select, limit)
             .await?;
@@ -600,6 +616,14 @@ impl BaseModelStore for PgBaseModelStore {
         Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
         let mut update = UpdateBy::new(query.clone(), data.clone(), props);
         (update.skip, update.limit) = window(skip, limit);
+        if limit == 0 {
+            let _ = self
+                .service
+                .find_updatable(table, &update, &Map::new())
+                .await
+                .map_err(stored_db)?;
+            return Ok(0);
+        }
         let found = match update.limit {
             1 => Vec::new(),
             _ => self
@@ -644,6 +668,22 @@ impl BaseModelStore for PgBaseModelStore {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Delete, &grant)?;
+        if limit == 0 {
+            let _ = self
+                .service
+                .rbac()
+                .check_query_permissions(
+                    table,
+                    query,
+                    None,
+                    None,
+                    &props,
+                    DatabaseRequestType::Delete,
+                    None,
+                )
+                .map_err(stored_db)?;
+            return Ok(0);
+        }
         let mut delete = DeleteBy::new(query.clone(), props);
         (delete.skip, delete.limit) = window(skip, limit);
         let deleted = self

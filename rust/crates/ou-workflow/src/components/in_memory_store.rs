@@ -210,6 +210,9 @@ impl BaseModelStore for InMemoryBaseModelStore {
         select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let records = self.records.lock();

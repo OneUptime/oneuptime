@@ -444,12 +444,14 @@ impl WorkspaceAuthLoader for StaticWorkspaceAuth {
         Ok(match workspace_type {
             "Slack" => Some(WorkspaceAuthRecord {
                 auth_token: "xoxb-test-token".to_owned(),
+                auth_token_expires_at: None,
                 workspace_project_id: None,
                 misc_data: None,
             }),
             "MicrosoftTeams" => Some(WorkspaceAuthRecord {
                 auth_token: "teams-test-token".to_owned(),
-                workspace_project_id: None,
+                auth_token_expires_at: None,
+                workspace_project_id: Some("tenant-1".to_owned()),
                 misc_data: Some(json!({
                     "serviceUrl": self.base_url,
                     "teamId": "team-1",
@@ -457,6 +459,7 @@ impl WorkspaceAuthLoader for StaticWorkspaceAuth {
             }),
             "Mattermost" => Some(WorkspaceAuthRecord {
                 auth_token: "mm-test-token".to_owned(),
+                auth_token_expires_at: None,
                 workspace_project_id: None,
                 misc_data: Some(json!({
                     "serverUrl": self.base_url,
@@ -1017,10 +1020,14 @@ impl WorkspaceAuthLoader for TeamsEmptyGraphTokenAuth {
         // plus regional serviceUrl stored under installedTeams.
         Ok(Some(WorkspaceAuthRecord {
             auth_token: String::new(),
-            workspace_project_id: None,
+            auth_token_expires_at: None,
+            workspace_project_id: Some("tenant-123".to_owned()),
             misc_data: Some(json!({
                 "teamId": "team-abc",
                 "tenantId": "tenant-123",
+                "availableTeams": {
+                    "team-abc": { "id": "team-abc", "name": "Platform" }
+                },
                 "installedTeams": {
                     "team-abc": { "serviceUrl": self.service_url }
                 }
@@ -1052,5 +1059,166 @@ async fn teams_connected_workflow_step_acquires_bot_framework_token_with_empty_g
     assert_eq!(microsoft.posted_in(TEAMS_CONVERSATION).len(), 1);
     // The bot signs in where the server's app is, not where the project is.
     assert_eq!(microsoft.sign_ins(), [BOT_SIGN_IN]);
+    Ok(())
+}
+
+/// Regression test for `#21707`: both `microsoft-teams-send-message-to-channel` and
+/// `Request Approval` resolve a Teams channel given by its display name via Microsoft Graph
+/// even though `miscData.availableTeams` only stores each team's `{id, name}`.
+#[tokio::test]
+async fn teams_channel_by_name_resolves_via_graph_for_step_and_approval(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let microsoft = FakeMicrosoft::start().await?;
+    let general_id = "19:general-channel@thread.tacv2";
+    microsoft.answers(
+        "/v1.0/teams/team-abc/channels",
+        json!({
+            "value": [
+                { "id": general_id, "displayName": "General" },
+                { "id": "19:incidents@thread.tacv2", "displayName": "Incidents" }
+            ]
+        }),
+    );
+
+    let live = LiveIntegrationBackend::new()
+        .with_teams_client(Arc::new(microsoft.client()))
+        .with_teams_app(FakeMicrosoft::app())
+        .with_dashboard_url("https://oneuptime.example")
+        .with_token_signing_key("teams-approval-signing-key")
+        .with_workspace_auth_loader(Arc::new(TeamsEmptyGraphTokenAuth {
+            service_url: microsoft.address().to_owned(),
+        }));
+
+    // 1. Send Message to Microsoft Teams channel using team-id + channel name "General".
+    let args = json!({
+        "team-id": "team-abc",
+        "channel-name": "General",
+        "text": "Deployment complete."
+    });
+    let args = args.as_object().cloned().unwrap_or_default();
+    let result = live
+        .execute_integration("microsoft-teams-send-message-to-channel", PROJECT, &args)
+        .await?;
+    assert_eq!(result["delivered"], json!(true));
+    assert_eq!(result["channel"], json!(general_id));
+    assert_eq!(microsoft.posted_in(general_id).len(), 1);
+    assert!(microsoft
+        .reads()
+        .contains(&"/v1.0/teams/team-abc/channels".to_owned()));
+
+    // Missing channel name fails cleanly without posting.
+    let missing_args = json!({
+        "team-id": "team-abc",
+        "channel-name": "NoSuchChannel",
+        "text": "hello"
+    });
+    let missing_args = missing_args.as_object().cloned().unwrap_or_default();
+    let err = live
+        .execute_integration(
+            "microsoft-teams-send-message-to-channel",
+            PROJECT,
+            &missing_args,
+        )
+        .await
+        .err()
+        .ok_or("missing Teams channel should fail")?;
+    assert!(
+        err.to_string().contains("NoSuchChannel"),
+        "unexpected error: {err}"
+    );
+
+    // 2. Request Approval notifying `teams:General` resolves via Graph and posts card.
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    engine.integration_backend = Arc::new(live);
+    let mut wf = approval_workflow(true);
+    wf.graph.nodes[1]
+        .arguments
+        .insert("notify-channels".to_owned(), json!("teams:General"));
+    store.upsert_workflow(wf);
+
+    let waiting = engine.execute(start(false)).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let approval_id = format!("{}:appr", waiting.id);
+    let record = engine
+        .approval_store
+        .get(PROJECT, &approval_id)
+        .await?
+        .ok_or("approval record missing")?;
+    assert_eq!(
+        record.notified_channels,
+        Some(vec!["teams:General".to_owned()])
+    );
+    assert_eq!(microsoft.posted_in(general_id).len(), 2);
+    Ok(())
+}
+
+/// Regression test for `#21708`: "Run just this step" (`run_only_component_id`) on a
+/// Request Approval step stays scoped to that single step after approval and never
+/// executes downstream steps in the graph.
+#[tokio::test]
+async fn run_only_request_approval_step_does_not_run_downstream_after_approval(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    store.upsert_workflow(approval_workflow(true));
+
+    let mut req = start(true);
+    req.run_only_component_id = Some("appr".to_owned());
+    let waiting = engine.execute(req).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert_eq!(
+        waiting.step_trace.single_step_component_id.as_deref(),
+        Some("appr")
+    );
+    let timeout_job = queue.pop_front().ok_or("missing scheduled timeout job")?;
+    assert_eq!(
+        timeout_job.request.run_only_component_id.as_deref(),
+        Some("appr")
+    );
+
+    let approval_id = format!("{}:appr", waiting.id);
+    engine
+        .decide_approval(decision(&approval_id, FIRST, true))
+        .await?;
+    let approved = engine
+        .decide_approval(decision(&approval_id, SECOND, true))
+        .await?;
+    assert_eq!(approved.status, ApprovalStatus::Approved);
+
+    let resume = queue.pop_front().ok_or("missing approval resume job")?;
+    assert!(is_resume_of(&resume, &waiting.id, "approved"), "{resume:?}");
+    assert_eq!(
+        resume.request.run_only_component_id.as_deref(),
+        Some("appr")
+    );
+
+    let done = engine.execute(resume.request).await?;
+    assert_eq!(
+        done.workflow_status,
+        WorkflowStatus::Success,
+        "{}",
+        done.logs
+    );
+    assert_eq!(
+        done.step_trace.single_step_component_id.as_deref(),
+        Some("appr")
+    );
+    let ran_nodes: Vec<&str> = done
+        .step_trace
+        .iter()
+        .map(|entry| entry.node_id.as_str())
+        .collect();
+    assert!(
+        ran_nodes.iter().all(|id| *id == "appr"),
+        "expected only `appr` to run, got: {ran_nodes:?}"
+    );
+    assert!(
+        !done.logs.contains("went ahead"),
+        "downstream step after approval must not execute in a single-step run: {}",
+        done.logs
+    );
     Ok(())
 }

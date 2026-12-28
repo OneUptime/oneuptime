@@ -782,48 +782,6 @@ pub(crate) fn resolve_teams_service_url(
     None
 }
 
-pub(crate) fn resolve_teams_channel_id(
-    misc: Option<&Map<String, Value>>,
-    team_id: &str,
-    channel_name: &str,
-) -> Option<String> {
-    let target_lower = channel_name.trim().to_ascii_lowercase();
-    let misc = misc?;
-    if let Some(team) = misc
-        .get("availableTeams")
-        .and_then(Value::as_object)
-        .and_then(|teams| teams.get(team_id))
-        .and_then(Value::as_object)
-    {
-        if let Some(channels) = team.get("channels").and_then(Value::as_object) {
-            for (cid, cname) in channels {
-                if cid == channel_name
-                    || cname
-                        .as_str()
-                        .is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
-                {
-                    return Some(cid.clone());
-                }
-            }
-        }
-        if let Some(channels) = team.get("channels").and_then(Value::as_array) {
-            for ch in channels {
-                let cid = ch.get("id").and_then(Value::as_str);
-                let cname = ch
-                    .get("name")
-                    .or_else(|| ch.get("displayName"))
-                    .and_then(Value::as_str);
-                if cid == Some(channel_name)
-                    || cname.is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
-                {
-                    return cid.map(ToString::to_string);
-                }
-            }
-        }
-    }
-    None
-}
-
 pub(crate) fn parse_mattermost_credentials(
     auth_token: &str,
     misc_data: Option<&Value>,

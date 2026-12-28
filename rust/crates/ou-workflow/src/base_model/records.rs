@@ -25,13 +25,15 @@ pub(super) async fn find(
         Some(numbers) => numbers.page()?,
         None => Page::FIRST,
     };
+    let read_limit = if page.limit == 0 { 0 } else { page.end() };
     let found = store
-        .find_many(table.name(), principal, &query, Some(&select), page.end())
+        .find_many(table.name(), principal, &query, Some(&select), read_limit)
         .await
         .map_err(store_failed)?;
     let mut models = found
         .into_iter()
         .skip(page.skip)
+        .take(page.limit)
         .map(|record| table.model(record, Some(&select)));
     let (name, read) = if many {
         ("models", models.collect())

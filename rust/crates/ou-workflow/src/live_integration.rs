@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
@@ -32,13 +33,15 @@ use ou_notifications::messaging_push::{
 use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
-use ou_notifications::teams::MicrosoftTeamsClient;
+use ou_notifications::teams::{MicrosoftTeamsClient, NoGraphToken};
 use ou_notifications::tries::{NotDone, Tries, WayOut};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use ou_notifications::webhook_target::{RefusedTarget, MATTERMOST_SERVER_ADDRESS};
+use ou_notifications::workspace_refusal::describe_teams_error;
+use ou_notifications::workspace_user_groups::teams::TeamsConnection;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
@@ -49,7 +52,7 @@ use uuid::Uuid;
 
 use crate::approval::{NOTIFY, UPDATE};
 pub use crate::approval_cards::build_teams_workflow_adaptive_card;
-use crate::approval_cards::{resolve_teams_channel_id, resolve_teams_service_url};
+use crate::approval_cards::resolve_teams_service_url;
 
 use crate::chat_webhook::{clean_reason, refused, sent_in_time, NoAnswer, WebhookPost};
 use crate::components::{
@@ -86,6 +89,8 @@ const CHAT_WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub struct WorkspaceAuthRecord {
     /// Bot / OAuth bearer token.
     pub auth_token: String,
+    /// When the cached Graph access token expires, when known.
+    pub auth_token_expires_at: Option<DateTime<Utc>>,
     /// The workspace's own id of the connection: a Slack team or Enterprise organization, a
     /// Microsoft Entra tenant.
     pub workspace_project_id: Option<String>,
@@ -127,6 +132,7 @@ pub trait WorkspaceAuthLoader: Send + Sync {
             .await?
             .map(|auth_token| WorkspaceAuthRecord {
                 auth_token,
+                auth_token_expires_at: None,
                 workspace_project_id: None,
                 misc_data: None,
             }))
@@ -241,8 +247,13 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
             return Ok(None);
         };
-        let row: Option<(Option<String>, Option<Value>, Option<String>)> = sqlx::query_as(
-            "SELECT \"authToken\", \"miscData\", \"workspaceProjectId\" \
+        let row: Option<(
+            Option<String>,
+            Option<Value>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        )> = sqlx::query_as(
+            "SELECT \"authToken\", \"miscData\", \"workspaceProjectId\", \"authTokenExpiresAt\" \
              FROM \"WorkspaceProjectAuthToken\" \
              WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
              ORDER BY \"createdAt\" DESC LIMIT 1",
@@ -252,38 +263,41 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
-        Ok(row.and_then(|(tok, misc_data, workspace_project_id)| {
-            // Microsoft Teams authenticates bot posts using the Bot Framework client-credentials
-            // token rather than the cached Graph `authToken` column, so a connected Teams row
-            // whose Graph `authToken` is NULL or empty is still connected.
-            let auth_token = if workspace_type == "MicrosoftTeams" {
-                self.decrypt_token(tok).unwrap_or_default()
-            } else {
-                self.decrypt_token(tok)?
-            };
-            let workspace_project_id = workspace_project_id
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let misc_data = match (misc_data, workspace_project_id.clone()) {
-                (Some(Value::Object(mut obj)), Some(tid)) => {
-                    let has_tenant = obj
-                        .get("tenantId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_tenant {
-                        obj.insert("tenantId".to_owned(), Value::String(tid));
+        Ok(row.and_then(
+            |(tok, misc_data, workspace_project_id, auth_token_expires_at)| {
+                // Microsoft Teams authenticates bot posts using the Bot Framework client-credentials
+                // token rather than the cached Graph `authToken` column, so a connected Teams row
+                // whose Graph `authToken` is NULL or empty is still connected.
+                let auth_token = if workspace_type == "MicrosoftTeams" {
+                    self.decrypt_token(tok).unwrap_or_default()
+                } else {
+                    self.decrypt_token(tok)?
+                };
+                let workspace_project_id = workspace_project_id
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let misc_data = match (misc_data, workspace_project_id.clone()) {
+                    (Some(Value::Object(mut obj)), Some(tid)) => {
+                        let has_tenant = obj
+                            .get("tenantId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if !has_tenant {
+                            obj.insert("tenantId".to_owned(), Value::String(tid));
+                        }
+                        Some(Value::Object(obj))
                     }
-                    Some(Value::Object(obj))
-                }
-                (None, Some(tid)) => Some(json!({ "tenantId": tid })),
-                (misc, _) => misc,
-            };
-            Some(WorkspaceAuthRecord {
-                auth_token,
-                workspace_project_id,
-                misc_data,
-            })
-        }))
+                    (None, Some(tid)) => Some(json!({ "tenantId": tid })),
+                    (misc, _) => misc,
+                };
+                Some(WorkspaceAuthRecord {
+                    auth_token,
+                    auth_token_expires_at,
+                    workspace_project_id,
+                    misc_data,
+                })
+            },
+        ))
     }
 }
 
@@ -1112,6 +1126,11 @@ impl LiveIntegrationBackend {
                     None
                 }
             });
+        let Some(teams_client) = &self.teams_client else {
+            return Err(WorkflowError::ServiceUnavailable(
+                "Microsoft Teams client is not configured".to_owned(),
+            ));
+        };
         let trimmed = channel_target.trim();
         let conversation_id = if trimmed.starts_with("19:") || trimmed.contains("@thread.") {
             trimmed.to_owned()
@@ -1122,20 +1141,54 @@ impl LiveIntegrationBackend {
                         .to_owned(),
                 ));
             };
-            resolve_teams_channel_id(misc, team_id, trimmed.trim_start_matches('#')).ok_or_else(
-                || {
+            let tenant_id = auth
+                .workspace_project_id
+                .clone()
+                .or_else(|| {
+                    misc.and_then(|m| m.get("tenantId"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
+            let connection = TeamsConnection {
+                project_id: project_id.to_owned(),
+                tenant_id,
+                auth_token: auth.auth_token.clone(),
+                auth_token_expires_at: auth.auth_token_expires_at,
+                misc_data: auth.misc_data.clone().unwrap_or(Value::Null),
+            };
+            let pg_service = match (&self.pg_pool, &self.encryption_secret) {
+                (Some(pool), Some(secret)) => Some(PgService::new(
+                    Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                    PgServiceConfig {
+                        encryption_secret: secret.clone(),
+                        ..PgServiceConfig::without_key()
+                    },
+                )),
+                _ => None,
+            };
+            let graph_token = teams_client
+                .graph_token_for_connection(&self.teams_app, pg_service.as_ref(), &connection)
+                .await
+                .map_err(|err| match err {
+                    NoGraphToken::NotConnected => WorkflowError::BadData(err.to_string()),
+                    NoGraphToken::NotSignedIn(_) => {
+                        WorkflowError::ServiceUnavailable(err.to_string())
+                    }
+                })?;
+            let channel_name = trimmed.trim_start_matches('#');
+            teams_client
+                .find_team_channel_by_name(&graph_token, team_id, channel_name)
+                .await
+                .map_err(|err| WorkflowError::ServiceUnavailable(describe_teams_error(&err)))?
+                .ok_or_else(|| {
                     WorkflowError::BadData(format!(
                         "Could not find connected Microsoft Teams channel \"{trimmed}\" in team \"{team_id}\"."
                     ))
-                },
-            )?
+                })?
         };
         let service_url = resolve_teams_service_url(misc, resolved_team_id.as_deref());
-        let Some(teams_client) = &self.teams_client else {
-            return Err(WorkflowError::ServiceUnavailable(
-                "Microsoft Teams client is not configured".to_owned(),
-            ));
-        };
         let bot_token = teams_client
             .get_bot_access_token(&self.teams_app)
             .await

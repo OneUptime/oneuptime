@@ -250,6 +250,7 @@ async fn runtime_template_oauth_sensitive_and_component_structs_redact_secrets()
 
     let connection = WorkspaceAuthRecord {
         auth_token: "xoxb-saved-bot-token-999".to_string(),
+        auth_token_expires_at: None,
         workspace_project_id: Some("T024BE7LD".to_string()),
         misc_data: Some(json!({ "appAccessToken": "teams-app-token-000" })),
     };

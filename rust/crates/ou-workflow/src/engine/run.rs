@@ -542,6 +542,9 @@ impl<'a> WorkflowRunState<'a> {
         steps: &HashMap<String, RunStep<'_>>,
     ) -> Result<(), WorkflowError> {
         if let Some(resume) = self.resume.take() {
+            if self.req.run_only_component_id.is_none() {
+                self.req.run_only_component_id = self.trace.single_step_component_id.clone();
+            }
             self.pending_stack = resume.pending_stack;
             // A step that waits to run again was the last to run, and is the next. After any other,
             // as Sleep, the next has not run yet.
@@ -1121,7 +1124,7 @@ impl<'a> WorkflowRunState<'a> {
                     is_test_run: self.req.is_test_run,
                     is_dry_run: self.req.is_dry_run,
                     call_chain: self.req.call_chain.clone(),
-                    run_only_component_id: None,
+                    run_only_component_id: self.req.run_only_component_id.clone(),
                     pinned_step_outputs: BTreeMap::new(),
                     resume_state: None,
                     started_by_user_id: self.log_record.started_by_user_id.clone(),

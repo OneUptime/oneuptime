@@ -937,6 +937,60 @@ impl MicrosoftTeamsClient {
         Ok(messages.split_off(surplus))
     }
 
+    /// Looks up a channel in `team_id` by its display name (case-insensitive) or ID via Microsoft
+    /// Graph (`GET /v1.0/teams/{teamId}/channels`, Node's `getWorkspaceChannelByName`).
+    pub async fn find_team_channel_by_name(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_name: &str,
+    ) -> Result<Option<String>, TeamsError> {
+        let trimmed = channel_name.trim();
+        let wanted = trimmed.to_ascii_lowercase();
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let mut next = Some(format!(
+            "{}/v1.0/teams/{}/channels",
+            self.graph_origin(),
+            encode_uri_segment(team_id)
+        ));
+        for _ in 0..MAX_CHANNEL_HISTORY_PAGES {
+            let Some(url) = next.take() else {
+                break;
+            };
+            let page = self.graph_get(graph_token, &url).await?;
+            for channel in page
+                .get("value")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(id) = text_field(channel, "id") else {
+                    continue;
+                };
+                let display_name = text_field(channel, "displayName").unwrap_or_default();
+                if id == trimmed || display_name.to_ascii_lowercase() == wanted {
+                    return Ok(Some(id));
+                }
+            }
+            next = page
+                .get("@odata.nextLink")
+                .and_then(Value::as_str)
+                .filter(|link| !link.is_empty())
+                .and_then(|link| {
+                    if link.starts_with(&format!("{}/", self.graph_origin()))
+                        || validate_graph_next_link(link, self.cloud).is_ok()
+                    {
+                        Some(link.to_owned())
+                    } else {
+                        None
+                    }
+                });
+        }
+        Ok(None)
+    }
+
     pub(super) async fn graph_get(
         &self,
         graph_token: &str,
