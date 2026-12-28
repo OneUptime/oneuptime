@@ -52,6 +52,11 @@ pub use renewable_lock::{
     default_lock_refresh_interval, LockLostHandler, RenewableLockGuard, RenewableLockOptions,
 };
 
+/// Marker included in [`CacheError::Backend`] when a sealed value in PostgreSQL
+/// (`ou_kept_values`) cannot be decrypted with the configured `ENCRYPTION_SECRET` /
+/// `ENCRYPTION_SECRET_PREVIOUS`.
+pub const UNREADABLE_SEALED_VALUE_REASON: &str = "was encrypted with another ENCRYPTION_SECRET";
+
 /// Cache, lock, and pub/sub errors.
 #[derive(Debug, Error)]
 pub enum CacheError {
@@ -68,6 +73,12 @@ impl CacheError {
     /// Whether it says that Valkey is away, and nothing about what was asked.
     pub fn is_away(&self) -> bool {
         matches!(self, Self::Away(_))
+    }
+
+    /// Whether the stored entry could not be decrypted with the active encryption keys
+    /// (`ENCRYPTION_SECRET` / `ENCRYPTION_SECRET_PREVIOUS`).
+    pub fn is_unreadable_sealed(&self) -> bool {
+        matches!(self, Self::Backend(msg) if msg.contains(UNREADABLE_SEALED_VALUE_REASON))
     }
 }
 

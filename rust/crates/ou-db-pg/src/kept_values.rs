@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use ou_cache::{is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, KeptSets};
+use ou_cache::{
+    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, KeptSets,
+    UNREADABLE_SEALED_VALUE_REASON,
+};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -154,11 +157,8 @@ impl PgKeptValues {
         let Some(seal) = self.seal_of(key) else {
             return Ok(stored);
         };
-        seal.open(&stored).ok_or_else(|| {
-            CacheError::Backend(format!(
-                "{key} was encrypted with another ENCRYPTION_SECRET"
-            ))
-        })
+        seal.open(&stored)
+            .ok_or_else(|| CacheError::Backend(format!("{key} {UNREADABLE_SEALED_VALUE_REASON}")))
     }
 
     /// Takes over a value that a Valkey holds, where it has `left` to last. One that is here and
