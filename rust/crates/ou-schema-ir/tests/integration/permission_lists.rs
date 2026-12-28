@@ -7,10 +7,8 @@
 //! gives the same. One that lets in fewer, that names roles alone or that stands for no table
 //! says so, with the reason, in [`OF_ITS_OWN`].
 
-mod sources;
-
+use crate::sources::{server_files, without_tests};
 use ou_schema_ir::{ch_tables, find_pg_table, permission_titles, pg_tables};
-use sources::{server_files, without_tests};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use Says::{AllBut, Is, NoTable};

@@ -1769,7 +1769,6 @@ mod tests {
         assert_eq!(
             waiters,
             [
-                "rust/crates/ou-db-pg/src/lib.rs",
                 "rust/crates/ou-db-pg/src/migration_lock.rs",
                 "rust/crates/ou-db-pg/src/release.rs",
                 "rust/crates/ou-db-pg/src/schema_migrations.rs",

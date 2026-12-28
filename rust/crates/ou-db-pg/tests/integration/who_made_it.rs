@@ -253,7 +253,7 @@ const BEFORE_MIGRATIONS: &str =
 
 /// The functions and constants with a statement that writes a record and does not say who made it:
 /// the file, the name, and why.
-const LEFT_OUT: [(&str, &str, &str); 28] = [
+const LEFT_OUT: [(&str, &str, &str); 29] = [
     (
         "../ee/Rust/ou-ee/src/backup_recorder.rs",
         "reattach",
@@ -263,6 +263,11 @@ const LEFT_OUT: [(&str, &str, &str); 28] = [
         "../ee/Rust/ou-ee/src/restore_runner.rs",
         "write_backup_setting",
         A_COPY,
+    ),
+    (
+        "crates/ou-ai/src/auto_remediation/command_tools/test_round.rs",
+        "runner",
+        "is built for tests alone",
     ),
     (
         "crates/ou-ai/src/auto_remediation/command_tools/test_round.rs",

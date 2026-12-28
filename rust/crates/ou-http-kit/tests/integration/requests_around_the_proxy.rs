@@ -29,7 +29,7 @@ const AROUND: [&str; 5] = [
 ];
 
 /// The files that do so, and why.
-const ALLOWED: [(&str, &str); 15] = [
+const ALLOWED: [(&str, &str); 16] = [
     (
         "crates/ou-ai/src/external_mcp/egress.rs",
         "asks the rule itself, and sends directly where there is no proxy for the server",
@@ -69,6 +69,10 @@ const ALLOWED: [(&str, &str); 15] = [
     (
         "crates/ou-ops/src/doctor/kubernetes/findings.rs",
         "OneUptime's own address, asked as somebody in its network does",
+    ),
+    (
+        "crates/ou-ops/src/http.rs",
+        "requests carrying cluster-key or Authorization headers or targeting a cluster CA bypass outbound proxies to avoid leaking credentials and reach cluster addresses directly",
     ),
     (
         "crates/ou-runbook/src/kubernetes_action.rs",

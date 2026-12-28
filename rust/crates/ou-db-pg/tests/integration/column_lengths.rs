@@ -44,8 +44,8 @@ const LENGTHS: [(&str, usize); 14] = [
 ];
 
 /// The most characters `column` takes of a person, or, of a write `is_own` to OneUptime, what the
-/// database holds. A hashed value may have any length: its hash is stored. A time zone is one of
-/// a list, and none has a name that long.
+/// database holds. A hashed value may have any length: its hash is stored. A time zone or a field
+/// with fixed choices is one of a list, and none has a name that long.
 fn longest(column: &PgColumnDescriptor, is_own: bool) -> Option<usize> {
     let of_type = LENGTHS
         .iter()
@@ -55,7 +55,11 @@ fn longest(column: &PgColumnDescriptor, is_own: bool) -> Option<usize> {
     of_type
         .chain(of_database.and_then(|length| length.parse().ok()))
         .min()
-        .filter(|_| !column.hashed && !holds_a_time_zone(column))
+        .filter(|_| {
+            !column.hashed
+                && !holds_a_time_zone(column)
+                && (is_own || column.values_it_takes().is_empty())
+        })
 }
 
 /// A text of `length` characters that `column` of `table` takes for what it holds.

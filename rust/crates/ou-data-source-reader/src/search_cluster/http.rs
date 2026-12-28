@@ -376,7 +376,7 @@ mod tests {
                 }),
             );
         let (addr, server) = spawn_router(app).await?;
-        let client = Client::builder()
+        let client = ou_http_kit::trusting_process_roots(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
 
@@ -531,7 +531,7 @@ mod tests {
             )
             .with_state(Arc::clone(&state));
         let (addr, server) = spawn_router(app).await?;
-        let client = Client::new();
+        let client = ou_http_kit::trusting_process_roots(Client::builder()).build()?;
         let conn = SearchConnection {
             base_url: format!("http://{addr}"),
             authorization: None,
