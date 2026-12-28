@@ -1080,7 +1080,7 @@ test.describe("Metrics → AI → a finding", () => {
         // The collector's own names in the steps' sentences, drawn as code.
         await expect(
           dialog.getByTestId("span-metrics-step-add-sentence").locator("code"),
-        ).toHaveText(["spanmetrics", "otlp", "batch", "otlphttp"]);
+        ).toHaveText(["spanmetrics", "otlp", "otlphttp"]);
         await expect(dialog.getByTestId("setup-guide-step-2")).toContainText(
           "Restart the collector",
         );

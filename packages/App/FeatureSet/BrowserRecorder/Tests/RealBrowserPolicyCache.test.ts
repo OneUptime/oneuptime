@@ -5,11 +5,24 @@
 import { Browser, Tab, findChromium, packagePath, sleep } from "./RealBrowser";
 import { SESSION_REPLAY_USER_REF_HEADER } from "Common/Types/Rum/SessionReplay";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
-import fs from "fs";
-import path from "path";
+
+declare const __dirname: string;
+declare const process: { env: Record<string, string | undefined> };
+declare function require(id: string): unknown;
+
+interface FileSystem {
+  readFileSync: (file: string, encoding: string) => string;
+}
+
+interface PathModule {
+  resolve: (...parts: Array<string>) => string;
+}
+
+const fs: FileSystem = require("fs") as FileSystem;
+const nodePath: PathModule = require("path") as PathModule;
 
 const RUST_SESSION_REPLAY_MOD: string = fs.readFileSync(
-  path.resolve(
+  nodePath.resolve(
     __dirname,
     "../../../../../rust/crates/ou-ingest/src/session_replay/mod.rs",
   ),
@@ -75,10 +88,6 @@ function getSessionReplayConfigCacheControl(answer: {
  * meets one. It needs a Chromium (CI installs Playwright's; see
  * findChromium) and is skipped where there is none, except on CI.
  */
-
-declare const __dirname: string;
-declare const process: { env: Record<string, string | undefined> };
-declare function require(id: string): unknown;
 
 interface EsbuildModule {
   build: (options: Record<string, unknown>) => Promise<{
