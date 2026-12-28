@@ -28,7 +28,7 @@ use crate::consumers::accepted_batches::{accepted_from, no_ingest, AcceptedBatch
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use fred::interfaces::KeysInterface;
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, WalConfig};
@@ -194,6 +194,7 @@ struct JobMetadata<'a> {
     pinned_service_name: Option<String>,
     service_name_header: Option<String>,
     key_type: TelemetryIngestionKeyType,
+    received_at: Option<DateTime<Utc>>,
 }
 
 /// Queue consumer for `QueueName::Telemetry`.
@@ -439,12 +440,13 @@ async fn ingest_otlp_payload(
     };
 
     if let Err(err) = otlp_service
-        .ingest_decoded_signal(
+        .ingest_decoded_signal_at(
             &authorized,
             signal,
             is_protobuf,
             plain_bytes,
             meta.service_name_header.as_deref(),
+            meta.received_at,
         )
         .await
     {
@@ -565,6 +567,10 @@ fn extract_job_metadata<'a>(
     } else {
         TelemetryIngestionKeyType::Server
     };
+    let received_at = data
+        .get("ingestionTimestamp")
+        .or_else(|| data.get("receivedAt"))
+        .and_then(parse_job_timestamp);
     JobMetadata {
         project_id,
         telemetry_type,
@@ -572,6 +578,29 @@ fn extract_job_metadata<'a>(
         pinned_service_name,
         service_name_header,
         key_type,
+        received_at,
+    }
+}
+
+/// Parses an ingest arrival timestamp from a queued job payload (`ingestionTimestamp` or
+/// `receivedAt`), accepting RFC 3339 strings or positive epoch milliseconds.
+fn parse_job_timestamp(value: &Value) -> Option<DateTime<Utc>> {
+    match value {
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            DateTime::parse_from_rfc3339(trimmed)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc))
+                .filter(|dt| dt.timestamp_millis() > 0)
+        }
+        Value::Number(num) => num
+            .as_i64()
+            .filter(|ms| *ms > 0)
+            .and_then(DateTime::from_timestamp_millis),
+        _ => None,
     }
 }
 
@@ -871,6 +900,43 @@ mod tests {
             "Logs"
         );
         assert_eq!(unwrap_data(&json!({ "type": "Traces" }))["type"], "Traces");
+    }
+
+    #[test]
+    fn extract_job_metadata_reads_batch_arrival_timestamp() {
+        let iso = "2026-10-09T23:06:25.123Z";
+        let iso_payload = json!({ "ingestionTimestamp": iso });
+        let from_iso = extract_job_metadata(&iso_payload, "Metrics", "p1");
+        assert_eq!(
+            from_iso.received_at.map(|dt| dt.timestamp_millis()),
+            DateTime::parse_from_rfc3339(iso)
+                .ok()
+                .map(|dt| dt.timestamp_millis())
+        );
+
+        let epoch_ms = 1_760_051_185_123_i64;
+        let num_payload = json!({ "ingestionTimestamp": epoch_ms });
+        let from_num = extract_job_metadata(&num_payload, "Metrics", "p1");
+        assert_eq!(
+            from_num.received_at.map(|dt| dt.timestamp_millis()),
+            Some(epoch_ms)
+        );
+
+        let fallback_payload = json!({ "receivedAt": iso });
+        let from_fallback = extract_job_metadata(&fallback_payload, "Metrics", "p1");
+        assert!(from_fallback.received_at.is_some());
+
+        for invalid in [
+            json!({}),
+            json!({ "ingestionTimestamp": "" }),
+            json!({ "ingestionTimestamp": "not-a-date" }),
+            json!({ "ingestionTimestamp": "1970-01-01T00:00:00Z" }),
+            json!({ "ingestionTimestamp": 0 }),
+            json!({ "ingestionTimestamp": -1000 }),
+        ] {
+            let meta = extract_job_metadata(&invalid, "Metrics", "p1");
+            assert_eq!(meta.received_at, None, "input: {invalid}");
+        }
     }
 
     #[tokio::test]

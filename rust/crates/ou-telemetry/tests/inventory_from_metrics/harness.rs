@@ -6,7 +6,7 @@ use ou_cache::testing::each_server_cache;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ServerCache};
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
-    AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
+    AuthorizedIngest, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
     TelemetryIngestionSwitch,
 };
@@ -239,6 +239,25 @@ impl Harness {
         let request = decode_metrics_json(body.as_bytes())?;
         self.service
             .ingest_typed_metrics(&self.auth, &request, None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn metrics_arrived_at(
+        &self,
+        resource_metrics: Vec<Value>,
+        received_at: Option<DateTime<Utc>>,
+    ) -> TestResult {
+        let body = json!({ "resourceMetrics": resource_metrics }).to_string();
+        self.service
+            .ingest_decoded_signal_at(
+                &self.auth,
+                BudgetSignal::Metrics,
+                false,
+                body.as_bytes(),
+                None,
+                received_at,
+            )
             .await?;
         Ok(())
     }
