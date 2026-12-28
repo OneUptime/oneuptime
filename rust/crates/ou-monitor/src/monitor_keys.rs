@@ -217,11 +217,21 @@ impl MonitorKeyColumn {
 
 /// A key a check came with, and the column of the monitor's it must still
 /// be (`MonitorResourceOptions.secretKey`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PresentedKey<'a> {
     pub column: MonitorKeyColumn,
     pub key: &'a str,
     pub secrets: &'a KeySecrets,
+}
+
+impl fmt::Debug for PresentedKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PresentedKey")
+            .field("column", &self.column)
+            .field("key", &"[REDACTED]")
+            .field("secrets", &self.secrets)
+            .finish()
+    }
 }
 
 /// Why a monitor is not being checked (`MonitorPauseReason`), in the order
@@ -561,5 +571,25 @@ impl MonitorKeys {
         };
         *self.protection.lock() = Some((is_protected, now));
         !is_protected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presented_key_debug_redacts_key_and_secrets() {
+        let secrets = KeySecrets::new("enc-secret-21424", Some("prev-secret-21424".to_string()));
+        let presented = PresentedKey {
+            column: MonitorKeyColumn::IncomingRequest,
+            key: "presented-monitor-secret-21424",
+            secrets: &secrets,
+        };
+        let rendered = format!("{presented:?}");
+        assert!(rendered.contains("key: \"[REDACTED]\""));
+        assert!(!rendered.contains("presented-monitor-secret-21424"));
+        assert!(!rendered.contains("enc-secret-21424"));
+        assert!(!rendered.contains("prev-secret-21424"));
     }
 }

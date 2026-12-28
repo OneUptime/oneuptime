@@ -9,6 +9,7 @@ use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{json, Map, Value};
+use std::fmt;
 use uuid::Uuid;
 
 /// The monitor type whose requests these are (`MonitorType.IncomingRequest`).
@@ -38,7 +39,7 @@ pub const ANSWERED_VERIFICATION_PROVIDERS: [&str; 5] = [
 ];
 
 /// A request as the endpoint queued it (`IncomingRequestIngestJobData`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct IncomingRequestJobData {
     /// The monitor's key, from the request's URL.
     pub secret_key: String,
@@ -59,6 +60,23 @@ pub struct IncomingRequestJobData {
     pub answered_verification: Option<String>,
     /// Upgrade-compatibility slot ID from an earlier release's `IncomingRequestLatestPayloadStore`.
     pub coalesced_payload_id: Option<String>,
+}
+
+impl fmt::Debug for IncomingRequestJobData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingRequestJobData")
+            .field("secret_key", &REDACTED)
+            .field("request_headers", &self.request_headers)
+            .field("request_body", &self.request_body)
+            .field("request_method", &self.request_method)
+            .field("ingestion_timestamp", &self.ingestion_timestamp)
+            .field("received_via_probe_id", &self.received_via_probe_id)
+            .field("presented_secret_hashes", &self.presented_secret_hashes)
+            .field("signature_problem", &self.signature_problem)
+            .field("answered_verification", &self.answered_verification)
+            .field("coalesced_payload_id", &self.coalesced_payload_id)
+            .finish()
+    }
 }
 
 fn text(data: &Value, key: &str) -> Option<String> {
@@ -358,4 +376,28 @@ pub(crate) fn length_in_any_case(text: &str, secret: &[char]) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incoming_request_job_data_debug_redacts_secret_key() {
+        let job = IncomingRequestJobData {
+            secret_key: "incoming-monitor-secret-21424".to_string(),
+            request_headers: json!({ "content-type": "application/json" }),
+            request_body: Some(JsValue::String("ok".to_string())),
+            request_method: Some("POST".to_string()),
+            ingestion_timestamp: None,
+            received_via_probe_id: None,
+            presented_secret_hashes: Vec::new(),
+            signature_problem: None,
+            answered_verification: None,
+            coalesced_payload_id: None,
+        };
+        let rendered = format!("{job:?}");
+        assert!(rendered.contains("secret_key: \"[REDACTED]\""));
+        assert!(!rendered.contains("incoming-monitor-secret-21424"));
+    }
 }
