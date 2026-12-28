@@ -13,6 +13,7 @@ use super::{
 use crate::log_parsers::js::{js_len, js_number_to_string};
 use crate::log_parsers::NetworkAddressBlock;
 use serde_json::Value;
+use std::net::IpAddr;
 
 /// The longest text that is read; longer may match.
 const TEXT_LIMIT: usize = 65_536;
@@ -171,6 +172,16 @@ fn is_plain_ascii(text: &str) -> bool {
         .all(|byte| matches!(byte, b' '..=b'~' | b'\t' | b'\r' | b'\n'))
 }
 
+fn canonical_ip(text: &str) -> Option<String> {
+    match text.trim().parse::<IpAddr>().ok()? {
+        IpAddr::V4(v4) => Some(v4.to_string()),
+        IpAddr::V6(v6) => Some(
+            v6.to_ipv4_mapped()
+                .map_or_else(|| v6.to_string(), |v4| v4.to_string()),
+        ),
+    }
+}
+
 fn screen_text(
     actual: Option<&str>,
     value: &str,
@@ -196,6 +207,19 @@ fn screen_text(
         return Maybe;
     }
     let contains = requirement.has("contains");
+    let is_partial = contains || requirement.has("startswith") || requirement.has("endswith");
+    if !is_partial && !wanted.iter().any(|p| matches!(p, Piece::Any | Piece::One)) {
+        let literal: String = wanted
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Character(c) => Some(*c),
+                _ => None,
+            })
+            .collect();
+        if let (Some(wanted_ip), Some(actual_ip)) = (canonical_ip(&literal), canonical_ip(actual)) {
+            return ScreenVerdict::of(actual_ip == wanted_ip);
+        }
+    }
     if contains || (requirement.has("endswith") && !requirement.has("startswith")) {
         wanted.insert(0, Piece::Any);
     }
@@ -298,6 +322,10 @@ fn screen_value(
         return match (held.text(), range) {
             (Some(text), Some(_)) if is_no_address(&text) => No,
             (Some(text), Some(range)) if is_ipv4(&text) => ScreenVerdict::of(range.contains(&text)),
+            (Some(text), Some(range)) => match canonical_ip(&text) {
+                Some(ip) if is_ipv4(&ip) => ScreenVerdict::of(range.contains(&ip)),
+                _ => Maybe,
+            },
             _ => Maybe,
         };
     }
@@ -556,6 +584,22 @@ mod tests {
             field(
                 "cmdline|windash|contains|all: ['-enc', '-nop']",
                 &missing_second
+            ),
+            Some(No)
+        );
+        // IPv4-mapped IPv6 addresses match plain IPv4 exact and CIDR rules.
+        let mapped = json!({ "principalIp": "::ffff:45.62.9.9" });
+        assert_eq!(field("principalIp: 45.62.9.9", &mapped), Some(Yes));
+        assert_eq!(field("principalIp|cidr: 45.62.9.0/24", &mapped), Some(Yes));
+        assert_eq!(field("principalIp|cidr: 10.0.0.0/8", &mapped), Some(No));
+        assert_eq!(field("principalIp: 45.62.9.10", &mapped), Some(No));
+        // Escaped wildcards match literal characters.
+        let star_user = json!({ "principalUser": "adm*in" });
+        assert_eq!(field("principalUser: 'adm\\*in'", &star_user), Some(Yes));
+        assert_eq!(
+            field(
+                "principalUser: 'adm\\*in'",
+                &json!({ "principalUser": "admxin" })
             ),
             Some(No)
         );

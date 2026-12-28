@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
 import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
@@ -10,6 +11,7 @@ import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
 import NotOnWatchlist from "Common/Types/BaseDatabase/NotOnWatchlist";
+import NotWildcard from "Common/Types/BaseDatabase/NotWildcard";
 import OnWatchlist from "Common/Types/BaseDatabase/OnWatchlist";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -370,6 +372,27 @@ describe("field filters", () => {
   test("an exact-match column stays an exact match", () => {
     expect(compiled("severity:Critical")["severityName"]).toBe("Critical");
     expect(typeof compiled("user:alice")["principalUser"]).toBe("string");
+  });
+
+  test("every filter typed on one column field applies together", () => {
+    expect(compiled("host:web-* -host:web-1")["principalHost"]).toStrictEqual([
+      new Wildcard(["web-*"]),
+      new NotEqual("web-1"),
+    ]);
+    expect(compiled("product:zhunt -product:*5")["productName"]).toStrictEqual([
+      new EqualTo("zhunt"),
+      new NotWildcard(["*5"]),
+    ]);
+    expect(compiled("user:admin -user:admin")["principalUser"]).toStrictEqual([
+      new EqualTo("admin"),
+      new NotEqual("admin"),
+    ]);
+    expect(
+      compiled("severityId:>=3 severityId:<=4")["severityId"],
+    ).toStrictEqual([new GreaterThanOrEqual(3), new LessThanOrEqual(4)]);
+    // Two exact values on the same column keep the later one.
+    expect(compiled("severity:Low severity:High")["severityName"]).toBe("High");
+    expect(compiled("severityId:3 severityId:4")["severityId"]).toBe(4);
   });
 });
 

@@ -2,7 +2,10 @@
 //! ask of `SecurityEventItemV1`'s columns and attributes, every value of the rule bound as a
 //! parameter.
 
-use crate::security_value_match::{any_element, ip_in_any_range, LIST_ELEMENT};
+use crate::security_value_match::{
+    any_element, canonicalize_cidr_range, ip_in_any_range, LIST_ELEMENT,
+};
+use ou_db_ch::value_match::{canonical_ip_literal, canonical_ip_or_lower_sql};
 use ou_db_ch::{
     holds_security_scan_word, pattern_for_clickhouse, value_match, ChParamType, ParamOptions,
     Statement,
@@ -17,6 +20,7 @@ use ou_security::sigma::{
     SigmaConditionNode, SigmaFieldRequirement, SigmaQuantifier, SigmaRule, SigmaSelection,
     SigmaValue,
 };
+use regex_automata::meta::Regex as AutomataRegex;
 
 /// What a scrub rule leaves of a value every scrubbed value shares.
 const SCRUB_REDACTED: &str = "[REDACTED]";
@@ -52,6 +56,25 @@ fn joined(parts: &[Statement], separator: &str) -> Statement {
         stmt.push_sql(")");
     }
     stmt
+}
+
+/// Unescapes Sigma wildcard escapes (`\*`, `\?`, `\\`) into the literal value compared when a
+/// plain field value contains no unescaped wildcards. Before any other character (such as a
+/// Windows path separator in `\cmd.exe`), `\` stays literal.
+pub fn unescape_sigma_literal(value: &str) -> String {
+    let mut literal = String::with_capacity(value.len());
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if let Some(escaped @ ('*' | '?' | '\\')) = characters.peek().copied() {
+                characters.next();
+                literal.push(escaped);
+                continue;
+            }
+        }
+        literal.push(character);
+    }
+    literal
 }
 
 /// A rule's value as `ILIKE` reads it, and whether it holds a wildcard (`sigmaPatternToLike`):
@@ -231,11 +254,15 @@ impl Compared {
             .iter()
             .any(|modifier| requirement.has(modifier))
             && !pattern_to_like(&text).1;
+        let literal = unescape_sigma_literal(&text);
         // The list's index finds a text by how it is written: enough where the case counts, or
-        // where there is none, as in an address.
-        if is_whole_text && (requirement.has("cased") || !text.chars().any(char::is_alphabetic)) {
+        // where there is none - except IP addresses, which also match their ::ffff: mapped form.
+        if is_whole_text
+            && canonical_ip_literal(&literal).is_none()
+            && (requirement.has("cased") || !literal.chars().any(char::is_alphabetic))
+        {
             let mut stmt = sql(format!("has({column}, "));
-            push_text(&mut stmt, &text);
+            push_text(&mut stmt, &literal);
             stmt.push_sql(")");
             return Ok(stmt);
         }
@@ -300,15 +327,28 @@ impl Compared {
         }
         let text = value.to_text();
         if requirement.has("re") {
+            let pattern = pattern_for_clickhouse(&text);
+            if let Err(err) = AutomataRegex::new(&pattern) {
+                return Err(format!(
+                    "Sigma compiler: field \"{}\" has an invalid regular expression \"{text}\": {err}",
+                    requirement.field
+                ));
+            }
             let mut stmt = sql("match(");
             stmt.append(&self.text);
             stmt.push_sql(", ");
-            push_text(&mut stmt, &pattern_for_clickhouse(&text));
+            push_text(&mut stmt, &pattern);
             stmt.push_sql(")");
             return Ok(stmt);
         }
         if requirement.has("cidr") {
-            return Ok(ip_in_any_range(&self.text, &[text]));
+            let Some(canonical_range) = canonicalize_cidr_range(&text) else {
+                return Err(format!(
+                    "Sigma compiler: field \"{}\" has an invalid CIDR range \"{text}\".",
+                    requirement.field
+                ));
+            };
+            return Ok(ip_in_any_range(&self.text, &[canonical_range]));
         }
         let comparison = [("gt", ">"), ("gte", ">="), ("lt", "<"), ("lte", "<=")]
             .into_iter()
@@ -321,18 +361,24 @@ impl Compared {
                     requirement.field
                 ));
             }
-            let mut stmt = match self.field {
-                SigmaField::Number(_) => self.raw.clone(),
-                _ => {
-                    let mut stmt = sql("toFloat64OrNull(");
-                    stmt.append(&self.text);
-                    stmt.push_sql(")");
+            return Ok(match self.field {
+                SigmaField::Number(_) => {
+                    let mut stmt = self.raw.clone();
+                    stmt.push_sql(&format!(" {operator} "));
+                    push_number(&mut stmt, number);
                     stmt
                 }
-            };
-            stmt.push_sql(&format!(" {operator} "));
-            push_number(&mut stmt, number);
-            return Ok(stmt);
+                _ => {
+                    // Wrap nullable toFloat64OrNull comparison so missing or non-numeric values
+                    // evaluate to 0 (false) instead of NULL under `not` and `1 of`.
+                    let mut stmt = sql("ifNull(toFloat64OrNull(");
+                    stmt.append(&self.text);
+                    stmt.push_sql(&format!(") {operator} "));
+                    push_number(&mut stmt, number);
+                    stmt.push_sql(", 0)");
+                    stmt
+                }
+            });
         }
         let contains = requirement.has("contains");
         let (starts_with, ends_with) = (requirement.has("startswith"), requirement.has("endswith"));
@@ -354,15 +400,23 @@ impl Compared {
             format!("%{pattern}")
         } else if has_wildcard {
             pattern
-        } else if is_cased {
-            let mut stmt = Self::with(&self.text, " = ");
-            push_text(&mut stmt, &text);
-            return Ok(stmt);
         } else {
+            let literal = unescape_sigma_literal(&text);
+            if let Some(canon_ip) = canonical_ip_literal(&literal) {
+                let mut stmt = canonical_ip_or_lower_sql(&self.text);
+                stmt.push_sql(" = ");
+                push_text(&mut stmt, &canon_ip);
+                return Ok(stmt);
+            }
+            if is_cased {
+                let mut stmt = Self::with(&self.text, " = ");
+                push_text(&mut stmt, &literal);
+                return Ok(stmt);
+            }
             let mut stmt = sql("lowerUTF8(");
             stmt.append(&self.text);
             stmt.push_sql(") = ");
-            push_text(&mut stmt, &text.to_lowercase());
+            push_text(&mut stmt, &literal.to_lowercase());
             return Ok(stmt);
         };
         let mut stmt = Self::with(&self.text, if is_cased { " LIKE " } else { " ILIKE " });
@@ -609,9 +663,12 @@ mod tests {
             ("targetPort|gte: 1024", "targetPort >= '1024'"),
             (
                 "EventID|lt: 10",
-                "toFloat64OrNull(attributes['EventID']) < '10'",
+                "ifNull(toFloat64OrNull(attributes['EventID']) < '10', 0",
             ),
-            ("observables: 10.0.0.1", "has(observables, '10.0.0.1'"),
+            (
+                "observables: 10.0.0.1",
+                "arrayExists(__element -> multiIf(isIPv6String(__element) AND IPv6CIDRToRange(toIPv6OrDefault(__element), 96).1 = toIPv6('::ffff:0.0.0.0'), substring(IPv6NumToString(toIPv6OrDefault(__element)), 8), isIPv6String(__element), IPv6NumToString(toIPv6OrDefault(__element)), lowerUTF8(__element)) = '10.0.0.1', observables",
+            ),
             ("observables|cased: Ana", "has(observables, 'Ana'"),
             (
                 "observables: Files.Example.com",
@@ -643,12 +700,12 @@ mod tests {
             ),
             (
                 "observables|gt: 5",
-                "arrayExists(__element -> toFloat64OrNull(__element) > '5', observables",
+                "arrayExists(__element -> ifNull(toFloat64OrNull(__element) > '5', 0), observables",
             ),
             (
                 // The range in hexadecimal, which keeps it out of the query's plan.
                 "observables|cidr: 10.20.0.0/16",
-                "arrayExists(__element -> ((isIPv4String(__element) OR isIPv6String(__element)) AND ((isIPAddressInRange(if((isIPv4String(__element) OR isIPv6String(__element)), __element, '::'), unhex(identity('31302e32302e302e302f3136')))))), observables",
+                "arrayExists(__element -> ((isIPv4String(__element) OR isIPv6String(__element)) AND ((isIPAddressInRange(multiIf(isIPv6String(__element) AND IPv6CIDRToRange(toIPv6OrDefault(__element), 96).1 = toIPv6('::ffff:0.0.0.0'), substring(IPv6NumToString(toIPv6OrDefault(__element)), 8), (isIPv4String(__element) OR isIPv6String(__element)), __element, '::'), unhex(identity('31302e32302e302e302f3136')))))), observables",
             ),
             ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
             (
@@ -728,14 +785,53 @@ mod tests {
         rule.watchlists = Some([("offices".to_string(), list)].into());
         let condition = compile(&rule)?.sql;
         for part in [
-            "lowerUTF8(principalIp) IN (SELECT arrayJoin(",
-            "lowerUTF8(principalIp) LIKE ",
-            "isIPAddressInRange(if((isIPv4String(principalIp)",
+            "IPv6CIDRToRange(toIPv6OrDefault(principalIp), 96).1 = toIPv6('::ffff:0.0.0.0')",
+            " IN (SELECT arrayJoin(",
+            " LIKE ",
+            "isIPAddressInRange(multiIf(isIPv6String(principalIp)",
         ] {
             assert!(condition.contains(part), "{condition}");
         }
         rule.watchlists = Some([("offices".to_string(), SigmaWatchlist::default())].into());
         assert_eq!(compile(&rule)?.sql, "((((0))))");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_cidr_and_regex_are_rejected_and_escaped_wildcards_unescape() -> TestResult {
+        for (line, needle) in [
+            ("principalIp|cidr: '10.0.0.1'", "principalIp"),
+            ("principalIp|cidr: '10.0.0.1/33'", "10.0.0.1/33"),
+            ("principalIp|cidr: 'not-a-cidr/24'", "not-a-cidr/24"),
+            ("message|re: '(unclosed'", "(unclosed"),
+            ("principalUser|re: '^(?!admin).*$'", "^(?!admin).*$"),
+        ] {
+            let rule = parse_rule(&format!("detection:\n  s:\n    {line}\n  condition: s"))?;
+            let err = compile(&rule).err().ok_or("expected compile error")?;
+            assert!(err.contains(needle), "line={line} err={err}");
+        }
+
+        // Plain values with escaped `*`, `?`, or `\` unescape in both cased and uncased forms.
+        assert_eq!(
+            field("principalUser: 'adm\\*in'"),
+            "lowerUTF8(principalUser) = 'adm*in'"
+        );
+        assert_eq!(
+            field("principalUser|cased: 'Adm\\*In\\?\\\\x'"),
+            "principalUser = 'Adm*In?\\x'"
+        );
+        assert_eq!(
+            field("observables|cased: 'a\\*b'"),
+            "has(observables, 'a*b'"
+        );
+        // Backslash before a non-wildcard character stays literal.
+        assert_eq!(
+            field("processPath: '\\Windows\\cmd.exe'"),
+            "lowerUTF8(processPath) = '\\windows\\cmd.exe'"
+        );
+        // IPv4-mapped IPv6 literal compares canonically to IPv4.
+        assert!(field("principalIp: '::ffff:45.62.9.9'").ends_with("= '45.62.9.9'"));
+        assert!(field("principalIp: '45.62.9.9'").ends_with("= '45.62.9.9'"));
         Ok(())
     }
 

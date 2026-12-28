@@ -177,6 +177,14 @@ export const SECURITY_EVENT_CONTAINS_FIELDS: ReadonlySet<string> =
     "targetResource",
   ]);
 
+type FieldCondition = SearchQueryValue | number | OnWatchlist | NotOnWatchlist;
+
+/*
+ * What a search holds for one column. A list is every condition typed on it,
+ * and an event has to meet them all.
+ */
+export type SecurityEventFieldFilter = FieldCondition | Array<FieldCondition>;
+
 type AttributeCondition = SearchQueryValue | OnWatchlist | NotOnWatchlist;
 
 /*
@@ -194,10 +202,7 @@ export interface SecurityEventSearchFilters {
    */
   freeText: string | null;
   /** Column -> compiled predicate. */
-  fields: Record<
-    string,
-    SearchQueryValue | number | OnWatchlist | NotOnWatchlist
-  >;
+  fields: Record<string, SecurityEventFieldFilter>;
   /** Source attribute key -> compiled predicate. */
   attributes: Record<string, SecurityEventAttributeFilter>;
 }
@@ -283,11 +288,74 @@ function compileFieldValue(
 }
 
 // Whether a condition names the value itself, of which an event has one.
-function namesTheValue(condition: AttributeCondition): boolean {
+function namesTheValue(condition: FieldCondition): boolean {
   return (
     typeof condition === "string" ||
+    typeof condition === "number" ||
     condition instanceof EqualTo ||
     condition instanceof Includes
+  );
+}
+
+// A column condition as a list of conditions holds it: each element must be a query operator.
+function asFieldOperator(condition: FieldCondition): FieldCondition {
+  if (typeof condition === "string") {
+    return new EqualTo<string>(condition);
+  }
+
+  if (typeof condition === "number") {
+    return new EqualTo<number>(condition);
+  }
+
+  return condition;
+}
+
+/*
+ * A condition typed on a column, beside those typed on it before:
+ * `host:web-* -host:web-1` and `severityId:>=3 severityId:<=4` apply
+ * together. Of two that name the value itself the later one is meant: no
+ * event meets both.
+ */
+function addFieldCondition(
+  fields: Record<string, SecurityEventFieldFilter>,
+  column: string,
+  condition: FieldCondition,
+): void {
+  const existing: SecurityEventFieldFilter | undefined = readOwnValue(
+    fields,
+    column,
+  );
+
+  if (existing === undefined) {
+    writeOwnValue(fields, column, condition);
+    return;
+  }
+
+  const all: Array<FieldCondition> = Array.isArray(existing)
+    ? [...existing]
+    : [existing];
+
+  const kept: Array<FieldCondition> = namesTheValue(condition)
+    ? all.filter((other: FieldCondition): boolean => {
+        return !namesTheValue(other);
+      })
+    : all;
+
+  const nextKey: string = JSON.stringify(asFieldOperator(condition));
+  const alreadyPresent: boolean = kept.some(
+    (other: FieldCondition): boolean => {
+      return JSON.stringify(asFieldOperator(other)) === nextKey;
+    },
+  );
+
+  if (!alreadyPresent) {
+    kept.push(condition);
+  }
+
+  writeOwnValue(
+    fields,
+    column,
+    kept.length === 1 ? kept[0]! : kept.map(asFieldOperator),
   );
 }
 
@@ -331,10 +399,10 @@ function addAttributeCondition(
 /**
  * Parse a search string into the predicates it stands for.
  *
- * A column holds one predicate, so later tokens on the same field win — a
- * user editing `severity:Low` into `severity:Low severity:High` means the
- * second one. An attribute holds every condition typed on it that an event
- * can meet together.
+ * Each field and attribute holds every condition typed on it that an event
+ * can meet together (`host:web-* -host:web-1`, `severityId:>=3 severityId:<=4`).
+ * Of two exact values typed on the same key, the later one wins (`severity:Low
+ * severity:High` keeps `High`).
  */
 export function parseSecurityEventSearch(
   raw: string,
@@ -344,10 +412,7 @@ export function parseSecurityEventSearch(
     fieldAliases: SECURITY_EVENT_FIELD_ALIASES,
   });
 
-  const fields: Record<
-    string,
-    SearchQueryValue | number | OnWatchlist | NotOnWatchlist
-  > = {};
+  const fields: Record<string, SecurityEventFieldFilter> = {};
   const attributes: Record<string, SecurityEventAttributeFilter> = {};
   const freeTextParts: Array<string> = [];
 
@@ -384,7 +449,7 @@ export function parseSecurityEventSearch(
       continue;
     }
 
-    fields[column] = compileFieldValue(column, token);
+    addFieldCondition(fields, column, compileFieldValue(column, token));
   }
 
   return {
