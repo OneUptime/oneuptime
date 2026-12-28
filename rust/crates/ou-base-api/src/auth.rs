@@ -633,10 +633,11 @@ async fn authenticate(
         .transpose();
 
     // Precedence 3: `apikey` header (presence claims request -> never falls through!). The key
-    // check hands every refusal to the express error handler (`next(err)`).
+    // check hands every refusal to the express error handler (`next(err)`). A project API key
+    // names its own project, so a malformed `tenantid`/`projectid` header is checked only for the
+    // master API key.
     if let Some(raw_key) = node_header(&input.headers, HEADER_API_KEY) {
-        let tenant = validated_tenant.map_err(AuthRefusal::by_error_handler)?;
-        return authenticate_api_key(resolver, &raw_key, tenant, multi_tenant)
+        return authenticate_api_key(resolver, &raw_key, validated_tenant, multi_tenant)
             .await
             .map_err(AuthRefusal::by_error_handler);
     }
@@ -735,7 +736,7 @@ async fn authenticate_mcp_delegation(
 async fn authenticate_api_key(
     resolver: &dyn AuthResolver,
     raw_key: &str,
-    validated_tenant: Option<String>,
+    validated_tenant: Result<Option<String>, DbError>,
     multi_tenant: bool,
 ) -> Result<InteractionProps, DbError> {
     // Every API key is a UUID in its hyphenated form (`ObjectID.isValidUUID`); any other form,
@@ -753,6 +754,7 @@ async fn authenticate_api_key(
         ResolvedApiKey::Master {
             master_admin_user_id,
         } => {
+            let validated_tenant = validated_tenant?;
             // The Master API Key acts as the instance's master admin, and is refused while there
             // is none (`ProjectMiddleware`).
             let user_id = master_admin_user_id.ok_or_else(|| {
@@ -2995,6 +2997,71 @@ mod tests {
 
     /// Whoever signed in, and the project they or an API key work in, are active. An API key is
     /// no person, not even the Master API key; and neither is a visitor or a blocked person.
+    /// A project API key already names its project, so a malformed `ProjectID` or `tenantid`
+    /// header/query parameter (such as documentation placeholders or quoted UUIDs) is ignored,
+    /// whereas a master API key or user session still refuses malformed tenant IDs.
+    #[tokio::test]
+    async fn project_api_key_ignores_malformed_project_or_tenant_id_while_master_and_session_refuse(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let quoted_p1 = format!("\"{P1}\"");
+
+        // Project API key succeeds with malformed header/query tenant values.
+        for (hdr, val) in [
+            (HEADER_PROJECT_ID, "YOUR_PROJECT_ID"),
+            (HEADER_PROJECT_ID, "{project-id}"),
+            ("tenantid", "abc"),
+            ("tenantid", quoted_p1.as_str()),
+        ] {
+            let props = authenticate_request(
+                &resolver,
+                &request(&[
+                    (HEADER_API_KEY, HeaderValue::from_static(K1)),
+                    (hdr, HeaderValue::from_str(val)?),
+                ]),
+            )
+            .await?;
+            assert_eq!(props.tenant_id.as_deref(), Some(P1), "{hdr}: {val}");
+            assert!(!props.is_multi_tenant_request);
+        }
+        let mut with_query = request(&[(HEADER_API_KEY, HeaderValue::from_static(K1))]);
+        with_query
+            .query_params
+            .insert("tenantid".into(), "abc".into());
+        let props = authenticate_request(&resolver, &with_query).await?;
+        assert_eq!(props.tenant_id.as_deref(), Some(P1));
+
+        // Master API key still refuses a malformed tenant header with 400.
+        let master_err = authenticate_request(
+            &resolver,
+            &request(&[
+                (HEADER_API_KEY, HeaderValue::from_static(MK)),
+                (
+                    HEADER_PROJECT_ID,
+                    HeaderValue::from_static("YOUR_PROJECT_ID"),
+                ),
+            ]),
+        )
+        .await
+        .err()
+        .ok_or("master API key with malformed projectid must be refused")?;
+        assert_eq!(master_err.http_status(), 400);
+
+        // User session still refuses a malformed tenant header with 400.
+        let session_err = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                ("tenantid", HeaderValue::from_static("abc")),
+            ]),
+        )
+        .await
+        .err()
+        .ok_or("user session with malformed tenantid must be refused")?;
+        assert_eq!(session_err.http_status(), 400);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_request_says_who_and_which_project_is_active(
     ) -> Result<(), Box<dyn std::error::Error>> {
