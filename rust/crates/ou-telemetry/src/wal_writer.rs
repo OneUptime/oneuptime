@@ -1241,6 +1241,8 @@ impl WalBatchWriter {
             tracing::warn!(
                 flushed_records = report.flushed_records,
                 dead_lettered_records = report.dead_lettered_records,
+                storage_refused_records = report.storage_refused_records,
+                row_data_rejected_records = report.row_data_rejected_records,
                 dead_letter_path = %self.wal.dead_letter_path().display(),
                 "WAL drain dead-lettered permanently rejected ClickHouse records while continuing delivery"
             );
@@ -1289,24 +1291,38 @@ impl WalBatchWriter {
         committed.iter().any(|table| !holds.contains_key(table))
     }
 
-    /// Telemetry taken and then refused for good by ClickHouse: counted as refused once taken
-    /// in (`telemetry.ingest.rejected.count`, `storage_refused`, as Node's fan-in counted it), and
-    /// recorded as lost from about when it was received.
+    /// Records dead-lettered telemetry metrics and reports storage-level refusals to the
+    /// instance ingest-loss ledger. Row-data rejections (malformed or out-of-range values
+    /// supplied by a sender) are counted under `row_data_rejected` and never mark the
+    /// whole installation as not receiving telemetry.
     fn record_lost(&self, report: &WalFlushReport) {
-        let batches = report.dead_lettered_records;
-        telemetry_ingest::REJECTED_COUNT.add(
-            batches as f64,
-            &[
-                ("telemetry.signal", "unknown"),
-                ("telemetry.surface", "fan-in"),
-                ("reason", "storage_refused"),
-            ],
-        );
-        let received_at = report
-            .dead_lettered_since
-            .map_or_else(Utc::now, DateTime::<Utc>::from);
-        if let Some(sink) = self.loss_sink.read().clone() {
-            sink.record_storage_refused(received_at, batches);
+        if report.row_data_rejected_records > 0 {
+            telemetry_ingest::REJECTED_COUNT.add(
+                report.row_data_rejected_records as f64,
+                &[
+                    ("telemetry.signal", "unknown"),
+                    ("telemetry.surface", "fan-in"),
+                    ("reason", "row_data_rejected"),
+                ],
+            );
+        }
+        if report.storage_refused_records > 0 {
+            let batches = report.storage_refused_records;
+            telemetry_ingest::REJECTED_COUNT.add(
+                batches as f64,
+                &[
+                    ("telemetry.signal", "unknown"),
+                    ("telemetry.surface", "fan-in"),
+                    ("reason", "storage_refused"),
+                ],
+            );
+            let received_at = report
+                .storage_refused_since
+                .or(report.dead_lettered_since)
+                .map_or_else(Utc::now, DateTime::<Utc>::from);
+            if let Some(sink) = self.loss_sink.read().clone() {
+                sink.record_storage_refused(received_at, batches);
+            }
         }
     }
 

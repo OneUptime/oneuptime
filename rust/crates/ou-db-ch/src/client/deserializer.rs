@@ -13,11 +13,21 @@ pub struct WalFlushReport {
     pub flushed_records: usize,
     /// Number of coalesced ClickHouse HTTP `INSERT` requests executed.
     pub merged_inserts: usize,
-    /// Number of permanently rejected poison records/chunks moved to the dead-letter log.
+    /// Total number of permanently rejected records/chunks moved to the dead-letter log
+    /// (`storage_refused_records + row_data_rejected_records`).
     pub dead_lettered_records: usize,
-    /// When the earliest of the segments those were in was begun: about when the first of
-    /// them was received (`None` when none was dead-lettered).
+    /// Number of dead-lettered chunks refused by storage/schema/partition failures rather than
+    /// unreadable row values. Only these represent server-side ingestion loss.
+    pub storage_refused_records: usize,
+    /// Number of dead-lettered chunks refused because of unreadable or out-of-range row values
+    /// supplied by a sender.
+    pub row_data_rejected_records: usize,
+    /// When the earliest of the segments containing dead-lettered chunks was begun: about when
+    /// the first of them was received (`None` when none was dead-lettered).
     pub dead_lettered_since: Option<SystemTime>,
+    /// When the earliest of the segments containing storage-refused chunks was begun (`None` when
+    /// no chunk was refused by storage).
+    pub storage_refused_since: Option<SystemTime>,
     /// Number of sealed WAL segments compacted (deleted) after completion.
     pub compacted_segments: usize,
 }

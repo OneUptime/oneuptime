@@ -465,4 +465,38 @@ mod tests {
         }
         assert!(logs.is_empty());
     }
+
+    #[test]
+    fn cloudwatch_firehose_out_of_range_timestamp_falls_back_to_arrival() {
+        let now_ns: u64 = 1_766_923_200_000_000_000;
+        let valid_ms: u64 = 1_766_923_100_000;
+        let doc = serde_json::json!({
+            "messageType": "DATA_MESSAGE",
+            "owner": "123456789012",
+            "logGroup": "/aws/lambda/checkout",
+            "logStream": "stream-1",
+            "logEvents": [
+                { "id": "1", "timestamp": 18_446_744_073_709_u64, "message": "past 2262" },
+                { "id": "2", "timestamp": -500, "message": "negative" },
+                { "id": "3", "timestamp": valid_ms, "message": "valid" }
+            ]
+        });
+        let mut logs = GroupedLogs::new();
+        let mut unpacked = Unpacked::default();
+        assert_eq!(
+            read_document(&doc, now_ns, &mut logs, &mut unpacked),
+            Ok(true)
+        );
+        let records = logs
+            .get(&(
+                "123456789012".to_string(),
+                "/aws/lambda/checkout".to_string(),
+            ))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].time_unix_nano, now_ns);
+        assert_eq!(records[1].time_unix_nano, now_ns);
+        assert_eq!(records[2].time_unix_nano, valid_ms * 1_000_000);
+    }
 }

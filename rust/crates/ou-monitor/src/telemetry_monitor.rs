@@ -484,9 +484,11 @@ impl TelemetryMonitorEvaluator {
                 .plan_telemetry_evaluation(lookback_ms, now, Some(due_at))
                 .await?;
             if !plan.evaluate {
-                tracing::debug!(
+                tracing::info!(
                     monitor_id = %monitor_id,
+                    project_id = %project_id,
                     deferred_because = ?plan.deferred_because,
+                    evaluate_until = %plan.evaluate_until,
                     "deferring telemetry monitor evaluation until receiving coverage window refills"
                 );
                 return Ok(nothing_changed());

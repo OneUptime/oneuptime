@@ -6,13 +6,15 @@ use crate::insert_partitions::{
     slice_ndjson_by_partition, split_ndjson_by_partition_halves, table_rows_partition,
     MERGEABLE_MAX_PARTITIONS, SLICE_MAX_PARTITIONS,
 };
-use crate::insert_refusals::of_kept_rows;
+use crate::insert_refusals::{of_kept_rows, unreadable_value};
+use crate::telemetry_writer::ROWS_REFUSED;
 use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -54,6 +56,10 @@ pub(super) async fn join_all_futures<'a, T>(
 pub(super) struct MergedWalBatch {
     pub(super) table: String,
     pub(super) payload: Vec<u8>,
+    /// Byte ranges of each source `WalRecord` slice coalesced into `payload`, so a permanent
+    /// row-data error on one sender's record can retry each source record on its own budget
+    /// instead of exhausting a shared split budget and dropping other projects' rows.
+    pub(super) record_ranges: Vec<Range<usize>>,
     pub(super) source_records: usize,
     pub(super) rows: usize,
     /// True when this batch came from a wide-span backfill (> `MERGEABLE_MAX_PARTITIONS`) and
@@ -130,9 +136,11 @@ pub(super) fn coalesce_segment_records_by_table(
                 for (payload, rows) in split_ndjson_rows(slice, row_cap) {
                     let source_records = usize::from(is_first);
                     is_first = false;
+                    let len = payload.len();
                     batches.push(MergedWalBatch {
                         table: rec.table.clone(),
                         payload,
+                        record_ranges: std::iter::once(0..len).collect(),
                         source_records,
                         rows,
                         isolated_by_partition: true,
@@ -159,14 +167,19 @@ pub(super) fn coalesce_segment_records_by_table(
                     if !last.payload.is_empty() && !last.payload.ends_with(b"\n") {
                         last.payload.push(b'\n');
                     }
+                    let start = last.payload.len();
                     last.payload.extend_from_slice(&payload);
+                    let end = last.payload.len();
+                    last.record_ranges.push(start..end);
                     last.source_records = last.source_records.saturating_add(source_records);
                     last.rows = last.rows.saturating_add(rows);
                 }
             } else {
+                let len = payload.len();
                 batches.push(MergedWalBatch {
                     table: rec.table.clone(),
                     payload,
+                    record_ranges: std::iter::once(0..len).collect(),
                     source_records,
                     rows,
                     isolated_by_partition: false,
@@ -220,6 +233,51 @@ pub fn is_missing_table_or_database_error(err: &ClickHouseError) -> bool {
     }
     let upper = msg.to_ascii_uppercase();
     upper.contains("UNKNOWN_TABLE") || upper.contains("UNKNOWN_DATABASE")
+}
+
+/// ClickHouse error codes caused by malformed or out-of-range row data supplied by a sender
+/// (matching Node's `ROW_DATA_CLICKHOUSE_CODES`, excluding table/schema errors).
+pub(super) const ROW_DATA_CLICKHOUSE_INSERT_CODES: &[&str] = &[
+    "6", "25", "26", "27", "32", "33", "36", "38", "41", "53", "69", "70", "72", "117", "128",
+    "130", "131", "190", "321", "349", "376", "407", "441", "467", "469", "563", "632", "675",
+    "676", "691",
+];
+
+/// Returns `true` when `err` is a row-data refusal (an unreadable, unparseable, or out-of-range
+/// value inside the submitted rows) rather than a storage, partition, or schema failure of
+/// ClickHouse itself. Row-data refusals belong to the sending project and must not mark the whole
+/// installation as not receiving telemetry.
+pub fn is_row_data_clickhouse_error(err: &ClickHouseError) -> bool {
+    if unreadable_value(err).is_some() {
+        return true;
+    }
+    if is_table_level_clickhouse_error(err) || is_too_many_partitions_error(err) {
+        return false;
+    }
+    let ClickHouseError::Http(msg) = err else {
+        return false;
+    };
+    if let Some((code, _)) = clickhouse_error_code_and_type(msg) {
+        return ROW_DATA_CLICKHOUSE_INSERT_CODES.contains(&code);
+    }
+    if let Some(body) = msg.strip_prefix("telemetry writer HTTP 400: ") {
+        if serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|val| val.get(ROWS_REFUSED) == Some(&serde_json::Value::Bool(true)))
+        {
+            return true;
+        }
+    }
+    let upper = msg.to_ascii_uppercase();
+    [
+        "CANNOT_PARSE",
+        "TYPE_MISMATCH",
+        "INCORRECT_DATA",
+        "VALUE_IS_OUT_OF_RANGE",
+        "CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN",
+        "DECIMAL_OVERFLOW",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
 }
 
 /// Detects whether a ClickHouse insert error is a `TOO_MANY_PARTITIONS` block refusal
@@ -344,18 +402,84 @@ pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((join_lines(&lines[..mid]), join_lines(&lines[mid..])))
 }
 
+/// Groups NDJSON rows by their `"projectId"` field while preserving first-seen project order.
+/// Returns `Some(groups)` only when at least two distinct project groups exist in `payload`, so a
+/// single bad project's rows inside one WAL record cannot consume another project's split budget.
+fn split_ndjson_by_project(payload: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut order: Vec<Option<String>> = Vec::new();
+    let mut groups: HashMap<Option<String>, Vec<u8>> = HashMap::new();
+    for line in payload.split(|&b| b == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let project_id = serde_json::from_slice::<serde_json::Value>(line)
+            .ok()
+            .and_then(|val| {
+                val.get("projectId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.to_ascii_lowercase())
+            });
+        if !groups.contains_key(&project_id) {
+            order.push(project_id.clone());
+        }
+        if let Some(buf) = groups.get_mut(&project_id) {
+            buf.extend_from_slice(line);
+            buf.push(b'\n');
+        } else {
+            let mut buf = Vec::with_capacity(line.len() + 1);
+            buf.extend_from_slice(line);
+            buf.push(b'\n');
+            groups.insert(project_id, buf);
+        }
+    }
+    if order.len() <= 1 {
+        return None;
+    }
+    Some(
+        order
+            .into_iter()
+            .filter_map(|key| groups.remove(&key))
+            .collect(),
+    )
+}
+
 /// The parts ClickHouse took of a payload, and those it refused for good.
 #[derive(Debug, Default)]
 pub(super) struct InsertedParts {
     pub(super) flushed: usize,
-    pub(super) refused: usize,
+    pub(super) storage_refused: usize,
+    pub(super) row_data_rejected: usize,
+}
+
+impl InsertedParts {
+    fn record_refused(&mut self, err: &ClickHouseError) {
+        if is_row_data_clickhouse_error(err) {
+            self.row_data_rejected = self.row_data_rejected.saturating_add(1);
+        } else {
+            self.storage_refused = self.storage_refused.saturating_add(1);
+        }
+    }
+
+    fn total_refused(&self) -> usize {
+        self.storage_refused.saturating_add(self.row_data_rejected)
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.flushed = self.flushed.saturating_add(other.flushed);
+        self.storage_refused = self.storage_refused.saturating_add(other.storage_refused);
+        self.row_data_rejected = self
+            .row_data_rejected
+            .saturating_add(other.row_data_rejected);
+    }
 }
 
 pub(super) enum RecordDelivery {
     Flushed,
     DeadLettered {
         flushed_chunks: usize,
-        dead_lettered: usize,
+        flushed_source_records: usize,
+        storage_refused: usize,
+        row_data_rejected: usize,
     },
 }
 
@@ -446,6 +570,26 @@ impl ClickHouseClient {
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
         on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
     ) -> Result<InsertedParts, (Bytes, ClickHouseError)> {
+        self.insert_in_parts_inner(
+            table,
+            payload,
+            isolated_by_partition,
+            true,
+            on_flushed,
+            on_refused,
+        )
+        .await
+    }
+
+    async fn insert_in_parts_inner(
+        &self,
+        table: &str,
+        payload: Bytes,
+        isolated_by_partition: bool,
+        allow_project_isolation: bool,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+        on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
+    ) -> Result<InsertedParts, (Bytes, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
         let mut pending_chunks = VecDeque::from([payload]);
@@ -459,6 +603,42 @@ impl ClickHouseClient {
                     parts.flushed += 1;
                 }
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
+                    // If one WAL chunk mixes multiple projects and fails with a row-data error,
+                    // isolate each project with its own independent split budget so one project's
+                    // malformed rows never drop another project's good rows.
+                    if allow_project_isolation
+                        && splits_performed == 0
+                        && is_row_data_clickhouse_error(&err)
+                    {
+                        if let Some(project_groups) = split_ndjson_by_project(&chunk) {
+                            let mut group_iter = project_groups.into_iter();
+                            for group in group_iter.by_ref() {
+                                match Box::pin(self.insert_in_parts_inner(
+                                    table,
+                                    group.into(),
+                                    isolated_by_partition,
+                                    false,
+                                    on_flushed,
+                                    on_refused,
+                                ))
+                                .await
+                                {
+                                    Ok(sub_parts) => parts.merge(sub_parts),
+                                    Err((unsent_group, transient_err)) => {
+                                        let mut unsent_payload = Vec::from(unsent_group);
+                                        for rem_group in group_iter {
+                                            unsent_payload.extend_from_slice(&rem_group);
+                                        }
+                                        while let Some(rest) = pending_chunks.pop_front() {
+                                            unsent_payload.extend_from_slice(&rest);
+                                        }
+                                        return Err((unsent_payload.into(), transient_err));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let can_split = !is_table_level_clickhouse_error(&err)
                         && splits_performed < MAX_SPLITS_PER_RECORD;
                     let split = if !can_split {
@@ -479,7 +659,7 @@ impl ClickHouseClient {
                         continue;
                     }
                     on_refused(chunk.into(), &err);
-                    parts.refused += 1;
+                    parts.record_refused(&err);
                 }
                 Err(err) => {
                     let mut unsent_payload = Vec::from(chunk);
@@ -493,35 +673,11 @@ impl ClickHouseClient {
         Ok(parts)
     }
 
-    pub(super) async fn deliver_wal_record(
-        &self,
-        wal: &LocalDiskWal,
-        record: WalRecord,
-        isolated_by_partition: bool,
-        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
-    ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
-        let WalRecord { table, payload } = record;
-        // Kept until the rest is written: the log still holds them meanwhile.
-        let refused = Mutex::new(Vec::new());
-        let on_received = |table: &str, rows: &[u8]| {
-            self.note_received_telemetry(table, rows);
-            on_flushed(table, rows);
-        };
-        let delivered = self
-            .insert_in_parts_isolated(
-                &table,
-                payload.into(),
-                isolated_by_partition,
-                &on_received,
-                &|payload, reason| {
-                    refused.lock().push((payload, reason.to_string()));
-                },
-            )
-            .await;
-        for (payload, reason) in refused.into_inner() {
+    async fn write_dead_letters(wal: &LocalDiskWal, table: &str, refused: Vec<(Vec<u8>, String)>) {
+        for (payload, reason) in refused {
             let payload_bytes = payload.len();
             let poison = WalRecord {
-                table: table.clone(),
+                table: table.to_string(),
                 payload,
             };
             match wal.dead_letter(poison, reason.clone()).await {
@@ -545,16 +701,154 @@ impl ClickHouseClient {
                 }
             }
         }
-        match delivered {
-            Ok(InsertedParts { refused: 0, .. }) => Ok(RecordDelivery::Flushed),
-            Ok(InsertedParts { flushed, refused }) => Ok(RecordDelivery::DeadLettered {
-                flushed_chunks: flushed,
-                dead_lettered: refused,
-            }),
-            Err((left, err)) => {
-                let payload = left.into();
-                Err((WalRecord { table, payload }, err))
+    }
+
+    pub(super) async fn deliver_merged_batch(
+        &self,
+        wal: &LocalDiskWal,
+        batch: MergedWalBatch,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+    ) -> Result<RecordDelivery, (Vec<WalRecord>, ClickHouseError)> {
+        let MergedWalBatch {
+            table,
+            payload,
+            record_ranges,
+            source_records,
+            isolated_by_partition,
+            ..
+        } = batch;
+        let refused = Mutex::new(Vec::new());
+        let on_received = |table: &str, rows: &[u8]| {
+            self.note_received_telemetry(table, rows);
+            on_flushed(table, rows);
+        };
+        let collect_refused = |chunk: Vec<u8>, reason: &ClickHouseError| {
+            refused.lock().push((chunk, reason.to_string()));
+        };
+
+        if record_ranges.len() <= 1 {
+            let delivered = self
+                .insert_in_parts_isolated(
+                    &table,
+                    payload.into(),
+                    isolated_by_partition,
+                    &on_received,
+                    &collect_refused,
+                )
+                .await;
+            Self::write_dead_letters(wal, &table, refused.into_inner()).await;
+            return match delivered {
+                Ok(parts) if parts.total_refused() == 0 => Ok(RecordDelivery::Flushed),
+                Ok(parts) => Ok(RecordDelivery::DeadLettered {
+                    flushed_chunks: parts.flushed,
+                    flushed_source_records: if parts.flushed > 0 { source_records } else { 0 },
+                    storage_refused: parts.storage_refused,
+                    row_data_rejected: parts.row_data_rejected,
+                }),
+                Err((left, err)) => Err((
+                    vec![WalRecord {
+                        table,
+                        payload: left.into(),
+                    }],
+                    err,
+                )),
+            };
+        }
+
+        // Fast path: submit the coalesced batch as a single ClickHouse INSERT.
+        match of_kept_rows(self.insert_wal_chunk(&table, &payload, isolated_by_partition)).await {
+            Ok(()) => {
+                on_received(&table, &payload);
+                return Ok(RecordDelivery::Flushed);
             }
+            Err(err) if !is_permanent_clickhouse_insert_error(&err) => {
+                let unsent = record_ranges
+                    .into_iter()
+                    .filter_map(|range| payload.get(range).map(|s| s.to_vec()))
+                    .filter(|s| !s.is_empty())
+                    .map(|slice| WalRecord {
+                        table: table.clone(),
+                        payload: slice,
+                    })
+                    .collect();
+                return Err((unsent, err));
+            }
+            Err(err) if is_table_level_clickhouse_error(&err) => {
+                let mut parts = InsertedParts::default();
+                collect_refused(payload, &err);
+                parts.record_refused(&err);
+                Self::write_dead_letters(wal, &table, refused.into_inner()).await;
+                return Ok(RecordDelivery::DeadLettered {
+                    flushed_chunks: 0,
+                    flushed_source_records: 0,
+                    storage_refused: parts.storage_refused,
+                    row_data_rejected: parts.row_data_rejected,
+                });
+            }
+            Err(_) => {
+                // Coalesced batch hit a permanent row-data or partition refusal: replay each
+                // original WAL record on its own with its own split budget so one sender's bad
+                // record can never exhaust splits for another project's records.
+            }
+        }
+
+        let mut total_parts = InsertedParts::default();
+        let mut flushed_source_records = 0usize;
+        let mut ranges_iter = record_ranges.into_iter();
+        for range in ranges_iter.by_ref() {
+            let Some(slice) = payload.get(range) else {
+                continue;
+            };
+            if slice.is_empty() {
+                continue;
+            }
+            match self
+                .insert_in_parts_isolated(
+                    &table,
+                    slice.to_vec().into(),
+                    isolated_by_partition,
+                    &on_received,
+                    &collect_refused,
+                )
+                .await
+            {
+                Ok(parts) => {
+                    if parts.flushed > 0 {
+                        flushed_source_records = flushed_source_records.saturating_add(1);
+                    }
+                    total_parts.merge(parts);
+                }
+                Err((left, err)) => {
+                    Self::write_dead_letters(wal, &table, refused.into_inner()).await;
+                    let mut unsent = vec![WalRecord {
+                        table: table.clone(),
+                        payload: left.into(),
+                    }];
+                    for rem_range in ranges_iter {
+                        if let Some(rem_slice) = payload.get(rem_range) {
+                            if !rem_slice.is_empty() {
+                                unsent.push(WalRecord {
+                                    table: table.clone(),
+                                    payload: rem_slice.to_vec(),
+                                });
+                            }
+                        }
+                    }
+                    return Err((unsent, err));
+                }
+            }
+        }
+
+        Self::write_dead_letters(wal, &table, refused.into_inner()).await;
+        if total_parts.total_refused() == 0 {
+            Ok(RecordDelivery::Flushed)
+        } else {
+            Ok(RecordDelivery::DeadLettered {
+                flushed_chunks: total_parts.flushed,
+                flushed_source_records: flushed_source_records.min(source_records),
+                storage_refused: total_parts.storage_refused,
+                row_data_rejected: total_parts.row_data_rejected,
+            })
         }
     }
 
@@ -662,6 +956,7 @@ impl ClickHouseClient {
                 usize,
                 usize,
                 usize,
+                usize,
                 Vec<WalRecord>,
                 Option<ClickHouseError>,
             );
@@ -690,7 +985,8 @@ impl ClickHouseClient {
                 futures.push(Box::pin(async move {
                     let mut flushed_recs = 0usize;
                     let mut inserts_done = 0usize;
-                    let mut dlq_recs = 0usize;
+                    let mut storage_refused_recs = 0usize;
+                    let mut row_data_rejected_recs = 0usize;
                     let mut unsent = Vec::new();
                     let mut first_err: Option<ClickHouseError> = None;
 
@@ -707,15 +1003,8 @@ impl ClickHouseClient {
                             break;
                         };
                         let source_records = batch.source_records;
-                        let isolated_by_partition = batch.isolated_by_partition;
-                        let rec = WalRecord {
-                            table: batch.table,
-                            payload: batch.payload,
-                        };
-                        let flushing = FlushedBatch::start(&rec);
-                        let delivered = self
-                            .deliver_wal_record(wal, rec, isolated_by_partition, on_flushed)
-                            .await;
+                        let flushing = FlushedBatch::start_for(&batch.table, &batch.payload);
+                        let delivered = self.deliver_merged_batch(wal, batch, on_flushed).await;
                         flushing.finish(&delivered);
                         match delivered {
                             Ok(RecordDelivery::Flushed) => {
@@ -724,16 +1013,22 @@ impl ClickHouseClient {
                             }
                             Ok(RecordDelivery::DeadLettered {
                                 flushed_chunks,
-                                dead_lettered,
+                                flushed_source_records,
+                                storage_refused,
+                                row_data_rejected,
                             }) => {
                                 if flushed_chunks > 0 {
-                                    flushed_recs = flushed_recs.saturating_add(source_records);
+                                    flushed_recs =
+                                        flushed_recs.saturating_add(flushed_source_records);
                                     inserts_done = inserts_done.saturating_add(flushed_chunks);
                                 }
-                                dlq_recs = dlq_recs.saturating_add(dead_lettered);
+                                storage_refused_recs =
+                                    storage_refused_recs.saturating_add(storage_refused);
+                                row_data_rejected_recs =
+                                    row_data_rejected_recs.saturating_add(row_data_rejected);
                             }
-                            Err((unsent_rec, err)) => {
-                                unsent.push(unsent_rec);
+                            Err((unsent_recs, err)) => {
+                                unsent.extend(unsent_recs);
                                 first_err = Some(err);
                                 break;
                             }
@@ -753,7 +1048,8 @@ impl ClickHouseClient {
                         table,
                         flushed_recs,
                         inserts_done,
-                        dlq_recs,
+                        storage_refused_recs,
+                        row_data_rejected_recs,
                         unsent,
                         first_err,
                     )
@@ -762,12 +1058,31 @@ impl ClickHouseClient {
 
             let outcomes = join_all_futures(futures).await;
             let mut segment_dead_lettered = 0usize;
-            for (table, flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
+            let mut segment_storage_refused = 0usize;
+            for (
+                table,
+                flushed_recs,
+                inserts_done,
+                storage_refused_recs,
+                row_data_rejected_recs,
+                unsent,
+                err,
+            ) in outcomes
+            {
+                let dlq_recs = storage_refused_recs.saturating_add(row_data_rejected_recs);
                 report.flushed_records = report.flushed_records.saturating_add(flushed_recs);
                 report.merged_inserts = report.merged_inserts.saturating_add(inserts_done);
+                report.storage_refused_records = report
+                    .storage_refused_records
+                    .saturating_add(storage_refused_recs);
+                report.row_data_rejected_records = report
+                    .row_data_rejected_records
+                    .saturating_add(row_data_rejected_recs);
                 report.dead_lettered_records =
                     report.dead_lettered_records.saturating_add(dlq_recs);
                 segment_dead_lettered = segment_dead_lettered.saturating_add(dlq_recs);
+                segment_storage_refused =
+                    segment_storage_refused.saturating_add(storage_refused_recs);
                 remaining.extend(unsent);
                 if let Some(err) = err {
                     held_in_pass.insert(table.clone());
@@ -790,6 +1105,13 @@ impl ClickHouseClient {
                         .dead_lettered_since
                         .map_or(begun, |since| since.min(begun)),
                 );
+                if segment_storage_refused > 0 {
+                    report.storage_refused_since = Some(
+                        report
+                            .storage_refused_since
+                            .map_or(begun, |since| since.min(begun)),
+                    );
+                }
             }
 
             if remaining.is_empty() {
@@ -875,21 +1197,28 @@ pub(super) struct FlushedBatch {
 }
 
 impl FlushedBatch {
+    #[cfg(test)]
     pub(super) fn start(record: &WalRecord) -> Self {
-        let collection = [("db.collection.name", collection_name(&record.table))];
-        telemetry_ingest::FANIN_BATCH_ROWS
-            .record(ndjson_row_count(&record.payload) as f64, &collection);
-        if !record.payload.is_empty() {
-            telemetry_ingest::FANIN_BATCH_BYTES.record(record.payload.len() as f64, &collection);
+        Self::start_for(&record.table, &record.payload)
+    }
+
+    pub(super) fn start_for(table: &str, payload: &[u8]) -> Self {
+        let collection = [("db.collection.name", collection_name(table))];
+        telemetry_ingest::FANIN_BATCH_ROWS.record(ndjson_row_count(payload) as f64, &collection);
+        if !payload.is_empty() {
+            telemetry_ingest::FANIN_BATCH_BYTES.record(payload.len() as f64, &collection);
         }
         ACTIVE_WAL_INSERTS.fetch_add(1, Ordering::Relaxed);
         Self {
-            table: record.table.clone(),
+            table: table.to_string(),
             started: Instant::now(),
         }
     }
 
-    pub(super) fn finish(self, delivered: &Result<RecordDelivery, (WalRecord, ClickHouseError)>) {
+    pub(super) fn finish(
+        self,
+        delivered: &Result<RecordDelivery, (Vec<WalRecord>, ClickHouseError)>,
+    ) {
         let collection = collection_name(&self.table);
         let outcome = match delivered {
             Ok(RecordDelivery::Flushed) => "success",

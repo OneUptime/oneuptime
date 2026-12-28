@@ -108,11 +108,26 @@ pub(crate) fn stated_unix_nano(value: &Value) -> Option<u64> {
 }
 
 /// The time that a number of milliseconds since the epoch is, in nanoseconds.
+/// Returns `None` for non-positive, non-finite, or timestamps past ClickHouse's `DateTime64(9)`
+/// ceiling (`i64::MAX` nanoseconds, the year 2262).
 pub(crate) fn milliseconds_unix_nano(value: &Value) -> Option<u64> {
-    let milliseconds = value.as_f64()? as u64;
-    milliseconds
-        .checked_mul(1_000_000)
-        .filter(|unix_nano| *unix_nano > 0)
+    const MAX_STORABLE_MS: u64 = (i64::MAX as u64) / 1_000_000;
+    let ms = if let Some(whole) = value.as_u64() {
+        whole
+    } else if let Some(whole) = value.as_i64() {
+        u64::try_from(whole).ok()?
+    } else {
+        let float = value.as_f64()?;
+        if !float.is_finite() || float < 1.0 || float > MAX_STORABLE_MS as f64 {
+            return None;
+        }
+        float as u64
+    };
+    if ms == 0 || ms > MAX_STORABLE_MS {
+        return None;
+    }
+    ms.checked_mul(1_000_000)
+        .filter(|unix_nano| *unix_nano > 0 && *unix_nano <= i64::MAX as u64)
 }
 
 /// An ISO 8601 date and time as nanoseconds since the epoch: `2026-11-14T08:00:00.123456789Z`,

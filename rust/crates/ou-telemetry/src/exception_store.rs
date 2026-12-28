@@ -72,11 +72,9 @@ pub struct TelemetryExceptionPayload {
 impl TelemetryExceptionPayload {
     /// Builds a [`TelemetryExceptionPayload`] from an [`ExceptionItemV3`] row.
     pub fn from_exception_item(row: &ExceptionItemV3) -> Self {
-        let occurred_at = if row.time_unix_nano > 0 {
-            DateTime::from_timestamp_nanos(row.time_unix_nano as i64)
-        } else {
-            Utc::now()
-        };
+        let occurred_at = crate::otlp_codec::storable_unix_nano(row.time_unix_nano)
+            .map(|ns| DateTime::from_timestamp_nanos(ns as i64))
+            .unwrap_or_else(Utc::now);
         Self {
             project_id: row.project_id.clone(),
             primary_entity_id: row.primary_entity_id.clone(),

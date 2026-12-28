@@ -421,8 +421,10 @@ impl OtlpIngestService {
                     // Special log parsers (K8s Events, OpenShift status, Proxmox notifications,
                     // OpenStack logs + mandatory secret scrubbing, MetricKit, K8s object trim)
                     // run BEFORE drop filters, scrub rules, and pipelines (Node parity).
-                    let openstack_event =
-                        apply_special_log_parsers(&mut row, rec.time_unix_nano > 0);
+                    let openstack_event = apply_special_log_parsers(
+                        &mut row,
+                        crate::otlp_codec::storable_unix_nano(rec.time_unix_nano).is_some(),
+                    );
 
                     // The inventories read every record an agent's snapshot sends, before
                     // the unchanged-snapshot skip and the drop filters (Node's inventory

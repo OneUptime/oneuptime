@@ -628,11 +628,22 @@ pub struct ScrubRuleValueCountV1 {
 // 7. Conversion Helpers (OTLP -> ClickHouse V3 Rows)
 // ============================================================================
 
-/// The time `unix_nano` says; `fallback` when it says none.
+/// Largest Unix nanosecond timestamp storable in ClickHouse `DateTime64(9)` (`i64::MAX`,
+/// `2262-04-11T23:47:16.854775807Z`, matching Node's `MAX_STORABLE_LOG_UNIX_NANO_DIGITS`).
+pub const MAX_STORABLE_UNIX_NANO: u64 = i64::MAX as u64;
+
+/// Returns `Some(unix_nano)` when `unix_nano` is non-zero and fits within ClickHouse's
+/// `DateTime64(9)` ceiling (`<= i64::MAX`), or `None` when unset or out of storable range.
+pub fn storable_unix_nano(unix_nano: u64) -> Option<u64> {
+    (unix_nano > 0 && unix_nano <= MAX_STORABLE_UNIX_NANO).then_some(unix_nano)
+}
+
+/// The time `unix_nano` says; `fallback` when it says none or lies past ClickHouse's
+/// `DateTime64(9)` ceiling (the year 2262).
 fn utc_time(unix_nano: u64, fallback: DateTime<Utc>) -> DateTime<Utc> {
-    if unix_nano == 0 {
+    let Some(unix_nano) = storable_unix_nano(unix_nano) else {
         return fallback;
-    }
+    };
     let secs = i64::try_from(unix_nano / 1_000_000_000).unwrap_or(fallback.timestamp());
     let nanos = (unix_nano % 1_000_000_000) as u32;
     Utc.timestamp_opt(secs, nanos).single().unwrap_or(fallback)
@@ -949,13 +960,9 @@ pub fn log_record_to_row(
             .or_insert_with(|| rec.event_name.clone());
     }
     let session_id = extract_session_id(&attributes);
-    let ts_nano = if rec.time_unix_nano > 0 {
-        rec.time_unix_nano
-    } else if rec.observed_time_unix_nano > 0 {
-        rec.observed_time_unix_nano
-    } else {
-        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
-    };
+    let ts_nano = storable_unix_nano(rec.time_unix_nano)
+        .or_else(|| storable_unix_nano(rec.observed_time_unix_nano))
+        .unwrap_or_else(|| ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64);
     let (severity_text, severity_number) =
         normalize_severity_text(&rec.severity_text, rec.severity_number);
 
@@ -988,11 +995,7 @@ pub fn log_record_to_row(
             .body
             .as_ref()
             .map(crate::special_logs::log_body_to_stored_string),
-        observed_time_unix_nano: if rec.observed_time_unix_nano > 0 {
-            Some(rec.observed_time_unix_nano)
-        } else {
-            None
-        },
+        observed_time_unix_nano: storable_unix_nano(rec.observed_time_unix_nano),
         dropped_attributes_count: Some(rec.dropped_attributes_count),
         flags: Some(rec.flags),
         retention_date: format_retention_date(ctx.now, ctx.retention_days),
@@ -1131,14 +1134,11 @@ pub fn span_to_row(
 }
 
 /// When a data point was read, a span began or ended, or an event of it happened, in nanoseconds:
-/// when it arrived, for one that does not say (Node's `safeParseUnixNano`). Its other columns of
-/// that time say the same.
+/// when it arrived, for one that does not say or lies past ClickHouse's `DateTime64(9)` ceiling
+/// (Node's `safeParseUnixNano`). Its other columns of that time say the same.
 fn point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> u64 {
-    if time_unix_nano > 0 {
-        time_unix_nano
-    } else {
-        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
-    }
+    storable_unix_nano(time_unix_nano)
+        .unwrap_or_else(|| ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64)
 }
 
 /// The rows of a metric's points, all at once.
@@ -1179,11 +1179,10 @@ pub(crate) fn metric_rows<'a>(
                 aggregation_temporality: None,
                 metric_point_type: Some("Gauge".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                start_time: (dp.start_time_unix_nano > 0)
-                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                start_time: storable_unix_nano(dp.start_time_unix_nano)
+                    .map(|ns| format_ch_datetime64(ns, ctx.now)),
                 time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                    .then_some(dp.start_time_unix_nano),
+                start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
@@ -1232,11 +1231,10 @@ pub(crate) fn metric_rows<'a>(
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Sum".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                start_time: (dp.start_time_unix_nano > 0)
-                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                start_time: storable_unix_nano(dp.start_time_unix_nano)
+                    .map(|ns| format_ch_datetime64(ns, ctx.now)),
                 time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                    .then_some(dp.start_time_unix_nano),
+                start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
@@ -1284,11 +1282,10 @@ pub(crate) fn metric_rows<'a>(
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Histogram".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                start_time: (dp.start_time_unix_nano > 0)
-                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                start_time: storable_unix_nano(dp.start_time_unix_nano)
+                    .map(|ns| format_ch_datetime64(ns, ctx.now)),
                 time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                    .then_some(dp.start_time_unix_nano),
+                start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
@@ -1341,11 +1338,10 @@ pub(crate) fn metric_rows<'a>(
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("ExponentialHistogram".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                start_time: (dp.start_time_unix_nano > 0)
-                    .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+                start_time: storable_unix_nano(dp.start_time_unix_nano)
+                    .map(|ns| format_ch_datetime64(ns, ctx.now)),
                 time_unix_nano: point_time(dp.time_unix_nano, ctx),
-                start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                    .then_some(dp.start_time_unix_nano),
+                start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
                 attributes: attrs,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
@@ -1433,10 +1429,10 @@ fn summary_metric_row(
         aggregation_temporality: None,
         metric_point_type: Some("Summary".to_string()),
         time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-        start_time: (dp.start_time_unix_nano > 0)
-            .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+        start_time: storable_unix_nano(dp.start_time_unix_nano)
+            .map(|ns| format_ch_datetime64(ns, ctx.now)),
         time_unix_nano: point_time(dp.time_unix_nano, ctx),
-        start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
+        start_time_unix_nano: storable_unix_nano(dp.start_time_unix_nano),
         attributes: attrs,
         monitor_step_id: String::new(),
         entity_keys: ctx.entity_keys.clone(),
@@ -1580,12 +1576,11 @@ pub fn profile_to_rows(
         prof.profile_id.clone()
     };
 
-    let start_nano = if prof.time_unix_nano > 0 {
-        prof.time_unix_nano
-    } else {
-        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
-    };
-    let end_nano = start_nano.saturating_add(prof.duration_nano);
+    let start_nano = point_time(prof.time_unix_nano, ctx);
+    let end_nano = start_nano
+        .checked_add(prof.duration_nano)
+        .and_then(storable_unix_nano)
+        .unwrap_or(start_nano);
     let retention_date = format_retention_date(ctx.now, ctx.retention_days);
     let created_at = format_ch_datetime(ctx.now);
 
@@ -1716,7 +1711,7 @@ pub fn profile_to_rows(
             .timestamps_unix_nano
             .first()
             .copied()
-            .filter(|&t| t > 0)
+            .and_then(storable_unix_nano)
             .unwrap_or(start_nano);
         // An OTLP v1development sample may carry multiple values (one per event/timestamp
         // for the same stack, e.g. off-CPU waits). Sum all non-negative values (#21761).
