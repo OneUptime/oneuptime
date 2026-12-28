@@ -48,7 +48,8 @@ pub use pg_auth::{
 #[cfg(any(test, feature = "testkit"))]
 pub use router::BaseApiConfig;
 pub use router::{
-    model_named_with_capitals, page_asked, render_rows_as_csv, BaseApiRouter, BaseApiState,
-    BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary, WriteWarnings, Written,
+    model_named_with_capitals, page_asked, render_rows_as_csv, render_rows_as_csv_for_table,
+    BaseApiRouter, BaseApiState, BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary,
+    WriteWarnings, Written,
 };
 pub use with_text::WithText;

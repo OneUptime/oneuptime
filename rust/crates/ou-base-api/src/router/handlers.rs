@@ -612,7 +612,7 @@ pub(super) async fn handle_get_list(
     state.before_send(table, &mut list.rows).await;
 
     if qp.get("output-type").is_some_and(|v| v == "csv") {
-        return csv_response(render_rows_as_csv(&list.rows));
+        return csv_response(render_rows_as_csv_for_table(table, &list.rows));
     }
 
     // The skip and limit the list was read with. (Node's `Response.sendJsonArrayResponse` reads
@@ -1344,14 +1344,48 @@ pub(super) async fn handle_archivable_usage_bulk(
 /// any column is left out; lines end in `\n`, the last one bare.
 ///
 /// An empty list is an empty CSV, where `JsonToCsv` throws (a 500): a list with nothing in it
-/// is nothing to export, not a failure. The columns come in the rows' key order, which
-/// `serde_json` keeps sorted where Node keeps the model's; and as no column name holds a `.` or
-/// a `[`, json2csv's path lookup for such a name is not needed.
+/// is nothing to export, not a failure. For model lists, [`render_rows_as_csv_for_table`] orders
+/// the columns by the model's own field order (`_id` first), matching Node's `Response.ts`.
 pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
     let Some(first) = rows.first() else {
         return String::new();
     };
-    let columns: Vec<&String> = first.keys().collect();
+    let columns: Vec<&str> = first.keys().map(String::as_str).collect();
+    render_rows_as_csv_with_columns(&columns, rows)
+}
+
+/// Like [`render_rows_as_csv`], ordering columns by `table.field_order()` with `_id` first
+/// (followed by any extra keys not named in the descriptor), matching Node's model field order
+/// (`#21701`).
+pub fn render_rows_as_csv_for_table(
+    table: &PgTableDescriptor,
+    rows: &[Map<String, Value>],
+) -> String {
+    let Some(first) = rows.first() else {
+        return String::new();
+    };
+    let mut columns: Vec<&str> = Vec::with_capacity(first.len());
+    if first.contains_key("_id") {
+        columns.push("_id");
+    }
+    for &field in table.field_order() {
+        if field != "_id" && first.contains_key(field) && !columns.contains(&field) {
+            columns.push(field);
+        }
+    }
+    for key in first.keys() {
+        let key_str = key.as_str();
+        if !columns.contains(&key_str) {
+            columns.push(key_str);
+        }
+    }
+    render_rows_as_csv_with_columns(&columns, rows)
+}
+
+fn render_rows_as_csv_with_columns(columns: &[&str], rows: &[Map<String, Value>]) -> String {
+    if columns.is_empty() {
+        return String::new();
+    }
     let names: Vec<String> = columns.iter().map(|column| csv_quoted(column)).collect();
     let mut csv = names.join(",");
     for row in rows {
