@@ -271,6 +271,23 @@ impl TelemetryIngestSurface {
         )
     }
 
+    /// Whether this surface writes project-wide, cluster-wide, or identity data
+    /// rather than one service's telemetry, and therefore forbids service-pinned
+    /// server ingestion keys.
+    pub fn forbids_pinned_key(self) -> bool {
+        self.is_identity_registration()
+            || matches!(
+                self,
+                Self::SecurityEvents
+                    | Self::KubernetesCost
+                    | Self::OpenLineage
+                    | Self::DbtArtifacts
+                    | Self::SyncWebhooks
+                    | Self::AndroidAgentLogSessions
+                    | Self::Mqtt
+            )
+    }
+
     /// Whether this surface is one of the 4 OTLP/HTTP endpoints (uses `google.rpc.Status` error bodies).
     pub fn is_otlp_http(self) -> bool {
         matches!(
@@ -630,6 +647,32 @@ pub const MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE: &str = "A mobile ingestio
 /// A browser key's session replay, or product analytics events, for an application other than
 /// the one it is pinned to.
 pub const BROWSER_KEY_OTHER_APP_MESSAGE: &str = "This browser ingestion key can send session replays and product analytics events only for the application it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with a key of the application you record.";
+
+/// Refusal message when a service-pinned server ingestion key is used on a surface
+/// that writes project-wide, cluster-wide, or identity data rather than one service's
+/// telemetry, or `None` when the surface accepts service-pinned keys (or applies its own
+/// dedicated pinned-service enforcement).
+pub fn pinned_key_refusal_message(surface: TelemetryIngestSurface) -> Option<String> {
+    if !surface.forbids_pinned_key() {
+        return None;
+    }
+    let message = match surface {
+        TelemetryIngestSurface::ResourceAiAgent => format!(
+            "This telemetry ingestion key is pinned to a single service, so it cannot be used for {}: that grants access to your infrastructure, not to one service's telemetry. Use an unpinned server ingestion key for the AI agent.",
+            surface.readable_name()
+        ),
+        TelemetryIngestSurface::KubernetesAgentRunner
+        | TelemetryIngestSurface::KubernetesAiAgent => format!(
+            "This telemetry ingestion key is pinned to a single service, so it cannot be used for {}: that grants access to a Kubernetes cluster, not to one service's telemetry. Use an unpinned server ingestion key for the Kubernetes agent.",
+            surface.readable_name()
+        ),
+        _ => format!(
+            "This telemetry ingestion key is pinned to a single service, so it cannot be used for {}: that writes project-wide data rather than one service's telemetry. Use an unpinned server ingestion key.",
+            surface.readable_name()
+        ),
+    };
+    Some(message)
+}
 /// What Node's refusals call a route that names no surface.
 pub const UNNAMED_SURFACE_READABLE_NAME: &str = "this ingest endpoint";
 
@@ -1169,28 +1212,18 @@ pub async fn authorize_before_body(
         }
     }
 
-    // Step 8: Service-pinned key rejected on identity registration surfaces -> 422
-    if surface.is_identity_registration()
-        && policy
-            .pinned_service_name
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+    // Step 8: Service-pinned key rejected on identity registration and project-wide surfaces -> 422
+    if policy
+        .pinned_service_name
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
     {
-        let msg = if surface == TelemetryIngestSurface::ResourceAiAgent {
-            format!(
-                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {}: that grants access to your infrastructure, not to one service's telemetry. Use an unpinned server ingestion key for the AI agent.",
-                surface.readable_name()
-            )
-        } else {
-            format!(
-                "This telemetry ingestion key is pinned to a single service, so it cannot be used for {}: that grants access to a Kubernetes cluster, not to one service's telemetry. Use an unpinned server ingestion key for the Kubernetes agent.",
-                surface.readable_name()
-            )
-        };
-        return Err(refused(
-            TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere,
-            AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, msg),
-        ));
+        if let Some(msg) = pinned_key_refusal_message(surface) {
+            return Err(refused(
+                TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere,
+                AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, msg),
+            ));
+        }
     }
 
     // Step 9: Per-key RPM limit (fails open if counter unavailable) -> 429 + Retry-After

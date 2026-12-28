@@ -3,8 +3,8 @@
 
 use crate::auth::{
     authenticate_telemetry_token, bearer_as_sent, check_telemetry_token,
-    ingestion_disabled_ok_response, read_token_or, stamp_key_use, TelemetryIngestSurface,
-    TelemetryKeyStore,
+    ingestion_disabled_ok_response, read_token_or, refused_key, stamp_key_use,
+    TelemetryIngestSurface, TelemetryKeyStore,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
@@ -25,6 +25,7 @@ use ou_model_hooks::telemetry_source_map::{
 };
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_telemetry::ingest_refusals::{count_key_refusal, TelemetryIngestRefusalReason};
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
@@ -913,6 +914,30 @@ async fn upload_source_maps(
         );
     }
 
+    let resolved_service_name = if let Some(pinned) = policy
+        .pinned_service_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !service_name.eq_ignore_ascii_case(pinned) {
+            count_key_refusal(
+                Some(refused_key(&policy)),
+                TelemetryIngestSurface::SourceMap,
+                TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere,
+            );
+            return json_refusal(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "This telemetry ingestion key is pinned to service {pinned}, so it cannot upload source maps for {service_name}. Use a key pinned to {service_name} or an unpinned server ingestion key."
+                ),
+            );
+        }
+        pinned.to_string()
+    } else {
+        service_name
+    };
+
     if parsed.files.is_empty() {
         return json_refusal(
             StatusCode::BAD_REQUEST,
@@ -1000,14 +1025,14 @@ async fn upload_source_maps(
 
     let service_id = match state
         .store
-        .resolve_or_create_service(&policy.project_id, &service_name)
+        .resolve_or_create_service(&policy.project_id, &resolved_service_name)
         .await
     {
         Ok(id) => id,
         Err(err) => {
             tracing::warn!(
                 project_id = %policy.project_id,
-                service_name = %service_name,
+                service_name = %resolved_service_name,
                 error = %err,
                 "source map upload failed to resolve or create service"
             );
@@ -1061,7 +1086,7 @@ async fn upload_source_maps(
             .replace_source_map(&ReplaceSourceMapInput {
                 project_id: &policy.project_id,
                 service_id: &service_id,
-                service_name: &service_name,
+                service_name: &resolved_service_name,
                 service_version: &service_version,
                 bundle_path: &bundle_path,
                 content: &content,
@@ -1101,7 +1126,7 @@ async fn upload_source_maps(
         StatusCode::OK,
         Json(json!({
             "serviceId": service_id,
-            "serviceName": service_name,
+            "serviceName": resolved_service_name,
             "serviceVersion": service_version,
             "sourceMaps": summary,
         })),

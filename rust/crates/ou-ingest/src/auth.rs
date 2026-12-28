@@ -18,10 +18,10 @@ use ou_runtime::ingest_metrics::IngestionSwitchedOff;
 use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     browser_key_refusal, effective_requests_per_minute_limit, mobile_key_refusal_message,
-    InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
-    EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN,
-    HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
-    RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    pinned_key_refusal_message, InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType,
+    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY,
+    HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
+    MISSING_INGESTION_TOKEN_MESSAGE, RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
 use ou_telemetry::ingest_refusals::{
@@ -1093,10 +1093,23 @@ pub async fn check_telemetry_token(
         ));
     }
 
-    // A key published with a page or an app is held to where it may write
-    // and where it is sent from.
+    // A key published with a page or an app, or pinned to a single service, is held to where
+    // it may write and where it is sent from.
     match policy.key_type {
-        KeyType::Server => {}
+        KeyType::Server => {
+            if policy
+                .pinned_service_name
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                if let Some(message) = pinned_key_refusal_message(surface) {
+                    return Err(refused(
+                        TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere,
+                        not_authorized(message),
+                    ));
+                }
+            }
+        }
         KeyType::Browser => {
             if let Some((reason, message)) = browser_key_refusal(
                 headers,

@@ -16,7 +16,7 @@ use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_runtime::listen::listen;
 use ou_telemetry::auth::{
     browser_key_surface_refusal_message, mobile_key_surface_refusal_message,
-    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    pinned_key_refusal_message, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
 };
 use places::{Place, Places};
 use readings::{read_publish, Device, MAX_PAYLOAD_BYTES};
@@ -795,7 +795,21 @@ fn check_key_type_and_state(policy: &TelemetryKeyPolicy) -> Result<(), Refusal> 
         (TelemetryIngestRefusalReason::KeyExpired, why)
     } else {
         match policy.key_type {
-            KeyType::Server => return Ok(()),
+            KeyType::Server => {
+                if policy
+                    .pinned_service_name
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    if let Some(why) = pinned_key_refusal_message(MQTT) {
+                        (TelemetryIngestRefusalReason::PinnedKeyNotAllowedHere, why)
+                    } else {
+                        return Ok(());
+                    }
+                } else {
+                    return Ok(());
+                }
+            }
             KeyType::Browser => (
                 TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
                 browser_key_surface_refusal_message(MQTT),
