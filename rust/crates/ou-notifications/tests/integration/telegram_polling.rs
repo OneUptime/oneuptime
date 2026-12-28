@@ -286,7 +286,16 @@ async fn poll(
     store: &PgNotificationDataStore,
     limit: &VerificationCodeRateLimit,
 ) -> Result<ou_notifications::telegram_polling::TelegramPollResult, Box<dyn std::error::Error>> {
-    Ok(run_telegram_polling(&Semaphore::in_process(), client, store, Some(limit), 15).await?)
+    Ok(run_telegram_polling(
+        &Semaphore::in_process(),
+        client,
+        store,
+        Some(limit),
+        15,
+        None,
+        None,
+    )
+    .await?)
 }
 
 #[tokio::test]
