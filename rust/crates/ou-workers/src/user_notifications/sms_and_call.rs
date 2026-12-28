@@ -9,7 +9,7 @@ use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 use ou_notifications::installation_brand;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
-// which the Notification service's internal send routes and the workflows check too.
+// which the workflows check too.
 use super::*;
 use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{

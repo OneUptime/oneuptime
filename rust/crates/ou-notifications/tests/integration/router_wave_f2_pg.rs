@@ -8,8 +8,6 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use axum::routing::{any, post};
-use axum::{Json, Router};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -18,12 +16,9 @@ use ou_notifications::router::alt_callbacks::{
 };
 use ou_notifications::router::{NotificationRouterState, PgNotificationDataStore};
 use ou_notifications::smpp_session::SmppDeliveryReceipt;
-use ou_notifications::voice_sms::{
-    compute_twilio_signature, AlternativeTelephonyDispatcher, TwilioClient, TwimlStep,
-};
+use ou_notifications::voice_sms::{compute_twilio_signature, AlternativeTelephonyDispatcher};
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::router_support::{
@@ -31,7 +26,6 @@ use crate::router_support::{
 };
 
 const PUBLIC_BASE: &str = "https://oneuptime.test";
-const TWILIO_SID: &str = concat!("AC", "f2000000000000000000000000000001");
 
 fn pg_service(pool: &PgPool) -> Arc<PgService> {
     Arc::new(PgService::new(
@@ -158,39 +152,9 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     let user_id = Uuid::new_v4();
     seed_project_and_user(&pool, project_id, user_id).await?;
 
-    // Mock Twilio & Gateway server
-    let mock_srv = Router::new()
-        .route(
-            "/2010-04-01/Accounts/{sid}/Messages.json",
-            post(|| async {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({"sid": "SM_SENS_1", "status": "queued"})),
-                )
-            }),
-        )
-        .route(
-            "/2010-04-01/Accounts/{sid}/Calls.json",
-            post(|| async {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({"sid": "CA_SENS_1", "status": "queued"})),
-                )
-            }),
-        )
-        .route("/health", any(|| async { Json(json!({"ok": true})) }))
-        .route(
-            "/send",
-            post(|| async { Json(json!({"ok": true, "id": "gw-1"})) }),
-        );
-    let l = TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}", l.local_addr()?);
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(l, mock_srv).await;
-    });
-
-    // GlobalConfig with gateway URL + encrypted secret so /call-and-sms-gateway/test loads from DB!
-    let gw_url = format!("{base}/send");
+    // The gateway saved in the Admin Dashboard, whose secret is encrypted.
+    let gateway = FakeProvider::start(StatusCode::OK, "{}").await?;
+    let gw_url = format!("{}/send", gateway.base_url);
     let enc_gw_sec = ou_crypto::encrypt("gw-db-secret", "wave-f2-encryption-secret");
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" ("_id", "callAndSmsProvider", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret", "createdAt", "updatedAt", "version")
@@ -220,12 +184,6 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         alternative_dispatcher: Arc::new(
             AlternativeTelephonyDispatcher::new().with_ssrf_policy(this_machine.clone()),
         ),
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            TWILIO_SID,
-            "tw-srv-tok",
-            "+15550002222",
-            Some(base.clone()),
-        ))),
         twilio_webhook_auth_token: Some("tw-srv-tok".to_owned()),
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
         alt_callback_secrets: AltProviderCallbackSecrets {
@@ -239,25 +197,13 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     .with_pg_stores(pool.clone(), Arc::clone(&service), None);
     let app = router(state);
 
-    // 1. /telegram/send missing body -> 400
-    let r = post_json(&app, "/telegram/send", &json!({"to": "123456"})).await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.text().contains("`body` is required"));
-
-    // 2. /call-and-sms-gateway/test loads gateway from GlobalConfig
-    let r = post_json(
-        &app,
-        "/call-and-sms-gateway/test",
-        &json!({"event": "test", "id": "gw-req-1", "to": "+15551234567", "message": "Test gateway"}),
-    )
-    .await?;
+    // 1. /call-and-sms-gateway/test asks the gateway of GlobalConfig
+    let r = post_json(&app, "/call-and-sms-gateway/test", &json!({})).await?;
     assert_eq!(r.status, StatusCode::OK, "gw test body={}", r.text());
-    // What follows goes out through Twilio again.
-    sqlx::query(r#"UPDATE "GlobalConfig" SET "callAndSmsProvider" = 'Twilio'"#)
-        .execute(&pool)
-        .await?;
+    assert_eq!(r.json()?["ok"], true, "gw test body={}", r.text());
+    assert_eq!(gateway.requests().len(), 1);
 
-    // 3. /telegram/register-webhook invalid URL & non-HTTPS URL
+    // 2. /telegram/register-webhook invalid URL & non-HTTPS URL
     for bad_url in ["not a url", "http://insecure.example.com/hook"] {
         let r = post_json_with_headers(
             &app,
@@ -269,57 +215,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
 
-    // 4. /webhook/send to unresolvable DNS host -> 400
-    let r = post_json(
-        &app,
-        "/webhook/send",
-        &json!({"url": "https://nonexistent.invalid.oneuptime.test/hook", "data": {"ok": true}}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    // 5. Sensitive SMS & Call logging + alternate gather-input fields + default gather path on /call/twiml
-    let r = post_json(
-        &app,
-        "/sms/send",
-        &json!({
-            "to": "+15551234567",
-            "message": "Your secret OTP is 999999",
-            "projectId": project_id,
-            "isSensitive": true
-        }),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK, "sms body={}", r.text());
-
-    let r = post_json(
-        &app,
-        "/call/make-call",
-        &json!({
-            "to": "+15551234567",
-            "projectId": project_id,
-            "isSensitive": true,
-            "data": [
-                {"sayMessage": "Your code is 1 2 3"},
-                {"type": "gather-input", "message": "Press 1", "actionUrl": "/call/gather-input", "num_digits": 1, "timeout_seconds": 5}
-            ]
-        }),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK, "call body={}", r.text());
-
-    let r = post_json(
-        &app,
-        "/call/twiml",
-        &json!({
-            "steps": [TwimlStep::Say { message: "Press 1".to_owned() }]
-        }),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("<Say"));
-
-    // 6. Incoming call voice & dial-status error/delegation paths:
+    // 3. Incoming call voice & dial-status error/delegation paths:
     //    - /incoming-call/webhook delegates to handle_incoming_call_voice
     //    - Missing store returns 400 Configuration error
     //    - A number of no policy returns 404, whoever signed the request
@@ -405,7 +301,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     let r_ds_miss = send(&app, req_ds_miss).await?;
     assert_eq!(r_ds_miss.status, StatusCode::NOT_FOUND);
 
-    // 7. apply_smpp_delivery_receipt with real UserOnCallLogTimeline -> updates SmsLog & timeline!
+    // 4. apply_smpp_delivery_receipt with real UserOnCallLogTimeline -> updates SmsLog & timeline!
     let exec_log_id = Uuid::new_v4();
     let exec_tl_id = Uuid::new_v4();
     let uocl_id = Uuid::new_v4();
@@ -532,9 +428,5 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
             .fetch_one(&pool)
             .await?;
     assert_eq!(tl2_status, "Error");
-
-    let fake_provider = FakeProvider::start(StatusCode::OK, "{}").await?;
-    drop(fake_provider);
-    srv.abort();
     Ok(())
 }

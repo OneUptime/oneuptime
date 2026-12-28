@@ -1272,36 +1272,6 @@ pub fn build_speech_attempts(
     attempts
 }
 
-/// Builds TwiML from the first speech attempt in [`build_speech_attempts`] that fits
-/// cleanly within [`MAX_CALL_TWIML_LENGTH`], falling back to the final bare `<Say>`
-/// attempt if every earlier attempt's markup exceeds the limit (`CallService.buildFirstSpokenTwiml`).
-pub fn build_first_spoken_twiml(
-    steps: &[TwimlStep],
-    language: &str,
-    preferred_voice: Option<&str>,
-    record_number_prefixes: &[String],
-) -> (String, CallSpeechOptions) {
-    let attempts = build_speech_attempts(language, preferred_voice, record_number_prefixes);
-    let mut last_result: Option<(String, CallSpeechOptions)> = None;
-    for attempt in attempts {
-        let twiml = build_twiml_for_call_with_speech(steps, &attempt);
-        if utf16_len(&twiml) <= MAX_CALL_TWIML_LENGTH {
-            return (twiml, attempt);
-        }
-        last_result = Some((twiml, attempt));
-    }
-    last_result.unwrap_or_else(|| {
-        let fallback = CallSpeechOptions {
-            voice: None,
-            record_number_prefixes: record_number_prefixes.to_vec(),
-            is_ssml_allowed: false,
-            say_number_template: None,
-        };
-        let twiml = build_twiml_for_call_with_speech(steps, &fallback);
-        (twiml, fallback)
-    })
-}
-
 /// Returns `true` when Twilio rejected a call specifically due to TwiML, SSML, or voice
 /// incompatibility (never for invalid recipient phone numbers, auth failures, or transport errors).
 pub fn is_twilio_twiml_or_voice_error(err: &TelephonyError) -> bool {
@@ -1333,16 +1303,6 @@ pub fn is_twilio_twiml_or_voice_error(err: &TelephonyError) -> bool {
         || lower.contains("invalid voice")
         || lower.contains("say-as")
         || lower.contains("<say")
-}
-
-/// The TwiML a call is placed with: the first of its ways of speaking
-/// ([`build_speech_attempts`]) that fits into Twilio's 4,000 characters.
-pub fn build_twiml_for_call(
-    steps: &[TwimlStep],
-    language: &str,
-    preferred_voice: Option<&str>,
-) -> String {
-    build_first_spoken_twiml(steps, language, preferred_voice, &[]).0
 }
 
 #[cfg(test)]
@@ -1400,18 +1360,15 @@ mod twiml_speech_unit_tests {
                 caller_id: None,
             },
         ];
-        let xml = build_twiml_for_call(&steps, "en", None);
-        assert!(xml.contains("Hello INC-42</Say>"));
+        let xml = build_twiml_for_call_with_speech(&steps, &def_opts);
+        assert!(xml.contains("<Say>Hello INC-42</Say>"));
         assert!(xml.contains(r#"<Pause length="60"/>"#));
         assert!(
             xml.contains(r#"<Dial callerId="+15550000001"><Number>+15551234567</Number></Dial>"#)
         );
         assert!(xml.contains("<Dial><Number>+15559876543</Number></Dial>"));
-        let xml_speech_steps = build_twiml_for_call_with_speech(&steps, &def_opts);
-        assert!(xml_speech_steps.contains("<Say>Hello INC-42</Say>"));
 
-        // Exercise MAX_CALL_TWIML_LENGTH fitting loop in BOTH build_twiml_for_call_with_speech
-        // and build_twiml_for_call!
+        // Long texts are cut to what Twilio takes.
         let huge = "Outage alert on checkout service. ".repeat(300);
         let long_steps = vec![
             TwimlStep::SaySpoken {
@@ -1425,24 +1382,19 @@ mod twiml_speech_unit_tests {
                 code: Some("482913".to_owned()),
             },
         ];
-        let fitted_speech = build_twiml_for_call_with_speech(&long_steps, &speech);
-        assert!(utf16_len(&fitted_speech) <= MAX_CALL_TWIML_LENGTH);
-        let fitted_plain = build_twiml_for_call(&long_steps, "en", None);
-        assert!(utf16_len(&fitted_plain) <= MAX_CALL_TWIML_LENGTH);
+        for speech in [&speech, &def_opts] {
+            let fitted = build_twiml_for_call_with_speech(&long_steps, speech);
+            assert!(utf16_len(&fitted) <= MAX_CALL_TWIML_LENGTH);
+        }
 
-        // Exercise build_first_spoken_twiml fallback (both fitting and oversized non-trimmable Dial list)
-        let (twiml_fb, _opts_fb) =
-            build_first_spoken_twiml(&long_steps, "en", None, &["INC".to_owned()]);
-        assert!(!twiml_fb.is_empty());
+        // There is nothing to cut in a list of numbers.
         let oversized_dials: Vec<TwimlStep> = (0..80)
             .map(|_| TwimlStep::Dial {
                 phone_number: "+15551234567".to_owned(),
                 caller_id: Some("+15559999999".to_owned()),
             })
             .collect();
-        let (over_twiml, over_opts) =
-            build_first_spoken_twiml(&oversized_dials, "fr", Some("Polly.Lea-Neural"), &[]);
+        let over_twiml = build_twiml_for_call_with_speech(&oversized_dials, &def_opts);
         assert!(utf16_len(&over_twiml) > MAX_CALL_TWIML_LENGTH);
-        assert!(over_opts.voice.is_none());
     }
 }

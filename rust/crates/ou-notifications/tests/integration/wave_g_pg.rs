@@ -66,9 +66,8 @@ use ou_notifications::router::incoming_call::{
 };
 use ou_notifications::router::stores::{
     CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, GlobalTelegramConfig,
-    GlobalWhatsAppConfig, NewCallLog, NewMessageLog, NewSmsLog, NewWorkspaceLog,
-    NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
-    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+    GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NotificationDataStore, PgNotificationDataStore,
+    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::UserOnCallPageStatus;
@@ -669,9 +668,6 @@ impl NotificationDataStore for MinimalNotificationStore {
     ) -> Result<(), DbError> {
         Ok(())
     }
-    async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-        Ok("ws-1".to_owned())
-    }
     async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
         Ok(None)
     }
@@ -698,21 +694,11 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
         .is_none());
     assert!(!store.project_channel_is_on("proj", false).await?);
 
-    let msg_log = NewMessageLog {
-        to: "+15551234567".to_owned(),
-        message_text: "hi".to_owned(),
-        status: "Sent".to_owned(),
-        ..NewMessageLog::default()
-    };
-    assert!(store.create_telegram_log(&msg_log).await?.is_none());
-    assert!(store.create_whatsapp_log(&msg_log).await?.is_none());
     assert!(
         store
             .move_sms_log_status("sms-1", Some("Sending"), "Sent", None, None)
             .await?
     );
-    assert!(store.find_server_telegram_bot_token().await?.is_none());
-    assert!(store.find_server_whatsapp_credentials().await?.is_none());
     assert!(store
         .find_workspace_auth_token("proj", "Slack")
         .await?
@@ -736,8 +722,6 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
     store
         .set_call_log_provider_call_id("call-1", "ext-2")
         .await?;
-    store.set_sms_log_cost("sms-1", 10).await?;
-    store.set_call_log_cost("call-1", 25).await?;
     assert!(store.load_server_telephony_config().await?.twilio.is_none());
     assert!(store
         .load_global_telegram_config()
@@ -911,9 +895,6 @@ impl NotificationDataStore for FaultyCallbackStore {
         } else {
             Ok(())
         }
-    }
-    async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-        Ok("w1".to_owned())
     }
     async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
         Ok(None)
@@ -1115,9 +1096,6 @@ impl NotificationDataStore for PollingTestStore {
         _: Option<&str>,
     ) -> Result<(), DbError> {
         Ok(())
-    }
-    async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-        Ok("w".to_owned())
     }
     async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
         Ok(None)

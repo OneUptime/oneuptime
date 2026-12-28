@@ -29,6 +29,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::mqtt_broker::{AskedForFive, Broker};
 use ou_notifications::voice_sms::TwimlStep;
 use ou_workers::catalog::find_job_spec;
@@ -2661,7 +2662,8 @@ async fn smpp_session_close_all() {
 
 /// Regression (#15935): where billing is enabled, a `ChannelDispatcher` SMS, call or WhatsApp
 /// message with no configured cost (0 cents) is held back as `Low Balance` when the project's
-/// balance is `0`, emailing the owners once and reaching no provider.
+/// balance is `0`, emailing the owners once - without a code the message held - and reaching no
+/// provider. Telegram costs nothing where no price is set: its messages go out all the same.
 #[tokio::test]
 async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_zero() -> TestResult
 {
@@ -2684,6 +2686,7 @@ async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_
            SET "enableSmsNotifications" = TRUE,
                "enableCallNotifications" = TRUE,
                "enableWhatsAppNotifications" = TRUE,
+               "enableTelegramNotifications" = TRUE,
                "smsOrCallCurrentBalanceInUSDCents" = 0,
                "enableAutoRechargeSmsOrCallBalance" = FALSE,
                "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE
@@ -2693,6 +2696,12 @@ async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_
     .execute(&pool)
     .await?;
 
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "telegramBotToken" = '123:abc'"#)
+        .execute(&pool)
+        .await?;
+    let (telegram_url, telegram_reqs) =
+        start_recording_http_server(StatusCode::OK, r#"{"ok":true,"result":{"message_id":77}}"#)
+            .await?;
     let (mock_twilio_url, twilio_reqs) =
         start_recording_http_server(StatusCode::CREATED, r#"{"sid":"SM_never_sent"}"#).await?;
 
@@ -2731,15 +2740,20 @@ async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_
         true,
         "https://app.example.com",
     )
-    .with_twilio_base_url(mock_twilio_url);
+    .with_twilio_base_url(mock_twilio_url)
+    .with_telegram_client(TelegramClient::new(telegram_url));
 
     let about = NotificationAbout {
         project_id: Some(project_id),
         ..NotificationAbout::default()
     };
 
+    let of_a_code = NotificationAbout {
+        is_sensitive: true,
+        ..about.clone()
+    };
     let sms_out = dispatcher
-        .send_sms("+14155550123", "Zero-cost SMS on empty balance", &about)
+        .send_sms("+14155550123", "Your code is 482913", &of_a_code)
         .await;
     assert!(!sms_out.sent);
     assert_eq!(sms_out.log_status, "Low Balance");
@@ -2772,11 +2786,23 @@ async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_
     assert!(!whatsapp_out.sent);
     assert_eq!(whatsapp_out.log_status, "Low Balance");
 
+    let telegram_out = dispatcher
+        .send_telegram("1001", "Alert", None, &about)
+        .await;
+    assert!(telegram_out.sent, "{telegram_out:?}");
+    assert_eq!(telegram_reqs.lock().len(), 1);
+
     assert!(twilio_reqs.lock().is_empty(), "nothing reached Twilio");
 
     let owner_emails = transport.take_sent();
     assert_eq!(owner_emails.len(), 1, "owners emailed once");
     assert_eq!(owner_emails[0].to, "zero-cost-owner@acme.test");
+    let told = &owner_emails[0].html;
+    assert!(
+        told.contains("This message is sensitive and is not logged"),
+        "{told}"
+    );
+    assert!(!told.contains("482913"), "{told}");
 
     let sms_status: String = sqlx::query_scalar(
         r#"SELECT "status" FROM "SmsLog" WHERE "projectId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,

@@ -47,7 +47,7 @@ use ou_notifications::messaging_push::{
 };
 use ou_notifications::notification_records::NotificationRecords;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
-// which the Notification service's internal send routes and the workflows check too.
+// which the workflows check too.
 pub use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, register_auto_recharge_handler, AutoRechargeHandler,
     ChannelGateOutcome, MessagingCostConfig, PaidMessagingChannel,

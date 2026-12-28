@@ -4,7 +4,7 @@ use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch};
 use ou_notifications::email_log::clip_text;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
-// which the Notification service's internal send routes and the workflows check too.
+// which the workflows check too.
 use super::*;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_i18n::DEFAULT_LANGUAGE;

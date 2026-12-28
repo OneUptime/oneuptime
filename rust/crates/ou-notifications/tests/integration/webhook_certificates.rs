@@ -3,7 +3,7 @@
 //! HTTPS receiver presenting a certificate a CA made for the test signed, and nothing sent where
 //! the certificate is refused, which says why.
 
-use ou_http_kit::testing::{run_again, TestCa};
+use ou_http_kit::testing::{https_server, run_again, TestCa};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{
     send_signed_webhook_checked, CertificateRefusal, CheckedWebhookDelivery,
@@ -13,8 +13,6 @@ use serde_json::json;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-use crate::support::https_server;
 
 type TestError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), TestError>;

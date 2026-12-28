@@ -15,10 +15,7 @@ use uuid::Uuid;
 use crate::delivery_health::ServerDeliveryReport;
 use crate::email_log::clip_text;
 use crate::messaging_push::MessagingError;
-use crate::notification_records::{
-    record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
-};
-use crate::project_messaging::detects_voicemail;
+use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -294,115 +291,6 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(id.to_string())
     }
 
-    async fn create_telegram_log(&self, record: &NewMessageLog) -> Result<Option<String>, DbError> {
-        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
-            return Ok(None);
-        };
-        let id = Uuid::now_v7();
-        sqlx::query(
-            r#"INSERT INTO "TelegramLog" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "toChatId", "fromBotUsername", "messageText", "telegramMessageId",
-                   "status", "statusMessage", "telegramCostInUSDCents",
-                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
-                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
-                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId", "createdByActorType"
-               ) VALUES (
-                   $1, NOW(), NOW(), 1, $2,
-                   $3, $4, $5, $6,
-                   $7, $8, $9,
-                   $10, $11, $12, $13,
-                   $14, $15, $16, $17,
-                   $18, $19, $20, 'System'
-               )"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(&record.to)
-        .bind(record.from.as_deref())
-        .bind(&record.message_text)
-        .bind(record.provider_message_id.as_deref())
-        .bind(&record.status)
-        .bind(log_words(record.status_message.as_deref()))
-        .bind(record.cost_in_usd_cents)
-        .bind(parse_opt_uuid(record.incident_id.as_ref()))
-        .bind(parse_opt_uuid(record.alert_id.as_ref()))
-        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
-        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
-        .bind(parse_opt_uuid(record.user_id.as_ref()))
-        .bind(parse_opt_uuid(record.team_id.as_ref()))
-        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_escalation_rule_id.as_ref(),
-        ))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_schedule_id.as_ref(),
-        ))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        self.service.announce_insert("TelegramLog", &[id]).await;
-        Ok(Some(id.to_string()))
-    }
-
-    async fn create_whatsapp_log(&self, record: &NewMessageLog) -> Result<Option<String>, DbError> {
-        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
-            return Ok(None);
-        };
-        let id = Uuid::now_v7();
-        sqlx::query(
-            r#"INSERT INTO "WhatsAppLog" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "toNumber", "fromNumber", "messageText", "whatsAppMessageId",
-                   "status", "statusMessage", "whatsAppCostInUSDCents",
-                   "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
-                   "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
-                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId", "userOnCallLogTimelineId", "createdByActorType"
-               ) VALUES (
-                   $1, NOW(), NOW(), 1, $2,
-                   $3, $4, $5, $6,
-                   $7, $8, $9,
-                   $10, $11, $12, $13,
-                   $14, $15, $16, $17,
-                   $18, $19, $20, $21, 'System'
-               )"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(&record.to)
-        .bind(record.from.as_deref())
-        .bind(&record.message_text)
-        .bind(record.provider_message_id.as_deref())
-        .bind(&record.status)
-        .bind(log_words(record.status_message.as_deref()))
-        .bind(record.cost_in_usd_cents)
-        .bind(parse_opt_uuid(record.incident_id.as_ref()))
-        .bind(parse_opt_uuid(record.alert_id.as_ref()))
-        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
-        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
-        .bind(parse_opt_uuid(record.user_id.as_ref()))
-        .bind(parse_opt_uuid(record.team_id.as_ref()))
-        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_escalation_rule_id.as_ref(),
-        ))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_schedule_id.as_ref(),
-        ))
-        .bind(parse_opt_uuid(record.user_on_call_log_timeline_id.as_ref()))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        self.service.announce_insert("WhatsAppLog", &[id]).await;
-        Ok(Some(id.to_string()))
-    }
-
     async fn find_sms_log_for_callback(
         &self,
         sms_log_id: &str,
@@ -636,104 +524,6 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(moved.rows_affected() == 1)
     }
 
-    async fn create_webhook_log(&self, record: &NewWebhookLog) -> Result<String, DbError> {
-        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
-            return Ok(Uuid::now_v7().to_string());
-        };
-        let id = Uuid::now_v7();
-        let now: DateTime<Utc> = Utc::now();
-        let webhook_url = clip_text(&record.webhook_url, 500);
-        let status_message = record.status_message.as_deref().map(|s| clip_text(s, 500));
-        sqlx::query(
-            r#"
-            INSERT INTO "WebhookLog" (
-                "_id", "projectId", "webhookUrl", "requestBody",
-                "responseStatusCode", "responseBody", "statusMessage",
-                "status", "attempts",
-                "incidentId", "userId", "alertId", "monitorId",
-                "scheduledMaintenanceId", "statusPageId", "statusPageAnnouncementId",
-                "teamId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                "onCallDutyPolicyScheduleId",
-                "createdAt", "updatedAt", "version", "createdByActorType"
-            ) VALUES (
-                $1, $2, $3, $4,
-                $5, $6, $7,
-                $8, $9,
-                $10, $11, $12, $13,
-                $14, $15, $16,
-                $17, $18, $19,
-                $20,
-                $21, $21, 1, 'System'
-            )
-            "#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .bind(webhook_url)
-        .bind(record.request_body.as_deref())
-        .bind(record.response_status_code)
-        .bind(record.response_body.as_deref())
-        .bind(status_message.as_deref())
-        .bind(&record.status)
-        .bind(record.attempts)
-        .bind(parse_opt_uuid(record.incident_id.as_ref()))
-        .bind(parse_opt_uuid(record.user_id.as_ref()))
-        .bind(parse_opt_uuid(record.alert_id.as_ref()))
-        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
-        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
-        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
-        .bind(parse_opt_uuid(record.team_id.as_ref()))
-        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_escalation_rule_id.as_ref(),
-        ))
-        .bind(parse_opt_uuid(
-            record.on_call_duty_policy_schedule_id.as_ref(),
-        ))
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        self.service.announce_insert("WebhookLog", &[id]).await;
-        Ok(id.to_string())
-    }
-
-    async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError> {
-        let id = Uuid::now_v7();
-        let now: DateTime<Utc> = Utc::now();
-        sqlx::query(
-            r#"
-            INSERT INTO "WorkspaceNotificationLog" (
-                "_id", "projectId", "workspaceType", "channelId", "channelName",
-                "threadId", "message", "status", "statusMessage", "userId",
-                "incidentId", "alertId", "createdAt", "updatedAt", "version", "createdByActorType"
-            ) VALUES (
-                $1, $2, $3, $4, $5,
-                $6, $7, $8, $9, $10,
-                $11, $12, $13, $13, 1, 'System'
-            )
-            "#,
-        )
-        .bind(id)
-        .bind(parse_opt_uuid(record.project_id.as_ref()))
-        .bind(&record.workspace_type)
-        .bind(record.channel_id.as_deref())
-        .bind(record.channel_name.as_deref())
-        .bind(record.thread_id.as_deref())
-        .bind(&record.message)
-        .bind(&record.status)
-        .bind(record.status_message.as_deref())
-        .bind(parse_opt_uuid(record.user_id.as_ref()))
-        .bind(parse_opt_uuid(record.incident_id.as_ref()))
-        .bind(parse_opt_uuid(record.alert_id.as_ref()))
-        .bind(now)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(id.to_string())
-    }
-
     async fn find_user_contact(&self, user_id: &str) -> Result<Option<UserContactRecord>, DbError> {
         let Ok(uuid) = parse_uuid(user_id) else {
             return Ok(None);
@@ -816,44 +606,6 @@ impl NotificationDataStore for PgNotificationDataStore {
             });
         }
         Ok(devices)
-    }
-
-    async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
-        let Some(table) = find_table("GlobalConfig") else {
-            return Ok(None);
-        };
-        let mut select = Map::new();
-        select.insert("telegramBotToken".to_owned(), Value::Bool(true));
-        let Some(row) = self
-            .service
-            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
-            .await?
-        else {
-            return Ok(None);
-        };
-        Ok(pg_string_field(&row, "telegramBotToken"))
-    }
-
-    async fn find_server_whatsapp_credentials(&self) -> Result<Option<(String, String)>, DbError> {
-        let Some(table) = find_table("GlobalConfig") else {
-            return Ok(None);
-        };
-        let mut select = Map::new();
-        select.insert("metaWhatsAppAccessToken".to_owned(), Value::Bool(true));
-        select.insert("metaWhatsAppPhoneNumberId".to_owned(), Value::Bool(true));
-        let Some(row) = self
-            .service
-            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
-            .await?
-        else {
-            return Ok(None);
-        };
-        let token = pg_string_field(&row, "metaWhatsAppAccessToken");
-        let phone_id = pg_string_field(&row, "metaWhatsAppPhoneNumberId");
-        Ok(match (token, phone_id) {
-            (Some(t), Some(p)) => Some((t, p)),
-            _ => None,
-        })
     }
 
     async fn find_workspace_auth_token(
@@ -1062,59 +814,6 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(provider_call_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn is_project_voicemail_detection_enabled(
-        &self,
-        project_id: &str,
-    ) -> Result<bool, DbError> {
-        let Ok(uuid) = parse_uuid(project_id) else {
-            return Ok(true);
-        };
-        let is_on = detects_voicemail(&self.pool, uuid).await;
-        is_on.map_err(|error| DbError::Database(error.to_string()))
-    }
-
-    async fn set_sms_log_cost(
-        &self,
-        sms_log_id: &str,
-        cost_in_usd_cents: i32,
-    ) -> Result<(), DbError> {
-        let uuid = parse_uuid(sms_log_id)?;
-        sqlx::query(
-            r#"
-            UPDATE "SmsLog"
-            SET "smsCostInUSDCents" = $2, "updatedAt" = NOW()
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .bind(cost_in_usd_cents)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn set_call_log_cost(
-        &self,
-        call_log_id: &str,
-        cost_in_usd_cents: i32,
-    ) -> Result<(), DbError> {
-        let uuid = parse_uuid(call_log_id)?;
-        sqlx::query(
-            r#"
-            UPDATE "CallLog"
-            SET "callCostInUSDCents" = $2, "updatedAt" = NOW()
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .bind(cost_in_usd_cents)
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
@@ -1351,18 +1050,6 @@ impl NotificationDataStore for PgNotificationDataStore {
             &PROVIDER_REPORT_MOVES_ON_FROM,
         )
         .await
-    }
-
-    async fn record_on_call_timeline_send_result(
-        &self,
-        timeline_id: &str,
-        is_sent: bool,
-        status_message: &str,
-    ) -> Result<bool, DbError> {
-        let Ok(uuid) = parse_uuid(timeline_id) else {
-            return Ok(false);
-        };
-        record_send_result_via_service(&self.service, uuid, is_sent, status_message).await
     }
 
     async fn is_on_call_timeline_answered(&self, timeline_id: &str) -> Result<bool, DbError> {

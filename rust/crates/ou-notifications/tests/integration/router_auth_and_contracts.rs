@@ -10,14 +10,13 @@
 //!   structured 400 BadData JSON error bodies on malformed JSON and missing fields,
 //!   and `GET /smtp-config/aws-role-setup` trust policy generation.
 use crate::router_support::{
-    delete_with_headers, get_with_headers, post_json, post_json_with_headers, router, send,
-    FakeProvider, RecordingMailTransport, TestAuthFixture, TestResult,
+    delete_with_headers, get_with_headers, post_json_with_headers, router, send, FakeProvider,
+    RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use ou_base_api::McpDelegationClaims;
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
-use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::voice_sms::TwilioClient;
@@ -512,102 +511,12 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
 }
 
 #[tokio::test]
-async fn node_camelcase_wire_payloads_and_structured_malformed_json_errors() -> TestResult {
+async fn a_body_that_is_not_json_is_refused_in_json() -> TestResult {
     let auth = TestAuthFixture::build()?;
-    let upstream = FakeProvider::start(
-        StatusCode::OK,
-        r#"{"ok":true,"sid":"SM99","result":{"message_id":42},"messages":[{"id":"wamid.99"}]}"#,
-    )
-    .await?;
+    let state = NotificationRouterState::default();
+    let app = router(state.with_auth_resolver(Arc::clone(&auth.resolver) as _));
 
-    let state = NotificationRouterState {
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            "AC999",
-            "tok",
-            "+15550001111",
-            Some(upstream.base_url.clone()),
-        ))),
-        telegram_client: Some(Arc::new(TelegramClient::new(&upstream.base_url))),
-        telegram_bot_token: Some("999:SERVER-BOT-TOKEN".to_owned()),
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&upstream.base_url))),
-        whatsapp_access_token: Some("SERVER-WA-TOKEN".to_owned()),
-        whatsapp_phone_number_id: Some("10002000".to_owned()),
-        ..NotificationRouterState::default()
-    }
-    .with_auth_resolver(Arc::clone(&auth.resolver) as _);
-    let app = router(state);
-
-    // 1. Node `/sms/send` with wire-wrapped Phone & camelCase `message` -> 200 {}
-    let sms = post_json(
-        &app,
-        "/api/notification/sms/send",
-        &json!({
-            "to": { "_type": "Phone", "value": "+14155550199" },
-            "message": "Database primary failover complete",
-            "isSensitive": false
-        }),
-    )
-    .await?;
-    assert_eq!(sms.status, StatusCode::OK);
-    assert_eq!(sms.json()?, json!({}));
-
-    // 2. Node `/call/make-call` with `callRequest: { to, data: [...] }` -> 200 {}
-    let call = post_json(
-        &app,
-        "/api/notification/call/make-call",
-        &json!({
-            "callRequest": {
-                "to": { "_type": "Phone", "value": "+14155550199" },
-                "data": [
-                    { "type": "Say", "sayMessage": "Incident INC-42 triggered." },
-                    { "type": "Hangup" }
-                ]
-            }
-        }),
-    )
-    .await?;
-    assert_eq!(call.status, StatusCode::OK);
-    assert_eq!(call.json()?, json!({}));
-
-    // 3. Node `/telegram/send` using camelCase fields + server bot token (no bot_token in body!) -> 200 {}
-    let tg = post_json(
-        &app,
-        "/api/notification/telegram/send",
-        &json!({
-            "to": "-100999",
-            "body": "<b>Alert</b>",
-            "parseMode": "HTML",
-            "disableWebPagePreview": true
-        }),
-    )
-    .await?;
-    assert_eq!(tg.status, StatusCode::OK);
-    assert_eq!(tg.json()?, json!({}));
-
-    // 4. Node `/whatsapp/send` using camelCase fields + server credentials -> 200 {}
-    let wa = post_json(
-        &app,
-        "/api/notification/whatsapp/send",
-        &json!({
-            "to": "+14155550199",
-            "templateName": "oneuptime_alert",
-            "languageCode": "en_US",
-            "templateText": "Alert: {{1}}",
-            "orderedParamNames": ["title"],
-            "variables": { "title": "API Down" }
-        }),
-    )
-    .await?;
-    assert_eq!(wa.status, StatusCode::OK);
-    assert_eq!(wa.json()?, json!({}));
-
-    // 5. Malformed JSON on every send/user route yields structured Node JSON 400 error (not plain text).
     for path in [
-        "/sms/send",
-        "/call/make-call",
-        "/telegram/send",
-        "/whatsapp/send",
-        "/webhook/send",
         "/smtp-config/test",
         "/server-test/email",
         "/phone-number/search",

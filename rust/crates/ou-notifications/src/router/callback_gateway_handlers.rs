@@ -1,4 +1,4 @@
-//! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway send/test/callback handlers.
+//! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway test/callback handlers.
 
 use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provider_kind_db_name};
 use super::provider_reports::{
@@ -9,9 +9,8 @@ use super::*;
 use crate::delivery_reports::provider_config_of_query;
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::{
-    build_call_and_sms_gateway_payload, delivery_status_line, telephony_failure_reason,
-    verify_gateway_status_callback, verify_twilio_webhook_signature, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, CallEnd, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    delivery_status_line, telephony_failure_reason, verify_gateway_status_callback,
+    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallEnd,
     TelephonyError, TelephonyProviderKind, TwilioClient, VoicemailMessage,
 };
 use axum::body::Bytes;
@@ -20,11 +19,9 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use ou_wire::ExceptionCode;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -435,113 +432,36 @@ pub(super) async fn handle_incoming_call_webhook(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct GatewaySendRequest {
-    event: CallAndSmsGatewayEvent,
-    id: String,
-    to: Option<String>,
-    message: String,
-    #[serde(default, alias = "isSensitive")]
-    is_sensitive: bool,
-    project: Option<(String, String)>,
-    actions: Option<GatewayActionLinks>,
-    #[serde(default, alias = "inLanguage")]
-    in_language: Option<GatewayInLanguage>,
-    #[serde(default, alias = "statusCallbackUrl")]
-    status_callback_url: Option<String>,
-}
-
-pub(super) async fn handle_call_and_sms_gateway_send(
-    State(state): State<Arc<NotificationRouterState>>,
-    headers: HeaderMap,
-    raw: Bytes,
-) -> Response {
-    let request_id = answers::request_id(&headers);
-    let body = match answers::express_body(&headers, &raw, &request_id) {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let req: GatewaySendRequest = match serde_json::from_value(body) {
-        Ok(r) => r,
-        Err(e) => {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                &format!("Invalid gateway request: {e}"),
-                &request_id,
-            );
-        }
-    };
-    send_gateway_request(&state, req, &request_id).await
-}
-
+/// `POST /call-and-sms-gateway/test`: asks the server's gateway whether it takes a message, and
+/// answers how that went.
 pub(super) async fn handle_call_and_sms_gateway_test(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
-    raw: Bytes,
 ) -> Response {
     let request_id = answers::request_id(&headers);
-    let body = match answers::express_body(&headers, &raw, &request_id) {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let mut req: GatewaySendRequest = match serde_json::from_value(body) {
-        Ok(r) => r,
-        Err(e) => {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                &format!("Invalid gateway test request: {e}"),
-                &request_id,
-            );
-        }
-    };
-    req.event = CallAndSmsGatewayEvent::Test;
-    send_gateway_request(&state, req, &request_id).await
-}
-
-async fn send_gateway_request(
-    state: &NotificationRouterState,
-    req: GatewaySendRequest,
-    request_id: &str,
-) -> Response {
     let server = match (&state.gateway_client, &state.data_store) {
         (None, Some(store)) => match store.load_server_telephony_config().await {
             Ok(server) => server,
-            Err(error) => return answers::db_error_answer(&error, request_id),
+            Err(error) => return answers::db_error_answer(&error, &request_id),
         },
         _ => ServerTelephonyConfig::default(),
     };
-    let gateway = match req.event {
-        CallAndSmsGatewayEvent::Sms => server.gateway_config(false),
-        CallAndSmsGatewayEvent::Call => server.gateway_config(true),
-        CallAndSmsGatewayEvent::Test => server.any_gateway(),
-    };
+    let gateway = server.any_gateway();
     let gateway = gateway.map(|(url, secret)| CallAndSmsGatewayClient::new(url, secret));
     let Some(client) = state.gateway_client.as_deref().or(gateway.as_ref()) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Call and SMS gateway is not configured.",
-            request_id,
+            &request_id,
         );
     };
-    let input = GatewayPayloadInput {
-        event: req.event,
-        id: req.id,
-        sent_at: Utc::now(),
-        to: req.to,
-        message: req.message,
-        is_sensitive: req.is_sensitive,
-        project: req.project,
-        actions: req.actions,
-        in_language: req.in_language,
-        status_callback_url: req.status_callback_url,
-    };
-    let payload = build_call_and_sms_gateway_payload(&input);
-    let outcome = client.send(req.event, &payload).await;
-    if outcome.delivered {
-        (StatusCode::OK, Json(outcome)).into_response()
-    } else {
-        (StatusCode::BAD_GATEWAY, Json(outcome)).into_response()
-    }
+    let outcome = client.send_test(CallAndSmsGatewayEvent::Test, None).await;
+    let answer = json!({
+        "ok": outcome.delivered,
+        "statusCode": outcome.status_code,
+        "message": outcome.message,
+    });
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 fn map_gateway_sms_status(raw: &str) -> Option<&'static str> {

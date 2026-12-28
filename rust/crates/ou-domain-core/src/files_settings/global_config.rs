@@ -784,21 +784,8 @@ pub(super) async fn global_config_test_call_sms_gateway(
         _ => CallAndSmsGatewayEvent::Test,
     };
 
-    let gw_payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-        event,
-        id: Uuid::new_v4().to_string(),
-        sent_at: Utc::now(),
-        to: to.clone(),
-        message: "This is a test request from OneUptime to check your Call and SMS Gateway."
-            .to_string(),
-        is_sensitive: false,
-        project: None,
-        actions: None,
-        in_language: None,
-        status_callback_url: None,
-    });
-    let gw_client = CallAndSmsGatewayClient::new(gw_url, gw_secret);
-    let outcome = gw_client.send(event, &gw_payload).await;
+    let gateway = CallAndSmsGatewayClient::new(gw_url, gw_secret);
+    let outcome = gateway.send_test(event, to.clone()).await;
     let mut resp = Map::new();
     resp.insert("ok".to_string(), json!(outcome.delivered));
     resp.insert("delivered".to_string(), json!(outcome.delivered));

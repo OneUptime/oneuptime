@@ -4,7 +4,7 @@
 
 use ou_markdown::{utf16_len, MAX_CALL_TWIML_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_notifications::voice_sms::CallSentence;
-use ou_notifications::{build_twiml_for_call, TwimlStep};
+use ou_notifications::{build_twiml_for_call_with_speech, CallSpeechOptions, TwimlStep};
 
 const DOC_START: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#;
 /// By the account's own voice, as none was chosen.
@@ -27,7 +27,7 @@ fn gather(timeout_seconds: u32, no_input_message: Option<&str>) -> TwimlStep {
 }
 
 fn twiml(steps: &[TwimlStep]) -> String {
-    build_twiml_for_call(steps, "en-US", None)
+    build_twiml_for_call_with_speech(steps, &CallSpeechOptions::default())
 }
 
 #[test]
@@ -208,7 +208,11 @@ fn only_a_voice_that_twilio_has_is_asked_for() {
         ),
         ("Polly.Nobody", "<Say>Hi</Say>"),
     ] {
-        let xml = build_twiml_for_call(&[say("Hi")], "en", Some(voice));
+        let speech = CallSpeechOptions {
+            voice: Some(voice.to_owned()),
+            ..CallSpeechOptions::default()
+        };
+        let xml = build_twiml_for_call_with_speech(&[say("Hi")], &speech);
         assert_eq!(xml, format!("{DOC_START}{say_hi}</Response>"));
     }
 }

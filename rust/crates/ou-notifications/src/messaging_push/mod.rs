@@ -26,7 +26,6 @@ pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc};
 pub(super) use http::header::InvalidHeaderValue;
 pub(super) use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-pub(super) use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 pub(super) use ou_delivery_ledger::reason::ReasonSource;
 pub(super) use ou_http_kit::{
     certificate_name_mismatch, certificate_problem, pinned_client, sign_oneuptime_webhook,
@@ -41,7 +40,6 @@ pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::net::IpAddr;
-pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
 pub(super) use thiserror::Error;
 pub(super) use url::{Host, Url};
@@ -60,15 +58,6 @@ pub use webhooks::*;
 
 /// Meta WhatsApp Cloud API version.
 pub const WHATSAPP_GRAPH_API_VERSION: &str = "v23.0";
-/// How long a WhatsApp send counts as on its way once its log is written (Node
-/// `App/FeatureSet/Notification/API/WhatsApp.ts` `SEND_ON_ITS_WAY_FOR_MS`, `5m`): the log
-/// is written just before the message goes to Meta, and gets the message's id with Meta's
-/// answer, a moment later. A send on its way longer than this is one that never finished.
-pub const WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS: i64 = 5 * 60;
-/// How recent a status of a message no log has the id of yet must be — by the time Meta
-/// says it happened — for Meta to be asked to send it again (Node `API/WhatsApp.ts`
-/// `STATUS_SENT_AGAIN_WITHIN_MS`, `10m`).
-pub const WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS: i64 = 10 * 60;
 /// Expo push messages chunk size (`100`).
 pub const EXPO_PUSH_CHUNK_SIZE: usize = 100;
 /// Expo push receipt IDs polled per request (`300`).
@@ -649,190 +638,6 @@ pub const fn can_transition_whatsapp_status(
                 WhatsAppDeliveryStatus::Read
             )
     )
-}
-
-/// Whether a WhatsApp message is being handed to Meta, as Node's `isSendOnItsWay`
-/// (`App/FeatureSet/Notification/API/WhatsApp.ts`) finds it: one went to Meta less than
-/// [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`] ago and Meta's answer — with the message's
-/// id, which its statuses name — is not in yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WhatsAppSending {
-    /// A message is on its way to Meta.
-    OnItsWay,
-    /// No message is on its way to Meta.
-    NoneOnItsWay,
-}
-
-/// The answer to a status of a message no log has the id of yet, as Node's
-/// `API/WhatsApp.ts` gives it: `503`, which has Meta send the status again, only when
-/// the status happened at most [`WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS`] ago
-/// (`isRecentStatus`; a time ahead of the clock, a negative age, is recent) while a
-/// message is on its way to Meta (`isSendOnItsWay`), whose id may be the one the status
-/// names; else `200`, and a status of a message no log will ever have — one another app
-/// on the business account sent, say — is not asked for again.
-pub const fn whatsapp_unknown_id_http_status(
-    event_age_secs: i64,
-    sending: WhatsAppSending,
-) -> StatusCode {
-    if matches!(sending, WhatsAppSending::OnItsWay)
-        && event_age_secs <= WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS
-    {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::OK
-    }
-}
-
-/// The key the WhatsApp sends on their way are kept under, after the cache's prefix.
-pub const WHATSAPP_SENDS_ON_THEIR_WAY_KEY: &str = "whatsapp:sends-on-their-way";
-
-/// How long a send waits at most for the lock on the sends on their way; past it, it
-/// writes without the lock rather than hold up the message.
-const WHATSAPP_SENDS_LOCK_TRIES: usize = 50;
-const WHATSAPP_SENDS_LOCK_WAIT: Duration = Duration::from_millis(20);
-const WHATSAPP_SENDS_LOCK_TTL: Duration = Duration::from_secs(5);
-
-/// The WhatsApp messages handed to Meta whose answer is not in yet, each by when it was
-/// handed over: what Node's `isSendOnItsWay` finds as WhatsApp logs written `Queued`,
-/// with no message id yet, created less than `SEND_ON_ITS_WAY_FOR_MS` (five minutes)
-/// ago. Node reads its logs, which every replica shares; these are kept in the cache
-/// every replica shares (Valkey), as one map of each send to the millisecond it
-/// started, each counted for those five minutes and the map gone five minutes after
-/// its last change, so a send that never finished stops counting as Node's does.
-pub struct WhatsAppSendsOnTheirWay {
-    cache: Arc<dyn CacheBackend>,
-    lock: Arc<dyn DistributedLock>,
-    key: String,
-}
-
-impl std::fmt::Debug for WhatsAppSendsOnTheirWay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WhatsAppSendsOnTheirWay")
-            .field("key", &self.key)
-            .finish()
-    }
-}
-
-/// Kept in this process alone: for one replica, and for tests.
-impl Default for WhatsAppSendsOnTheirWay {
-    fn default() -> Self {
-        let local = Arc::new(LocalCacheBackend::new(1_000));
-        Self::new(Arc::clone(&local) as Arc<dyn CacheBackend>, local, "")
-    }
-}
-
-impl WhatsAppSendsOnTheirWay {
-    /// Sends on their way kept in `cache`, changed under `lock`, under
-    /// `{key_prefix}`[`WHATSAPP_SENDS_ON_THEIR_WAY_KEY`].
-    pub fn new(
-        cache: Arc<dyn CacheBackend>,
-        lock: Arc<dyn DistributedLock>,
-        key_prefix: &str,
-    ) -> Self {
-        Self {
-            cache,
-            lock,
-            key: format!("{key_prefix}{WHATSAPP_SENDS_ON_THEIR_WAY_KEY}"),
-        }
-    }
-
-    /// Counts a message as on its way, until [`Self::finish`] is given what this returns:
-    /// once Meta's answer is in and the message's id, if it got one, is written.
-    pub async fn start(&self) -> WhatsAppSendOnItsWay {
-        let send = WhatsAppSendOnItsWay {
-            id: uuid::Uuid::new_v4().to_string(),
-        };
-        let started_ms = Utc::now().timestamp_millis();
-        self.change(|sends| {
-            sends.insert(send.id.clone(), json!(started_ms));
-        })
-        .await;
-        send
-    }
-
-    /// The message `send` is no longer on its way.
-    pub async fn finish(&self, send: WhatsAppSendOnItsWay) {
-        self.change(|sends| {
-            sends.remove(&send.id);
-        })
-        .await;
-    }
-
-    /// Whether, at `now_ms` (milliseconds since the epoch), a message handed to Meta less
-    /// than [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`] before is still on its way. When the
-    /// cache cannot be read, one may be: the status is asked for again.
-    pub async fn at(&self, now_ms: i64) -> WhatsAppSending {
-        let Ok(stored) = self.cache.get(&self.key).await else {
-            return WhatsAppSending::OnItsWay;
-        };
-        if Self::read(stored)
-            .values()
-            .filter_map(Value::as_i64)
-            .any(|started_ms| Self::is_within_window(started_ms, now_ms))
-        {
-            WhatsAppSending::OnItsWay
-        } else {
-            WhatsAppSending::NoneOnItsWay
-        }
-    }
-
-    fn is_within_window(started_ms: i64, now_ms: i64) -> bool {
-        now_ms.saturating_sub(started_ms) < WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS * 1000
-    }
-
-    /// The sends a stored map holds; none for a map that is not there or not one.
-    fn read(stored: Option<String>) -> Map<String, Value> {
-        serde_json::from_str(&stored.unwrap_or_default()).unwrap_or_default()
-    }
-
-    /// Changes the map under the lock, leaving out the sends whose five minutes are
-    /// over. A cache that fails leaves the map as it was: the send still goes out.
-    async fn change(&self, change: impl FnOnce(&mut Map<String, Value>)) {
-        let lock_key = format!("{}:lock", self.key);
-        let mut lease = None;
-        for _ in 0..WHATSAPP_SENDS_LOCK_TRIES {
-            lease = self
-                .lock
-                .acquire(&lock_key, WHATSAPP_SENDS_LOCK_TTL)
-                .await
-                .ok()
-                .flatten();
-            if lease.is_some() {
-                break;
-            }
-            tokio::time::sleep(WHATSAPP_SENDS_LOCK_WAIT).await;
-        }
-        let now_ms = Utc::now().timestamp_millis();
-        let stored = self.cache.get(&self.key).await.unwrap_or_default();
-        let mut sends = Self::read(stored);
-        sends.retain(|_, started| {
-            started
-                .as_i64()
-                .is_some_and(|started_ms| Self::is_within_window(started_ms, now_ms))
-        });
-        change(&mut sends);
-        let window = Duration::from_secs(WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS.unsigned_abs());
-        let written = if sends.is_empty() {
-            self.cache.delete(&self.key).await
-        } else {
-            let text = Value::Object(sends).to_string();
-            self.cache.set(&self.key, text, window).await
-        };
-        let released = match lease {
-            Some(lease) => self.lock.release(&lease).await.map(|_| ()),
-            None => Ok(()),
-        };
-        if let Err(error) = written.and(released) {
-            tracing::warn!("WhatsApp sends on their way could not be kept: {error}");
-        }
-    }
-}
-
-/// A WhatsApp message on its way to Meta, until given to
-/// [`WhatsAppSendsOnTheirWay::finish`].
-#[derive(Debug)]
-pub struct WhatsAppSendOnItsWay {
-    id: String,
 }
 
 /// Verifies Meta's `X-Hub-Signature-256: sha256=<hex>` header over raw request bytes.

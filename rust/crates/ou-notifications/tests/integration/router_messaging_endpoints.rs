@@ -1,22 +1,19 @@
-//! The notification router's Telegram, WhatsApp, outgoing webhook, Expo push
-//! relay and server test endpoints, with the providers faked on 127.0.0.1.
+//! What Telegram and Meta send the notification router, and the master admin's test sends, with the
+//! providers faked on 127.0.0.1.
 use crate::router_support::{
-    assert_unexplained, counted_fields, keyed_router, post_json, post_json_with_headers, router,
-    send, serve, FakeProvider, OwnLedger, RecordingMailTransport, Reply, TestAuthFixture,
-    TestResult,
+    counted_fields, keyed_router, post_json_with_headers, router, send, FakeProvider, OwnLedger,
+    RecordingMailTransport, Reply, TestAuthFixture, TestResult,
 };
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use chrono::Utc;
-use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
-use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus};
+use ou_http_kit::sign_oneuptime_webhook;
+use ou_notifications::messaging_push::WhatsAppDeliveryStatus;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use ou_notifications::whatsapp_store::InMemoryWhatsAppStatusStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::Notify;
 
 // ----------------------------------------------------------------------------
 // Telegram
@@ -24,89 +21,6 @@ use tokio::sync::Notify;
 
 /// A webhook secret as Node mints one: 32 to 100 characters of `[A-Za-z0-9_-]`.
 const TELEGRAM_SECRET: &str = "tg_secret_0123456789abcdefghijklmnopqrstuvwxyz";
-
-fn telegram_send_body() -> Value {
-    json!({ "chat_id": "-1001", "text": "<b>Down</b>", "parse_mode": "HTML" })
-}
-
-#[tokio::test]
-async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResult {
-    let telegram =
-        FakeProvider::start(StatusCode::OK, r#"{"ok":true,"result":{"message_id":77}}"#).await?;
-    let app = router(NotificationRouterState {
-        telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
-        telegram_bot_token: Some("123456:ABC-token".to_owned()),
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({}));
-    let request = telegram.single_request()?;
-    assert_eq!(request.path, "/bot123456:ABC-token/sendMessage");
-    let payload = request.json()?;
-    assert_eq!(payload["chat_id"], "-1001");
-    assert_eq!(payload["text"], "<b>Down</b>");
-    assert_eq!(payload["parse_mode"], "HTML");
-    Ok(())
-}
-
-#[tokio::test]
-async fn telegram_send_ignores_caller_supplied_bot_token_when_server_token_is_unset() -> TestResult
-{
-    let telegram =
-        FakeProvider::start(StatusCode::OK, r#"{"ok":true,"result":{"message_id":77}}"#).await?;
-    let app = router(NotificationRouterState {
-        telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(
-        &app,
-        "/telegram/send",
-        &json!({ "bot_token": "attacker:token", "chat_id": "-1001", "text": "hi" }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error()?, "Telegram bot token is not configured.");
-    assert!(telegram.requests().is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
-    let telegram = FakeProvider::start(
-        StatusCode::BAD_REQUEST,
-        r#"{"ok":false,"description":"Bad Request: chat not found"}"#,
-    )
-    .await?;
-    let app = router(NotificationRouterState {
-        telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
-        telegram_bot_token: Some("123456:ABC-token".to_owned()),
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
-
-    assert_unexplained(&reply)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn telegram_send_answers_400_without_a_telegram_client() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.error()?,
-        "Telegram bot is not configured on this server."
-    );
-    Ok(())
-}
 
 async fn telegram_update(
     configured_secret: Option<&str>,
@@ -180,111 +94,6 @@ async fn telegram_webhook_refuses_an_authenticated_body_that_is_not_json() -> Te
 // ----------------------------------------------------------------------------
 
 const WHATSAPP_APP_SECRET: &str = "meta-app-secret";
-
-fn whatsapp_send_body() -> Value {
-    json!({
-        "to": "+15557654321",
-        "template_name": "oneuptime_alert",
-        "language_code": "en_US",
-        "template_text": "Alert: {{1}}",
-        "ordered_param_names": ["title"],
-        "variables": { "title": "Checkout API is down" }
-    })
-}
-
-#[tokio::test]
-async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_id() -> TestResult {
-    let meta = FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?;
-    let state = Arc::new(NotificationRouterState {
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
-        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
-        whatsapp_phone_number_id: Some("1098765432".to_owned()),
-        ..NotificationRouterState::default()
-    });
-    let app = keyed_router(Arc::clone(&state));
-
-    let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({}));
-    let request = meta.single_request()?;
-    // The access token authenticates; it must never travel in the URL.
-    assert_eq!(request.path, "/v23.0/1098765432/messages");
-    assert_eq!(
-        request.header("authorization"),
-        Some("Bearer EAAG-access-token")
-    );
-    let payload = request.json()?;
-    assert_eq!(payload["to"], "+15557654321");
-    assert_eq!(payload["template"]["name"], "oneuptime_alert");
-    assert_eq!(
-        payload["template"]["components"][0]["parameters"][0]["text"],
-        "Checkout API is down"
-    );
-    assert_eq!(
-        state.whatsapp_statuses.get_status("wamid.1").await?,
-        Some(WhatsAppDeliveryStatus::Sent)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn whatsapp_send_ignores_caller_supplied_credentials_when_server_config_is_unset(
-) -> TestResult {
-    let meta = FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?;
-    let app = router(NotificationRouterState {
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(
-        &app,
-        "/whatsapp/send",
-        &json!({
-            "phone_number_id": "attacker-phone",
-            "access_token": "attacker-token",
-            "to": "+15557654321",
-            "template_name": "oneuptime_alert"
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error()?, "WhatsApp credentials are not configured.");
-    assert!(meta.requests().is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
-    let meta = FakeProvider::start(
-        StatusCode::BAD_REQUEST,
-        r#"{"error":{"message":"(#132001) Template name does not exist"}}"#,
-    )
-    .await?;
-    let app = router(NotificationRouterState {
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
-        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
-        whatsapp_phone_number_id: Some("1098765432".to_owned()),
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-
-    assert_unexplained(&reply)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn whatsapp_send_answers_400_without_a_whatsapp_client() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error()?, "WhatsApp is not configured on this server.");
-    Ok(())
-}
 
 async fn whatsapp_verify(
     configured: Option<&str>,
@@ -388,13 +197,23 @@ fn signed(body: &str) -> Option<String> {
     Some(sign_oneuptime_webhook(WHATSAPP_APP_SECRET, body.as_bytes()))
 }
 
+/// A server whose logs name the messages in `known`.
 fn whatsapp_state(known: &[(&str, WhatsAppDeliveryStatus)]) -> Arc<NotificationRouterState> {
-    let store = Arc::new(InMemoryWhatsAppStatusStore::with_statuses(
-        known.iter().copied(),
-    ));
+    let known = known.iter().copied();
+    whatsapp_logs(Arc::new(InMemoryWhatsAppStatusStore::with_statuses(known)))
+}
+
+/// A server with a message on its way to Meta, which did not say yet what it calls it.
+fn whatsapp_sending() -> Arc<NotificationRouterState> {
+    let logs = Arc::new(InMemoryWhatsAppStatusStore::new());
+    logs.send_one();
+    whatsapp_logs(logs)
+}
+
+fn whatsapp_logs(logs: Arc<InMemoryWhatsAppStatusStore>) -> Arc<NotificationRouterState> {
     let state = NotificationRouterState {
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
-        whatsapp_statuses: store,
+        whatsapp_statuses: logs,
         ..NotificationRouterState::default()
     };
     Arc::new(state)
@@ -454,39 +273,6 @@ async fn whatsapp_event_of_another_object_or_shape_changes_nothing() -> TestResu
     Ok(())
 }
 
-/// A fake Meta that holds every send until `release` is notified, and notifies
-/// `received` when one comes: a send on its way for as long as a test needs.
-struct HeldMeta {
-    base_url: String,
-    received: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl HeldMeta {
-    async fn start(answer: &'static str) -> Result<Self, std::io::Error> {
-        let received = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let (on_receipt, on_release) = (Arc::clone(&received), Arc::clone(&release));
-        let app = axum::Router::new().fallback(move || {
-            let (on_receipt, on_release) = (Arc::clone(&on_receipt), Arc::clone(&on_release));
-            async move {
-                on_receipt.notify_one();
-                on_release.notified().await;
-                (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "application/json")],
-                    answer,
-                )
-            }
-        });
-        Ok(Self {
-            base_url: serve(app).await?,
-            received,
-            release,
-        })
-    }
-}
-
 /// A status event for `statuses`, each `(id, status)` dated now.
 fn statuses_now(statuses: &[(&str, &str)]) -> String {
     let now = Utc::now().timestamp().to_string();
@@ -501,26 +287,13 @@ fn statuses_now(statuses: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_is_on_its_way(
 ) -> TestResult {
-    let meta = HeldMeta::start(r#"{"messages":[{"id":"wamid.late"}]}"#).await?;
-    let statuses = Arc::new(InMemoryWhatsAppStatusStore::with_statuses([(
+    use WhatsAppDeliveryStatus::{Delivered, Sent};
+    let logs = Arc::new(InMemoryWhatsAppStatusStore::with_statuses([(
         "wamid.known",
-        WhatsAppDeliveryStatus::Sent,
+        Sent,
     )]));
-    let state = Arc::new(NotificationRouterState {
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
-        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
-        whatsapp_phone_number_id: Some("1098765432".to_owned()),
-        whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
-        whatsapp_statuses: statuses,
-        ..NotificationRouterState::default()
-    });
-    let app = keyed_router(Arc::clone(&state));
-    let sending = tokio::spawn(async move {
-        post_json(&app, "/whatsapp/send", &whatsapp_send_body())
-            .await
-            .map_err(|e| e.to_string())
-    });
-    meta.received.notified().await;
+    logs.send_one();
+    let state = whatsapp_logs(Arc::clone(&logs));
 
     // Meta reports the message's status before it answers the send with its id.
     let early = statuses_now(&[("wamid.late", "sent"), ("wamid.known", "delivered")]);
@@ -528,29 +301,16 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(reply.json()?, json!({ "retry": true, "updated": 1 }));
     // The status Meta will send again changes nothing yet; the known one is applied now.
-    assert_eq!(
-        state.whatsapp_statuses.get_status("wamid.known").await?,
-        Some(WhatsAppDeliveryStatus::Delivered)
-    );
-
-    meta.release.notify_one();
-    let sent = sending.await??;
-    assert_eq!(sent.json()?, json!({}));
+    assert_eq!(logs.get("wamid.known"), Some(Delivered));
+    assert_eq!(logs.get("wamid.late"), None);
 
     // Sent again, the status finds the message's id.
+    logs.insert("wamid.late", Sent);
     let again = statuses_now(&[("wamid.late", "delivered")]);
     let reply = post_whatsapp_event(&state, &again, signed(&again)).await?;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()?, json!({ "ok": true, "updated": 1 }));
-    assert_eq!(
-        state.whatsapp_statuses.get_status("wamid.late").await?,
-        Some(WhatsAppDeliveryStatus::Delivered)
-    );
-    // The send is over: a status of a message no log has is not asked for again.
-    let other = statuses_now(&[("wamid.other-app", "sent")]);
-    let reply = post_whatsapp_event(&state, &other, signed(&other)).await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 0 }));
+    assert_eq!(logs.get("wamid.late"), Some(Delivered));
     Ok(())
 }
 
@@ -574,31 +334,6 @@ async fn whatsapp_event_answers_200_for_a_recent_unknown_status_while_nothing_is
 }
 
 #[tokio::test]
-async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
-    let meta = FakeProvider::start(
-        StatusCode::BAD_REQUEST,
-        r#"{"error":{"message":"(#131026) Message undeliverable"}}"#,
-    )
-    .await?;
-    let state = Arc::new(NotificationRouterState {
-        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
-        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
-        whatsapp_phone_number_id: Some("1098765432".to_owned()),
-        whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
-        ..NotificationRouterState::default()
-    });
-    let app = keyed_router(Arc::clone(&state));
-    let refused = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
-    assert_unexplained(&refused)?;
-
-    let body = statuses_now(&[("wamid.unknown", "failed")]);
-    let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 0 }));
-    Ok(())
-}
-
-#[tokio::test]
 async fn whatsapp_event_reads_a_status_time_as_nodes_number_does() -> TestResult {
     let now = Utc::now().timestamp();
     // Meta sends a string of Unix seconds; Number() reads more than that.
@@ -613,8 +348,7 @@ async fn whatsapp_event_reads_a_status_time_as_nodes_number_does() -> TestResult
         json!((now + 60).to_string()),
     ];
     for timestamp in recent {
-        let state = whatsapp_state(&[]);
-        let _on_its_way = state.whatsapp_sends.start().await;
+        let state = whatsapp_sending();
         let body = meta_status_event(json!([
             { "id": "wamid.not-yet-logged", "status": "sent", "timestamp": timestamp }
         ]));
@@ -645,9 +379,8 @@ async fn whatsapp_event_does_not_ask_again_for_an_old_or_undated_unknown_status(
         None,
     ];
     for timestamp in not_recent {
-        let state = whatsapp_state(&[]);
         // A send on its way, so what decides is the status's time alone.
-        let _on_its_way = state.whatsapp_sends.start().await;
+        let state = whatsapp_sending();
         let mut status = json!({ "id": "wamid.never-logged", "status": "delivered" });
         if let Some(ts) = &timestamp {
             status["timestamp"] = ts.clone();
@@ -708,79 +441,6 @@ async fn whatsapp_event_that_is_signed_but_not_json_is_400() -> TestResult {
 
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error()?, "invalid json");
-    Ok(())
-}
-
-// ----------------------------------------------------------------------------
-// Outgoing webhooks
-// ----------------------------------------------------------------------------
-
-#[tokio::test]
-async fn outgoing_webhook_is_signed_and_delivered_to_an_allowed_destination() -> TestResult {
-    let receiver = FakeProvider::start(StatusCode::OK, "{}").await?;
-    let mut policy = SsrfPolicy::default();
-    policy
-        .allowlist
-        .push(AllowlistEntry::parse("127.0.0.1").ok_or("allowlist entry")?);
-    let app = router(NotificationRouterState {
-        webhook_ssrf_policy: policy,
-        webhook_retry_delays: [Duration::from_millis(1), Duration::from_millis(1)],
-        ..NotificationRouterState::default()
-    });
-
-    let reply = post_json(
-        &app,
-        "/webhook/send",
-        &json!({
-            "url": format!("{}/incident-hook", receiver.base_url),
-            "secret": "hook-secret",
-            "event_type": "incident.created",
-            "payload": { "incident": "INC-7" }
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    let request = receiver.single_request()?;
-    assert_eq!(request.path, "/incident-hook");
-    assert_eq!(request.json()?, json!({ "incident": "INC-7" }));
-    assert_eq!(
-        request.header("x-oneuptime-event"),
-        Some("incident.created")
-    );
-    let expected = sign_oneuptime_webhook("hook-secret", &request.body);
-    assert_eq!(
-        request.header("x-oneuptime-signature"),
-        Some(expected.as_str())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn outgoing_webhook_to_a_destination_the_ssrf_policy_blocks_is_400() -> TestResult {
-    let app = router(NotificationRouterState::default());
-
-    for url in ["http://127.0.0.1:9/internal", "http://localhost:9/internal"] {
-        // Even if the caller attempts to spoof a public resolved_ips list, the server
-        // ignores caller-supplied resolved_ips and resolves & pins DNS itself (#13926).
-        let reply = post_json(
-            &app,
-            "/webhook/send",
-            &json!({
-                "url": url,
-                "resolved_ips": ["93.184.216.34"],
-                "payload": {}
-            }),
-        )
-        .await?;
-
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "url={url}");
-        assert_eq!(
-            reply.error()?,
-            "Webhook URL points to a private, loopback, or link-local address and is not allowed.",
-            "url={url}"
-        );
-    }
     Ok(())
 }
 

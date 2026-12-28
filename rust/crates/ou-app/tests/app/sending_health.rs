@@ -702,7 +702,7 @@ fn a_channel_that_is_off_again_is_told_of_again() -> TestResult {
             let as_a_service = [("clusterkey", cluster_key)];
             let path = "/api/notification/sms/send";
             let answer = post_json(&server.router, path, &sms, &as_a_service).await?;
-            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
             let told: Vec<String> = sqlx::query_scalar(
                 r#"SELECT "toEmail" FROM "EmailLog"
                    WHERE "subject" = 'SMS notifications not enabled for Acme'

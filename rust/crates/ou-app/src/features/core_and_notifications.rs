@@ -21,6 +21,7 @@ use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
+use ou_domain_incidents::live_notifications::older_servers;
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::drop_filter_impact::DropFilterWarnings;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
@@ -32,9 +33,7 @@ use ou_frontend_host::site_links::DocsSiteLinksReader;
 use ou_frontend_host::spa::{InstallScriptHost, ProductBrandingProvider};
 use ou_notifications::email_service::MailService;
 use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::messaging_push::{
-    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
-};
+use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
 use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::remediation_approval::{
     RemediationApprovalPresses, RemediationPress, RemediationPressOutcome,
@@ -278,17 +277,19 @@ pub(super) fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions, TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache) and ProjectSendChecks (the internal send routes' messages held to their project's block, switches and balance, and paid for)";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
+
+/// The name in the report of the routes that servers of an older release post their messages to.
+const OLDER_SERVERS_ROUTER: &str = "ou_domain_incidents::live_notifications::older_servers::router (/api/notification/{sms,call,whatsapp,telegram,webhook}: the messages of servers of an older release while an installation is updated) on LiveNotificationDispatcher";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
 
-/// What a message the server sends for a project outside `ChannelDispatcher` - one posted to an
-/// internal send route, a workflow's text or call - is held to, and paid with (#15518): a
-/// master admin's block, the project's switch for a paid channel, its balance where the server
-/// bills, at the costs it is configured with; the owners told by `mail` once a channel off or a
-/// balance used up holds a message back.
+/// What a message the server sends for a project outside `ChannelDispatcher` - a workflow's text
+/// or call - is held to, and paid with (#15518): a master admin's block, the project's switch for
+/// a paid channel, its balance where the server bills, at the costs it is configured with; the
+/// owners told by `mail` once a channel off or a balance used up holds a message back.
 pub(crate) fn project_send_checks(
     datastores: &Datastores,
     database: &AppDatabase,
@@ -313,6 +314,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     let env = context.env;
     let app_cache = context.datastores.app_cache();
     let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
+    let cluster_key = keys::cluster_key_check(env, context.datastores, context.signing_key);
     let mail = Arc::new(crate::mail::mail_service(
         context.config,
         env,
@@ -346,15 +348,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     .with_cache(
         context.datastores.cache_backend(),
         context.datastores.atomic_cache(),
-    );
-    // Every internal send route holds a message to its project, and pays for one on the
-    // server's account (#15518).
-    let project_sends = project_send_checks(
-        context.datastores,
-        context.database,
-        env,
-        Arc::clone(&mail),
-        context.config.base_url(),
     );
     // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
     // read-only observability tools, project AI context, external read-only MCP servers, and
@@ -392,11 +385,6 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         whatsapp_client: Some(Arc::new(WhatsAppClient::default())),
         whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),
         whatsapp_verify_token: env.get_non_empty("WHATSAPP_META_WEBHOOK_VERIFY_TOKEN"),
-        whatsapp_sends: WhatsAppSendsOnTheirWay::new(
-            context.datastores.cache_backend(),
-            context.datastores.distributed_lock(),
-            "",
-        ),
         expo_client,
         push_relay_server_enabled: read_push_relay_server_enabled(
             env.get("PUSH_NOTIFICATION_RELAY_SERVER_ENABLED"),
@@ -454,16 +442,18 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         context.database.service(),
         Some(context.datastores.cache_backend()),
     )
-    .with_project_send_checks(project_sends)
-    .with_shared_rate_limit_store(
-        keys::cluster_key_check(env, context.datastores, context.signing_key),
-        limits,
-    )
+    .with_shared_rate_limit_store(Arc::clone(&cluster_key), limits)
     .with_auth_resolver(context.auth.clone());
     builder.mount(
         feature_set,
         NOTIFICATION_ROUTER,
         notification_router(Arc::new(state)),
+    );
+    let older_servers = older_servers::router(Arc::clone(&shared.incidents.dispatcher));
+    builder.mount(
+        feature_set,
+        OLDER_SERVERS_ROUTER,
+        cluster_key.guard(older_servers),
     );
 }
 

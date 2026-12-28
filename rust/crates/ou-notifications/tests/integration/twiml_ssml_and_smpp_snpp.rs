@@ -13,23 +13,33 @@ use ou_notifications::smpp_snpp::{
     SmppCommandId, SmppSettings, SnppSettings, SMPP_HEADER_LENGTH, SMPP_STATUS_ROK,
 };
 use ou_notifications::{
-    build_first_spoken_twiml, build_plivo_voice_xml, build_polly_ssml, build_speech_attempts,
-    build_telnyx_texml, build_twiml_for_call_with_speech, get_call_voice,
-    get_call_voice_for_language, is_ssml_voice, is_twilio_twiml_or_voice_error,
+    build_plivo_voice_xml, build_polly_ssml, build_speech_attempts, build_telnyx_texml,
+    build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language, is_ssml_voice,
+    is_twilio_twiml_or_voice_error, project_call_sms_config_to_alternative_config,
     resolve_polly_voice_id, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallSpeechOptions, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
     CALL_LANGUAGE_VOICES, CALL_VOICES,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-use crate::telephony_support::loopback_dispatcher;
+use crate::telephony_support::{loopback_dispatcher, project_config};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A project's account with `provider`, read as a message goes out through it.
+fn account_with(
+    provider: &str,
+    settings: Value,
+    secrets: &Value,
+) -> Result<AlternativeProviderConfig, String> {
+    project_call_sms_config_to_alternative_config(&project_config(provider, settings, secrets))
+        .ok_or_else(|| format!("no {provider} account"))
+}
 
 #[test]
 fn ssml_voice_spells_record_numbers_and_codes_with_say_as_and_break() {
@@ -442,32 +452,28 @@ fn smpp_addresses_get_node_s_type_of_number_and_numbering_plan() {
 /// before anything is sent.
 #[tokio::test]
 async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
-    let body = json!({
-        "customProviderConfig": {
-            "providerType": "SMPP",
-            "providerConfig": {
-                "host": "smsc.internal",
-                "port": "2776",
-                "useTls": "true",
-                "systemId": "esme",
-                "systemType": "OU",
-                "sourceAddr": "OneUptime",
-                "fromNumber": "+15550000000",
-                "bindMode": "transmitter",
-                "enquireLinkIntervalMs": 5000,
-                "responseTimeoutMs": "7000",
-                "sourceAddrTon": 5,
-                "sourceAddrNpi": "0",
-                "destAddrTon": 257,
-                "destAddrNpi": 1,
-                "rejectUnauthorized": "false",
-                "customCaPem": "config-ca"
-            },
-            "providerSecrets": { "password": "secret", "customCaPem": "secrets-ca" }
-        }
-    });
-    let cfg =
-        ou_notifications::router::parse_custom_provider_config(&body).ok_or("no SMPP config")?;
+    let cfg = account_with(
+        "SMPP",
+        json!({
+            "host": "smsc.internal",
+            "port": "2776",
+            "useTls": "true",
+            "systemId": "esme",
+            "systemType": "OU",
+            "sourceAddr": "OneUptime",
+            "fromNumber": "+15550000000",
+            "bindMode": "transmitter",
+            "enquireLinkIntervalMs": 5000,
+            "responseTimeoutMs": "7000",
+            "sourceAddrTon": 5,
+            "sourceAddrNpi": "0",
+            "destAddrTon": 257,
+            "destAddrNpi": 1,
+            "rejectUnauthorized": "false",
+            "customCaPem": "config-ca"
+        }),
+        &json!({ "password": "secret", "customCaPem": "secrets-ca" }),
+    )?;
     assert_eq!(cfg.kind, TelephonyProviderKind::Smpp);
     assert_eq!(cfg.base_url, "smpp://smsc.internal:2776");
     assert!(cfg.use_tls);
@@ -491,29 +497,17 @@ async fn an_smpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
         }
     );
     // The dashboard's sender, and nothing else set: the defaults.
-    let plain = ou_notifications::router::parse_custom_provider_config(
-        &json!({
-            "customProviderConfig": {
-                "providerType": "SMPP",
-                "providerConfig": { "host": "smsc.internal", "systemId": "esme", "fromNumber": "+15550000000" },
-                "providerSecrets": { "password": "secret" }
-            }
-        }),
-    )
-    .ok_or("no plain SMPP config")?;
+    let plain = account_with(
+        "SMPP",
+        json!({ "host": "smsc.internal", "systemId": "esme", "fromNumber": "+15550000000" }),
+        &json!({ "password": "secret" }),
+    )?;
     assert_eq!(plain.base_url, "smpp://smsc.internal:2775");
     assert_eq!(plain.from, "+15550000000");
     assert_eq!(plain.smpp, SmppSettings::default());
 
-    let account = |config: serde_json::Value, password: &str| {
-        ou_notifications::router::parse_custom_provider_config(&json!({
-            "customProviderConfig": {
-                "providerType": "SMPP",
-                "providerConfig": config,
-                "providerSecrets": { "password": password }
-            }
-        }))
-        .ok_or("no SMPP config")
+    let account = |config: Value, password: &str| {
+        account_with("SMPP", config, &json!({ "password": password }))
     };
     // The password is sent as it was written, its spaces too (`readRawString`).
     let spaced = account(
@@ -890,23 +884,20 @@ async fn an_snpp_gateway_over_tls_is_trusted_by_the_account_s_own_ca() -> TestRe
 /// port Node refused is refused in its words.
 #[tokio::test]
 async fn an_snpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
-    let cfg = ou_notifications::router::parse_custom_provider_config(&json!({
-        "customProviderConfig": {
-            "providerType": "SNPP",
-            "providerConfig": {
-                "host": "pager.internal",
-                "port": "4444",
-                "loginId": "ops",
-                "useTls": "true",
-                "useMultiLineData": "true",
-                "timeoutMs": "5000",
-                "rejectUnauthorized": "false",
-                "customCaPem": "config-ca"
-            },
-            "providerSecrets": { "password": " pass word ", "customCaPem": "secrets-ca" }
-        }
-    }))
-    .ok_or("no SNPP config")?;
+    let cfg = account_with(
+        "SNPP",
+        json!({
+            "host": "pager.internal",
+            "port": "4444",
+            "loginId": "ops",
+            "useTls": "true",
+            "useMultiLineData": "true",
+            "timeoutMs": "5000",
+            "rejectUnauthorized": "false",
+            "customCaPem": "config-ca"
+        }),
+        &json!({ "password": " pass word ", "customCaPem": "secrets-ca" }),
+    )?;
     assert_eq!(cfg.kind, TelephonyProviderKind::Snpp);
     assert_eq!(cfg.base_url, "snpp://pager.internal:4444");
     assert!(cfg.use_tls);
@@ -922,13 +913,11 @@ async fn an_snpp_account_s_settings_are_read_as_node_read_them() -> TestResult {
         }
     );
 
-    let bad_port = ou_notifications::router::parse_custom_provider_config(&json!({
-        "customProviderConfig": {
-            "providerType": "SNPP",
-            "providerConfig": { "host": "pager.internal", "port": -1 }
-        }
-    }))
-    .ok_or("no SNPP config")?;
+    let bad_port = account_with(
+        "SNPP",
+        json!({ "host": "pager.internal", "port": -1 }),
+        &json!({}),
+    )?;
     let refused = AlternativeTelephonyDispatcher::new()
         .dispatch(&bad_port, "5551234", "Pump warning", false)
         .await
@@ -1067,19 +1056,14 @@ fn speech_attempt_order_follows_localized_ssml_to_english_to_default_voice() {
     assert_eq!(bare[0].voice, None);
     assert!(!bare[0].is_ssml_allowed);
 
-    // build_first_spoken_twiml returns the first fitting attempt.
-    let (twiml, chosen) = build_first_spoken_twiml(
-        &[TwimlStep::SaySpoken {
-            message: "Alert INC-7".to_owned(),
-            record_number: Some("INC-7".to_owned()),
-            code: None,
-        }],
-        "de",
-        Some("Polly.Joanna-Neural"),
-        &[],
-    );
-    assert_eq!(chosen.voice.as_deref(), Some("Polly.Vicki-Neural"));
-    assert!(chosen.is_ssml_allowed);
+    // The first one says the letters of a record's number one by one.
+    let steps = [TwimlStep::SaySpoken {
+        message: "Alert INC-7".to_owned(),
+        record_number: Some("INC-7".to_owned()),
+        code: None,
+    }];
+    let first = build_speech_attempts("de", Some("Polly.Joanna-Neural"), &[]);
+    let twiml = build_twiml_for_call_with_speech(&steps, &first[0]);
     assert!(twiml.contains(r#"voice="Polly.Vicki-Neural""#));
     assert!(twiml.contains(r#"<say-as interpret-as="characters">INC</say-as> 7"#));
 

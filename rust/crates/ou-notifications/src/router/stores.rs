@@ -62,7 +62,7 @@ pub(crate) fn call_sms_config_of(row: &PgRow) -> Option<ProjectCallSmsConfigReco
     })
 }
 
-/// Fields written to `SmsLog` when an SMS is sent through `/sms/send`.
+/// The `SmsLog` of an SMS that a route sends.
 #[derive(Debug, Clone, Default)]
 pub struct NewSmsLog {
     pub project_id: Option<String>,
@@ -88,35 +88,6 @@ pub struct NewSmsLog {
     pub sms_cost_in_usd_cents: Option<i32>,
 }
 
-/// The `TelegramLog` or `WhatsAppLog` row of a message an internal send route was posted, as
-/// Node's `TelegramService` and `WhatsAppService` wrote it: to whom, what (or that it is
-/// sensitive), how it went and why, what it cost, and what it is about.
-#[derive(Debug, Clone, Default)]
-pub struct NewMessageLog {
-    pub project_id: Option<String>,
-    /// The chat id (Telegram) or phone number (WhatsApp).
-    pub to: String,
-    /// The bot's username (Telegram) or the sending number (WhatsApp).
-    pub from: Option<String>,
-    pub message_text: String,
-    pub status: String,
-    pub status_message: Option<String>,
-    pub provider_message_id: Option<String>,
-    pub cost_in_usd_cents: i32,
-    pub user_on_call_log_timeline_id: Option<String>,
-    pub incident_id: Option<String>,
-    pub alert_id: Option<String>,
-    pub monitor_id: Option<String>,
-    pub scheduled_maintenance_id: Option<String>,
-    pub status_page_id: Option<String>,
-    pub status_page_announcement_id: Option<String>,
-    pub user_id: Option<String>,
-    pub team_id: Option<String>,
-    pub on_call_duty_policy_id: Option<String>,
-    pub on_call_duty_policy_escalation_rule_id: Option<String>,
-    pub on_call_duty_policy_schedule_id: Option<String>,
-}
-
 /// `SmsLog` row fields read by `POST /sms/status-callback/{smsLogId}/{token}`.
 #[derive(Debug, Clone)]
 pub struct SmsLogCallbackRecord {
@@ -133,7 +104,7 @@ pub struct SmsLogCallbackRecord {
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Fields written to `CallLog` when a call is placed through `/call/make-call`.
+/// The `CallLog` of a call that a route makes.
 #[derive(Debug, Clone, Default)]
 pub struct NewCallLog {
     pub project_id: Option<String>,
@@ -176,47 +147,6 @@ pub struct CallLogCallbackRecord {
     pub to_number: Option<String>,
     /// When the log was written, as the call was placed: how long its outcome took.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-/// Fields written to `WebhookLog` when an outgoing webhook is sent through `/webhook/send`
-/// (`WebhookService.ts:154-245`, `A4-T3-13`).
-#[derive(Debug, Clone, Default)]
-pub struct NewWebhookLog {
-    pub project_id: Option<String>,
-    pub webhook_url: String,
-    pub request_body: Option<String>,
-    pub response_status_code: Option<i32>,
-    pub response_body: Option<String>,
-    pub status_message: Option<String>,
-    pub status: String,
-    pub attempts: Option<i32>,
-    pub incident_id: Option<String>,
-    pub alert_id: Option<String>,
-    pub monitor_id: Option<String>,
-    pub scheduled_maintenance_id: Option<String>,
-    pub status_page_id: Option<String>,
-    pub status_page_announcement_id: Option<String>,
-    pub user_id: Option<String>,
-    pub team_id: Option<String>,
-    pub on_call_duty_policy_id: Option<String>,
-    pub on_call_duty_policy_escalation_rule_id: Option<String>,
-    pub on_call_duty_policy_schedule_id: Option<String>,
-}
-
-/// Fields written to `WorkspaceNotificationLog` when a Slack/Teams message is sent.
-#[derive(Debug, Clone, Default)]
-pub struct NewWorkspaceLog {
-    pub project_id: Option<String>,
-    pub workspace_type: String,
-    pub channel_id: Option<String>,
-    pub channel_name: Option<String>,
-    pub thread_id: Option<String>,
-    pub message: String,
-    pub status: String,
-    pub status_message: Option<String>,
-    pub user_id: Option<String>,
-    pub incident_id: Option<String>,
-    pub alert_id: Option<String>,
 }
 
 /// Signed-in user contact details for `/server-test/*` and `/subscriber-notification-preview/send-test`.
@@ -358,26 +288,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
 
-    /// Writes the `TelegramLog` of a message `/telegram/send` was posted: its id, or `None` for
-    /// a message of no project, which no project's log lists (a store without a database
-    /// keeps none).
-    async fn create_telegram_log(
-        &self,
-        _record: &NewMessageLog,
-    ) -> Result<Option<String>, DbError> {
-        Ok(None)
-    }
-
-    /// Writes the `WhatsAppLog` of a message `/whatsapp/send` was posted that Meta did not take
-    /// (one it took is kept by the WhatsApp status store, for its delivery reports): its id, or
-    /// `None` for a message of no project.
-    async fn create_whatsapp_log(
-        &self,
-        _record: &NewMessageLog,
-    ) -> Result<Option<String>, DbError> {
-        Ok(None)
-    }
-
     async fn find_sms_log_for_callback(
         &self,
         sms_log_id: &str,
@@ -447,29 +357,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
             .map(|()| true)
     }
 
-    async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError>;
-
-    /// Persists an outgoing webhook delivery record in `"WebhookLog"` (`A4-T3-13`).
-    async fn create_webhook_log(&self, _record: &NewWebhookLog) -> Result<String, DbError> {
-        Ok(Uuid::new_v4().to_string())
-    }
-
     async fn find_user_contact(&self, user_id: &str) -> Result<Option<UserContactRecord>, DbError>;
 
     async fn list_user_push_devices(
         &self,
         user_id: &str,
     ) -> Result<Vec<UserPushDeviceRecord>, DbError>;
-
-    /// Loads the server-wide decrypted `GlobalConfig.telegramBotToken`, if configured.
-    async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
-        Ok(None)
-    }
-
-    /// Loads the server-wide decrypted `GlobalConfig.{metaWhatsAppAccessToken, metaWhatsAppPhoneNumberId}`.
-    async fn find_server_whatsapp_credentials(&self) -> Result<Option<(String, String)>, DbError> {
-        Ok(None)
-    }
 
     /// Loads the project's saved `WorkspaceProjectAuthToken` (Slack / MicrosoftTeams).
     async fn find_workspace_auth_token(
@@ -524,35 +417,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         _call_log_id: &str,
         _provider_call_id: &str,
-    ) -> Result<(), DbError> {
-        Ok(())
-    }
-
-    /// Whether the project has Twilio answering-machine / voicemail detection enabled
-    /// (`Project.detectVoicemailOnCalls`, defaulting to `true` when unset).
-    async fn is_project_voicemail_detection_enabled(
-        &self,
-        _project_id: &str,
-    ) -> Result<bool, DbError> {
-        Ok(true)
-    }
-
-    /// Records what an SMS that went out on the server's account cost its project
-    /// (`SmsLog.smsCostInUSDCents`).
-    async fn set_sms_log_cost(
-        &self,
-        _sms_log_id: &str,
-        _cost_in_usd_cents: i32,
-    ) -> Result<(), DbError> {
-        Ok(())
-    }
-
-    /// Records what a call placed on the server's account cost its project
-    /// (`CallLog.callCostInUSDCents`).
-    async fn set_call_log_cost(
-        &self,
-        _call_log_id: &str,
-        _cost_in_usd_cents: i32,
     ) -> Result<(), DbError> {
         Ok(())
     }
@@ -648,18 +512,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         _timeline_id: &str,
         _status: &str,
-        _status_message: &str,
-    ) -> Result<bool, DbError> {
-        Ok(false)
-    }
-
-    /// Updates a `UserOnCallLogTimeline` row with the synchronous send result (`"Sent"` or
-    /// `"Error"`), guarded so only `'Sending'` (or stuck-timeout) unacknowledged rows transition
-    /// (`OnCallNotificationStatus.recordSendResult`, `A4-T3-13`, `A4-T3-14`, `A4-T3-15`).
-    async fn record_on_call_timeline_send_result(
-        &self,
-        _timeline_id: &str,
-        _is_sent: bool,
         _status_message: &str,
     ) -> Result<bool, DbError> {
         Ok(false)

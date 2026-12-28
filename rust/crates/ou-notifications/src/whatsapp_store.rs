@@ -5,10 +5,11 @@
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(any(test, feature = "testkit"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::announce_insert;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -63,71 +64,6 @@ pub enum WhatsAppStatusTransition {
     NotFound,
 }
 
-/// Metadata recorded when Meta accepts a WhatsApp send request.
-#[derive(Debug, Clone)]
-pub struct WhatsAppSentRecord<'a> {
-    /// Meta Graph API message ID (e.g. `wamid.HBgM...`).
-    pub message_id: &'a str,
-    /// Initial delivery status (typically [`WhatsAppDeliveryStatus::Sent`]).
-    pub status: WhatsAppDeliveryStatus,
-    /// Existing `"WhatsAppLog"` row ID, when a `Queued` log row was created before sending.
-    pub whats_app_log_id: Option<Uuid>,
-    /// Project owning the notification, when a new `"WhatsAppLog"` row should be inserted.
-    pub project_id: Option<Uuid>,
-    /// Recipient phone number (required if inserting a new `"WhatsAppLog"` row).
-    pub to_number: Option<&'a str>,
-    /// Sender phone number or phone number ID.
-    pub from_number: Option<&'a str>,
-    /// Rendered message text, template summary, or sensitive placeholder.
-    pub message_text: Option<&'a str>,
-    /// Actual message cost in US cents persisted to `"WhatsAppLog"."whatsAppCostInUSDCents"`.
-    pub cost_in_usd_cents: i32,
-    /// Optional status message (e.g. `"WhatsApp message accepted by Meta (wamid...)"`).
-    pub status_message: Option<&'a str>,
-    /// Correlation IDs persisted on `"WhatsAppLog"` (`WhatsAppService.ts:310-355`, `A4-T3-14`).
-    pub user_on_call_log_timeline_id: Option<Uuid>,
-    pub incident_id: Option<Uuid>,
-    pub alert_id: Option<Uuid>,
-    pub monitor_id: Option<Uuid>,
-    pub scheduled_maintenance_id: Option<Uuid>,
-    pub status_page_id: Option<Uuid>,
-    pub status_page_announcement_id: Option<Uuid>,
-    pub user_id: Option<Uuid>,
-    pub team_id: Option<Uuid>,
-    pub on_call_duty_policy_id: Option<Uuid>,
-    pub on_call_duty_policy_escalation_rule_id: Option<Uuid>,
-    pub on_call_duty_policy_schedule_id: Option<Uuid>,
-}
-
-impl<'a> WhatsAppSentRecord<'a> {
-    /// Minimal record with only the message ID and initial status.
-    pub fn minimal(message_id: &'a str, status: WhatsAppDeliveryStatus) -> Self {
-        Self {
-            message_id,
-            status,
-            whats_app_log_id: None,
-            project_id: None,
-            to_number: None,
-            from_number: None,
-            message_text: None,
-            cost_in_usd_cents: 0,
-            status_message: None,
-            user_on_call_log_timeline_id: None,
-            incident_id: None,
-            alert_id: None,
-            monitor_id: None,
-            scheduled_maintenance_id: None,
-            status_page_id: None,
-            status_page_announcement_id: None,
-            user_id: None,
-            team_id: None,
-            on_call_duty_policy_id: None,
-            on_call_duty_policy_escalation_rule_id: None,
-            on_call_duty_policy_schedule_id: None,
-        }
-    }
-}
-
 /// Pluggable store for WhatsApp message delivery statuses.
 #[async_trait]
 pub trait WhatsAppStatusStore: Send + Sync + fmt::Debug {
@@ -136,12 +72,6 @@ pub trait WhatsAppStatusStore: Send + Sync + fmt::Debug {
         &self,
         message_id: &str,
     ) -> Result<Option<WhatsAppDeliveryStatus>, WhatsAppStatusStoreError>;
-
-    /// Records a sent WhatsApp message's initial status.
-    async fn record_sent(
-        &self,
-        record: &WhatsAppSentRecord<'_>,
-    ) -> Result<(), WhatsAppStatusStoreError>;
 
     /// Monotonically transitions `message_id` to `next` if permitted by
     /// [`can_transition_whatsapp_status`], optionally saving a human-readable `status_message`.
@@ -152,11 +82,9 @@ pub trait WhatsAppStatusStore: Send + Sync + fmt::Debug {
         status_message: Option<&str>,
     ) -> Result<WhatsAppStatusTransition, WhatsAppStatusStoreError>;
 
-    /// Returns `true` if the backing store has a recently-queued WhatsApp send whose Meta
-    /// message ID has not yet been recorded (Node's `isSendOnItsWay`).
-    async fn has_send_on_its_way(&self) -> Result<bool, WhatsAppStatusStoreError> {
-        Ok(false)
-    }
+    /// Whether a message went to Meta in the last five minutes whose log does not say yet what
+    /// Meta calls it (Node's `isSendOnItsWay`).
+    async fn has_send_on_its_way(&self) -> Result<bool, WhatsAppStatusStoreError>;
 }
 
 /// Maps a [`WhatsAppDeliveryStatus`] to the TitleCase value stored in Node's `"WhatsAppLog"` table.
@@ -312,6 +240,7 @@ fn truncate_status_message(message: &str) -> String {
 #[derive(Debug, Default)]
 pub struct InMemoryWhatsAppStatusStore {
     statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+    has_send_on_its_way: AtomicBool,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -331,7 +260,13 @@ impl InMemoryWhatsAppStatusStore {
             .collect();
         Self {
             statuses: Mutex::new(map),
+            ..Self::default()
         }
+    }
+
+    /// Has a message on its way to Meta, which did not say yet what it calls it.
+    pub fn send_one(&self) {
+        self.has_send_on_its_way.store(true, Ordering::Relaxed);
     }
 
     /// Directly inserts or replaces a message's status (convenience for tests).
@@ -360,16 +295,6 @@ impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
         Ok(self.statuses.lock().get(message_id).copied())
     }
 
-    async fn record_sent(
-        &self,
-        record: &WhatsAppSentRecord<'_>,
-    ) -> Result<(), WhatsAppStatusStoreError> {
-        self.statuses
-            .lock()
-            .insert(record.message_id.to_owned(), record.status);
-        Ok(())
-    }
-
     async fn transition_status(
         &self,
         message_id: &str,
@@ -392,6 +317,10 @@ impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
         } else {
             Ok(WhatsAppStatusTransition::Stale)
         }
+    }
+
+    async fn has_send_on_its_way(&self) -> Result<bool, WhatsAppStatusStoreError> {
+        Ok(self.has_send_on_its_way.load(Ordering::Relaxed))
     }
 }
 
@@ -438,129 +367,6 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
         .await?;
 
         Ok(row.and_then(|(status,)| parse_whatsapp_db_status(&status)))
-    }
-
-    async fn record_sent(
-        &self,
-        record: &WhatsAppSentRecord<'_>,
-    ) -> Result<(), WhatsAppStatusStoreError> {
-        let db_status = whatsapp_status_db_value(record.status);
-
-        if let Some(log_id) = record.whats_app_log_id {
-            let clipped_status_msg: Option<String> = record
-                .status_message
-                .map(|m| m.chars().take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH).collect());
-            sqlx::query(
-                r#"
-                UPDATE "WhatsAppLog"
-                SET "whatsAppMessageId" = $1,
-                    status = $2,
-                    "whatsAppCostInUSDCents" = $4,
-                    "statusMessage" = COALESCE($5, "statusMessage"),
-                    "updatedAt" = NOW()
-                WHERE _id = $3
-                  AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(record.message_id)
-            .bind(db_status)
-            .bind(log_id)
-            .bind(record.cost_in_usd_cents)
-            .bind(clipped_status_msg.as_deref())
-            .execute(&self.pool)
-            .await?;
-            return Ok(());
-        }
-
-        if let Some(project_id) = record.project_id {
-            let to_number: String = record
-                .to_number
-                .unwrap_or("unknown")
-                .chars()
-                .take(30)
-                .collect();
-            let from_number: Option<String> =
-                record.from_number.map(|s| s.chars().take(30).collect());
-            let clipped_status_msg: Option<String> = record
-                .status_message
-                .map(|m| m.chars().take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH).collect());
-            let row_id = Uuid::now_v7();
-            sqlx::query(
-                r#"
-                INSERT INTO "WhatsAppLog" (
-                    _id,
-                    version,
-                    "projectId",
-                    "toNumber",
-                    "fromNumber",
-                    "messageText",
-                    "statusMessage",
-                    status,
-                    "whatsAppMessageId",
-                    "whatsAppCostInUSDCents",
-                    "userOnCallLogTimelineId",
-                    "incidentId",
-                    "alertId",
-                    "monitorId",
-                    "scheduledMaintenanceId",
-                    "statusPageId",
-                    "statusPageAnnouncementId",
-                    "userId",
-                    "teamId",
-                    "onCallDutyPolicyId",
-                    "onCallDutyPolicyEscalationRuleId",
-                    "onCallDutyPolicyScheduleId", "createdByActorType"
-                )
-                VALUES (
-                    $1, 1, $2, $3, $4, $5, $6, $7, $8, $9,
-                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, 'System'
-                )
-                "#,
-            )
-            .bind(row_id)
-            .bind(project_id)
-            .bind(to_number)
-            .bind(from_number)
-            .bind(record.message_text)
-            .bind(clipped_status_msg.as_deref())
-            .bind(db_status)
-            .bind(record.message_id)
-            .bind(record.cost_in_usd_cents)
-            .bind(record.user_on_call_log_timeline_id)
-            .bind(record.incident_id)
-            .bind(record.alert_id)
-            .bind(record.monitor_id)
-            .bind(record.scheduled_maintenance_id)
-            .bind(record.status_page_id)
-            .bind(record.status_page_announcement_id)
-            .bind(record.user_id)
-            .bind(record.team_id)
-            .bind(record.on_call_duty_policy_id)
-            .bind(record.on_call_duty_policy_escalation_rule_id)
-            .bind(record.on_call_duty_policy_schedule_id)
-            .execute(&self.pool)
-            .await?;
-            announce_insert("WhatsAppLog", &[row_id]).await;
-            return Ok(());
-        }
-
-        // Unlogged send (e.g. direct/admin test without projectId): update an existing log row
-        // if one already carries this message ID, otherwise leave the table untouched.
-        sqlx::query(
-            r#"
-            UPDATE "WhatsAppLog"
-            SET status = $2,
-                "updatedAt" = NOW()
-            WHERE "whatsAppMessageId" = $1
-              AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(record.message_id)
-        .bind(db_status)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
     }
 
     async fn transition_status(
@@ -663,12 +469,6 @@ mod whatsapp_store_unit_tests {
     #[tokio::test]
     async fn whatsapp_status_helpers_and_in_memory_store_cover_all_branches(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let minimal = WhatsAppSentRecord::minimal("wamid-1", WhatsAppDeliveryStatus::Sent);
-        assert_eq!(minimal.message_id, "wamid-1");
-        assert_eq!(minimal.status, WhatsAppDeliveryStatus::Sent);
-        assert!(minimal.whats_app_log_id.is_none());
-        assert!(minimal.project_id.is_none());
-
         assert_eq!(
             parse_whatsapp_db_status("failed"),
             Some(WhatsAppDeliveryStatus::Failed)
@@ -756,7 +556,6 @@ mod whatsapp_store_unit_tests {
         mem.insert("m1", WhatsAppDeliveryStatus::Sent);
         assert_eq!(mem.get("m1"), Some(WhatsAppDeliveryStatus::Sent));
         assert_eq!(mem.snapshot().len(), 1);
-        assert!(!mem.has_send_on_its_way().await?);
         Ok(())
     }
 }

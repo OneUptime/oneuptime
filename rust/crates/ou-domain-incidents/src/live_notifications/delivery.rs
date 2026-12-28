@@ -1585,7 +1585,7 @@ pub(super) fn paged_record(page: &LoadedPageRow) -> Option<WorkspaceRecord> {
 
 /// The pages that acknowledge, escalate and resolve what the notification `timeline_id` is about,
 /// for a custom channel or a gateway to call (`CustomChannelActionToken.getActionLinks`).
-fn page_action_links(
+pub(super) fn page_action_links(
     signing_key: &str,
     base_url: &str,
     timeline_id: &str,

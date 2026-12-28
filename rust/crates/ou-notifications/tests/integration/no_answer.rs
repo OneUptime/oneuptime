@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-use ou_http_kit::testing::{run_again, TestCa};
+use ou_http_kit::testing::{https_server, run_again, TestCa};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::another_try::AnotherTry;
 use ou_notifications::custom_channel::{
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::support::{hang_up_server, https_server, refused_url, Answer};
+use crate::support::{hang_up_server, refused_url, Answer};
 
 /// Whom the push services are told sends.
 const VAPID_SUBJECT: &str = "https://oneuptime.example.com";
@@ -252,20 +252,33 @@ async fn no_log_has_the_address_of_a_phone_or_a_browser() -> TestResult {
         assert_eq!(sent.another_try, AnotherTry::Soon);
     }
 
-    // Whoever answers there says the address back, as a whole, in parts and decoded.
+    // Whoever answers there says the address back, as a whole, in parts and decoded: WebPush
+    // keeps structured JSON reason fields with secrets scrubbed, and both WebPush and UnifiedPush
+    // drop unrecognized raw plain-text bodies.
     let said = |base: &str| {
         format!("{base}/wpush/v2/gAAAAAB-SECRET?token=DEVICE-SECRET%3D: no gAAAAAB-SECRET, no DEVICE-SECRET= is known")
     };
-    for kind in ["web", "unifiedpush"] {
+    {
+        let place = refused_url().await?;
+        let (base, says) = (place.to_string(), said(&place));
+        let _server = place.start_server(vec![Answer::new(
+            400,
+            json!({ "reason": says }).to_string(),
+        )])?;
+        let endpoint = format!("{base}/wpush/v2/gAAAAAB-SECRET?token=DEVICE-SECRET%3D");
+        let told = push_to("web", &endpoint, false).await?.status_message;
+        assert_eq!(
+            told,
+            "WebPush returned HTTP 400: [redacted]: no •••, no ••• is known"
+        );
+    }
+    for (kind, provider) in [("web", "WebPush"), ("unifiedpush", "UnifiedPush")] {
         let place = refused_url().await?;
         let (base, says) = (place.to_string(), said(&place));
         let _server = place.start_server(vec![Answer::new(400, says)])?;
         let endpoint = format!("{base}/wpush/v2/gAAAAAB-SECRET?token=DEVICE-SECRET%3D");
         let told = push_to(kind, &endpoint, false).await?.status_message;
-        assert!(
-            told.ends_with(&format!(": {base}/•••: no •••, no ••• is known")),
-            "{told}"
-        );
+        assert_eq!(told, format!("{provider} returned HTTP 400."));
     }
 
     // A browser with an address that is no push service's, and one whose address cannot be read.

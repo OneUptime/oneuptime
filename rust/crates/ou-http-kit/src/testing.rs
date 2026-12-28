@@ -4,8 +4,8 @@
 //! which the workspace forbids). A process reads `NODE_EXTRA_CA_CERTS` once
 //! (see [`crate::TrustRoots::of_process`]), so each setting is a child's.
 //!
-//! And an outbound proxy for the requests of such a child ([`run_behind_a_proxy`]), and a server
-//! that keeps who calls it ([`CalledServer`]).
+//! And an outbound proxy for the requests of such a child ([`run_behind_a_proxy`]), a server
+//! that keeps who calls it ([`CalledServer`]), and one of HTTPS ([`https_server`]).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -17,10 +17,12 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio_rustls::TlsAcceptor;
 use url::Url;
 
 /// Why a test's setup failed.
@@ -157,10 +159,38 @@ async fn keep_the_caller(
     reader.get_mut().write_all(answer.as_bytes()).await
 }
 
+/// An HTTPS server on 127.0.0.1 that presents a certificate which `ca` signed for `names`, and
+/// answers every request it reads in full with 200: its base URL, and how many it took.
+pub async fn https_server(
+    ca: &TestCa,
+    names: &[&str],
+) -> Result<(String, Arc<AtomicUsize>), TestError> {
+    let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(names)?));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("https://{}", listener.local_addr()?);
+    let taken = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&taken);
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            let (acceptor, counted) = (acceptor.clone(), Arc::clone(&counted));
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(acceptor.accept(connection).await?);
+                let (_, head) = read_head(&mut reader).await?;
+                read_body(&mut reader, &head).await?;
+                counted.fetch_add(1, Ordering::SeqCst);
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                reader.get_mut().write_all(answer).await?;
+                reader.get_mut().shutdown().await
+            });
+        }
+    });
+    Ok((base, taken))
+}
+
 /// What a request asks for ("POST /alert"), and its headers' lines. A connection that ends before
 /// it asked for anything is an error.
 async fn read_head(
-    reader: &mut BufReader<&mut TcpStream>,
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
 ) -> std::io::Result<(String, Vec<String>)> {
     let mut head: Vec<String> = Vec::new();
     loop {
@@ -186,7 +216,10 @@ fn header<'a>(head: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// Reads a request's body, as long as its `head` says.
-async fn read_body(reader: &mut BufReader<&mut TcpStream>, head: &[String]) -> std::io::Result<()> {
+async fn read_body(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    head: &[String],
+) -> std::io::Result<()> {
     let length = header(head, "content-length").and_then(|length| length.parse().ok());
     let mut body = vec![0; length.unwrap_or(0)];
     reader.read_exact(&mut body).await.map(drop)

@@ -12,8 +12,7 @@
 //! `ChannelDispatcher` (`ou-workers`) holds every message the server sends itself to
 //! [`check_project_channel_gate_with_notice`] and pays with [`pay_for_message`], in the write
 //! that says in the message's log what became of it. [`ProjectSendChecks`] makes the same
-//! checks, and the same charge, for the senders outside it: the Notification service's internal
-//! send routes and a workflow's texts and calls.
+//! checks, and the same charge, for a workflow's texts and calls, which are sent outside it.
 
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -28,10 +27,7 @@ use crate::blocked_projects::{not_sent_reason, refusal, BlockedProjectCache};
 use crate::email_service::MailService;
 use crate::notification_records::NotificationRecords;
 use crate::sms_or_call_auto_recharge::AutoRechargeSettings;
-use crate::telephony_config::{
-    count_sms_segments, is_high_risk_phone_number, ServerTelephonyConfig,
-};
-use crate::voice_sms::Sender;
+use crate::telephony_config::{count_sms_segments, is_high_risk_phone_number};
 
 mod owners_notice;
 
@@ -568,20 +564,6 @@ impl ProjectSendChecks {
     /// Whether this server bills its projects for their messages (OneUptime Cloud).
     pub fn billing_enabled(&self) -> bool {
         self.billing_enabled
-    }
-
-    /// Gives a call on the server's Twilio account the voice its project chose, where projects
-    /// may choose one.
-    pub(crate) async fn speak_for_project(
-        &self,
-        server: &ServerTelephonyConfig,
-        sender: &mut Sender,
-        project_id: Option<&str>,
-    ) {
-        let project_id = project_id.and_then(|id| Uuid::try_parse(id.trim()).ok());
-        server
-            .speak_for_project(sender, project_id, &self.pool, self.billing_enabled)
-            .await;
     }
 
     /// What each message costs.

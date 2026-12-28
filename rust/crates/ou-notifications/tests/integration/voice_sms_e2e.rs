@@ -9,13 +9,13 @@ use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
+    build_call_and_sms_gateway_payload, build_twiml_for_call_with_speech, compute_twilio_signature,
     mask_twilio_account_sid, rewrite_twilio_public_path, verify_gateway_status_callback,
     verify_plivo_v3_signature, verify_twilio_webhook_signature,
     with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallWebhooks,
-    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
-    TwilioClient, TwimlStep,
+    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallSpeechOptions,
+    CallWebhooks, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -49,7 +49,8 @@ fn twiml_says_every_step_within_4000_characters() {
         },
         TwimlStep::Hangup,
     ];
-    let xml = build_twiml_for_call(&steps, "en", None);
+    let speech = CallSpeechOptions::default();
+    let xml = build_twiml_for_call_with_speech(&steps, &speech);
     assert!(xml.starts_with("<?xml"));
     assert!(xml.contains("<Response>"));
     assert!(xml.contains("&lt;critical&gt; &amp; urgent"));
@@ -73,7 +74,7 @@ fn twiml_says_every_step_within_4000_characters() {
         },
         TwimlStep::Hangup,
     ];
-    let fitted_xml = build_twiml_for_call(&huge_steps, "en", None);
+    let fitted_xml = build_twiml_for_call_with_speech(&huge_steps, &speech);
     assert!(
         fitted_xml.len() <= MAX_CALL_TWIML_LENGTH,
         "len={} exceeded {}",
