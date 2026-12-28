@@ -1020,10 +1020,16 @@ impl IdentityStore for PgIdentityStore {
         };
         let done = sqlx::query(
             r#"UPDATE "UserWebAuthn" SET "counter" = $2, "version" = "version" + 1,
-               "updatedAt" = now() WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+                 AND (
+                   ($3 = 0 AND (CASE WHEN "counter" ~ '^[0-9]+$' THEN "counter"::bigint ELSE 0 END) = 0)
+                   OR (CASE WHEN "counter" ~ '^[0-9]+$' THEN "counter"::bigint ELSE 0 END) < $3
+                 )"#,
         )
         .bind(id)
         .bind(counter.to_string())
+        .bind(i64::from(counter))
         .execute(&self.pool)
         .await
         .map_err(failed)?;

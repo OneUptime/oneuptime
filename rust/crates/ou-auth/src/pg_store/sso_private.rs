@@ -337,16 +337,27 @@ impl PgIdentityStore {
         let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
             return Ok(false);
         };
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT count(*) FROM "UserProjectSsoConsent" WHERE "projectId" = $1
-               AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        let has_consent: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "UserProjectSsoConsent" c
+                   WHERE c."projectId" = $1
+                     AND c."userId" = $2
+                     AND c."deletedAt" IS NULL
+                     AND EXISTS (
+                         SELECT 1 FROM "TeamMember" m
+                         WHERE m."projectId" = $1
+                           AND m."userId" = $2
+                           AND m."hasAcceptedInvitation" = true
+                           AND m."deletedAt" IS NULL
+                     )
+               )"#,
         )
         .bind(project)
         .bind(user)
         .fetch_one(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(count > 0)
+        Ok(has_consent)
     }
 
     pub(super) async fn pg_grant_project_sso_consent(
@@ -663,9 +674,19 @@ impl PgIdentityStore {
                           sp."requireSsoForLogin",
                           sp."enableMagicLinkLogin",
                           COALESCE(NULLIF(sp."pageTitle", ''), sp."name") AS "name",
-                          sp."isArchived",
+                          (sp."isArchived" OR NOT EXISTS (
+                              SELECT 1 FROM "Project" p
+                              WHERE p."_id" = sp."projectId"
+                                AND p."deletedAt" IS NULL
+                                AND COALESCE(p."isBlocked", false) = false
+                          )) AS "isArchived",
                           (sp."enableMasterPassword" AND NULLIF(sp."masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
-                          (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
+                          (NOT sp."isArchived" AND EXISTS (
+                              SELECT 1 FROM "Project" p
+                              WHERE p."_id" = sp."projectId"
+                                AND p."deletedAt" IS NULL
+                                AND COALESCE(p."isBlocked", false) = false
+                          ) AND f."_id" IS NOT NULL) AS "isLogoServed",
                           sp."smtpConfigId",
                           NULL::uuid AS "shareKey",
                           sp."ipWhitelist"
@@ -683,9 +704,11 @@ impl PgIdentityStore {
                           false AS "enableMagicLinkLogin",
                           COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
                           -- Its public link answers nobody then.
-                          ("isArchived" OR NOT "isPublicDashboard" OR EXISTS (
+                          ("isArchived" OR NOT "isPublicDashboard" OR NOT EXISTS (
                               SELECT 1 FROM "Project" p
-                              WHERE p."_id" = d."projectId" AND p."isBlocked"
+                              WHERE p."_id" = d."projectId"
+                                AND p."deletedAt" IS NULL
+                                AND COALESCE(p."isBlocked", false) = false
                           )) AS "isArchived",
                           -- One that asks for a sign-in never takes the password instead.
                           false AS "hasMasterPassword",
@@ -697,19 +720,24 @@ impl PgIdentityStore {
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Form => {
-                r#"SELECT "projectId",
-                          "requireSignIn",
-                          "requireSsoForLogin",
+                r#"SELECT f."projectId",
+                          f."requireSignIn",
+                          f."requireSsoForLogin",
                           false AS "enableMagicLinkLogin",
-                          "name",
-                          NOT ("isEnabled" OR "enableFollowUps") AS "isArchived",
+                          f."name",
+                          (NOT (f."isEnabled" OR f."enableFollowUps") OR NOT EXISTS (
+                              SELECT 1 FROM "Project" p
+                              WHERE p."_id" = f."projectId"
+                                AND p."deletedAt" IS NULL
+                                AND COALESCE(p."isBlocked", false) = false
+                          )) AS "isArchived",
                           false AS "hasMasterPassword",
                           false AS "isLogoServed",
                           NULL::uuid AS "smtpConfigId",
-                          "shareKey",
-                          "ipWhitelist"
-                   FROM "Form"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                          f."shareKey",
+                          f."ipWhitelist"
+                   FROM "Form" f
+                   WHERE f."_id" = $1 AND f."deletedAt" IS NULL"#
             }
         };
         let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))

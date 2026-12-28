@@ -179,6 +179,7 @@ async fn oidc_uses_client_secret_basic_by_default_completes_discovery_resolves_e
                 id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                 token_endpoint_auth_methods_supported: None,
                 end_session_endpoint: None,
+                authorization_response_iss_parameter_supported: None,
             })?,
         },
     );
@@ -212,6 +213,7 @@ async fn oidc_uses_client_secret_basic_by_default_completes_discovery_resolves_e
         "nonce-1",
         "email",
         Some("display_name_custom"),
+        None,
         Some(now),
     )
     .await?;

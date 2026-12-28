@@ -1743,6 +1743,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
             token_endpoint_auth_methods_supported: None,
             end_session_endpoint: None,
+            authorization_response_iss_parameter_supported: None,
         })?,
     );
     app.fetcher
@@ -2241,6 +2242,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
             token_endpoint_auth_methods_supported: None,
             end_session_endpoint: Some("https://oidc-out.example.com/logout?tenant=t1".to_string()),
+            authorization_response_iss_parameter_supported: None,
         })?,
     );
     let signs_out = Uuid::new_v4().to_string();
@@ -2734,6 +2736,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
             token_endpoint_auth_methods_supported: None,
             end_session_endpoint: None,
+            authorization_response_iss_parameter_supported: None,
         })?,
     );
     app.fetcher.set(

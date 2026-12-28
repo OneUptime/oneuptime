@@ -7,6 +7,7 @@
 //!   the profile cannot be saved, and logs `accept_pending_project_invitations` errors
 
 use crate::common::{saml_provider, App, Idp, TestResult, HOST, ISSUER, SECRET};
+use crate::oidc_checks::{Es256, Provider, DISCOVERY, TOKEN};
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -15,8 +16,12 @@ use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration, Utc};
+use ou_auth::crypto_tokens::{cookie_names, JsonWebToken, PasswordHash};
 use ou_auth::invitation_sso_sign_in::{mint_registration_token, SIGN_UP_INVITATION_PROJECT_KEY};
-use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::oidc::{build_oidc_state_cookie, OidcScope, OidcStateCookiePayload};
+use ou_auth::passkeys::{
+    challenge_keys, ChallengeStore, InMemoryChallengeStore, StoredWebAuthnCredential,
+};
 use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::router::{
     build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
@@ -26,7 +31,7 @@ use ou_auth::router::{
 use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::io;
 use std::sync::Arc;
@@ -940,8 +945,747 @@ async fn signup_account_claim_propagates_profile_error_and_logs_invitation_error
     Ok(())
 }
 
+/// Status Page SAML start/ACS, OIDC start/callback, `exchange-login-code`,
+/// `refresh-token`, and magic-link routes enforce `sign_in_resource` gates
+/// (IP allowlist, archived state, public mode, and master-password mode), while
+/// preserving the master-password `{}` refresh fallback when active and IP-allowed.
+async fn status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gates() -> TestResult {
+    let idp_oidc = Arc::new(Provider::default());
+    let key = Es256::new(&idp_oidc)?;
+    let app = App::with_fetcher(
+        AuthConfig::new(HOST, HttpProtocol::Https, SECRET),
+        idp_oidc.clone(),
+    )?;
+    let idp_saml = Idp::new()?;
+
+    let sp_id = Uuid::new_v4().to_string();
+    let project_id = Uuid::new_v4().to_string();
+    let saml_id = Uuid::new_v4().to_string();
+    let oidc_id = Uuid::new_v4().to_string();
+    let public_url = format!("https://{HOST}/status-page/{sp_id}");
+
+    let base_details = PrivateResourceDetails {
+        config: PrivateResourceConfig {
+            kind: PrivateResourceKind::StatusPage,
+            resource_id: sp_id.clone(),
+            project_id: project_id.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            allow_magic_link_sign_in: true,
+            public_url: public_url.clone(),
+            name: "Gated Status".to_string(),
+        },
+        is_archived: false,
+        has_master_password: false,
+        ip_allowlist: vec!["203.0.113.0/24".to_string()],
+        logo_url: None,
+        smtp_config_id: None,
+    };
+    app.store
+        .seed_private_resource_details(base_details.clone());
+
+    let mut sp_saml = saml_provider(&saml_id, &idp_saml, &[]);
+    sp_saml.owner_id = Some(sp_id.clone());
+    app.store.seed_saml_provider(sp_saml);
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: oidc_id.clone(),
+        owner_id: Some(sp_id.clone()),
+        name: "SP OIDC".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        discovery_url: DISCOVERY.to_string(),
+        issuer_url: "https://idp.example.com".to_string(),
+        authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+        client_id: "client-1".to_string(),
+        client_secret: "client-secret".to_string(),
+        scopes: "openid email".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: vec![],
+        disable_sign_up_with_sso: false,
+        sign_out_of_identity_provider: false,
+        global_attachments: vec![],
+    });
+
+    let user = PrivateUserRecord {
+        id: Uuid::new_v4().to_string(),
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_id.clone(),
+        project_id: project_id.clone(),
+        email: "existing-sp@example.com".to_string(),
+        password_hash: String::new(),
+        password_salt: None,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    };
+    app.store.upsert_private_user(user.clone()).await?;
+    let session = app
+        .store
+        .create_private_session(PrivateResourceKind::StatusPage, &sp_id, &user.id)
+        .await?;
+    let refresh_cookie = format!(
+        "{}={}",
+        cookie_names::status_page_refresh_token_cookie(&sp_id),
+        session.refresh_token
+    );
+
+    let mut mp_payload = Map::new();
+    mp_payload.insert("statusPageId".to_string(), json!(sp_id));
+    mp_payload.insert("type".to_string(), json!("status-page-master-password"));
+    let mp_jwt = JsonWebToken::sign_json_payload(
+        &app.state.config.token_signing_key,
+        mp_payload,
+        3600,
+        None,
+    )?;
+    let master_cookie = format!(
+        "{}={mp_jwt}",
+        cookie_names::status_page_master_password_cookie(&sp_id)
+    );
+
+    let login_code = Uuid::new_v4().to_string();
+    let challenge_key = format!(
+        "private-login-code-{:?}-{sp_id}-{login_code}",
+        PrivateResourceKind::StatusPage
+    );
+    app.state
+        .challenges
+        .set(
+            &challenge_key,
+            user.id.clone(),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+
+    let sp = SamlServiceProvider::for_status_page_sso(HttpProtocol::Https, HOST, &sp_id, &saml_id);
+
+    for (case, archived, require_sign_in, master_pw, ip, expected_status) in [
+        (
+            "blocked_ip",
+            false,
+            true,
+            false,
+            "198.51.100.42",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "archived",
+            true,
+            true,
+            false,
+            "203.0.113.9",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "public",
+            false,
+            false,
+            false,
+            "203.0.113.9",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "master_password",
+            false,
+            false,
+            true,
+            "203.0.113.9",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut details = base_details.clone();
+        details.is_archived = archived;
+        details.config.require_sign_in = require_sign_in;
+        details.has_master_password = master_pw;
+        app.store.seed_private_resource_details(details);
+
+        // 1. SAML start
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/identity/status-page-sso/{sp_id}/{saml_id}"))
+            .header(header::HOST, HOST)
+            .header("x-forwarded-for", ip)
+            .body(Body::empty())?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} saml start");
+
+        // 2. SAML ACS (must not JIT-provision private user)
+        let saml_email = format!("saml-{case}@example.com");
+        let saml_b64 = STANDARD.encode(idp_saml.response(&sp, &saml_email)?);
+        let form_body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("SAMLResponse", &saml_b64)
+            .finish();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/identity/status-page-idp-login/{sp_id}/{saml_id}"
+            ))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-forwarded-for", ip)
+            .body(Body::from(form_body))?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} saml acs");
+        assert!(
+            app.store
+                .find_private_user_by_email(PrivateResourceKind::StatusPage, &sp_id, &saml_email)
+                .await?
+                .is_none(),
+            "{case} saml acs must not JIT-provision"
+        );
+
+        // 3. OIDC start
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/identity/status-page-oidc/{sp_id}/{oidc_id}"))
+            .header(header::HOST, HOST)
+            .header("x-forwarded-for", ip)
+            .body(Body::empty())?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} oidc start");
+
+        // 4. OIDC callback (must clear state cookie and not JIT-provision)
+        let oidc_email = format!("oidc-{case}@example.com");
+        let state_payload = OidcStateCookiePayload {
+            state: format!("st-{case}"),
+            nonce: Uuid::new_v4().to_string(),
+            code_verifier: "v".repeat(43),
+            is_mobile: false,
+            mobile_flow_id: None,
+            sign_in_again_requested_at: None,
+        };
+        let now_ts = Utc::now().timestamp();
+        let id_token = key.sign(&json!({
+            "iss": "https://idp.example.com",
+            "sub": format!("sub-{case}"),
+            "aud": "client-1",
+            "iat": now_ts,
+            "exp": now_ts + 300,
+            "nonce": state_payload.nonce,
+            "email": oidc_email,
+            "email_verified": true,
+        }))?;
+        idp_oidc.set(
+            TOKEN,
+            &json!({ "id_token": id_token, "access_token": "tok" }),
+        )?;
+        let oidc_cookie = build_oidc_state_cookie(
+            &app.state.config.token_signing_key,
+            OidcScope::StatusPage,
+            &oidc_id,
+            &state_payload,
+            HttpProtocol::Https,
+            None,
+        )?;
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/api/identity/status-page-oidc-callback/{sp_id}/{oidc_id}?code=c1&state={}",
+                state_payload.state
+            ))
+            .header(header::HOST, HOST)
+            .header(
+                header::COOKIE,
+                format!("{}={}", oidc_cookie.name, oidc_cookie.value),
+            )
+            .header("x-forwarded-for", ip)
+            .body(Body::empty())?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} oidc callback");
+        assert!(
+            app.store
+                .find_private_user_by_email(PrivateResourceKind::StatusPage, &sp_id, &oidc_email)
+                .await?
+                .is_none(),
+            "{case} oidc callback must not JIT-provision"
+        );
+
+        // 5. Exchange login code (must refuse without spending the code)
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/status-page/exchange-login-code/{sp_id}"))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", ip)
+            .body(Body::from(
+                json!({ "data": { "loginCode": login_code } }).to_string(),
+            ))?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} exchange-login-code");
+
+        // 6. Magic-link send obeys IP allowlist and resource gates.
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/status-page/send-magic-link")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", ip)
+            .body(Body::from(
+                json!({ "data": { "statusPageId": sp_id, "email": "existing-sp@example.com" } })
+                    .to_string(),
+            ))?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} send-magic-link");
+
+        // 7. Refresh token without master-password cookie -> refused + clears session cookies
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/status-page/refresh-token/{sp_id}"))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &refresh_cookie)
+            .header("x-forwarded-for", ip)
+            .body(Body::from("{}"))?;
+        let (st, hdrs, _) = app.send(req).await?;
+        assert_eq!(st, expected_status, "{case} refresh without master pw");
+        assert!(
+            hdrs.get_all(header::SET_COOKIE).iter().count() >= 2,
+            "{case} refresh must clear session cookies"
+        );
+
+        // 7. Refresh token WITH master-password cookie:
+        //    - allowed ONLY when active + IP-allowed + enableMasterPassword (returns 200 `{}`)
+        //    - blocked when archived or IP-blocked (even with valid master-password cookie!)
+        let combined = format!("{refresh_cookie}; {master_cookie}");
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/status-page/refresh-token/{sp_id}"))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &combined)
+            .header("x-forwarded-for", ip)
+            .body(Body::from("{}"))?;
+        let (st, _, body_bytes) = app.send(req).await?;
+        if master_pw {
+            assert_eq!(st, StatusCode::OK, "{case} master-pw refresh fallback");
+            let parsed: Value = serde_json::from_slice(&body_bytes)?;
+            assert_eq!(parsed, json!({}));
+        } else {
+            assert_eq!(st, expected_status, "{case} refresh with master-pw cookie");
+        }
+    }
+
+    // Also verify master-password-only refresh (no refresh-token cookie) blocks archived/IP-blocked.
+    let mut blocked_mp = base_details.clone();
+    blocked_mp.has_master_password = true;
+    blocked_mp.config.require_sign_in = false;
+    app.store.seed_private_resource_details(blocked_mp.clone());
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/status-page/refresh-token/{sp_id}"))
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &master_cookie)
+        .header("x-forwarded-for", "198.51.100.42")
+        .body(Body::from("{}"))?;
+    let (st, _, _) = app.send(req).await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let mut archived_mp = blocked_mp;
+    archived_mp.is_archived = true;
+    app.store.seed_private_resource_details(archived_mp);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/status-page/refresh-token/{sp_id}"))
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &master_cookie)
+        .header("x-forwarded-for", "203.0.113.9")
+        .body(Body::from("{}"))?;
+    let (st, _, _) = app.send(req).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Restoring active + allowed IP allows the unspent login code to succeed.
+    app.store.seed_private_resource_details(base_details);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/status-page/exchange-login-code/{sp_id}"))
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.9")
+        .body(Body::from(
+            json!({ "data": { "loginCode": login_code } }).to_string(),
+        ))?;
+    let (st, _, _) = app.send(req).await?;
+    assert_eq!(st, StatusCode::OK);
+    Ok(())
+}
+
+/// `set_webauthn_counter` enforces monotonic counter advancement and returns
+/// `false` for missing keys or non-advancing counters (both in-memory and PG).
+async fn webauthn_counter_enforces_monotonic_updates() -> TestResult {
+    let app = App::new()?;
+    let user_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: user_id.clone(),
+            email: "counter-check@acme.test".to_string(),
+            name: "Counter Check".to_string(),
+            timezone: None,
+            clock_format: None,
+            language: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: true,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let cred_row_id = Uuid::new_v4().to_string();
+    app.store
+        .save_webauthn_credential(StoredWebAuthnCredential {
+            id: cred_row_id.clone(),
+            user_id: user_id.clone(),
+            name: "YubiKey".to_string(),
+            credential_id: format!("cred-{}", Uuid::new_v4()),
+            public_key_cose_b64: STANDARD.encode(b"dummy-cose"),
+            counter: 0,
+            transports: vec!["usb".to_string()],
+            is_passkey: Some(false),
+        })
+        .await?;
+
+    // Stateless 0 -> 0 is permitted.
+    assert!(app.store.set_webauthn_counter(&cred_row_id, 0).await?);
+    // Advancing 0 -> 5 succeeds.
+    assert!(app.store.set_webauthn_counter(&cred_row_id, 5).await?);
+    // Replay / rollback (5 -> 5, 5 -> 4, 5 -> 0) fails atomically.
+    assert!(!app.store.set_webauthn_counter(&cred_row_id, 5).await?);
+    assert!(!app.store.set_webauthn_counter(&cred_row_id, 4).await?);
+    assert!(!app.store.set_webauthn_counter(&cred_row_id, 0).await?);
+    // Advancing 5 -> 6 succeeds.
+    assert!(app.store.set_webauthn_counter(&cred_row_id, 6).await?);
+    // Missing row returns false.
+    assert!(
+        !app.store
+            .set_webauthn_counter(&Uuid::new_v4().to_string(), 7)
+            .await?
+    );
+    Ok(())
+}
+
+/// `POST /api/identity/verify-webauthn-auth` refuses sign-in when
+/// `set_webauthn_counter` returns `false` (key deleted or counter did not advance).
+#[tokio::test]
+async fn verify_webauthn_auth_refuses_when_counter_update_returns_false() -> TestResult {
+    let mem = Arc::new(InMemoryIdentityStore::default());
+    mem.simulate_webauthn_counter_miss(true);
+    let challenges = Arc::new(InMemoryChallengeStore::default());
+    let cfg = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let state = Arc::new(IdentityAppState::new(
+        cfg,
+        mem.clone() as Arc<dyn IdentityStore>,
+        challenges.clone(),
+        Arc::new(Provider::default()),
+    )?);
+    let router = build_identity_router(state);
+
+    let password = "WebAuthn-Second-Factor-Pass-9!";
+    let salt = PasswordHash::generate_salt();
+    let pw_hash = PasswordHash::hash(password, &salt, SECRET)?;
+    let user_id = Uuid::new_v4().to_string();
+    mem.upsert_user(UserRecord {
+        id: user_id.clone(),
+        email: "webauthn-2fa@acme.test".to_string(),
+        name: "Key Holder".to_string(),
+        timezone: None,
+        clock_format: None,
+        language: None,
+        profile_pic_id: None,
+        password_hash: pw_hash,
+        password_salt: Some(salt),
+        is_password_generated: false,
+        is_email_verified: true,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: true,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    })
+    .await?;
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)?;
+    let keypair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())?;
+    let cose = encode_es256_cose_key(keypair.public_key().as_ref());
+    let cred_id = URL_SAFE_NO_PAD.encode(b"sec-key-2fa-cred-id");
+    mem.save_webauthn_credential(StoredWebAuthnCredential {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.clone(),
+        name: "Hardware Key".to_string(),
+        credential_id: cred_id.clone(),
+        public_key_cose_b64: URL_SAFE_NO_PAD.encode(&cose),
+        counter: 1,
+        transports: vec!["usb".to_string()],
+        is_passkey: Some(false),
+    })
+    .await?;
+
+    let challenge = URL_SAFE_NO_PAD.encode(b"challenge-verify-webauthn-auth-1");
+    challenges
+        .set(
+            &challenge_keys::security_key_login(&user_id),
+            challenge.clone(),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+
+    let client_data_json = json!({
+        "type": "webauthn.get",
+        "challenge": challenge,
+        "origin": format!("https://{HOST}"),
+    })
+    .to_string();
+    let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec();
+    auth_data.push(0x01); // UP flag
+    auth_data.extend_from_slice(&2u32.to_be_bytes()); // signCount = 2 > 1
+    let mut signed = auth_data.clone();
+    signed.extend_from_slice(&Sha256::digest(client_data_json.as_bytes()));
+    let sig = keypair.sign(&rng, &signed)?;
+
+    let body = json!({
+        "data": {
+            "email": "webauthn-2fa@acme.test",
+            "password": password,
+            "credential": {
+                "id": cred_id,
+                "rawId": cred_id,
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data_json.as_bytes()),
+                    "authenticatorData": URL_SAFE_NO_PAD.encode(&auth_data),
+                    "signature": URL_SAFE_NO_PAD.encode(sig.as_ref()),
+                }
+            }
+        }
+    });
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/verify-webauthn-auth")
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))?;
+    let resp = router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        resp.headers().get(header::SET_COOKIE).is_none(),
+        "refused 2FA must not issue session cookies"
+    );
+    let body_bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await?
+        .to_bytes();
+    let parsed: Value = serde_json::from_slice(&body_bytes)?;
+    assert_eq!(
+        parsed["message"],
+        json!("Security key not registered for user.")
+    );
+    Ok(())
+}
+
+/// Project SSO consent requires an active accepted `TeamMember` row, and
+/// blocked or deleted projects archive StatusPage, Dashboard, and Form private
+/// resources (and withhold status-page logo delivery).
+async fn project_sso_consent_and_blocked_project_private_resources() -> TestResult {
+    let app = App::new()?;
+    let project_id = Uuid::new_v4().to_string();
+    let team_id = Uuid::new_v4().to_string();
+    app.store
+        .seed_project(&project_id, vec![team_id.clone()], None);
+    let user_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: user_id.clone(),
+            email: "consent-member@acme.test".to_string(),
+            name: "Consent Member".to_string(),
+            timezone: None,
+            clock_format: None,
+            language: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+
+    // Stale consent without active project membership must return false.
+    app.store
+        .grant_project_sso_consent(&project_id, &user_id)
+        .await?;
+    assert!(
+        !app.store
+            .has_project_sso_consent(&project_id, &user_id)
+            .await?
+    );
+
+    // Once an active accepted membership exists, consent returns true.
+    app.store
+        .add_user_to_project_teams(&project_id, &user_id, &[team_id])
+        .await?;
+    assert!(
+        app.store
+            .has_project_sso_consent(&project_id, &user_id)
+            .await?
+    );
+
+    // On PostgreSQL, also verify soft-deleted / unaccepted TeamMember revokes consent
+    // and blocked/deleted projects archive StatusPage, Dashboard, and Form resources.
+    if let Some(pg) = app.store.postgres() {
+        let pool = pg.pool();
+        let proj_uuid = Uuid::parse_str(&project_id)?;
+        let user_uuid = Uuid::parse_str(&user_id)?;
+
+        sqlx::query(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false
+               WHERE "projectId" = $1 AND "userId" = $2"#,
+        )
+        .bind(proj_uuid)
+        .bind(user_uuid)
+        .execute(pool)
+        .await?;
+        assert!(
+            !app.store
+                .has_project_sso_consent(&project_id, &user_id)
+                .await?
+        );
+
+        sqlx::query(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = true, "deletedAt" = now()
+               WHERE "projectId" = $1 AND "userId" = $2"#,
+        )
+        .bind(proj_uuid)
+        .bind(user_uuid)
+        .execute(pool)
+        .await?;
+        assert!(
+            !app.store
+                .has_project_sso_consent(&project_id, &user_id)
+                .await?
+        );
+
+        let sp_id = Uuid::new_v4().to_string();
+        let dash_id = Uuid::new_v4().to_string();
+        let form_id = Uuid::new_v4().to_string();
+        for (kind, res_id, logo) in [
+            (
+                PrivateResourceKind::StatusPage,
+                &sp_id,
+                Some("https://status.example.com/logo.png".to_string()),
+            ),
+            (PrivateResourceKind::Dashboard, &dash_id, None),
+            (PrivateResourceKind::Form, &form_id, None),
+        ] {
+            app.store
+                .seed_private_resource_details(PrivateResourceDetails {
+                    config: PrivateResourceConfig {
+                        kind,
+                        resource_id: res_id.clone(),
+                        project_id: project_id.clone(),
+                        require_sign_in: true,
+                        allow_password_sign_in: true,
+                        allow_magic_link_sign_in: false,
+                        public_url: format!("https://{HOST}/res/{res_id}"),
+                        name: "Res".to_string(),
+                    },
+                    is_archived: false,
+                    has_master_password: false,
+                    ip_allowlist: Vec::new(),
+                    logo_url: logo,
+                    smtp_config_id: None,
+                });
+        }
+        // Flush async seed before querying details.
+        for (kind, res_id) in [
+            (PrivateResourceKind::StatusPage, &sp_id),
+            (PrivateResourceKind::Dashboard, &dash_id),
+            (PrivateResourceKind::Form, &form_id),
+        ] {
+            let active = app
+                .store
+                .find_private_resource_details(kind, res_id)
+                .await?
+                .ok_or("active resource")?;
+            assert!(!active.is_archived, "{kind:?} should start active");
+            if kind == PrivateResourceKind::StatusPage {
+                assert!(active.logo_url.is_some(), "active status page serves logo");
+            }
+        }
+
+        // Blocking the owning project archives all three resources and withholds logo.
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
+            .bind(proj_uuid)
+            .execute(pool)
+            .await?;
+        for (kind, res_id) in [
+            (PrivateResourceKind::StatusPage, &sp_id),
+            (PrivateResourceKind::Dashboard, &dash_id),
+            (PrivateResourceKind::Form, &form_id),
+        ] {
+            let blocked = app
+                .store
+                .find_private_resource_details(kind, res_id)
+                .await?
+                .ok_or("blocked resource")?;
+            assert!(
+                blocked.is_archived,
+                "{kind:?} must be archived when project is blocked"
+            );
+            if kind == PrivateResourceKind::StatusPage {
+                assert!(
+                    blocked.logo_url.is_none(),
+                    "blocked project must not serve logo"
+                );
+            }
+        }
+
+        // Unblocking and soft-deleting the owning project also archives all three.
+        sqlx::query(
+            r#"UPDATE "Project" SET "isBlocked" = false, "deletedAt" = now() WHERE "_id" = $1"#,
+        )
+        .bind(proj_uuid)
+        .execute(pool)
+        .await?;
+        for (kind, res_id) in [
+            (PrivateResourceKind::StatusPage, &sp_id),
+            (PrivateResourceKind::Dashboard, &dash_id),
+            (PrivateResourceKind::Form, &form_id),
+        ] {
+            let deleted = app
+                .store
+                .find_private_resource_details(kind, res_id)
+                .await?
+                .ok_or("deleted-project resource")?;
+            assert!(
+                deleted.is_archived,
+                "{kind:?} must be archived when project is deleted"
+            );
+        }
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     global_sso_refusal_screens_use_custom_invite_message_source,
     dashboard_and_form_sso_start_routes_validate_provider_config,
     status_page_exchange_code_checks_sso_validity_and_ip_allowlist_wording,
+    status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gates,
+    webauthn_counter_enforces_monotonic_updates,
+    project_sso_consent_and_blocked_project_private_resources,
 );

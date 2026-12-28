@@ -546,10 +546,186 @@ async fn a_provider_that_cannot_be_reached_at_the_callback_is_told_as_a_failed_e
     Ok(())
 }
 
+/// Private-resource OIDC callbacks (status page, dashboard, form) refuse
+/// unverified (`email_verified: false`) and non-boolean `email_verified`
+/// claims before looking up or auto-provisioning a private user or issuing a
+/// login code, while accepting `email_verified: true`.
+async fn private_oidc_refuses_unverified_and_unreadable_email_claims() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let app = app_with(idp.clone())?;
+    let title = "Your identity provider did not confirm your email address.";
+    let message = "OneUptime signs you in with the email address your identity provider sends, once your identity provider says it has verified it. Verify your email address with your identity provider, or ask your administrator to mark it verified there, then sign in again.";
+
+    for (callback, kind, resource_id) in [
+        (
+            Callback::StatusPage,
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+        ),
+        (
+            Callback::Dashboard,
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+        ),
+        (Callback::Form, PrivateResourceKind::Form, FORM),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        app.store
+            .seed_oidc_provider(provider(&id, callback.owner()));
+        let now = Utc::now().timestamp();
+
+        for (label, claim_val, email) in [
+            ("false", json!(false), "unverified-priv@example.com"),
+            ("false_string", json!("false"), "false-str-priv@example.com"),
+            ("unreadable", json!("yes"), "unreadable-priv@example.com"),
+        ] {
+            let (cookie, session) = login_session(&app, callback, &id, false)?;
+            let id_token = es256.sign(&json!({
+                "iss": "https://idp.example.com",
+                "sub": format!("sub-{label}"),
+                "aud": "client-1",
+                "exp": now + 300,
+                "iat": now,
+                "nonce": session.nonce,
+                "email": email,
+                "email_verified": claim_val,
+            }))?;
+            idp.set(
+                TOKEN,
+                &json!({ "id_token": id_token, "access_token": "at-1" }),
+            )?;
+            let uri = format!("{}?code=code-1&state={}", callback.path(&id), session.state);
+            let (status, headers, page) = call(&app, &uri, Some(&cookie)).await?;
+            assert_eq!(status, StatusCode::OK, "{kind:?} {label}");
+            assert!(
+                page.contains(title) && page.contains(message),
+                "{kind:?} {label}: {page}"
+            );
+            assert!(
+                headers.get(header::LOCATION).is_none(),
+                "{kind:?} {label} must not redirect with loginCode"
+            );
+            assert!(
+                takes_away(&headers, &callback.session_cookie(&id)),
+                "{kind:?} {label}"
+            );
+            assert!(
+                app.store
+                    .find_private_user_by_email(kind, resource_id, email)
+                    .await?
+                    .is_none(),
+                "{kind:?} {label} must not auto-provision private user"
+            );
+        }
+
+        // Verified email succeeds and redirects with loginCode.
+        let (cookie, session) = login_session(&app, callback, &id, false)?;
+        answer_code(&idp, &es256, &session, true)?;
+        let uri = format!("{}?code=code-1&state={}", callback.path(&id), session.state);
+        let (status, headers, _) = call(&app, &uri, Some(&cookie)).await?;
+        assert_eq!(status, StatusCode::FOUND, "{kind:?} verified");
+        let loc = headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(loc.contains("loginCode="), "{kind:?} verified: {loc}");
+    }
+    Ok(())
+}
+
+/// RFC 9207: OIDC callbacks validate the authorization-response `iss` query
+/// parameter against the discovered issuer (refusing mismatched `iss` always,
+/// and refusing missing `iss` when `authorization_response_iss_parameter_supported`
+/// is `true`, while allowing missing `iss` when absent or `false`).
+async fn oidc_callback_enforces_rfc_9207_iss_parameter() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let app = app_with(idp.clone())?;
+    let id = Uuid::new_v4().to_string();
+    let callback = Callback::StatusPage;
+    app.store
+        .seed_oidc_provider(provider(&id, callback.owner()));
+
+    let set_discovery = |iss_supported: Option<bool>| -> TestResult {
+        let mut doc = json!({
+            "issuer": "https://idp.example.com",
+            "authorization_endpoint": "https://idp.example.com/authorize",
+            "token_endpoint": TOKEN,
+            "jwks_uri": "https://idp.example.com/jwks",
+            "id_token_signing_alg_values_supported": ["ES256"],
+        });
+        if let Some(flag) = iss_supported {
+            doc["authorization_response_iss_parameter_supported"] = json!(flag);
+        }
+        idp.set(DISCOVERY, &doc)
+    };
+
+    // 1. authorization_response_iss_parameter_supported = true:
+    //    - missing iss -> refused
+    //    - mismatched iss -> refused
+    //    - matching iss -> succeeds (302)
+    set_discovery(Some(true))?;
+    let (cookie, session) = login_session(&app, callback, &id, false)?;
+    answer_code(&idp, &es256, &session, true)?;
+    let missing_uri = format!("{}?code=code-1&state={}", callback.path(&id), session.state);
+    let (status, _, _) = call(&app, &missing_uri, Some(&cookie)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "missing iss when required");
+
+    let (cookie, session) = login_session(&app, callback, &id, false)?;
+    answer_code(&idp, &es256, &session, true)?;
+    let bad_uri = format!(
+        "{}?code=code-1&state={}&iss=https%3A%2F%2Fevil.example.com",
+        callback.path(&id),
+        session.state
+    );
+    let (status, _, _) = call(&app, &bad_uri, Some(&cookie)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "mismatched iss");
+
+    let (cookie, session) = login_session(&app, callback, &id, false)?;
+    answer_code(&idp, &es256, &session, true)?;
+    let ok_uri = format!(
+        "{}?code=code-1&state={}&iss=https%3A%2F%2Fidp.example.com",
+        callback.path(&id),
+        session.state
+    );
+    let (status, _, _) = call(&app, &ok_uri, Some(&cookie)).await?;
+    assert_eq!(status, StatusCode::FOUND, "matching iss");
+
+    // 2. authorization_response_iss_parameter_supported = false or absent:
+    //    - missing iss -> succeeds
+    //    - mismatched iss -> still refused!
+    for flag in [Some(false), None] {
+        set_discovery(flag)?;
+        let (cookie, session) = login_session(&app, callback, &id, false)?;
+        answer_code(&idp, &es256, &session, true)?;
+        let missing_uri = format!("{}?code=code-1&state={}", callback.path(&id), session.state);
+        let (status, _, _) = call(&app, &missing_uri, Some(&cookie)).await?;
+        assert_eq!(status, StatusCode::FOUND, "missing iss when {flag:?}");
+
+        let (cookie, session) = login_session(&app, callback, &id, false)?;
+        answer_code(&idp, &es256, &session, true)?;
+        let bad_uri = format!(
+            "{}?code=code-1&state={}&iss=https%3A%2F%2Fevil.example.com",
+            callback.path(&id),
+            session.state
+        );
+        let (status, _, _) = call(&app, &bad_uri, Some(&cookie)).await?;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "mismatched iss when {flag:?}"
+        );
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_callback_reads_its_login_session_before_anything_else,
     a_callback_refuses_a_provider_gone_off_or_incomplete_in_nodes_words,
     an_address_the_provider_has_not_verified_is_told_on_a_page,
+    private_oidc_refuses_unverified_and_unreadable_email_claims,
+    oidc_callback_enforces_rfc_9207_iss_parameter,
     a_mobile_global_oidc_sign_in_that_stops_goes_back_to_the_app,
     a_declined_global_oidc_sign_in_on_the_web_is_told_on_a_page,
     a_provider_that_cannot_be_reached_at_the_callback_is_told_as_a_failed_exchange,

@@ -57,6 +57,9 @@ pub struct OidcDiscoveryDocument {
     /// it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_session_endpoint: Option<String>,
+    /// Whether the provider includes the `iss` authorization response parameter (RFC 9207).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_response_iss_parameter_supported: Option<bool>,
 }
 
 /// Resolves the intersection of provider-advertised algorithms and `ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS`.
@@ -745,13 +748,49 @@ pub async fn complete_oidc_code_exchange(
         expected_nonce,
         email_claim_name,
         None,
+        None,
         now,
     )
     .await
 }
 
+/// Validates the RFC 9207 authorization-response `iss` query parameter against the discovered
+/// issuer before exchanging the authorization code.
+fn check_authorization_response_iss(
+    discovery: &OidcDiscoveryDocument,
+    returned_iss: Option<&str>,
+) -> Result<(), AuthError> {
+    match returned_iss {
+        Some(iss) => {
+            if iss == discovery.issuer {
+                return Ok(());
+            }
+            if let Some((prefix, suffix)) = discovery.issuer.split_once("{tenantid}") {
+                if let Some(rest) = iss.strip_prefix(prefix) {
+                    if let Some(tenant) = rest.strip_suffix(suffix) {
+                        if !tenant.is_empty() && !tenant.contains('/') {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            Err(AuthError::BadData(format!(
+                "OIDC authorization response issuer mismatch. Expected {} but got {iss}",
+                discovery.issuer
+            )))
+        }
+        None if discovery.authorization_response_iss_parameter_supported == Some(true) => {
+            Err(AuthError::BadData(
+                "OIDC authorization response missing required iss parameter.".to_string(),
+            ))
+        }
+        None => Ok(()),
+    }
+}
+
 /// Like [`complete_oidc_code_exchange`], also honoring a provider-configured `name_claim_name`
-/// before falling back to `name` or `given_name` + `family_name` (`#14488` Finding 16).
+/// before falling back to `name` or `given_name` + `family_name` (`#14488` Finding 16) and
+/// verifying the RFC 9207 `iss` authorization-response parameter when present or advertised.
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_oidc_code_exchange_with_name_claim(
     fetcher: &dyn OidcHttpFetcher,
@@ -764,10 +803,12 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
     expected_nonce: &str,
     email_claim_name: &str,
     name_claim_name: Option<&str>,
+    returned_iss: Option<&str>,
     now: Option<DateTime<Utc>>,
 ) -> Result<OidcCallbackOutcome, AuthError> {
-    // 1. Discovery (SSRF-guarded)
+    // 1. Discovery (SSRF-guarded) & RFC 9207 `iss` check before token exchange
     let discovery = read_oidc_discovery(&fetch_oidc_discovery(fetcher, discovery_url).await?)?;
+    check_authorization_response_iss(&discovery, returned_iss)?;
 
     let allowed_algs = usable_id_token_algorithms(&discovery)?;
 
@@ -854,6 +895,17 @@ pub async fn complete_oidc_code_exchange_with_name_claim(
             now,
         },
     )?;
+    if let Some(iss) = returned_iss {
+        let token_iss = claims
+            .get("iss")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if iss != token_iss {
+            return Err(AuthError::BadData(format!(
+                "OIDC authorization response issuer mismatch. Expected {token_iss} but got {iss}"
+            )));
+        }
+    }
 
     // openid-client requires an ID token to say when it was issued, as a
     // JSON number (validateJWT), and holds its at_hash, when it has one,

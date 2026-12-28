@@ -78,6 +78,7 @@ pub(super) struct MemState {
     pub(super) is_signup_profile_store_down: bool,
     pub(super) is_invitation_accept_down: bool,
     pub(super) is_server_email_config_down: bool,
+    pub(super) is_webauthn_counter_miss: bool,
 }
 
 /// Saves `user` as a new account, with the visitor attribution its sign-up
@@ -442,6 +443,12 @@ impl InMemoryIdentityStore {
     /// Makes reading the server's email settings fail until turned off again.
     pub fn simulate_server_email_config_outage(&self, is_down: bool) {
         self.inner.write().is_server_email_config_down = is_down;
+    }
+
+    /// Makes `set_webauthn_counter` return `Ok(false)` until turned off again
+    /// (simulating concurrent key deletion or a counter race).
+    pub fn simulate_webauthn_counter_miss(&self, is_missing: bool) {
+        self.inner.write().is_webauthn_counter_miss = is_missing;
     }
 
     /// Removes an account and nothing else that names it (for tests of

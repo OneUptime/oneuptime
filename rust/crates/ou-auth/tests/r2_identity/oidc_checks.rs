@@ -119,6 +119,7 @@ impl Es256 {
                 id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
                 token_endpoint_auth_methods_supported: None,
                 end_session_endpoint: None,
+                authorization_response_iss_parameter_supported: None,
             },
         )?;
         provider.set("https://idp.example.com/jwks", &JwkSet { keys: vec![jwk] })?;
