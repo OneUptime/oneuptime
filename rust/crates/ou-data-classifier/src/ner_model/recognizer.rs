@@ -626,6 +626,11 @@ struct GlobalModelCell {
 static GLOBAL_MODEL: LazyLock<Mutex<GlobalModelCell>> =
     LazyLock::new(|| Mutex::new(GlobalModelCell::default()));
 
+/// Serializes first-time verification and ONNX weight loading across concurrent scans so only
+/// one caller loads the ~97 MB model while peers wait and reuse the cached recognizer.
+/// Always acquired before [`GLOBAL_MODEL`] whenever both locks are needed.
+static LOADING: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 /// Loads a [`NameAddressRecognizer`] directly from `directory` (`vocab.txt`, `config.json`,
 /// `model_quantized.onnx`) without pinned SHA-256 verification.
 ///
@@ -659,21 +664,38 @@ pub fn get_name_address_recognizer(options: LoadOptions) -> RecognizerAvailabili
     get_name_address_recognizer_with(options, check_model_files)
 }
 
+fn cached_availability(cell: &GlobalModelCell) -> Option<RecognizerAvailability> {
+    if let Some(state) = &cell.state {
+        return Some(RecognizerAvailability::Available(Arc::clone(
+            &state.recognizer,
+        )));
+    }
+    if let Some(failure) = &cell.failure {
+        if failure.at.elapsed() < RETRY_AFTER_DURATION {
+            return Some(RecognizerAvailability::Unavailable {
+                reason: failure.reason.clone(),
+            });
+        }
+    }
+    None
+}
+
 fn get_name_address_recognizer_with(
     options: LoadOptions,
     check_files: impl FnOnce(&str) -> ModelFilesCheck,
 ) -> RecognizerAvailability {
     {
         let cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(state) = &cell.state {
-            return RecognizerAvailability::Available(Arc::clone(&state.recognizer));
+        if let Some(avail) = cached_availability(&cell) {
+            return avail;
         }
-        if let Some(failure) = &cell.failure {
-            if failure.at.elapsed() < RETRY_AFTER_DURATION {
-                return RecognizerAvailability::Unavailable {
-                    reason: failure.reason.clone(),
-                };
-            }
+    }
+
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(avail) = cached_availability(&cell) {
+            return avail;
         }
     }
 
@@ -753,6 +775,7 @@ fn get_name_address_recognizer_with(
 /// Lets go of the model and of what was found out about it, as a process that starts.
 #[cfg(test)]
 pub(super) fn close_name_address_recognizer() {
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
     let previous = {
         let mut cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
         cell.failure = None;
@@ -770,7 +793,10 @@ mod tests {
     use crate::ner_model::budget::ModelBudget;
     use crate::ner_model::manifest::{CONFIG_FILE_NAME, MODEL_FILE_NAME};
     use crate::recognized_entity::RecognizedDataType;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    static GLOBAL_MODEL_TEST_SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     const VOCAB: &[&str] = &[
         "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "Maria", "Gonzalez", "Calle", "Mayor", "14",
@@ -1135,6 +1161,9 @@ mod tests {
 
     #[test]
     fn get_name_address_recognizer_caches_missing_and_rejects_unpinned() -> Result<(), String> {
+        let _serial = GLOBAL_MODEL_TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         close_name_address_recognizer();
         let dir = std::env::temp_dir().join(format!(
             "ou-ner-missing-{}-{}",
@@ -1263,6 +1292,132 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .state
             .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_first_calls_load_the_model_only_once() -> Result<(), String> {
+        let _serial = GLOBAL_MODEL_TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        close_name_address_recognizer();
+
+        let dir = std::env::temp_dir().join(format!(
+            "ou-ner-concurrent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let vocab = [
+            "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "Maria", "Gonzalez",
+        ];
+        let (cfg, onnx, vocab_text) =
+            build_synthetic_test_model_files(&vocab, &["Maria"], &["Gonzalez"], &[], &[]);
+        std::fs::write(dir.join(CONFIG_FILE_NAME), cfg).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(MODEL_FILE_NAME), onnx).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(VOCABULARY_FILE_NAME), vocab_text).map_err(|e| e.to_string())?;
+        let dir_str = dir.to_string_lossy().to_string();
+
+        const CALLERS: usize = 20;
+        let barrier = Arc::new(Barrier::new(CALLERS));
+        let check_calls = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(CALLERS);
+        for _ in 0..CALLERS {
+            let barrier = Arc::clone(&barrier);
+            let check_calls = Arc::clone(&check_calls);
+            let dir_str = dir_str.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                get_name_address_recognizer_with(
+                    LoadOptions {
+                        directory: Some(dir_str),
+                        idle_release: Some(Duration::from_secs(60)),
+                    },
+                    |d| {
+                        check_calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(25));
+                        ModelFilesCheck::Ready {
+                            directory: d.to_string(),
+                        }
+                    },
+                )
+            }));
+        }
+
+        let mut recognizers = Vec::with_capacity(CALLERS);
+        for handle in handles {
+            let avail = handle
+                .join()
+                .map_err(|_| "concurrent loader thread panicked".to_string())?;
+            match avail {
+                RecognizerAvailability::Available(rec) => recognizers.push(rec),
+                RecognizerAvailability::Unavailable { reason } => {
+                    return Err(format!("expected Available recognizer, got {reason}"));
+                }
+            }
+        }
+        assert_eq!(
+            check_calls.load(Ordering::SeqCst),
+            1,
+            "20 concurrent cold-start calls must verify and load the model exactly once"
+        );
+        assert_eq!(recognizers.len(), CALLERS);
+        for rec in &recognizers[1..] {
+            assert!(
+                Arc::ptr_eq(&recognizers[0], rec),
+                "every concurrent caller must receive the same shared recognizer instance"
+            );
+        }
+
+        // Concurrent cold-start failure also runs check_files once and caches the refusal.
+        close_name_address_recognizer();
+        let fail_barrier = Arc::new(Barrier::new(CALLERS));
+        let fail_checks = Arc::new(AtomicUsize::new(0));
+        let mut fail_handles = Vec::with_capacity(CALLERS);
+        for _ in 0..CALLERS {
+            let barrier = Arc::clone(&fail_barrier);
+            let fail_checks = Arc::clone(&fail_checks);
+            let dir_str = dir_str.clone();
+            fail_handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                get_name_address_recognizer_with(
+                    LoadOptions {
+                        directory: Some(dir_str),
+                        idle_release: None,
+                    },
+                    |_| {
+                        fail_checks.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(15));
+                        ModelFilesCheck::NotReady {
+                            reason: "model files missing".to_string(),
+                        }
+                    },
+                )
+            }));
+        }
+        for handle in fail_handles {
+            let avail = handle
+                .join()
+                .map_err(|_| "concurrent failure thread panicked".to_string())?;
+            match avail {
+                RecognizerAvailability::Unavailable { reason } => {
+                    assert_eq!(reason, "model files missing");
+                }
+                RecognizerAvailability::Available(_) => {
+                    return Err("expected Unavailable recognizer".to_string());
+                }
+            }
+        }
+        assert_eq!(
+            fail_checks.load(Ordering::SeqCst),
+            1,
+            "20 concurrent unavailable calls must check files exactly once"
+        );
+
+        close_name_address_recognizer();
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

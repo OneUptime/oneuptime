@@ -12,7 +12,7 @@ use crate::security_case_ingest::{
 use crate::security_entity_links::EventConnectionWindow;
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::{
-    risk_points_for_severity, Observation as RiskObservation,
+    risk_entities, risk_points_for_severity, Observation as RiskObservation,
 };
 use crate::security_event_alerting::{
     open_deduped_records, resolve_severity_id, AlertableMatch, RecordsToOpen, SecurityRecordKind,
@@ -295,24 +295,33 @@ pub(super) fn firing_keys_of(
     (Some(current), former)
 }
 
-/// What a group is about: its value - or each a correlation grouped by - typed by its field, and
-/// its sample observables (`getMatchGroupEntities`).
-pub(super) fn group_entities(rule: &DetectionRule, group: &MatchGroup) -> Vec<SecurityEntity> {
+/// What a group itself groups by, without sample observables (`riskFindingsForRuleMatches`):
+/// each field a correlation grouped by, or the single group value of a rule with a Group By Field.
+/// A rule that groups by nothing names nobody in particular and yields no risk entities.
+pub(super) fn group_own_entities(rule: &DetectionRule, group: &MatchGroup) -> Vec<SecurityEntity> {
     let entity = |field: Option<&str>, value: &str| {
         let entity_type = security_entity_type_for_field(field)
             .unwrap_or_else(|| infer_security_entity_type(value));
         SecurityEntity::new(entity_type, value)
     };
-    let group_entities: Vec<SecurityEntity> = match &group.group_fields {
+    let own: Vec<SecurityEntity> = match &group.group_fields {
         Some(fields) => fields
             .iter()
+            .filter(|(_, value)| !value.trim().is_empty())
             .map(|(field, value)| entity(Some(field), value))
             .collect(),
-        None if group.group_value.is_empty() => Vec::new(),
+        None if group.group_value.trim().is_empty() => Vec::new(),
         None => vec![entity(rule.group_field(), &group.group_value)],
     };
+    merge_security_entities(&[&own])
+}
+
+/// What a group is about: its value - or each a correlation grouped by - typed by its field, and
+/// its sample observables (`getMatchGroupEntities`).
+pub(super) fn group_entities(rule: &DetectionRule, group: &MatchGroup) -> Vec<SecurityEntity> {
+    let own = group_own_entities(rule, group);
     let observed = entities_from_observables(&group.sample_observables);
-    merge_security_entities(&[&group_entities, &observed])
+    merge_security_entities(&[&own, &observed])
 }
 
 pub(super) fn match_title(rule: &DetectionRule, group: &MatchGroup) -> String {
@@ -1139,6 +1148,59 @@ async fn insert_findings(
     Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX))
 }
 
+/// Builds the entity-risk findings for a rule's matched groups (`riskFindingsForRuleMatches`):
+/// only the values the rule groups by receive risk points, never arbitrary sample observables.
+/// A rule that groups by nothing, or whose grouped values are not risk entity types, adds no risk.
+pub(super) fn risk_findings_for_matches(
+    rule: &DetectionRule,
+    header: &DetectionRuleHeader,
+    rule_name: &str,
+    severity: &str,
+    covered_until: DateTime<Utc>,
+    opened: &[MatchGroup],
+    mut keys_for_group: impl FnMut(&str) -> (Option<String>, Vec<String>),
+) -> Vec<RiskFinding> {
+    let points = rule
+        .risk_score
+        .unwrap_or_else(|| risk_points_for_severity(severity));
+    if points <= 0 {
+        return Vec::new();
+    }
+    opened
+        .iter()
+        .filter_map(|group| {
+            let own: Vec<(String, String)> = group_own_entities(rule, group)
+                .into_iter()
+                .map(|entity| (entity.entity_type, entity.value))
+                .collect();
+            let entities = risk_entities(&own);
+            if entities.is_empty() {
+                return None;
+            }
+            let (firing_key, former_firing_keys) = keys_for_group(&group.group_value);
+            Some(RiskFinding {
+                project_id: rule.project_id,
+                entities,
+                observation: RiskObservation {
+                    source_key: format!("rule:{}", rule.id),
+                    source: SOURCE_DETECTION_RULE.to_string(),
+                    source_name: rule_name.to_string(),
+                    severity: severity.to_string(),
+                    points,
+                    seen_at: covered_until,
+                    mitre_tactics: header.mitre_tactics.clone(),
+                    mitre_techniques: header.mitre_techniques.clone(),
+                    detection_rule_id: Some(rule.id.to_string()),
+                    threat_intel_feed_id: None,
+                    security_event_connection_id: None,
+                    firing_key,
+                    former_firing_keys,
+                },
+            })
+        })
+        .collect()
+}
+
 /// Each group the run opens adds to the risk of what it is about, after its case
 /// (`SecurityEntityRiskRecorder.record` of `riskFindingsForRuleMatches`).
 async fn record_risk(
@@ -1148,42 +1210,18 @@ async fn record_risk(
     judgement: &mut Judgement,
 ) {
     let (rule, definition) = (req.rule, req.definition);
-    let points = rule
-        .risk_score
-        .unwrap_or_else(|| risk_points_for_severity(found.severity));
-    if points <= 0 {
+    let findings = risk_findings_for_matches(
+        rule,
+        &definition.header,
+        &found.rule_name,
+        found.severity,
+        found.covered_until,
+        found.opened,
+        |group_value| firing_keys_of(context, rule, req.read.firing.as_ref(), group_value),
+    );
+    if findings.is_empty() {
         return;
     }
-    let findings: Vec<RiskFinding> = found
-        .opened
-        .iter()
-        .map(|group| {
-            let (firing_key, former_firing_keys) =
-                firing_keys_of(context, rule, req.read.firing.as_ref(), &group.group_value);
-            RiskFinding {
-                project_id: rule.project_id,
-                entities: group_entities(rule, group)
-                    .iter()
-                    .map(|entity| (entity.entity_type.clone(), entity.value.clone()))
-                    .collect(),
-                observation: RiskObservation {
-                    source_key: format!("rule:{}", rule.id),
-                    source: SOURCE_DETECTION_RULE.to_string(),
-                    source_name: found.rule_name.clone(),
-                    severity: found.severity.to_string(),
-                    points,
-                    seen_at: found.covered_until,
-                    mitre_tactics: definition.header.mitre_tactics.clone(),
-                    mitre_techniques: definition.header.mitre_techniques.clone(),
-                    detection_rule_id: Some(rule.id.to_string()),
-                    threat_intel_feed_id: None,
-                    security_event_connection_id: None,
-                    firing_key,
-                    former_firing_keys,
-                },
-            }
-        })
-        .collect();
     let unwritten = EntityRisk::new(context.deps.clone())
         .record_of_run(rule.project_id, findings, context.longest_wait())
         .await;

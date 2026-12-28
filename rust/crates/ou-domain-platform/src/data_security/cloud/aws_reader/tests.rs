@@ -243,16 +243,17 @@ async fn covers_aws_reader_pure_helpers_acl_redirect_notes_and_policy_edges() ->
         ""
     );
 
-    // analyze_acl: AllUsers, AuthenticatedUsers, LogDelivery, external canonical & email, owner skipped
-    let acl_xml = r#"<AccessControlPolicy>
+    // analyze_acl: AllUsers, AuthenticatedUsers, LogDelivery, external canonical & email, owner
+    // skipped - written in S3's own form with xsi:type and xmlns:xsi attributes on Grantee.
+    let acl_xml = r#"<AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
         <Owner><ID>owner-canon</ID></Owner>
         <AccessControlList>
-            <Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>
-            <Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI></Grantee><Permission>WRITE_ACP</Permission></Grant>
-            <Grant><Grantee><URI>http://acs.amazonaws.com/groups/s3/LogDelivery</URI></Grantee><Permission>WRITE</Permission></Grant>
-            <Grant><Grantee><ID>owner-canon</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>
-            <Grant><Grantee><ID>other-canon</ID><DisplayName>Partner</DisplayName></Grantee><Permission>FULL_CONTROL</Permission></Grant>
-            <Grant><Grantee><EmailAddress>ext@partner.io</EmailAddress></Grantee><Permission>READ</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI></Grantee><Permission>WRITE_ACP</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/s3/LogDelivery</URI></Grantee><Permission>WRITE</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>owner-canon</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>other-canon</ID><DisplayName>Partner</DisplayName></Grantee><Permission>FULL_CONTROL</Permission></Grant>
+            <Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="AmazonCustomerByEmail"><EmailAddress>ext@partner.io</EmailAddress></Grantee><Permission>READ</Permission></Grant>
         </AccessControlList>
     </AccessControlPolicy>"#;
     let acl = analyze_acl(acl_xml);
@@ -579,7 +580,11 @@ async fn read_aws_data_security_covers_org_s3_redirect_rds_clusters_snapshots_km
                     .into_response();
             }
             if q.contains_key("location") {
-                return (StatusCode::OK, "<LocationConstraint/>").into_response();
+                return (
+                    StatusCode::OK,
+                    r#"<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>"#,
+                )
+                    .into_response();
             }
             if rest == "blocked-bkt" {
                 return (
@@ -617,9 +622,7 @@ async fn read_aws_data_security_covers_org_s3_redirect_rds_clusters_snapshots_km
             if q.contains_key("acl") {
                 return (
                     StatusCode::OK,
-                    "<AccessControlPolicy><Owner><ID>owner1</ID></Owner><AccessControlList>\
-                     <Grant><Grantee><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>\
-                     </AccessControlList></AccessControlPolicy>",
+                    r#"<AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Owner><ID>owner1</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant></AccessControlList></AccessControlPolicy>"#,
                 )
                     .into_response();
             }
@@ -980,6 +983,206 @@ async fn read_aws_data_security_covers_org_s3_redirect_rds_clusters_snapshots_km
         .warnings
         .iter()
         .any(|w| w.contains("reached its limit")));
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn s3_bucket_opened_only_by_attributed_acl_is_public_and_location_xmlns_is_read() -> TestResult
+{
+    fn handle_acl_mock(
+        service: String,
+        rest: String,
+        q: HashMap<String, String>,
+        body: Bytes,
+    ) -> axum::response::Response {
+        let body_text = String::from_utf8_lossy(&body);
+        if service == "sts" {
+            if body_text.contains("GetCallerIdentity") {
+                return (
+                    StatusCode::OK,
+                    "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:role/sec</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                )
+                    .into_response();
+            }
+            return (StatusCode::OK, "").into_response();
+        }
+        if service == "iam" && body_text.contains("Action=GetAccountAuthorizationDetails") {
+            return (
+                StatusCode::OK,
+                "<GetAccountAuthorizationDetailsResponse><GetAccountAuthorizationDetailsResult><IsTruncated>false</IsTruncated></GetAccountAuthorizationDetailsResult></GetAccountAuthorizationDetailsResponse>",
+            )
+                .into_response();
+        }
+        if service == "s3" {
+            if rest.is_empty() {
+                return (
+                    StatusCode::OK,
+                    r#"<ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Buckets><Bucket><Name>acl-only-public</Name></Bucket></Buckets></ListAllMyBucketsResult>"#,
+                )
+                    .into_response();
+            }
+            if q.contains_key("location") {
+                return (
+                    StatusCode::OK,
+                    r#"<?xml version="1.0" encoding="UTF-8"?><LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">eu-west-1</LocationConstraint>"#,
+                )
+                    .into_response();
+            }
+            if q.contains_key("publicAccessBlock") {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>NoSuchPublicAccessBlockConfiguration</Code></Error>",
+                )
+                    .into_response();
+            }
+            if q.contains_key("ownershipControls") {
+                return (
+                    StatusCode::OK,
+                    r#"<OwnershipControls xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>"#,
+                )
+                    .into_response();
+            }
+            if q.contains_key("policyStatus") || q.contains_key("policy") {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>NoSuchBucketPolicy</Code></Error>",
+                )
+                    .into_response();
+            }
+            if q.contains_key("acl") {
+                return (
+                    StatusCode::OK,
+                    r#"<AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                        <Owner><ID>owner-self</ID></Owner>
+                        <AccessControlList>
+                            <Grant>
+                                <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+                                    <URI>http://acs.amazonaws.com/groups/global/AllUsers</URI>
+                                </Grantee>
+                                <Permission>READ</Permission>
+                            </Grant>
+                            <Grant>
+                                <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">
+                                    <ID>partner-canon</ID>
+                                    <DisplayName>Partner</DisplayName>
+                                </Grantee>
+                                <Permission>WRITE</Permission>
+                            </Grant>
+                        </AccessControlList>
+                    </AccessControlPolicy>"#,
+                )
+                    .into_response();
+            }
+            if q.contains_key("encryption") {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>ServerSideEncryptionConfigurationNotFoundError</Code></Error>",
+                )
+                    .into_response();
+            }
+            if q.contains_key("versioning") {
+                return (StatusCode::OK, "<VersioningConfiguration/>").into_response();
+            }
+            if q.contains_key("logging") {
+                return (StatusCode::OK, "<BucketLoggingStatus/>").into_response();
+            }
+            if q.contains_key("replication") {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>ReplicationConfigurationNotFoundError</Code></Error>",
+                )
+                    .into_response();
+            }
+            if q.contains_key("tagging") {
+                return (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>NoSuchTagSet</Code></Error>",
+                )
+                    .into_response();
+            }
+        }
+        (StatusCode::NOT_FOUND, "").into_response()
+    }
+
+    let app = Router::new()
+        .route(
+            "/aws/{service}/{region}/{*rest}",
+            any(
+                |Path((service, _region, rest)): Path<(String, String, String)>,
+                 Query(q): Query<HashMap<String, String>>,
+                 body: Bytes| async move { handle_acl_mock(service, rest, q, body) },
+            ),
+        )
+        .route(
+            "/aws/{service}/{region}/",
+            any(
+                |Path((service, _region)): Path<(String, String)>,
+                 Query(q): Query<HashMap<String, String>>,
+                 body: Bytes| async move {
+                    handle_acl_mock(service, String::new(), q, body)
+                },
+            ),
+        )
+        .route(
+            "/aws/s3-control/{acct}/{region}/{*rest}",
+            any(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    "<Error><Code>NoSuchPublicAccessBlockConfiguration</Code></Error>",
+                )
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let clouds = Clouds::local(&format!("http://{addr}"), test_aws_keys())?;
+    let settings = conn_settings(
+        json!({
+            "authMethod": "aws-access-key",
+            "regions": ["us-east-1", "eu-west-1"]
+        }),
+        json!({
+            "accessKeyId": "K",
+            "secretAccessKey": "S"
+        }),
+    );
+
+    let res = read_aws_data_security(
+        &clouds,
+        &settings,
+        AwsDataSecurityReadOptions {
+            regions: Some(vec!["us-east-1".to_string(), "eu-west-1".to_string()]),
+            connected_account_ids: vec!["111122223333".to_string()],
+            account_ids: None,
+            now: Utc::now(),
+            budget: None,
+            credential_report_wait_ms: Some(0),
+        },
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+
+    let bucket = res
+        .stores
+        .iter()
+        .find(|s| s.name == "acl-only-public")
+        .ok_or("expected acl-only-public bucket")?;
+    assert_eq!(bucket.region.as_deref(), Some("eu-west-1"));
+    assert_eq!(bucket.posture.get("publicRead"), Some(&json!(true)));
+    assert_eq!(bucket.posture.get("publicWrite"), Some(&json!(false)));
+    assert!(bucket
+        .access
+        .iter()
+        .any(|entry| entry.is_public && entry.principal == "AllUsers"));
+    assert!(bucket
+        .access
+        .iter()
+        .any(|entry| entry.is_external && entry.principal == "partner-canon"));
 
     server.abort();
     Ok(())

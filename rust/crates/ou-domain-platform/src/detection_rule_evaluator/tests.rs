@@ -1,5 +1,7 @@
+use super::findings::{group_entities, risk_findings_for_matches};
 use super::*;
-use ou_security::sigma::parse_definition;
+use crate::detection_reads::DetectionMatchGroup;
+use ou_security::sigma::{parse_definition, DetectionRuleHeader, SigmaLevel};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -137,4 +139,195 @@ fn an_overflow_says_what_was_opened_and_recorded() {
         describe_overflow(1234, false, 100, true),
         "This run matched 1,234 groups. Alerts, incidents and cases opened for the 100 with the most matches; every one of them is a Detection Finding. Raise the Match Count Threshold, or group by a coarser field."
     );
+}
+
+#[test]
+fn risk_findings_only_score_grouped_entities_not_sample_observables() {
+    let make_rule = |group_by_field: Option<&str>, risk_score: Option<i64>| DetectionRule {
+        id: Uuid::new_v4(),
+        project_id: Uuid::new_v4(),
+        name: "Test Rule".to_string(),
+        description: String::new(),
+        sigma_rule_yaml: String::new(),
+        interval: Some(5),
+        group_by_field: group_by_field.map(str::to_string),
+        distinct_count_field: None,
+        match_count_threshold: 1,
+        should_create_alert: None,
+        should_write_detection_finding: None,
+        should_create_incident: None,
+        should_create_case: None,
+        risk_score,
+        alert_severity_id: None,
+        incident_severity_id: None,
+        last_evaluated_at: None,
+        evaluating_until: None,
+        last_failed_at: None,
+        is_enabled: true,
+        is_real_time: false,
+    };
+    let header = DetectionRuleHeader {
+        id: "r1".to_string(),
+        title: "Test Rule".to_string(),
+        description: String::new(),
+        level: SigmaLevel::High,
+        mitre_tactics: vec!["TA0006".to_string()],
+        mitre_techniques: vec!["T1110".to_string()],
+    };
+    let seen_at = at("2026-01-01T12:00:00Z");
+
+    // 1. A rule that groups by nothing adds no risk even when matched events carry observables.
+    let ungrouped_rule = make_rule(None, None);
+    let ungrouped_match = DetectionMatchGroup {
+        group_value: String::new(),
+        match_count: 3,
+        sample_observables: vec![
+            "203.0.113.5".to_string(),
+            "alice@example.com".to_string(),
+            "198.51.100.7".to_string(),
+        ],
+        ..DetectionMatchGroup::default()
+    };
+    assert!(
+        !group_entities(&ungrouped_rule, &ungrouped_match).is_empty(),
+        "case entities still include sample observables"
+    );
+    let ungrouped_risk = risk_findings_for_matches(
+        &ungrouped_rule,
+        &header,
+        "Rule A",
+        "High",
+        seen_at,
+        &[ungrouped_match],
+        |_| (None, Vec::new()),
+    );
+    assert!(ungrouped_risk.is_empty());
+
+    // 2. A rule grouped by principalUser adds risk only to that user, never to IPs in observables.
+    let user_rule = make_rule(Some("principalUser"), Some(80));
+    let user_match = DetectionMatchGroup {
+        group_value: "root".to_string(),
+        match_count: 1,
+        sample_observables: vec!["198.51.100.7".to_string(), "203.0.113.5".to_string()],
+        ..DetectionMatchGroup::default()
+    };
+    let user_risk = risk_findings_for_matches(
+        &user_rule,
+        &header,
+        "Rule C",
+        "High",
+        seen_at,
+        &[user_match],
+        |_| (Some("f1".to_string()), Vec::new()),
+    );
+    assert_eq!(user_risk.len(), 1);
+    assert_eq!(
+        user_risk[0].entities,
+        vec![("User".to_string(), "root".to_string())]
+    );
+    assert_eq!(user_risk[0].observation.points, 80);
+
+    // 3. A rule grouped by a non-risk entity type (processName) adds nothing despite IP observables.
+    let process_rule = make_rule(Some("processName"), None);
+    let process_match = DetectionMatchGroup {
+        group_value: "powershell.exe".to_string(),
+        match_count: 2,
+        sample_observables: vec!["203.0.113.5".to_string()],
+        ..DetectionMatchGroup::default()
+    };
+    assert!(risk_findings_for_matches(
+        &process_rule,
+        &header,
+        "Rule Proc",
+        "High",
+        seen_at,
+        &[process_match],
+        |_| (None, Vec::new()),
+    )
+    .is_empty());
+
+    // 4. A correlation rule adds risk only to each risk-eligible group_fields entry, not observables.
+    let corr_rule = make_rule(None, None);
+    let corr_match = DetectionMatchGroup {
+        group_value: "alice | 203.0.113.7".to_string(),
+        group_fields: Some(vec![
+            ("principalUser".to_string(), "alice".to_string()),
+            ("principalIp".to_string(), "203.0.113.7".to_string()),
+            ("targetResource".to_string(), "s3://bucket".to_string()),
+        ]),
+        match_count: 4,
+        sample_observables: vec!["198.51.100.99".to_string(), "bob@example.com".to_string()],
+        ..DetectionMatchGroup::default()
+    };
+    let corr_risk = risk_findings_for_matches(
+        &corr_rule,
+        &header,
+        "Rule Corr",
+        "High",
+        seen_at,
+        &[corr_match],
+        |_| (None, Vec::new()),
+    );
+    assert_eq!(corr_risk.len(), 1);
+    assert_eq!(
+        corr_risk[0].entities,
+        vec![
+            ("User".to_string(), "alice".to_string()),
+            ("IP Address".to_string(), "203.0.113.7".to_string()),
+        ]
+    );
+    assert_eq!(corr_risk[0].observation.points, 50);
+
+    // 5. A rule grouped by a data store scores the data store itself and ignores other observables.
+    let store = "data-store:cloud:aws:AWS S3 Bucket:arn:aws:s3:::orders-exports";
+    let store_rule = make_rule(Some("oneuptime.data_store.entity"), None);
+    let store_match = DetectionMatchGroup {
+        group_value: store.to_string(),
+        match_count: 1,
+        sample_observables: vec!["203.0.113.99".to_string()],
+        ..DetectionMatchGroup::default()
+    };
+    let store_risk = risk_findings_for_matches(
+        &store_rule,
+        &header,
+        "Rule Store",
+        "High",
+        seen_at,
+        &[store_match],
+        |_| (None, Vec::new()),
+    );
+    assert_eq!(store_risk.len(), 1);
+    assert_eq!(
+        store_risk[0].entities,
+        vec![("Data Store".to_string(), store.to_string())]
+    );
+
+    // 6. Zero risk score or Informational severity yields no risk findings.
+    let zero_rule = make_rule(Some("principalIp"), Some(0));
+    let ip_match = DetectionMatchGroup {
+        group_value: "203.0.113.5".to_string(),
+        match_count: 1,
+        ..DetectionMatchGroup::default()
+    };
+    assert!(risk_findings_for_matches(
+        &zero_rule,
+        &header,
+        "Zero",
+        "Critical",
+        seen_at,
+        std::slice::from_ref(&ip_match),
+        |_| (None, Vec::new()),
+    )
+    .is_empty());
+    let info_rule = make_rule(Some("principalIp"), None);
+    assert!(risk_findings_for_matches(
+        &info_rule,
+        &header,
+        "Info",
+        "Informational",
+        seen_at,
+        &[ip_match],
+        |_| (None, Vec::new()),
+    )
+    .is_empty());
 }
