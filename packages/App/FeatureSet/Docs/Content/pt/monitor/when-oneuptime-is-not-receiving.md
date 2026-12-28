@@ -19,7 +19,7 @@ flowchart TB
 
 Alguns levam mais do que esses 2 minutos para voltar a enviar algo, então o OneUptime espera por eles antes de considerá-los em silêncio:
 
-- Um agente de infraestrutura de uma versão anterior à 18.8.0 pode fazer uma pausa de 5 minutos antes de tentar de novo. O servidor dele só é considerado offline 6 minutos depois que o OneUptime volta a receber, no mínimo. O mesmo vale para uma sonda de uma dessas versões que foi iniciada durante a interrupção.
+- Um agente de infraestrutura de uma versão anterior à 19.0.0 pode fazer uma pausa de 5 minutos antes de tentar de novo. O servidor dele só é considerado offline 6 minutos depois que o OneUptime volta a receber, no mínimo. O mesmo vale para uma sonda de uma dessas versões que foi iniciada durante a interrupção.
 - Um cron job, ou qualquer outra coisa que envia em horários marcados, não envia nada duas vezes. O que ele enviou durante a interrupção se perde, e o próximo envio chega na hora dele. Os monitores de requisições recebidas e de e-mails recebidos esperam por ele mais uma vez o tempo em que nada havia chegado quando o OneUptime voltou, mas não mais que os minutos dos seus critérios, e uma hora no máximo.
 
 O que já estava em silêncio por tempo demais antes da interrupção não é esperado.
@@ -64,7 +64,7 @@ O OneUptime começa a manter esse registro quando você atualiza para uma versã
 
 Os dados que aguardam têm um limite parecido. A fila conta enquanto o OneUptime trabalha nela. A telemetria aguardando armazenamento conta por uma hora, e por mais uma hora quando o ClickHouse volta a aceitá-la. Depois disso, os monitores julgam sem o que ainda aguarda, de modo que uma fila ou um banco de dados travado não consegue silenciá-los por muito tempo, e o log do servidor diz quando eles deixam de aguardar a telemetria.
 
-O OneUptime também registra a telemetria que aceitou e depois perdeu porque o ClickHouse a recusou até o OneUptime desistir. Esse tempo também fica de fora, como o resto. As versões anteriores à 18.8.0 guardavam no Valkey a telemetria aceita e as tarefas enfileiradas, então os registros delas também podem dizer que a telemetria esperou ali tempo demais, que o Valkey perdeu o que guardava, com as filas que tinham tarefas naquele momento, ou que as regras de mascaramento de um projeto não puderam ser lidas. A Integridade do OneUptime, no Admin Dashboard, mostra os dois registros da última semana, cada ocorrência com quando começou e terminou, quanto durou e por quê. A lista do que precisa de atenção dela, o `npm run doctor` e o `diagnose.sh` citam cada ocorrência durante um dia depois dela, e o pacote de suporte guarda o último mês dos dois.
+O OneUptime também registra a telemetria que aceitou e depois perdeu porque o ClickHouse a recusou até o OneUptime desistir. Esse tempo também fica de fora, como o resto. As versões anteriores à 19.0.0 guardavam no Valkey a telemetria aceita e as tarefas enfileiradas, então os registros delas também podem dizer que a telemetria esperou ali tempo demais, que o Valkey perdeu o que guardava, com as filas que tinham tarefas naquele momento, ou que as regras de mascaramento de um projeto não puderam ser lidas. A Integridade do OneUptime, no Admin Dashboard, mostra os dois registros da última semana, cada ocorrência com quando começou e terminou, quanto durou e por quê. A lista do que precisa de atenção dela, o `npm run doctor` e o `diagnose.sh` citam cada ocorrência durante um dia depois dela, e o pacote de suporte guarda o último mês dos dois.
 
 ## Próximos passos
 

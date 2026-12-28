@@ -31,7 +31,7 @@ const { writeFileAtomically } = require("./WriteConfig");
  * busy moment (Scripts/Perf/README.md). It is more than they need, so the
  * datastores got no bigger as the services got smaller. npm start wrote those
  * heaps into config.env (APP_NODE_MAX_HEAP_MB and the rest), where nothing
- * reads them since 18.8.0: it empties the ones it wrote (#14756).
+ * reads them since 19.0.0: it empties the ones it wrote (#14756).
  *
  * Every limit but probe-1's is one a service keeps to by itself, with no
  * container memory limit for the kernel to enforce: ClickHouse refuses a

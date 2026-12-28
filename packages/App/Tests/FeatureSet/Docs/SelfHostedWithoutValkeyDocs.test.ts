@@ -9,7 +9,7 @@ import fs from "fs";
 import path from "path";
 
 /*
- * Since 18.8.0 a server on Docker Compose runs without a Valkey unless one is
+ * Since 19.0.0 a server on Docker Compose runs without a Valkey unless one is
  * asked for, and a server that starts waits for PostgreSQL alone (#17582,
  * #17777). The self-hosted pages say so in every docs language (#18763), as
  * Docker Compose does:
@@ -113,11 +113,11 @@ describe("the self-hosted pages on a server without a Valkey", () => {
     "%s: the upgrade guide asks for the host name that was the default",
     (language: string) => {
       const note: string =
-        sectionAtEnglishPlace(language, "What you need to do for 18")
+        sectionAtEnglishPlace(language, "What you need to do for 19")
           .split(/\n(?=\d+\. \*\*)/)
           .map(flattened)
           .find((item: string): boolean => {
-            return item.startsWith("9. **");
+            return item.startsWith("6. **");
           }) || "";
 
       for (const said of [
@@ -136,7 +136,7 @@ describe("the self-hosted pages on a server without a Valkey", () => {
       expect(
         sectionAtEnglishPlace(language, "Names that stayed Redis on purpose"),
       ).toContain(
-        `(#${headingAtEnglishPlace(language, "What you need to do for 18").slug})`,
+        `(#${headingAtEnglishPlace(language, "What you need to do for 19").slug})`,
       );
     },
   );

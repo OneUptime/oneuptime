@@ -4,13 +4,13 @@ import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I1
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * Two steps for 18 that somebody has to do by hand (#18852), in every
+ * Two steps for 19 that somebody has to do by hand (#18852), in every
  * language, each held to the page it sends people to:
  *
  *   - the metrics that only Node.js has are gone, so an alert on one never
  *     fires again: none of them is in the tables of Monitor OneUptime, which
  *     list what OneUptime records, and the one to watch instead is;
- *   - a Twilio number from before 18.8.0 gets the address for its call status
+ *   - a Twilio number from before 19.0.0 gets the address for its call status
  *     changes that Incoming Call Policy gives.
  */
 
@@ -32,14 +32,14 @@ const named: (text: string, pattern: RegExp) => Array<string> = (
   );
 };
 
-// The one step for 18 that sends people to this page.
+// The one step for 19 that sends people to this page.
 const stepThatLinks: (language: string, page: string) => string = (
   language: string,
   page: string,
 ): string => {
   const steps: Array<string> = sectionAtEnglishPlace(
     language,
-    "What you need to do for 18",
+    "What you need to do for 19",
   )
     .split(NUMBERED_STEP)
     .filter((step: string): boolean => {

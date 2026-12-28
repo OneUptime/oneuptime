@@ -19,7 +19,7 @@
  *   - ONEUPTIME_ROLLBACK_RESTORE puts that backup in the database's place
  *     first, with restore.sh --rollback;
  *   - APP_TAG set back by hand goes back the same way, with the files;
- *   - going back before 18.8.0, to a Node.js release, it names the workflow
+ *   - going back before 19.0.0, to a Node.js release, it names the workflow
  *     runs that wait, which that release cannot go on with (#17074);
  *   - an update whose release did not start is undone first: the release
  *     that ran until it is the one to go back to (#20827).
@@ -132,7 +132,7 @@ const RELEASES = {
   "18.4.0": [FIRST, ADDS, DROPS_UNMARKED, DROPS_UNUSED, DROPS_USED],
   // The last release on Node.js, and the first that is Rust.
   "18.7.6": [FIRST, ADDS],
-  "18.8.0": [FIRST, ADDS, DROPS_UNUSED],
+  "19.0.0": [FIRST, ADDS, DROPS_UNUSED],
 };
 
 const BACKUP_OF_17 = "db-2026-12-01T0215Z-v17.3.0.backup";
@@ -1119,13 +1119,13 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
  */
 /*
  * The Rust server keeps what wakes a waiting workflow run in PostgreSQL, and
- * the Node.js releases before 18.8.0 kept it in Valkey.
+ * the Node.js releases before 19.0.0 kept it in Valkey.
  */
 describe("npm run rollback after an update whose release did not start (#20827)", () => {
-  // The update to 18.8.0 moved the files, and its npm start failed: 18.7.6 was the last that ran.
+  // The update to 19.0.0 moved the files, and its npm start failed: 18.7.6 was the last that ran.
   const inUpdated = (body) => {
     return inInstall(
-      "18.8.0",
+      "19.0.0",
       { recorded: "18.7.6", previous: "18.3.0" },
       body,
     );
@@ -1136,7 +1136,7 @@ describe("npm run rollback after an update whose release did not start (#20827)"
       directory,
       Object.assign(
         {
-          git: { head: "18.8.0" },
+          git: { head: "19.0.0" },
           runCommand: () => {
             throw new Error("asked for the workflow runs that wait");
           },
@@ -1153,29 +1153,29 @@ describe("npm run rollback after an update whose release did not start (#20827)"
       expect(result.code).toBe(0);
       expect(result.out.lines.slice(0, 3)).toEqual([
         "Rolling OneUptime back:",
-        "  ✓ Going back from 18.8.0 to 18.7.6.",
-        "  ✓ 18.7.6 is older than 18.8.0, whose files are here. Going back leaves the database as 18.8.0 left it, with what was written since: none of the 1 schema migrations since 18.7.6 removes or changes what 18.7.6 uses.",
+        "  ✓ Going back from 19.0.0 to 18.7.6.",
+        "  ✓ 18.7.6 is older than 19.0.0, whose files are here. Going back leaves the database as 19.0.0 left it, with what was written since: none of the 1 schema migrations since 18.7.6 removes or changes what 18.7.6 uses.",
       ]);
       expect(result.git.moves()).toEqual([
         "-c advice.detachedHead=false checkout --quiet 18.7.6",
       ]);
       expect(appTagIn(directory)).toBe("18.7.6");
       // npm start, which records 18.7.6 next, puts this one in previous-version.
-      expect(recordedVersion(directory)).toBe("18.8.0");
+      expect(recordedVersion(directory)).toBe("19.0.0");
     });
   });
 
   test("goes back to it too when it was stopped for the one that did not start", () => {
     return inUpdated(async (directory) => {
       const result = await rolledBack(directory, {
-        running: "18.8.0",
+        running: "19.0.0",
         runCommand: () => {
           return { status: 0, stdout: "" };
         },
       });
 
       expect(result.code).toBe(0);
-      expect(result.out.lines[1]).toBe("  ✓ Going back from 18.8.0 to 18.7.6.");
+      expect(result.out.lines[1]).toBe("  ✓ Going back from 19.0.0 to 18.7.6.");
       expect(appTagIn(directory)).toBe("18.7.6");
     });
   });
@@ -1196,12 +1196,12 @@ describe("npm run rollback after an update whose release did not start (#20827)"
 
   test.each([
     [
-      "18.8.0",
-      "  ✗ 18.8.0's files are here already, and OneUptime 18.7.6 runs: npm start starts 18.8.0. Nothing was changed.",
+      "19.0.0",
+      "  ✗ 19.0.0's files are here already, and OneUptime 18.7.6 runs: npm start starts 19.0.0. Nothing was changed.",
     ],
     [
-      "18.9.0",
-      "  ✗ 18.9.0 is newer than 18.8.0, whose files are here, and npm run rollback only goes back, so nothing was changed. To go to 18.9.0, run ONEUPTIME_UPDATE_TO=18.9.0 npm run update.",
+      "19.1.0",
+      "  ✗ 19.1.0 is newer than 19.0.0, whose files are here, and npm run rollback only goes back, so nothing was changed. To go to 19.1.0, run ONEUPTIME_UPDATE_TO=19.1.0 npm run update.",
     ],
   ])("ONEUPTIME_ROLLBACK_TO=%s goes nowhere", (named, said) => {
     return inUpdated(async (directory) => {
@@ -1254,7 +1254,7 @@ describe("the workflow runs that wait as npm run rollback goes back to a Node.js
   };
 
   test("are named before anything changes, with what to do about them", async () => {
-    const { code, out, asked, git } = await goBack("18.8.0", "18.7.6", {
+    const { code, out, asked, git } = await goBack("19.0.0", "18.7.6", {
       status: 0,
       stdout: waitingRun({
         workflow: "Nightly clean-up",
@@ -1275,7 +1275,7 @@ describe("the workflow runs that wait as npm run rollback goes back to a Node.js
   });
 
   test("ten are named and the others counted, each name on a line of its own", async () => {
-    const { out } = await goBack("18.8.0", "18.7.6", {
+    const { out } = await goBack("19.0.0", "18.7.6", {
       status: 0,
       stdout: Array.from({ length: 10 }, (_, index) => {
         return waitingRun({
@@ -1297,12 +1297,12 @@ describe("the workflow runs that wait as npm run rollback goes back to a Node.js
   });
 
   test("with none, nothing is said; where they cannot be read, why, and the rollback goes on", async () => {
-    const none = await goBack("18.8.0", "18.7.6", { status: 0, stdout: "" });
+    const none = await goBack("19.0.0", "18.7.6", { status: 0, stdout: "" });
 
     expect(none.code).toBe(0);
     expect(none.out.text()).not.toContain("Sleep step");
 
-    const unread = await goBack("18.8.0", "18.7.6", {
+    const unread = await goBack("19.0.0", "18.7.6", {
       status: 1,
       stdout: "",
       stderr: 'service "postgres" is not running\n',
@@ -1318,7 +1318,7 @@ describe("the workflow runs that wait as npm run rollback goes back to a Node.js
   test("are not looked for between two releases that keep them in the same place, nor where a backup takes the database's place", async () => {
     const node = await goBack("18.7.6", "18.3.0", { status: 0, stdout: "" });
     const restored = await goBack(
-      "18.8.0",
+      "19.0.0",
       "17.3.0",
       { status: 0, stdout: "" },
       {
@@ -1887,13 +1887,13 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       const update = npmRun("update", "18.7.6", {
         previous: "18.3.0",
         env: {
-          ONEUPTIME_UPDATE_TO: "18.8.0",
+          ONEUPTIME_UPDATE_TO: "19.0.0",
           ONEUPTIME_TEST_START_FAILS: "true",
         },
       });
 
       expect(update.status).toBe(1);
-      expect(update.head).toBe(commits["18.8.0"]);
+      expect(update.head).toBe(commits["19.0.0"]);
 
       const rollback = npmRun("rollback", null, {
         directory: update.directory,
@@ -1901,7 +1901,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       });
 
       expect(rollback.output).toContain(
-        "  ✓ Going back from 18.8.0 to 18.7.6.",
+        "  ✓ Going back from 19.0.0 to 18.7.6.",
       );
       expect(rollback.status).toBe(0);
       expect(rollback.head).toBe(commits["18.7.6"]);

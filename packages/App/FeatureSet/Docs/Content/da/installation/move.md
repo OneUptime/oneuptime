@@ -1,6 +1,6 @@
 # Flyt OneUptime
 
-Flyt en selvhostet OneUptime, med dens brugere, monitorer, hændelser, gemte loginoplysninger og sonder, til en ny Docker Compose-server, fra Docker Compose til Kubernetes, til en ny Kubernetes-klynge eller fra den medfølgende PostgreSQL til en, din cloududbyder kører. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Flyt en selvhostet OneUptime, med dens brugere, monitorer, hændelser, gemte loginoplysninger og sonder, til en ny Docker Compose-server, fra Docker Compose til Kubernetes, til en ny Kubernetes-klynge eller fra den medfølgende PostgreSQL til en, din cloududbyder kører. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Før du flytter](#før-du-flytter): Den rækkefølge, hver flytning følger, og hvorfor.
@@ -165,7 +165,7 @@ Find den version, Docker Compose-serveren kører, og installér derefter chartet
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ Nøgler, du opbevarer i dine egne Secrets, nævnt af værdierne `existingSecret`
 
 ### Installér den samme version på den nye klynge
 
-`helm list -n $NAMESPACE` på den gamle klynge viser det chart, releasen kører, f.eks. `oneuptime-18.8.0`. Installér den version på den nye klynge med OneUptimes egne pods slået fra indtil videre:
+`helm list -n $NAMESPACE` på den gamle klynge viser det chart, releasen kører, f.eks. `oneuptime-19.0.0`. Installér den version på den nye klynge med OneUptimes egne pods slået fra indtil videre:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

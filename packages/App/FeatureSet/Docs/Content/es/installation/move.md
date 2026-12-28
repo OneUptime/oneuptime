@@ -1,6 +1,6 @@
 # Trasladar OneUptime
 
-Traslada un OneUptime autoalojado, con sus usuarios, monitores, incidentes, credenciales guardadas y sondas, a un servidor de Docker Compose nuevo, de Docker Compose a Kubernetes, a un clúster de Kubernetes nuevo, o del PostgreSQL incluido a uno que gestione tu proveedor de nube. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Traslada un OneUptime autoalojado, con sus usuarios, monitores, incidentes, credenciales guardadas y sondas, a un servidor de Docker Compose nuevo, de Docker Compose a Kubernetes, a un clúster de Kubernetes nuevo, o del PostgreSQL incluido a uno que gestione tu proveedor de nube. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Antes del traslado](#antes-del-traslado): El orden que sigue todo traslado, y por qué.
@@ -165,7 +165,7 @@ Averigua la versión que ejecuta el servidor de Docker Compose, y después insta
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ Las claves que guardas en Secrets propios, indicados en los valores `existingSec
 
 ### Instalar la misma versión en el clúster nuevo
 
-`helm list -n $NAMESPACE` en el clúster antiguo muestra el chart que ejecuta la release, como `oneuptime-18.8.0`. Instala esa versión en el clúster nuevo, con los pods propios de OneUptime desactivados por ahora:
+`helm list -n $NAMESPACE` en el clúster antiguo muestra el chart que ejecuta la release, como `oneuptime-19.0.0`. Instala esa versión en el clúster nuevo, con los pods propios de OneUptime desactivados por ahora:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

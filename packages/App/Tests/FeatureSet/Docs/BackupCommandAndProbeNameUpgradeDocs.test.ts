@@ -10,7 +10,7 @@ import fs from "fs";
 import path from "path";
 
 /*
- * What the upgrade guide asks for since 18.8.0, when the server and the probe
+ * What the upgrade guide asks for since 19.0.0, when the server and the probe
  * left Node.js, held in every docs language:
  *
  *   - the command with which backup jobs and Velero's hook report to
@@ -18,7 +18,7 @@ import path from "path";
  *     nobody copies a command the image no longer has;
  *   - the checks of Website and API monitors go by another name (#18788),
  *     and those monitors' pages say which, so a filter can let them in;
- *   - going back to a release before 18.8.0 leaves two more things behind
+ *   - going back to a release before 19.0.0 leaves two more things behind
  *     (#18788).
  */
 
@@ -33,9 +33,9 @@ const NEW_COMMAND: string = "`oneuptime backup-check-in`";
 const PROBE_NAME: string = "`OneUptime-Probe/<version>`";
 const HEADING: RegExp = /^#{2,6} /;
 
-// The numbered items of "What you need to do for 18", each on one line.
-function whatToDoFor18(language: string): Array<string> {
-  return sectionAtEnglishPlace(language, "What you need to do for 18")
+// The numbered items of "What you need to do for 19", each on one line.
+function whatToDoFor19(language: string): Array<string> {
+  return sectionAtEnglishPlace(language, "What you need to do for 19")
     .split(/\n(?=\d+\. \*\*)/)
     .slice(1)
     .map(flattened);
@@ -69,13 +69,13 @@ function backupsLink(language: string): string {
   )})`;
 }
 
-describe("the upgrade guide on the changes of 18.8.0", () => {
+describe("the upgrade guide on the changes of 19.0.0", () => {
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
     "%s names the command that backup jobs and Velero's hook need now",
     (language: string) => {
-      const note: string = whatToDoFor18(language)[6] || "";
+      const note: string = whatToDoFor19(language)[3] || "";
 
-      expect(note.startsWith("7. **")).toBe(true);
+      expect(note.startsWith("4. **")).toBe(true);
 
       for (const said of [
         `\`node ${OLD_SCRIPT}\``,
@@ -103,9 +103,9 @@ describe("the upgrade guide on the changes of 18.8.0", () => {
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
     "%s names what the checks of Website and API monitors go by now",
     (language: string) => {
-      const note: string = whatToDoFor18(language)[7] || "";
+      const note: string = whatToDoFor19(language)[4] || "";
 
-      expect(note.startsWith("8. **")).toBe(true);
+      expect(note.startsWith("5. **")).toBe(true);
       expect(note).toContain(PROBE_NAME);
       expect(note).toContain("`axios/<version>`");
 
@@ -119,11 +119,11 @@ describe("the upgrade guide on the changes of 18.8.0", () => {
   );
 
   it.each(SUPPORTED_DOCS_LANGUAGE_CODES)(
-    "%s says what going back to a release before 18.8.0 leaves behind",
+    "%s says what going back to a release before 19.0.0 leaves behind",
     (language: string) => {
       const items: Array<string> = sectionAtEnglishPlace(
         language,
-        "Going back to a release before 18.8.0",
+        "Going back to a release before 19.0.0",
       )
         .split("\n")
         .filter((line: string): boolean => {

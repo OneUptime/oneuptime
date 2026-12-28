@@ -1,6 +1,6 @@
 # OneUptime verhuizen
 
-Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Verhuis een zelf gehoste OneUptime, met zijn gebruikers, monitors, incidenten, opgeslagen inloggegevens en sondes, naar een nieuwe Docker Compose-server, van Docker Compose naar Kubernetes, naar een nieuw Kubernetes-cluster, of van de meegeleverde PostgreSQL naar een PostgreSQL die uw cloudprovider draait. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Voordat u verhuist](#voordat-u-verhuist): De volgorde die elke verhuizing aanhoudt, en waarom.
@@ -165,7 +165,7 @@ Zoek de versie op die de Docker Compose-server draait, en installeer daarna de c
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ Sleutels die u in eigen Secrets bewaart, genoemd door de waarden `existingSecret
 
 ### Dezelfde versie op het nieuwe cluster installeren
 
-`helm list -n $NAMESPACE` op het oude cluster toont de chart die de release draait, zoals `oneuptime-18.8.0`. Installeer die versie op het nieuwe cluster, met de eigen pods van OneUptime voorlopig uit:
+`helm list -n $NAMESPACE` op het oude cluster toont de chart die de release draait, zoals `oneuptime-19.0.0`. Installeer die versie op het nieuwe cluster, met de eigen pods van OneUptime voorlopig uit:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

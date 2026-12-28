@@ -241,7 +241,7 @@ const isValkey = (container) => {
 /*
  * Pure: what only the Valkey of the release before may still hold, by the
  * app's own answer (askTheApp): "values" and "queues". Null when it did not
- * answer, or did not say: a release before 18.8.0 does not.
+ * answer, or did not say: a release before 19.0.0 does not.
  */
 const leftInValkeyOf = (answer) => {
   const left = answer && answer.json && answer.json.leftInValkey;

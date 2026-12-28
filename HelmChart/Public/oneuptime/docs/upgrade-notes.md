@@ -6,7 +6,7 @@ We release frequently, sometimes several times a day. Within a major version,
 upgrading to the latest release is usually safe: read the
 [release notes](https://github.com/OneUptime/oneuptime/releases) of the
 releases in between, where breaking changes are documented. **Take major
-versions one at a time** (16 → 17 → 18, never 16 → 18): each one's
+versions one at a time** (17 → 18 → 19, never 17 → 19): each one's
 migrations are written against the state the one before it leaves, and
 `helm upgrade` and the migration Job refuse a skip. Before each one, do what
 [its notes](#major-versions) ask.
@@ -23,17 +23,23 @@ What each major version asks of a Helm install, newest first. Its section of
 the [upgrade guide](https://oneuptime.com/docs/installation/upgrading) has
 the rest: why, Docker Compose's steps, and what changes for everyone.
 
+- **[18 → 19](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-18-19)** —
+  Change the command with which your backup jobs and Velero's hook report to
+  OneUptime (`oneuptime backup-check-in`). Check that any connection pooler
+  in front of `externalPostgres.host` keeps prepared statements, and set
+  `externalPostgres.direct` if it runs in transaction mode. Let probes in by
+  their new `User-Agent` (`OneUptime-Probe/<version>`), and make host-mounted
+  probe files readable by user `65532`. Compare daily ingestion budgets with
+  **Telemetry Usage** in the Admin Dashboard: they count what is stored now,
+  no longer what arrives. Replace alerts on Node.js-only metrics, and see the
+  notes after 18.7.0 below.
 - **[17 → 18](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18)** —
   If a synthetic monitor checks an app inside your network, set
   `probes.<key>.allowPrivateNetworkMonitors: true` on the probe that runs it.
   Change an OpenID Connect provider that says addresses are not verified.
   Give the API keys, Terraform configurations and workflows that write
   runbooks, code repositories, Runners or the project's secrets the
-  permissions these take now. From 18.8.0, change the command with which
-  your backup jobs and Velero's hook report to OneUptime. Compare daily
-  ingestion budgets with **Telemetry Usage** in the Admin Dashboard: they
-  count what is stored now, no longer what arrives. See the notes after
-  18.7.0 below.
+  permissions these take now.
 - **[16 → 17](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-16-17)** —
   Nothing in your values. API scripts move a row with its move request
   instead of writing its `order`, and add one in the middle of a list by
@@ -129,7 +135,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
 - **Unreleased (after 18.7.0)** — **Website and API monitors name themselves
   `OneUptime-Probe`.** Their requests carry the `User-Agent`
-  `OneUptime-Probe/<version>`, such as `OneUptime-Probe/18.8.0`, where they
+  `OneUptime-Probe/<version>`, such as `OneUptime-Probe/19.0.0`, where they
   carried `axios/1.20.0`. A firewall or a bot filter that lets the probes in
   by the old name turns their checks away once the probe is updated, and the
   monitors go offline: let `OneUptime-Probe` in before you upgrade. An API
@@ -397,7 +403,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   finish its jobs and save its data, and exits with code 1. A pod whose queue
   worker stopped taking jobs fails `/status/live`, so Kubernetes restarts it
   too. Setting `EXIT_ON_UNCAUGHT_EXCEPTION` to `"false"` in `extraEnv` kept
-  pods running as before, until 18.8.0, whose Rust server does not read it: such
+  pods running as before, until 19.0.0, whose Rust server does not read it: such
   an error ends the request or the job it happened in, and the pod restarts only
   when it ends a part the pod cannot do without. See
   [Pods that restart after an error in OneUptime's code](troubleshooting.md#pods-that-restart-after-an-error-in-oneuptimes-code).

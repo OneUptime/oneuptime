@@ -19,7 +19,7 @@ flowchart TB
 
 Noen bruker lengre tid enn disse 2 minuttene på å rapportere igjen, så OneUptime venter på dem før de regnes som tause:
 
-- En infrastrukturagent fra en versjon før 18.8.0 kan ta en pause på 5 minutter før den prøver igjen. Serveren dens regnes som offline tidligst 6 minutter etter at OneUptime mottar igjen. Det samme gjelder en sonde fra en slik versjon som ble startet under hullet.
+- En infrastrukturagent fra en versjon før 19.0.0 kan ta en pause på 5 minutter før den prøver igjen. Serveren dens regnes som offline tidligst 6 minutter etter at OneUptime mottar igjen. Det samme gjelder en sonde fra en slik versjon som ble startet under hullet.
 - En cron-jobb, eller noe annet som sender etter en tidsplan, sender ingenting to ganger. Det som ble sendt under hullet, er tapt, og det neste kommer når det er tid for det. Monitorer for innkommende forespørsler og innkommende e-post venter på det like lenge til som det ikke hadde kommet noe da OneUptime var tilbake, men ikke lenger enn minuttene i kriteriene sine, og høyst en time.
 
 Det som allerede hadde vært taust for lenge før hullet, ventes det ikke på.
@@ -64,7 +64,7 @@ OneUptime begynner å føre denne registreringen når du oppgraderer til en vers
 
 Data som venter, har en lignende grense. Køen teller så lenge OneUptime arbeider med den. Telemetri som venter på å bli lagret, teller i én time, og i én time til når ClickHouse tar imot den igjen. Deretter vurderer monitorer uten det som fortsatt venter, slik at en kø eller database som står fast, ikke lenge kan gjøre dem tause, og serverens logg sier når de ikke lenger venter på telemetri.
 
-OneUptime registrerer også telemetri den tok imot og deretter mistet, fordi ClickHouse avviste den til OneUptime ga opp. Den tiden utelates som resten. Versjoner før 18.8.0 holdt mottatt telemetri og jobber i kø i Valkey, så registreringene deres kan også si at telemetri ventet der for lenge, at Valkey mistet det den holdt, med køene som hadde jobber da, eller at scrub-reglene til et prosjekt ikke kunne leses. OneUptime-tilstand i Admin Dashboard viser begge registreringene for den siste uken, hver gang med når den startet og sluttet, hvor lenge den varte og hvorfor. Listen over det som trenger oppmerksomhet, `npm run doctor` og `diagnose.sh` nevner hver av dem i et døgn etterpå, og støttepakken inneholder den siste måneden av begge.
+OneUptime registrerer også telemetri den tok imot og deretter mistet, fordi ClickHouse avviste den til OneUptime ga opp. Den tiden utelates som resten. Versjoner før 19.0.0 holdt mottatt telemetri og jobber i kø i Valkey, så registreringene deres kan også si at telemetri ventet der for lenge, at Valkey mistet det den holdt, med køene som hadde jobber da, eller at scrub-reglene til et prosjekt ikke kunne leses. OneUptime-tilstand i Admin Dashboard viser begge registreringene for den siste uken, hver gang med når den startet og sluttet, hvor lenge den varte og hvorfor. Listen over det som trenger oppmerksomhet, `npm run doctor` og `diagnose.sh` nevner hver av dem i et døgn etterpå, og støttepakken inneholder den siste måneden av begge.
 
 ## Neste trinn
 

@@ -10,7 +10,7 @@ const { ROLLING_BACK_URL } = require("./RollbackCheck");
  * WHY
  *
  * A run waits in a Sleep step, or for an approval. The server keeps what
- * wakes it in PostgreSQL (ou_jobs); the releases before 18.8.0 run on Node.js
+ * wakes it in PostgreSQL (ou_jobs); the releases before 19.0.0 run on Node.js
  * and kept it in Valkey (BullMQ), and look nowhere else. So a run that waits
  * as one of them comes back is never woken: ten minutes after it was due it
  * ends with "Error", and its remaining steps do not run.
@@ -19,7 +19,7 @@ const { ROLLING_BACK_URL } = require("./RollbackCheck");
  * other install scripts. psql is passed in (PreUpgradeBackup.runSqlWith).
  */
 
-const FIRST_RUST_RELEASE = "18.8.0";
+const FIRST_RUST_RELEASE = "19.0.0";
 
 // The mark each line psql prints for this script starts with.
 const MARK = "oneuptime-waiting-run:";

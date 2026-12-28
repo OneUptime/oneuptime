@@ -1334,7 +1334,7 @@ MQTT_INGEST_ENABLED=false
 
 `npm start` 还会把它计算上限时所依据的内存写入 `config.env`，即 `ONEUPTIME_MEMORY_SIZED_FOR`。当 Docker 的内存变化超过 5% 时（例如你调整了服务器的规格），它会重新计算仍为它所写值的每个上限。内存在 16 GB 及以上且没有使用扩展覆盖配置时，它会清空这些上限，让每个服务重新使用自己的默认值。它会输出它更改的每个上限。你更改过的上限保持你设定的值；当它少于 `npm start` 会给出的值的一半时，`npm start` 会在每次启动时提示。
 
-ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。18.8.0 之前的 `config.env` 可能仍保留着 `npm start` 写入的 Node.js 堆，例如 `APP_NODE_MAX_HEAP_MB`：由于已没有任何组件读取它们，`npm start` 会清空仍是其写入值的每一项，而你自己设定的值，服务器会指名提示。
+ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。19.0.0 之前的 `config.env` 可能仍保留着 `npm start` 写入的 Node.js 堆，例如 `APP_NODE_MAX_HEAP_MB`：由于已没有任何组件读取它们，`npm start` 会清空仍是其写入值的每一项，而你自己设定的值，服务器会指名提示。
 
 使用扩展覆盖配置时，`npm start` 会在每台服务器上（包括 16 GB 及以上的服务器）计算这些上限，并为覆盖配置中 `worker`、`critical-worker` 和 `telemetry-writer` 服务的每个副本留出一份内存。它的 Valkey 使用 `SCALE_VALKEY_MAX_MEMORY`（为空时为 4 GB），而不是 `VALKEY_MAX_MEMORY`，PostgreSQL 使用 1 GB 的共享缓冲区。只有当 `COMPOSE_PROFILES` 指定了配置文件（任意一个）时，覆盖配置才会启动这个 Valkey：仅使用覆盖配置时，`npm start` 不计入 Valkey，并把这 4 GB 留给 ClickHouse。因此各服务的份额更小，ClickHouse 使用内存的 85% 中剩下的部分。任何服务留出的内存都不会超过 8096 MB。
 

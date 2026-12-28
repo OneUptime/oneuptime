@@ -1,6 +1,6 @@
 # Déplacer OneUptime
 
-Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Avant le déplacement](#avant-le-déplacement): L'ordre que suit chaque déplacement, et pourquoi.
@@ -165,7 +165,7 @@ Trouvez la version que fait tourner le serveur Docker Compose, puis installez le
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ Les clés que vous gardez dans vos propres Secrets, nommés par les valeurs `exi
 
 ### Installer la même version sur le nouveau cluster
 
-Sur l'ancien cluster, `helm list -n $NAMESPACE` montre le chart que fait tourner la release, comme `oneuptime-18.8.0`. Installez cette version sur le nouveau cluster, avec les pods de OneUptime lui-même désactivés pour l'instant :
+Sur l'ancien cluster, `helm list -n $NAMESPACE` montre le chart que fait tourner la release, comme `oneuptime-19.0.0`. Installez cette version sur le nouveau cluster, avec les pods de OneUptime lui-même désactivés pour l'instant :
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

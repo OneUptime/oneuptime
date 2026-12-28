@@ -1,6 +1,6 @@
 # Mover o OneUptime
 
-Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+Mova um OneUptime auto-hospedado, com os usuários, monitores, incidentes, credenciais guardadas e sondas dele, para um novo servidor Docker Compose, do Docker Compose para o Kubernetes, para um novo cluster Kubernetes, ou do PostgreSQL incluído para um que o seu provedor de nuvem roda. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [Antes de mover](#antes-de-mover): A ordem que toda mudança segue, e por quê.
@@ -165,7 +165,7 @@ Descubra a versão que o servidor Docker Compose roda, depois instale o chart de
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ As chaves que você guarda em Secrets próprios, indicados pelos values `existin
 
 ### Instalar a mesma versão no novo cluster
 
-`helm list -n $NAMESPACE` no cluster antigo mostra o chart que a release roda, como `oneuptime-18.8.0`. Instale essa versão no novo cluster, com os pods do próprio OneUptime desativados por enquanto:
+`helm list -n $NAMESPACE` no cluster antigo mostra o chart que a release roda, como `oneuptime-19.0.0`. Instale essa versão no novo cluster, com os pods do próprio OneUptime desativados por enquanto:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

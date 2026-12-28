@@ -75,7 +75,7 @@ const VALKEY_HOST_TELL_WHY =
 
 // Emptied, npm start would remove that Valkey with the jobs in it (#16933).
 const VALKEY_HOST_LEFT_ONCE = {
-  until: "18.8.0",
+  until: "19.0.0",
   why: "the release that runs keeps its queued jobs in that Valkey, and the new one goes on with them",
 };
 

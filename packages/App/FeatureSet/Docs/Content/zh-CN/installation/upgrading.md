@@ -6,7 +6,7 @@
 - [如何升级](#如何升级): 适用于 Docker Compose 和 Kubernetes 的步骤。
 - [各版本的说明](#查找你的版本的说明): 每个主要版本需要你做什么，一目了然。
 - [Community Edition 与 Enterprise Edition 镜像](#community-edition-与-enterprise-edition-镜像): 从 14 起应运行哪个镜像。
-- [从 OneUptime 17 → 18 升级](#从-oneuptime-17-18-升级): 最新的主要版本。
+- [从 OneUptime 18 → 19 升级](#从-oneuptime-18-19-升级): 最新的主要版本。
 :::
 
 ## 如何升级
@@ -126,7 +126,8 @@ npm run upgrade
 
 | 升级 | 你需要做什么 |
 | --- | --- |
-| [17 → 18](#从-oneuptime-17-18-升级) | 让为你网络内的应用运行合成监视器的探测器能够访问私有地址。修改表示地址未经验证的 OpenID Connect 提供商。为写入运行手册、代码存储库、Runner 或项目机密的 API 密钥、Terraform 配置和工作流授予这些写入现在所需的权限。从 18.8.0 起：在检查合成监视器的自有探测器旁启动一个 browser runner，确认你的 connection pooler 会保留 prepared statement，更改 Kubernetes 备份用来报告的命令，并按新名称放行你的探测器。让探测器的用户能读取你给它的文件。将每日摄取预算与“遥测用量”进行比较。 |
+| [18 → 19](#从-oneuptime-18-19-升级) | 在检查合成监视器的自有探测器旁启动一个 browser runner，确认你的 connection pooler 会保留 prepared statement，更改 Kubernetes 备份用来报告的命令，并按新名称放行你的探测器。让探测器的用户能读取你给它的文件。将每日摄取预算与“遥测用量”进行比较。 |
+| [17 → 18](#从-oneuptime-17-18-升级) | 让为你网络内的应用运行合成监视器的探测器能够访问私有地址。修改表示地址未经验证的 OpenID Connect 提供商。为写入运行手册、代码存储库、Runner 或项目机密的 API 密钥、Terraform 配置和工作流授予这些写入现在所需的权限。 |
 | [16 → 17](#从-oneuptime-16-17-升级) | 在 API 脚本中，用移动请求来移动一行，而不是写入它的 `order`；要在列表中间添加一行，先创建它，再移动它。Terraform 和 OpenTofu 无需任何更改。 |
 | [15 → 16](#从-oneuptime-15-16-升级) | 将 Terraform 提供程序与服务器一起升级，并从 API 读取中去掉 16 不再提供的 SCIM Bearer 令牌、Webhook 地址和 SNMP 凭据。更新你的 Runner。尽快替换每台 15 的服务器，并且只在一天之内回滚。 |
 | [14 → 15](#从-oneuptime-14-15-升级) | 如果你在管理员仪表板上查看主 API 密钥，请先复制它。将 Terraform 提供程序与服务器一起升级，并从 API 读取中去掉 15 不再提供的凭据。位于代理之后时，让代理能够访问你的身份提供商、日历、MCP 服务器和备份存储。检查接收纯文本的入站请求监视器。尽快替换每台 14 的服务器。 |
@@ -165,7 +166,7 @@ npm run upgrade
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，直到 18.4.0 | 空 | `probe-1` 会按照它的内存上限调整其合成检查；在内存少于 16 GB 的服务器上，当这两项都为空时，`npm start` 会为它设置该上限。 | 说明这一点，并保留它们 |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`，直到 18.4.0 | 空 | `probe-2` 会按照你为它设置的内存上限调整其合成检查，没有设置上限时则像以前一样运行。 | 设置新的默认值 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`，直到 18.4.0 | `true` | 通过 TLS 连接时，OneUptime 只接受由 `DATABASE_SSL_CA` 中的 CA 或公共 CA 为 `DATABASE_HOST` 签发的证书。 | 设置新的默认值；但如果 `config.env` 开启了到 PostgreSQL 的 TLS，则说明这一点，并保留它 |
-| `VALKEY_HOST`，或其旧名称 `REDIS_HOST` | `valkey`，直到 18.7.6，或 `redis`，直到 12.0.34 | 空 | 留空时，缓存和 pub/sub 在单个节点的进程内运行，不需要 Valkey 容器；若要用多个副本实现高可用，请设置 `COMPOSE_PROFILES=ha` 和 `VALKEY_HOST=valkey`。 | 设置新的默认值；但如果 `config.env` 运行会启动 Valkey 的高可用或扩展 Compose 配置，或指明了另一台服务器上共用它的层（`ONEUPTIME_TIERS_ON_OTHER_HOSTS`），则说明这一点，并保留它。当 18.8.0 之前的版本正在运行时，在该次更新中说明这一点，并保留它，因为该版本排队的任务就在那个 Valkey 中 |
+| `VALKEY_HOST`，或其旧名称 `REDIS_HOST` | `valkey`，直到 18.7.6，或 `redis`，直到 12.0.34 | 空 | 留空时，缓存和 pub/sub 在单个节点的进程内运行，不需要 Valkey 容器；若要用多个副本实现高可用，请设置 `COMPOSE_PROFILES=ha` 和 `VALKEY_HOST=valkey`。 | 设置新的默认值；但如果 `config.env` 运行会启动 Valkey 的高可用或扩展 Compose 配置，或指明了另一台服务器上共用它的层（`ONEUPTIME_TIERS_ON_OTHER_HOSTS`），则说明这一点，并保留它。当 19.0.0 之前的版本正在运行时，在该次更新中说明这一点，并保留它，因为该版本排队的任务就在那个 Valkey 中 |
 
 独立快速开始没有 `npm run update`：[它的更新](/docs/installation/docker-compose#更新快速开始)会重新下载它的文件，对于其 `.env` 中没有写明的每个设置，都会带来新的默认值，而且事先不作任何提示。因此，如果某个快速开始的 `.env` 让它通过 TLS 连接你自己的 PostgreSQL，那么一旦它运行 18.4.0 之后的版本，OneUptime 就会检查数据库的证书，证书未通过检查时就不会连接。更新之前，请把签发该证书的 CA 写入 `.env` 中的 `DATABASE_SSL_CA`（由公共 CA 签发的除外），或者在那里设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一样不检查证书就连接。
 
@@ -199,7 +200,7 @@ npm run upgrade
 
 - PostgreSQL 不会在另一个主要版本（无论更旧还是更新）生成的数据上启动。更换它的主要版本需要转储和恢复，没有任何版本会替你完成，因此跨越这样的更换回滚，需要使用更换之前的备份。Docker Compose 从 7.0.738 起一直运行 15。
 - ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内。
-- Valkey 保存的是缓存的值，在 18.8.0 之前的版本中还有任务队列，而不是记录，它在引擎更换时会以空数据启动，如[从 OneUptime 12 → 13 升级](#从-oneuptime-12-13-升级)所述。回滚到较旧的引擎只会丢失它保存的任务，仅此而已。
+- Valkey 保存的是缓存的值，在 19.0.0 之前的版本中还有任务队列，而不是记录，它在引擎更换时会以空数据启动，如[从 OneUptime 12 → 13 升级](#从-oneuptime-12-13-升级)所述。回滚到较旧的引擎只会丢失它保存的任务，仅此而已。
 
 `npm run rollback` 和 `helm rollback` 会把数据存储的镜像与其余部分一起回滚，因此跨越表中某一行回滚时，会在较新镜像留下的数据上启动较旧的镜像。
 
@@ -267,7 +268,7 @@ OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择�
 
 ### 回滚
 
-回滚到升级前运行的版本只会让 OneUptime 的代码回退，而不会让它的数据回退。数据库迁移都不会反向运行：较旧的版本会在较新版本留下的数据库上运行，其中包含较新的架构以及升级以来写入的所有内容。架构迁移的编写方式保证了上一个主要版本的各个版本能在这些迁移生成的架构上继续运行，并且 `npm run rollback` 会在做出任何更改之前，读取自它要回滚到的版本以来的迁移。如果较旧的版本无法在较新的数据库上运行，请改为恢复你在升级前做的备份：自该备份以来写入的内容会丢失。有些主要版本的说明写明了跨越它们回滚还需要做什么，如[跨主要版本回滚](#跨主要版本回滚)所列。回滚还会把 PostgreSQL、ClickHouse 和 Valkey 回退到较旧版本的镜像：[数据存储的版本](#数据存储的版本)说明了其中哪些更换可以在相同的数据上回退。18.8.0 之前的版本不会继续所有进行中的工作：[回滚到 18.8.0 之前的版本](#回滚到-1880-之前的版本)说明了哪些会被留下。
+回滚到升级前运行的版本只会让 OneUptime 的代码回退，而不会让它的数据回退。数据库迁移都不会反向运行：较旧的版本会在较新版本留下的数据库上运行，其中包含较新的架构以及升级以来写入的所有内容。架构迁移的编写方式保证了上一个主要版本的各个版本能在这些迁移生成的架构上继续运行，并且 `npm run rollback` 会在做出任何更改之前，读取自它要回滚到的版本以来的迁移。如果较旧的版本无法在较新的数据库上运行，请改为恢复你在升级前做的备份：自该备份以来写入的内容会丢失。有些主要版本的说明写明了跨越它们回滚还需要做什么，如[跨主要版本回滚](#跨主要版本回滚)所列。回滚还会把 PostgreSQL、ClickHouse 和 Valkey 回退到较旧版本的镜像：[数据存储的版本](#数据存储的版本)说明了其中哪些更换可以在相同的数据上回退。19.0.0 之前的版本不会继续所有进行中的工作：[回滚到 19.0.0 之前的版本](#回滚到-1900-之前的版本)说明了哪些会被留下。
 
 | 安装方式 | 要运行的命令 | 保留的内容 | 何时改为恢复备份 |
 | --- | --- | --- | --- |
@@ -311,9 +312,9 @@ helm rollback my-oneuptime
 
 使用 CloudNativePG 时，`helm.sh/resource-policy: keep` 会让 chart 的 `Cluster` 及其卷在 `helm rollback` 和 `helm uninstall` 之后仍保留在原处。CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`），如 chart 的 [PostgreSQL 说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)所述。
 
-#### 回滚到 18.8.0 之前的版本
+#### 回滚到 19.0.0 之前的版本
 
-18.8.0 之前的版本运行在 Node.js 上，不会去查看之后的版本存放稍后才到期的工作的地方。按计划运行的工作流、Runbook 计划、维护窗口、公告和提醒会继续。以下内容不会：
+19.0.0 之前的版本运行在 Node.js 上，不会去查看之后的版本存放稍后才到期的工作的地方。按计划运行的工作流、Runbook 计划、维护窗口、公告和提醒会继续。以下内容不会：
 
 - **正在等待的工作流运行**，无论是停在 **暂停** 块上还是在等待批准，都不会再被唤醒。每个都会停留在 **正在等待**，并在到期 10 分钟后以 **错误** 结束，剩余的步骤不会执行。`npm run rollback` 会在回滚之前列出它们，**工作流 → 运行记录** 会显示各个项目自己的运行。请手动重新运行这些工作流。
 - **切换前最后一分钟内的事件**，可能在宣布后最多 6 分钟才呼叫值班人员。
@@ -384,18 +385,15 @@ Enterprise Edition 现在会检查自己的许可证：
 - SCIM 端点在 Enterprise Edition 上保持完全相同的路径，因此身份提供商的配置无需更改。在 Community Edition 上它们返回 `404`。在 Enterprise Edition 上，许可证过期期间（试用期或宽限期之后）它们会拒绝请求，一旦激活许可证就会再次响应。
 - SSO 和 OIDC 端点（SAML 登录和 ACS URL、OIDC 重定向 URI，以及全局 SSO 端点）保持完全相同的路径，并且无论许可证处于什么状态，两个版本都会提供它们。
 
-## 从 OneUptime 17 → 18 升级
+## 从 OneUptime 18 → 19 升级
 
-OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加每个资源池的主机、虚拟机和存储，以及它们的页面、一个监视器和警报模板。请参阅 [XCP-ng](/docs/telemetry/xcp-ng)。它还会把项目成员所做的更多事情限制在其角色允许的范围内：合成监视器的浏览器加载的地址、使用身份提供商未验证的电子邮件地址登录，以及工作流、API 密钥或 Terraform 可以向运行手册、代码存储库、Runner 和项目的机密写入的内容。请从 17 升级——如果你仍在 16，请先完成 16 → 17。
+OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
 
-### 你需要为 18 做什么
+### 你需要为 19 做什么
 
-1. **如果合成监视器检查你网络内的应用，请让它的探测器能够访问私有地址。** 在运行该监视器的探测器上设置 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`，或者在 Helm chart 中把 `probes.<key>.allowPrivateNetworkMonitors` 设为 `true`，然后重启探测器。位于环回地址、链路本地地址或云元数据端点上的页面在每个探测器上都会被拒绝：请把这样的监视器指向其探测器能够访问的应用地址。
-2. **如果你的 OpenID Connect 提供商表示某个地址未经验证，请在升级前修改它。** OneUptime 18 不会让任何人使用 `email_verified` 为 `false` 的地址登录。请按照 [身份提供商未验证的电子邮件地址](/docs/identity/sso#身份提供商未验证的电子邮件地址) 的说明修改该提供商。
-3. **为写入运行手册、代码存储库、Runner 或项目机密的 API 密钥、Terraform 配置和工作流授予这些写入现在所需的权限。** 下面的其他变更说明了需要哪些权限。
-4. **如果你自己运行的探测器会检查合成监视器，请在它旁边启动一个 `browser-runner`。** 从 18.8.0 起，探测器的镜像中没有浏览器：浏览器在第二个容器 `oneuptime/browser-runner` 中运行。Docker Compose 会在 `probe-1` 旁边启动一个，Helm chart 会在每个探测器的 Pod 中启动一个，因此这些情况无需任何操作。对于用 `docker run`、安装脚本，或你自己的 Compose 文件或 Deployment 启动的探测器，请按照[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)操作。对于独立快速开始，请按 [Docker Compose](/docs/installation/docker-compose) 所述重新下载 `compose.quickstart.yml` 和 `compose.quickstart.seccomp.json`。没有任何探测器能够检查的合成监视器会在其页面上说明这一点，并通知其所有者一次。
-5. **如果 PostgreSQL 前面有你自己的连接池，请确认它会保留 prepared statement。** 从 18.8.0 起，OneUptime 不会在不保留它们的事务模式连接池后面启动。PgBouncer 从 1.21 起，在 `max_prepared_statements` 大于 0 时会保留它们：其默认值从 1.24 起为 200，之前为 0。对于带连接池的端点，请向你的提供商确认同样的问题，或者让 `DATABASE_HOST`（在 Helm 上为 `externalPostgres.host`）直接指向 PostgreSQL 本身。`npm start` 会在替换正在运行的版本之前询问连接池；在 Kubernetes 上，在新的 Pod 连接成功之前，由旧的 Pod 提供服务。OneUptime 自带的 PgBouncer 会保留它们。如果你自己的连接池处于事务模式，还请把 `DATABASE_DIRECT_HOST` 和 `DATABASE_DIRECT_PORT`（在 Helm 上为 `externalPostgres.direct`）设置为 PostgreSQL 本身的地址：OneUptime 从那里得知新的后台任务，不设置的话，每个任务最多会晚 10 秒开始。
-6. **如果 PostgreSQL、Valkey 或 ClickHouse 的证书使升级停止，请更改消息所指明的内容。** 与以前一样，OneUptime 会检查它通过 TLS 访问的数据存储的证书。只要它拒绝 PostgreSQL 的证书，它就不会启动；如果它拒绝的是 Valkey 或 ClickHouse 的证书，它会在没有它们的情况下继续运行。因此，`npm start` 和 `npm run update` 会在替换正在运行的版本之前询问每个数据存储；在 Kubernetes 上，迁移 Job 会停止，由旧的 Pod 提供服务。消息会说明哪里有问题，以及要更改哪个设置。证书在以下情况下会被接受：它是服务器证书，并且指明了 OneUptime 所连接的主机；它和签发它的 CA 都没有过期；CA 的设置中包含该 CA（带有表明它是 CA 的 `CA:TRUE` 标记）或证书本身。对于公共 CA，请将该设置留空。对于独立快速开始，请在启动新版本之前询问：
+1. **如果你自己运行的探测器会检查合成监视器，请在它旁边启动一个 `browser-runner`。** 从 19.0.0 起，探测器的镜像中没有浏览器：浏览器在第二个容器 `oneuptime/browser-runner` 中运行。Docker Compose 会在 `probe-1` 旁边启动一个，Helm chart 会在每个探测器的 Pod 中启动一个，因此这些情况无需任何操作。对于用 `docker run`、安装脚本，或你自己的 Compose 文件或 Deployment 启动的探测器，请按照[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)操作。对于独立快速开始，请按 [Docker Compose](/docs/installation/docker-compose) 所述重新下载 `compose.quickstart.yml` 和 `compose.quickstart.seccomp.json`。没有任何探测器能够检查的合成监视器会在其页面上说明这一点，并通知其所有者一次。
+2. **如果 PostgreSQL 前面有你自己的连接池，请确认它会保留 prepared statement。** 从 19.0.0 起，OneUptime 不会在不保留它们的事务模式连接池后面启动。PgBouncer 从 1.21 起，在 `max_prepared_statements` 大于 0 时会保留它们：其默认值从 1.24 起为 200，之前为 0。对于带连接池的端点，请向你的提供商确认同样的问题，或者让 `DATABASE_HOST`（在 Helm 上为 `externalPostgres.host`）直接指向 PostgreSQL 本身。`npm start` 会在替换正在运行的版本之前询问连接池；在 Kubernetes 上，在新的 Pod 连接成功之前，由旧的 Pod 提供服务。OneUptime 自带的 PgBouncer 会保留它们。如果你自己的连接池处于事务模式，还请把 `DATABASE_DIRECT_HOST` 和 `DATABASE_DIRECT_PORT`（在 Helm 上为 `externalPostgres.direct`）设置为 PostgreSQL 本身的地址：OneUptime 从那里得知新的后台任务，不设置的话，每个任务最多会晚 10 秒开始。
+3. **如果 PostgreSQL、Valkey 或 ClickHouse 的证书使升级停止，请更改消息所指明的内容。** 与以前一样，OneUptime 会检查它通过 TLS 访问的数据存储的证书。只要它拒绝 PostgreSQL 的证书，它就不会启动；如果它拒绝的是 Valkey 或 ClickHouse 的证书，它会在没有它们的情况下继续运行。因此，`npm start` 和 `npm run update` 会在替换正在运行的版本之前询问每个数据存储；在 Kubernetes 上，迁移 Job 会停止，由旧的 Pod 提供服务。消息会说明哪里有问题，以及要更改哪个设置。证书在以下情况下会被接受：它是服务器证书，并且指明了 OneUptime 所连接的主机；它和签发它的 CA 都没有过期；CA 的设置中包含该 CA（带有表明它是 CA 的 `CA:TRUE` 标记）或证书本身。对于公共 CA，请将该设置留空。对于独立快速开始，请在启动新版本之前询问：
 
    ```bash
    docker compose -f compose.quickstart.yml pull app
@@ -409,37 +407,54 @@ OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加
    ```
 
    有三种情况不再被接受。这些设置不会读取 `BEGIN TRUSTED CERTIFICATE` 块中的 CA：请用 `openssl x509 -in old.pem -out new.pem` 重新写出它。如果 `DATABASE_HOST` 用 IP 地址指明 PostgreSQL，则用于 `localhost` 的证书无效：请生成一个指明该地址的证书，用 `IP:10.0.0.5` 代替上面的 `DNS:db.example.com`。只能为特定名称签名的 CA（`nameConstraints`）会受这些名称的约束，无论证书以何种方式指明数据存储：请生成一个可以为它签名的 CA。
-7. **如果你的 Kubernetes 备份会把结果告诉 OneUptime，请在升级后立即更改它们所用的命令。** 从 18.8.0 起，镜像中没有 Node.js。在你的备份任务中，把 `node scripts/backup-check-in.js` 改为 `oneuptime backup-check-in`，后面的内容保持不变。在 Velero 的 hook 中，把 `node` 和 `/usr/src/app/scripts/backup-check-in.js` 改为 `/usr/local/bin/oneuptime` 和 `backup-check-in`。在更改之前，即使备份已经完成，备份任务也会失败，日志中会出现 `exec: "node": executable file not found in $PATH`。Velero 不会提示任何内容，7 天后 **服务器设置** 会把你的备份显示为已过期。Chart 对 CloudNativePG 备份的报告无需更改。请参见 [告诉 OneUptime 你的备份情况](/docs/installation/kubernetes#告诉-oneuptime-你的备份情况)。
-8. **如果防火墙或机器人过滤器按名称放行你的探测器，请在升级前放行新名称。** 从 18.8.0 起，网站监视器和 API 监视器的检查携带的 `User-Agent` 是 `OneUptime-Probe/<version>`，例如 `OneUptime-Probe/18.8.0`。在 18.7 及之前，它是 `axios/<version>`。只认识旧名称的规则会在探测器更新后立即拒绝这些检查，即使网站正常运行，监视器也会变为离线。设置了自己的 `User-Agent` 标头的 API 监视器会继续发送该标头。
-9. **如果你用自己的清单或 `docker run` 命令运行 OneUptime，并且缓存名为 `redis`，请在升级前设置 `VALKEY_HOST=redis`。** 在 18.7 及之前，如果 `VALKEY_HOST` 和 `REDIS_HOST` 都未设置，OneUptime 会到 `redis` 寻找它的缓存。从 18.8.0 起，这种情况下它会在没有这类缓存的情况下运行，每个副本只在自己内部保存计数器、锁和实时更新。使用 Docker Compose 和 Helm chart 时无需做任何事。
-10. **如果你给探测器提供自己的文件，例如 Kerberos 票据或证书，请让用户 `65532` 可以读取它们。** 从 18.8.0 起，探测器以该用户运行。在 18.7 及之前，它以 root 运行，因此只有 root 能读取的文件现在对它是关闭的。请在升级探测器之前更改：在主机上，用 `sudo chown 65532 <file>` 即可。在 Kubernetes 中，Pod 的 `securityContext` 里的 `fsGroup: 65532` 会对 Secret 或 ConfigMap 的文件完成这件事，Helm chart 会设置它。
+4. **如果你的 Kubernetes 备份会把结果告诉 OneUptime，请在升级后立即更改它们所用的命令。** 从 19.0.0 起，镜像中没有 Node.js。在你的备份任务中，把 `node scripts/backup-check-in.js` 改为 `oneuptime backup-check-in`，后面的内容保持不变。在 Velero 的 hook 中，把 `node` 和 `/usr/src/app/scripts/backup-check-in.js` 改为 `/usr/local/bin/oneuptime` 和 `backup-check-in`。在更改之前，即使备份已经完成，备份任务也会失败，日志中会出现 `exec: "node": executable file not found in $PATH`。Velero 不会提示任何内容，7 天后 **服务器设置** 会把你的备份显示为已过期。Chart 对 CloudNativePG 备份的报告无需更改。请参见 [告诉 OneUptime 你的备份情况](/docs/installation/kubernetes#告诉-oneuptime-你的备份情况)。
+5. **如果防火墙或机器人过滤器按名称放行你的探测器，请在升级前放行新名称。** 从 19.0.0 起，网站监视器和 API 监视器的检查携带的 `User-Agent` 是 `OneUptime-Probe/<version>`，例如 `OneUptime-Probe/19.0.0`。在 18.7 及之前，它是 `axios/<version>`。只认识旧名称的规则会在探测器更新后立即拒绝这些检查，即使网站正常运行，监视器也会变为离线。设置了自己的 `User-Agent` 标头的 API 监视器会继续发送该标头。
+6. **如果你用自己的清单或 `docker run` 命令运行 OneUptime，并且缓存名为 `redis`，请在升级前设置 `VALKEY_HOST=redis`。** 在 18.7 及之前，如果 `VALKEY_HOST` 和 `REDIS_HOST` 都未设置，OneUptime 会到 `redis` 寻找它的缓存。从 19.0.0 起，这种情况下它会在没有这类缓存的情况下运行，每个副本只在自己内部保存计数器、锁和实时更新。使用 Docker Compose 和 Helm chart 时无需做任何事。
+7. **如果你给探测器提供自己的文件，例如 Kerberos 票据或证书，请让用户 `65532` 可以读取它们。** 从 19.0.0 起，探测器以该用户运行。在 18.7 及之前，它以 root 运行，因此只有 root 能读取的文件现在对它是关闭的。请在升级探测器之前更改：在主机上，用 `sudo chown 65532 <file>` 即可。在 Kubernetes 中，Pod 的 `securityContext` 里的 `fsGroup: 65532` 会对 Secret 或 ConfigMap 的文件完成这件事，Helm chart 会设置它。
 
-    如果某个监视器使用 Windows 集成身份验证登录 SQL Server，则在探测器拥有它可以读取的 keytab 或票据之前，其检查会失败，监视器会变为离线。请给探测器一个 keytab，并在 `KRB5_CLIENT_KTNAME` 中指明它，如 [SQL 查询监控](/docs/monitor/sql-monitor) 的 **Windows 集成身份验证** 所述：之后探测器会自行获取并续订票据。如果你自己续订票据，请以该用户执行，并在 `KRB5CCNAME` 中指明票据：探测器不再查看 root 的票据所在的 `/tmp/krb5cc_0`。现在只有探测器自己的镜像 `oneuptime/probe` 可以这样登录。Windows 上的探测器，或在该镜像之外运行的探测器，已无法这样做。这不需要 ODBC 驱动程序，因此请从其设置中去掉 `SQL_SERVER_ODBC_DRIVER`。
+   如果某个监视器使用 Windows 集成身份验证登录 SQL Server，则在探测器拥有它可以读取的 keytab 或票据之前，其检查会失败，监视器会变为离线。请给探测器一个 keytab，并在 `KRB5_CLIENT_KTNAME` 中指明它，如 [SQL 查询监控](/docs/monitor/sql-monitor) 的 **Windows 集成身份验证** 所述：之后探测器会自行获取并续订票据。如果你自己续订票据，请以该用户执行，并在 `KRB5CCNAME` 中指明票据：探测器不再查看 root 的票据所在的 `/tmp/krb5cc_0`。现在只有探测器自己的镜像 `oneuptime/probe` 可以这样登录。Windows 上的探测器，或在该镜像之外运行的探测器，已无法这样做。这不需要 ODBC 驱动程序，因此请从其设置中去掉 `SQL_SERVER_ODBC_DRIVER`。
 
-    如果你像 18.7 及之前的 Compose 文件那样用 `no-new-privileges` 启动探测器，请去掉它，或把 Docker 更新到 26 或更高版本：在 26 之前，带有该选项时 Docker 不会给 root 以外的用户执行 Ping 的权限。此时 Ping 监视器和 IP 监视器会改为尝试连接端口 80，而许多主机不会应答，网络发现扫描也找不到任何内容。[自定义探测器](/docs/probe/custom-probe) 的 **探测器执行 Ping 需要什么** 说明了还有什么可以给探测器这项权限。
-11. **如果你设置了每日摄取预算，请在升级前将其与遥测用量进行比较。** 从 18.8.0 起，预算计算的是存储遥测数据的行，与 **遥测用量** 和计费相同。在 18.7 及之前，它计算的是到达的数据。在一个请求中，服务或主机的属性对其所有记录只出现一次；存储之后，每一行都会重复这些属性。因此，同样的遥测数据可能会被计为以前的许多倍，原本够用一天的预算可能到中午就用完。随后该信号会被拒绝，直到预算重置，而被拒绝的数据会丢失。Admin Dashboard 中的[遥测用量](/docs/telemetry/usage)一直计算的就是存储的数据：请从中找出每个信号数据量最大的一天，并在 **设置 → 服务器 → 摄取预算** 或项目自己的 **摄取预算** 页面上提高比它小的预算。摄取密钥、团队和标签的预算也以同样的方式计算。速率限制仍然计算到达的数据。
-12. **如果你自己的仪表板或警报读取只有 Node.js 才有的指标，请更改它。** OneUptime 不再运行在 Node.js 上，因此从 18.8.0 起不再记录 `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`、`oneuptime.process.uncaught_exception.count` 和 `oneuptime.process.unhandled_rejection.count`。针对其中任何一个指标的警报都不会再触发。请改为对照容器的内存限制关注 `process.runtime.nodejs.memory.rss`。其他指标保留原名：请参阅[监控 OneUptime](/docs/self-hosted/monitor-oneuptime)。
-13. **如果人们拨打 Twilio 号码来联系值班人员，请在升级后更改该号码。** 从 18.8.0 起，Twilio 会告诉 OneUptime 通话何时结束，因此在朗读消息期间挂断的来电者会立即被记为未接来电。此后你添加到来电策略中的号码会为此完成设置。此前添加的每个号码都需要手动设置：在 Twilio Console 中打开它，将 **Call status changes** 设置为 `https://<your host>/notification/incoming-call/ended`，方法为 HTTP POST。在此之前，策略的所有者要在 26 小时之后才会得知这样的来电。请参阅[来电策略](/docs/on-call/incoming-call-policy)。
+   如果你像 18.7 及之前的 Compose 文件那样用 `no-new-privileges` 启动探测器，请去掉它，或把 Docker 更新到 26 或更高版本：在 26 之前，带有该选项时 Docker 不会给 root 以外的用户执行 Ping 的权限。此时 Ping 监视器和 IP 监视器会改为尝试连接端口 80，而许多主机不会应答，网络发现扫描也找不到任何内容。[自定义探测器](/docs/probe/custom-probe) 的 **探测器执行 Ping 需要什么** 说明了还有什么可以给探测器这项权限。
+8. **如果你设置了每日摄取预算，请在升级前将其与遥测用量进行比较。** 从 19.0.0 起，预算计算的是存储遥测数据的行，与 **遥测用量** 和计费相同。在 18.7 及之前，它计算的是到达的数据。在一个请求中，服务或主机的属性对其所有记录只出现一次；存储之后，每一行都会重复这些属性。因此，同样的遥测数据可能会被计为以前的许多倍，原本够用一天的预算可能到中午就用完。随后该信号会被拒绝，直到预算重置，而被拒绝的数据会丢失。Admin Dashboard 中的[遥测用量](/docs/telemetry/usage)一直计算的就是存储的数据：请从中找出每个信号数据量最大的一天，并在 **设置 → 服务器 → 摄取预算** 或项目自己的 **摄取预算** 页面上提高比它小的预算。摄取密钥、团队和标签的预算也以同样的方式计算。速率限制仍然计算到达的数据。
+9. **如果你自己的仪表板或警报读取只有 Node.js 才有的指标，请更改它。** OneUptime 不再运行在 Node.js 上，因此从 19.0.0 起不再记录 `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`、`oneuptime.process.uncaught_exception.count` 和 `oneuptime.process.unhandled_rejection.count`。针对其中任何一个指标的警报都不会再触发。请改为对照容器的内存限制关注 `process.runtime.nodejs.memory.rss`。其他指标保留原名：请参阅[监控 OneUptime](/docs/self-hosted/monitor-oneuptime)。
+10. **如果人们拨打 Twilio 号码来联系值班人员，请在升级后更改该号码。** 从 19.0.0 起，Twilio 会告诉 OneUptime 通话何时结束，因此在朗读消息期间挂断的来电者会立即被记为未接来电。此后你添加到来电策略中的号码会为此完成设置。此前添加的每个号码都需要手动设置：在 Twilio Console 中打开它，将 **Call status changes** 设置为 `https://<your host>/notification/incoming-call/ended`，方法为 HTTP POST。在此之前，策略的所有者要在 26 小时之后才会得知这样的来电。请参阅[来电策略](/docs/on-call/incoming-call-policy)。
+
+### 19 中的其他变更
+
+These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+
+:::details 阅读 19 中的其他变更
+- **从运行在 Node.js 上的版本（18.7 及之前）更新时，请先让它完成排队的任务。** 那些版本把后台任务保存在 Valkey（BullMQ）中；OneUptime 现在把它们保存在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待两分钟让旧版本清空队列，说明还剩下什么，并且在终端中会先询问再继续。对于前一天的事件、警报、片段和维护，尚未完成的工作（例如呼叫值班人员）由新版本自行完成。它还会继续处理仍在旧 Valkey 中排队的遥测数据和工作流运行：即 `VALKEY_HOST` 所指明的那个，或者在 Docker Compose 上由旧版本保持运行的那个。留在其他任何队列中的任务不会运行。当那个 Valkey 中没有剩余内容时，`npm start` 会删除其容器。对于独立快速开始，需要你自己删除它：请参阅[更新快速开始](/docs/installation/docker-compose#更新快速开始)。在 Kubernetes 上，[该 chart 的升级说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有显示队列是否为空的命令。队列清空后，运行 `helm upgrade`。在逐个替换 Pod 的过程中，新服务器会把计划任务留给旧服务器，直到旧服务器停止，因此不会有任务运行两次。只有当队列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）时，才需要为该次升级添加 `deployment.updateStrategy.type: Recreate`：在那种情况下，新服务器看不到旧服务器。
+- **从 19.0.0 起，应用会把接受的遥测数据保存在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此给它提供一个卷。在文件系统只读的容器中，例如在 Helm 上设置了 `app.containerSecurityContext.readOnlyRootFilesystem: true` 时，请将 `telemetryWal.volume` 设置为 `disk`，或者把你自己的卷挂载到 `TELEMETRY_WAL_DIR` 所指明的目录。没有卷时，应用最多在内存中保留 24 MiB，在日志中说明这一点，并在容器停止时丢失 ClickHouse 尚未存储的数据。
+- **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
+- **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
+- **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。
+- **OneUptime 现在会按照 MySQL 连接字符串中的 `ssl-mode` 执行。** 对于数据可观测性和数据安全，18.7 及之前的版本会忽略该设置，并在没有 TLS 的情况下连接。在该设置要求 TLS 时，不提供 TLS 的数据库，或证书不受信任的数据库，现在会被拒绝，错误会指明要更改的设置。[到 PostgreSQL、Redshift 和 MySQL 的 TLS](/docs/data-observability/connect#到-postgresqlredshift-和-mysql-的-tls)列出了每个值的作用。
+- **从 19.0.0 起，数据可观测性和数据安全不再使用 Windows 帐户登录 SQL Server。** 连接字符串中写有 Windows 帐户（`User Id=DOMAIN\user` 或 `Authentication=NTLM`）的数据库不再被读取，其页面会说明这一点。请为它设置[只读的 SQL Server 登录](/docs/data-observability/connect#每种引擎的只读登录)。
+- **从 19.0.0 起，`oneuptime` CLI 在 JSON 和 YAML 中把日期输出为对象，与 API 发送的一致。** 在 18.7 及之前，它是文本。记录的 `"createdAt": "2026-10-14T09:12:44.000Z"` 现在是 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`，因此请让你的脚本读取 `.createdAt.value`：`oneuptime incident list -o json | jq -r '.[].createdAt.value'`。使用 `jq -r '.[] | .createdAt.value? // .createdAt'`，脚本可以读取两种 CLI 的日期。
+- **从 19.0.0 起，`oneuptime` CLI 的 `list` 和 `get` 会省略机密字段。** 在 18.7 及之前，它们会输出这些字段：摄取密钥的 `secretKey`、LLM 提供商的 `apiKey`、单点登录的 `clientSecret`。读取此类字段的脚本需要指明其名称：`oneuptime llm-provider list --fields name,apiKey -o json`。
+- **代理和 `oneuptime` 命令会说明它们所拒绝的证书有什么问题。** 当它们信任签发证书的机构或证书本身时，会接受今天有效并且指明了所连接地址的证书。它们信任所在机器或容器所信任的内容，以及 `NODE_EXTRA_CA_CERTS` 所指明的 PEM 文件中的内容。在你设置了 `ONEUPTIME_AI_DATABASE_CA_FILE` 的地方，数据库的 AI 代理只信任该文件。仅出现在 Common Name 中的名称也有效，X.509 版本 1 的证书也有效。只有 XCP-ng 的证书必须在其 subjectAltName 中列出地址。代理会把需要更改的内容写入日志，并告诉 OneUptime AI。上面步骤中的 `openssl` 命令会生成一个会被接受的证书。
+- **从 18.7.0 之后的版本起，Kubernetes 代理从 `oneuptime/agent` 镜像运行其日志读取器、成本代理和 AI 代理。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 镜像不再构建：18.7.0 是它们的最后一个版本。如果你的节点通过镜像源或镜像允许列表拉取，请在升级 chart 之前把 `oneuptime/agent` 加入其中。如果某次升级仍会运行其中一个旧镜像，例如 `helm upgrade --reuse-values` 使用已安装 chart 的值时，它会在更改任何内容之前停止，并给出指明相应设置的消息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。请改用 `--reset-then-reuse-values` 进行升级；如果你曾把其中一个设置为旧镜像的镜像源，请把它设置为 `oneuptime/agent` 的镜像源。
+- **从 18.7.0 之后的版本起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
+- **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
+- **从 19.0.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
+:::
+
+## 从 OneUptime 17 → 18 升级
+
+OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加每个资源池的主机、虚拟机和存储，以及它们的页面、一个监视器和警报模板。请参阅 [XCP-ng](/docs/telemetry/xcp-ng)。它还会把项目成员所做的更多事情限制在其角色允许的范围内：合成监视器的浏览器加载的地址、使用身份提供商未验证的电子邮件地址登录，以及工作流、API 密钥或 Terraform 可以向运行手册、代码存储库、Runner 和项目的机密写入的内容。请从 17 升级——如果你仍在 16，请先完成 16 → 17。
+
+### 你需要为 18 做什么
+
+1. **如果合成监视器检查你网络内的应用，请让它的探测器能够访问私有地址。** 在运行该监视器的探测器上设置 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`，或者在 Helm chart 中把 `probes.<key>.allowPrivateNetworkMonitors` 设为 `true`，然后重启探测器。位于环回地址、链路本地地址或云元数据端点上的页面在每个探测器上都会被拒绝：请把这样的监视器指向其探测器能够访问的应用地址。
+2. **如果你的 OpenID Connect 提供商表示某个地址未经验证，请在升级前修改它。** OneUptime 18 不会让任何人使用 `email_verified` 为 `false` 的地址登录。请按照 [身份提供商未验证的电子邮件地址](/docs/identity/sso#身份提供商未验证的电子邮件地址) 的说明修改该提供商。
+3. **为写入运行手册、代码存储库、Runner 或项目机密的 API 密钥、Terraform 配置和工作流授予这些写入现在所需的权限。** 下面的其他变更说明了需要哪些权限。
 
 ### 18 中的其他变更
 
 这些变更会改变升级后 OneUptime 的行为。如果你的自托管服务器需要将通知日志或运行日志保留超过 30 天或 90 天、将事件和警报背后的完整检查保留超过 90 天、有合成监视器检查私有地址、有人使用 OpenID Connect 登录或在记录中粘贴图片、API 密钥、Terraform 或工作流会写入运行手册、代码存储库、Runner 或项目的机密，或者有主管理员关闭了 ClickHouse 的磁盘通知，请阅读它们。
 
 :::details 阅读 18 中的其他变更
-- **从运行在 Node.js 上的版本（18.7 及之前）更新时，请先让它完成排队的任务。** 那些版本把后台任务保存在 Valkey（BullMQ）中；OneUptime 现在把它们保存在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待两分钟让旧版本清空队列，说明还剩下什么，并且在终端中会先询问再继续。对于前一天的事件、警报、片段和维护，尚未完成的工作（例如呼叫值班人员）由新版本自行完成。它还会继续处理仍在旧 Valkey 中排队的遥测数据和工作流运行：即 `VALKEY_HOST` 所指明的那个，或者在 Docker Compose 上由旧版本保持运行的那个。留在其他任何队列中的任务不会运行。当那个 Valkey 中没有剩余内容时，`npm start` 会删除其容器。对于独立快速开始，需要你自己删除它：请参阅[更新快速开始](/docs/installation/docker-compose#更新快速开始)。在 Kubernetes 上，[该 chart 的升级说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有显示队列是否为空的命令。队列清空后，运行 `helm upgrade`。在逐个替换 Pod 的过程中，新服务器会把计划任务留给旧服务器，直到旧服务器停止，因此不会有任务运行两次。只有当队列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）时，才需要为该次升级添加 `deployment.updateStrategy.type: Recreate`：在那种情况下，新服务器看不到旧服务器。
-- **从 18.8.0 起，应用会把接受的遥测数据保存在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此给它提供一个卷。在文件系统只读的容器中，例如在 Helm 上设置了 `app.containerSecurityContext.readOnlyRootFilesystem: true` 时，请将 `telemetryWal.volume` 设置为 `disk`，或者把你自己的卷挂载到 `TELEMETRY_WAL_DIR` 所指明的目录。没有卷时，应用最多在内存中保留 24 MiB，在日志中说明这一点，并在容器停止时丢失 ClickHouse 尚未存储的数据。
-- **从 18.8.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
-- **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
-- **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。
-- **OneUptime 现在会按照 MySQL 连接字符串中的 `ssl-mode` 执行。** 对于数据可观测性和数据安全，18.7 及之前的版本会忽略该设置，并在没有 TLS 的情况下连接。在该设置要求 TLS 时，不提供 TLS 的数据库，或证书不受信任的数据库，现在会被拒绝，错误会指明要更改的设置。[到 PostgreSQL、Redshift 和 MySQL 的 TLS](/docs/data-observability/connect#到-postgresqlredshift-和-mysql-的-tls)列出了每个值的作用。
-- **从 18.8.0 起，数据可观测性和数据安全不再使用 Windows 帐户登录 SQL Server。** 连接字符串中写有 Windows 帐户（`User Id=DOMAIN\user` 或 `Authentication=NTLM`）的数据库不再被读取，其页面会说明这一点。请为它设置[只读的 SQL Server 登录](/docs/data-observability/connect#每种引擎的只读登录)。
-- **从 18.8.0 起，`oneuptime` CLI 在 JSON 和 YAML 中把日期输出为对象，与 API 发送的一致。** 在 18.7 及之前，它是文本。记录的 `"createdAt": "2026-10-14T09:12:44.000Z"` 现在是 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`，因此请让你的脚本读取 `.createdAt.value`：`oneuptime incident list -o json | jq -r '.[].createdAt.value'`。使用 `jq -r '.[] | .createdAt.value? // .createdAt'`，脚本可以读取两种 CLI 的日期。
-- **从 18.8.0 起，`oneuptime` CLI 的 `list` 和 `get` 会省略机密字段。** 在 18.7 及之前，它们会输出这些字段：摄取密钥的 `secretKey`、LLM 提供商的 `apiKey`、单点登录的 `clientSecret`。读取此类字段的脚本需要指明其名称：`oneuptime llm-provider list --fields name,apiKey -o json`。
-- **代理和 `oneuptime` 命令会说明它们所拒绝的证书有什么问题。** 当它们信任签发证书的机构或证书本身时，会接受今天有效并且指明了所连接地址的证书。它们信任所在机器或容器所信任的内容，以及 `NODE_EXTRA_CA_CERTS` 所指明的 PEM 文件中的内容。在你设置了 `ONEUPTIME_AI_DATABASE_CA_FILE` 的地方，数据库的 AI 代理只信任该文件。仅出现在 Common Name 中的名称也有效，X.509 版本 1 的证书也有效。只有 XCP-ng 的证书必须在其 subjectAltName 中列出地址。代理会把需要更改的内容写入日志，并告诉 OneUptime AI。上面步骤中的 `openssl` 命令会生成一个会被接受的证书。
-- **从 18.7.0 之后的版本起，Kubernetes 代理从 `oneuptime/agent` 镜像运行其日志读取器、成本代理和 AI 代理。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 镜像不再构建：18.7.0 是它们的最后一个版本。如果你的节点通过镜像源或镜像允许列表拉取，请在升级 chart 之前把 `oneuptime/agent` 加入其中。如果某次升级仍会运行其中一个旧镜像，例如 `helm upgrade --reuse-values` 使用已安装 chart 的值时，它会在更改任何内容之前停止，并给出指明相应设置的消息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。请改用 `--reset-then-reuse-values` 进行升级；如果你曾把其中一个设置为旧镜像的镜像源，请把它设置为 `oneuptime/agent` 的镜像源。
-- **从 18.7.0 之后的版本起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
-- **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
-- **从 18.8.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
 - **从 18.4.0 之后的版本起，ClickHouse 的磁盘会在快满时通知主管理员，每台自托管服务器都是如此，现有的服务器也不例外。** 它的通知，即 OneUptime 健康状况 ClickHouse 页面上的 **容量过高时通知**，以前除非主管理员开启，否则是关闭的。现在它默认开启，并且 **升级会在它关闭的地方把它开启**：OneUptime 无法区分是管理员关闭了它，还是管理员从未打开过该页面。当 ClickHouse 磁盘达到该页面的阈值（除非更改，否则为 80%）时，主管理员会收到一封电子邮件，达到 90% 时会再收到一封，并在 90% 时通过推送和短信收到故障通知，这些都通过 **管理员仪表板 → 设置 → 通知 → 电子邮件** 下选择的渠道发送。ClickHouse 的磁盘会与其他限制一起列在 **管理员仪表板 → OneUptime 健康状况 → 容量** 下，并显示它最近 30 天的情况以及何时会写满。当某个磁盘预计在 14 天内写满时，无论它已用了多少，他们也会收到这封电子邮件，预计在 3 天内写满时则会收到第二封。如果不想收到通知，请在升级后再次关闭 **容量过高时通知**：这会关闭电子邮件和故障通知，磁盘仍会显示在容量页面上。除非你开启，否则自动清理保持关闭。新服务器可以在启动时就设置好这些：请参阅 [ClickHouse 磁盘](/docs/self-hosted/clickhouse-disk)。
 - **自托管服务器会在 30 天后删除通知日志、在 90 天后删除运行日志，除非其管理员将它们保留更久。** 在 18 之前，自托管服务器会永久保留其项目发送和运行的每一项内容的日志，PostgreSQL 也随之不断增长。通知日志是电子邮件、短信、电话、推送通知、Webhook，以及 WhatsApp、Telegram 和工作区消息；运行日志是工作流运行、值班策略运行及其发出的呼叫、数据管道运行和 AI 日志。现在，每日清理会删除超过 30 天的通知日志和超过 90 天的运行日志，大量积压会在随后几天内删完；仍在进行中的工作流运行或值班策略运行，无论多旧都会保留。要保留更久或永久保留，请在升级后立即在 **管理员仪表板 > 设置 > 数据保留** 中选择更长的时长或“永久”。OneUptime Cloud 仍像以前一样保留自己的时长。参见 [数据保留](/docs/telemetry/data-retention)。
 - **事件、警报和监视器状态变更会将其背后的完整检查保留 90 天，之后保留其摘要，除非自托管服务器的管理员将其保留更久。** 在 18 之前，它们各自会在记录保留期间一直保留完整检查，包括响应正文，网站监视器的每次检查都会占用 PostgreSQL 数十 KB。现在，每小时运行的作业会将超过 90 天的检查缩减为其摘要：状态码、响应时间和它匹配的条件。本来就很小的检查（例如大多数 API 检查）会保持原样，大量积压会在最初几天内处理完。之后，**查看日志** 会显示摘要，并附有说明原因的提示；**查看原因** 与以前一样。要更久或永久地保留完整检查，请在升级后立即在 **管理员仪表板 > 设置 > 数据保留** 中选择更长的时长或“永久”。PostgreSQL 会重用缩减后的检查释放的空间，但不会将其归还给磁盘：如需归还，请运行 pg_repack，或运行会在执行期间锁定每张表的 `VACUUM FULL`，作用于 `MonitorStatusTimeline`、`IncidentStateTimeline`、`AlertStateTimeline`、`Incident` 和 `Alert`。OneUptime Cloud 会将完整检查保留 90 天。参见 [数据保留](/docs/telemetry/data-retention)。
@@ -1010,7 +1025,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 - **API 保持其形态。** 实例健康数据中的 `components.redis` 和 `summary.redis`、路由 `/api/admin/health/redis`，以及管理员 Query Console 中的引擎值 `redis` 都是协议键，而不是显示文本。你针对它们编写的任何脚本都会继续工作。
 - **Redis 协议词汇:** `redis-cli`、`INFO` 中的 `redis_version` 字段，以及健康通知用于比较的已存储内存基线键。重命名该键会丢弃每个实例的历史记录。
-- **在 18.7 及之前，默认主机名一直是 `redis`**，供既未设置 `VALKEY_HOST` 也未设置 `REDIS_HOST` 的手写清单和简单的 `docker run` 配置使用。从 18.8.0 起没有默认值：请参见 [你需要为 18 做什么](#你需要为-18-做什么)。
+- **在 18.7 及之前，默认主机名一直是 `redis`**，供既未设置 `VALKEY_HOST` 也未设置 `REDIS_HOST` 的手写清单和简单的 `docker run` 配置使用。从 19.0.0 起没有默认值：请参见 [你需要为 19 做什么](#你需要为-19-做什么)。
 - 内部类名和 Postgres 列名，读者看不到它们，重命名它们需要一次迁移。
 
 ## 从 OneUptime 11 → 12 升级

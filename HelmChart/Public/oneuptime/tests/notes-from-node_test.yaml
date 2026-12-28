@@ -117,7 +117,7 @@ tests:
               spec:
                 containers:
                   - name: ou-app
-                    image: docker.io/oneuptime/app:18.8.0
+                    image: docker.io/oneuptime/app:19.0.0
     asserts:
       - notMatchRegexRaw:
           pattern: "Node\\.js"

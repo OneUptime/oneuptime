@@ -1,6 +1,6 @@
 # OneUptime の移行
 
-セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
+セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
 
 :::cards
 - [移行の前に](#移行の前に): どの移行でも守る順序と、その理由。
@@ -165,7 +165,7 @@ Docker Compose のサーバーで動いているバージョンを調べ、そ�
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.8.0           # the version it answered
+VERSION=19.0.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -281,10 +281,10 @@ done
 
 ### 新しいクラスターに同じバージョンをインストールする
 
-古いクラスターで `helm list -n $NAMESPACE` を実行すると、リリースが動かしているチャート (`oneuptime-18.8.0` など) が表示されます。そのバージョンを、OneUptime 自身の Pod はひとまずオフにして、新しいクラスターにインストールします:
+古いクラスターで `helm list -n $NAMESPACE` を実行すると、リリースが動かしているチャート (`oneuptime-19.0.0` など) が表示されます。そのバージョンを、OneUptime 自身の Pod はひとまずオフにして、新しいクラスターにインストールします:
 
 ```bash
-VERSION=18.8.0
+VERSION=19.0.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true

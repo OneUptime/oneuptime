@@ -1334,7 +1334,7 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 ClickHouse
 
 `npm start`는 제한을 정할 때 기준으로 삼은 메모리도 `config.env`에 `ONEUPTIME_MEMORY_SIZED_FOR`로 기록합니다. 서버 크기를 바꿀 때처럼 Docker의 메모리가 5% 넘게 달라지면, 자신이 기록한 값을 그대로 가진 제한을 모두 다시 정합니다. 16 GB 이상이고 확장 오버레이가 없으면 그 제한을 비워서 각 서비스가 다시 자체 기본값을 쓰게 합니다. 바꾼 제한은 하나하나 출력합니다. 여러분이 바꾼 제한은 설정한 그대로 유지되며, 그 값이 `npm start`가 줄 값의 절반보다 작으면 `npm start`가 시작할 때마다 알려 줍니다.
 
-ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 쓰기를 거부하며, 텔레메트리를 보내는 쪽은 이를 다시 시도합니다. 18.8.0 이전의 `config.env`에는 `APP_NODE_MAX_HEAP_MB`처럼 `npm start`가 기록한 Node.js 힙이 아직 남아 있을 수 있습니다. 이제 아무것도 이를 읽지 않으므로 `npm start`는 자신이 기록한 값 그대로인 것을 비우고, 직접 설정한 값은 서버가 이름을 들어 알립니다.
+ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 쓰기를 거부하며, 텔레메트리를 보내는 쪽은 이를 다시 시도합니다. 19.0.0 이전의 `config.env`에는 `APP_NODE_MAX_HEAP_MB`처럼 `npm start`가 기록한 Node.js 힙이 아직 남아 있을 수 있습니다. 이제 아무것도 이를 읽지 않으므로 `npm start`는 자신이 기록한 값 그대로인 것을 비우고, 직접 설정한 값은 서버가 이름을 들어 알립니다.
 
 확장 오버레이를 쓰면 `npm start`는 16 GB 이상인 서버를 포함해 모든 서버에서 제한을 정하며, 오버레이의 `worker`, `critical-worker`, `telemetry-writer` 서비스의 복제본마다 몫을 남겨 둡니다. 오버레이의 Valkey는 `VALKEY_MAX_MEMORY` 대신 `SCALE_VALKEY_MAX_MEMORY`(비어 있으면 4 GB)를 받고, PostgreSQL은 1 GB의 공유 버퍼를 받습니다. 오버레이는 `COMPOSE_PROFILES`에 프로필이 하나라도 있을 때만 그 Valkey를 시작합니다. 오버레이만 쓰면 `npm start`는 Valkey를 계산하지 않고 그 4 GB를 ClickHouse에 남깁니다. 그래서 서비스의 몫은 더 작아지고, ClickHouse는 메모리의 85% 중 남은 만큼을 받습니다. 어떤 서비스에도 8096 MB보다 많이 남겨 두지 않습니다.
 
