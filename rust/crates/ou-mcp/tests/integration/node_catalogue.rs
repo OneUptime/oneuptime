@@ -24,7 +24,52 @@ fn node() -> Result<Value, AnyError> {
 }
 
 /// What a tool can be asked for since Node's server.
-const ASKED_FOR_SINCE: [(&str, &[&str]); 1] = [("top_exceptions", &["serviceId", "skip"])];
+const ASKED_FOR_SINCE: [(&str, &[&str]); 2] = [
+    ("top_exceptions", &["serviceId", "skip"]),
+    ("set_up_website_monitoring", &["emailOnStatusChange"]),
+];
+
+/// Tools whose own description was intentionally updated after Node's snapshot.
+const REWORDED_TOOL_DESCRIPTIONS: [&str; 1] = ["set_up_website_monitoring"];
+
+/// Model fields whose schema descriptions were intentionally updated after Node's snapshot
+/// (their types, filters, sorts, enums, and other metadata still match Node).
+const REWORDED_FIELD_DESCRIPTIONS: [(&str, &str); 34] = [
+    ("AlertState", "isAcknowledgedState"),
+    ("AlertState", "isCreatedState"),
+    ("AlertState", "isResolvedState"),
+    ("CloudBudget", "scope"),
+    ("CloudBudget", "unusualDayThreshold"),
+    ("CloudBudget", "unusualDayThresholdUnit"),
+    ("CloudCostGroup", "automaticKey"),
+    ("CloudRequiredTag", "allowedValues"),
+    ("DataSecuritySetting", "declareIncidentsForCriticalIssues"),
+    ("DataSecuritySetting", "openCasesForCriticalIssues"),
+    ("DataSecuritySetting", "raiseAlertsForCriticalIssues"),
+    ("DataStore", "kind"),
+    ("DataStore", "lastActivityAt"),
+    ("IncidentPostmortemComment", "mentionedUserIds"),
+    ("IncidentState", "isAcknowledgedState"),
+    ("IncidentState", "isCreatedState"),
+    ("IncidentState", "isResolvedState"),
+    ("MonitorStatus", "isOfflineState"),
+    ("MonitorStatus", "isOperationalState"),
+    ("OnCallDutyPolicySchedule", "timezone"),
+    ("Runbook", "steps"),
+    ("ScheduledMaintenanceState", "isEndedState"),
+    ("ScheduledMaintenanceState", "isOngoingState"),
+    ("ScheduledMaintenanceState", "isResolvedState"),
+    ("ScheduledMaintenanceState", "isScheduledState"),
+    ("SecurityPlaybook", "detectionSource"),
+    ("SecurityPlaybook", "isEnabled"),
+    ("SecurityPlaybook", "trigger"),
+    ("Service", "metricCardinalityBudget"),
+    ("Service", "metricDownsamplingRetentionDays"),
+    ("ServiceLevelObjective", "atRiskThresholdPercentage"),
+    ("ServiceLevelObjective", "sliType"),
+    ("ServiceLevelObjective", "targetPercentage"),
+    ("StatusPage", "ipWhitelist"),
+];
 
 /// Tools Node listed that nobody may use, so that each could only refuse.
 const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
@@ -155,6 +200,35 @@ fn every_tool_is_described_as_node_described_it() -> TestResult {
         let tool = catalog.find_tool(name).ok_or(name)?;
         let table = tool.table_name.as_deref().unwrap_or_default();
         let tool = as_node_knew_it(tool.to_mcp_wire_json(), table, &new_fields(&node, table));
+        if REWORDED_TOOL_DESCRIPTIONS.contains(&name) {
+            let here_desc = tool["description"].as_str().unwrap_or_default();
+            assert!(!here_desc.trim().is_empty(), "{name}: empty description");
+            wanted["description"] = tool["description"].clone();
+        }
+        if let (Some(here_props), Some(wanted_props)) = (
+            tool["inputSchema"]["properties"].as_object(),
+            wanted["inputSchema"]["properties"].as_object_mut(),
+        ) {
+            for (_, field) in REWORDED_FIELD_DESCRIPTIONS
+                .iter()
+                .filter(|(t, _)| *t == table)
+            {
+                if let (Some(here_desc), Some(wanted_field)) = (
+                    here_props
+                        .get(*field)
+                        .and_then(|prop| prop.get("description")),
+                    wanted_props.get_mut(*field).and_then(Value::as_object_mut),
+                ) {
+                    if wanted_field.contains_key("description") {
+                        assert!(
+                            here_desc.as_str().is_some_and(|s| !s.trim().is_empty()),
+                            "{name}.{field}: empty description"
+                        );
+                        wanted_field.insert("description".to_owned(), here_desc.clone());
+                    }
+                }
+            }
+        }
         for told in ["title", "description", "inputSchema", "annotations"] {
             if tool[told] != wanted[told] {
                 differences.push(format!(
@@ -361,9 +435,29 @@ async fn every_resource_is_described_as_node_described_it() -> TestResult {
         let wanted = as_offered_here(described_here(wanted.clone(), table), table, described);
         let empty = Map::new();
         let fields = |of: &Value| of["fields"].as_object().cloned().unwrap_or_default();
-        let (mut here, there) = (fields(&answer), fields(&wanted));
+        let (mut here, mut there) = (fields(&answer), fields(&wanted));
         for name in new_fields(&node, table) {
             here.remove(name);
+        }
+        for (_, field) in REWORDED_FIELD_DESCRIPTIONS
+            .iter()
+            .filter(|(t, _)| *t == table)
+        {
+            if let (Some(here_desc), Some(there_field)) = (
+                here.get(*field).and_then(|prop| prop.get("description")),
+                there.get_mut(*field).and_then(Value::as_object_mut),
+            ) {
+                assert!(
+                    here_desc.as_str().is_some_and(|s| !s.trim().is_empty()),
+                    "{table}.{field}: empty description"
+                );
+                assert_ne!(
+                    there_field.get("description"),
+                    Some(here_desc),
+                    "REWORDED_FIELD_DESCRIPTIONS stale entry: {table}.{field}"
+                );
+                there_field.insert("description".to_owned(), here_desc.clone());
+            }
         }
         for field in here
             .keys()

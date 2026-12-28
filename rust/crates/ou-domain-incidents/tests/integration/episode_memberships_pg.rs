@@ -185,15 +185,22 @@ async fn refusal(w: &OnCallWorld, kind: Kind, record: Uuid, holder: Uuid) -> Tes
 }
 
 fn refusal_naming(kind: Kind, record: &str, [held_in, leave]: [&str; 2]) -> DbError {
-    let (subject, rule, place) = if kind.is_of_alerts() {
-        ("Alert", "an alert", "Alerts")
+    let (subject, rule, switch) = if kind.is_of_alerts() {
+        (
+            "Alert",
+            "an alert",
+            "Alerts > Settings > Templates & Fields > Episode Membership",
+        )
     } else {
-        ("Incident", "an incident", "Incidents")
+        (
+            "Incident",
+            "an incident",
+            "Incidents > Settings > Fields & Workflow > Episode Membership",
+        )
     };
     DbError::BadData(format!(
         "{subject} {record} is already in {held_in}, and {rule} can be in only one episode in this \
-         project. Remove it from {leave} first, or turn this off in {place} > Settings > Episode \
-         Membership."
+         project. Remove it from {leave} first, or turn this off in {switch}."
     ))
 }
 

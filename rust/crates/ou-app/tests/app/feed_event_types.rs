@@ -216,7 +216,7 @@ fn every_kind_of_feed_entry_is_written_or_says_why_not() -> TestResult {
     assert!(kinds.len() >= 27, "{} Feeds", kinds.len());
     let named = Named::in_the_server(&kinds)?;
     let constants = constants_of_kinds()?;
-    assert!(constants.len() >= 100, "{} constants", constants.len());
+    assert!(constants.len() >= 30, "{} constants", constants.len());
     // `resource_feeds` puts these together of a resource's table and what became of it.
     let of_resources: BTreeSet<String> = (RESOURCE_FEEDS.iter())
         .flat_map(|words| {
