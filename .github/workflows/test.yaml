@@ -20,12 +20,14 @@ permissions:
 
 jobs:
   # Builds the Community Edition Rust binaries (`oneuptime` and
-  # `oneuptime-home`) on the Ubuntu runner host before the browser job runs in
-  # the non-root Playwright container (which carries no Rust toolchain or
-  # OpenSSL build headers, and shares the same Ubuntu 24.04 Noble ABI).
+  # `oneuptime-home`) on an Ubuntu 24.04 Noble runner host before the browser
+  # job runs in the non-root Playwright Noble container (which carries no Rust
+  # toolchain or OpenSSL build headers). Pinned to `ubuntu-24.04` rather than
+  # floating `ubuntu-latest` so the binaries link against Ubuntu 24.04's
+  # glibc 2.39 and not a newer runner's glibc (such as 2.43 on Ubuntu 26.04).
   build-lighthouse-servers:
     name: Build Lighthouse Rust servers
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -45,6 +47,7 @@ jobs:
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
+          key: ubuntu-24.04
           workspaces: rust -> target
       - name: Build oneuptime and oneuptime-home
         working-directory: rust
