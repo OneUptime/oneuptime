@@ -19,7 +19,8 @@
 //! to the database, this does what the database does with it: a query
 //! reads `"id"` as the `"_id"` column, a step reads and writes the run's
 //! project only, a select returns the fields it names (each but those set
-//! to `false`) and `_id`, and Limit `0` means no limit. A model holds only
+//! to `false`) and `_id`, Limit `0` acts on no record, and a Limit or Skip
+//! that is given and is not a number takes the Error output. A model holds only
 //! the table's columns, as Node's `toJSON` writes it: an ID, a date, a name
 //! and the other values Node has a type for with that type
 //! (`{"_type": "DateTime", "value": "2026-12-23T13:52:44.018Z"}`), so that
@@ -595,13 +596,16 @@ fn parse_int(text: &str) -> f64 {
     sign * value
 }
 
-/// Skip and Limit of a Many step, as Node reads them: text through
-/// `parseInt`, anything that is then not a number as the default.
+/// Skip and Limit of a Many step: empty/null uses the default; text is parsed
+/// with `parseInt`; any other non-numeric value yields `NaN` so `page()` fails
+/// on the Error output instead of acting on every record.
 fn page_number(value: Option<&Value>) -> Option<f64> {
     match value {
-        Some(Value::String(text)) if !text.is_empty() => Some(parse_int(text)),
-        Some(Value::Number(number)) => number.as_f64(),
-        _ => None,
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => None,
+        Some(Value::String(text)) => Some(parse_int(text)),
+        Some(Value::Number(number)) => number.as_f64().or(Some(f64::NAN)),
+        Some(_) => Some(f64::NAN),
     }
 }
 
@@ -631,8 +635,9 @@ struct PageNumbers {
 
 impl PageNumbers {
     /// Skip and Limit, as Find Many, Update Many and Delete Many read them:
-    /// Skip 0 and Limit 10 when they are not numbers, and Limit no more
-    /// than 10,000 (said in the log).
+    /// Skip 0 and Limit 10 when omitted or empty, non-numeric values left as
+    /// `NaN` for `page()` to reject, and Limit no more than 10,000 (said in the
+    /// log).
     fn read(args: &Map<String, Value>, logs: &mut StepLog) -> Self {
         let skip = page_number(args.get("skip")).unwrap_or(0.0);
         let mut limit = page_number(args.get("limit")).unwrap_or(DEFAULT_LIMIT);
@@ -648,22 +653,23 @@ impl PageNumbers {
     }
 
     /// The records the step acts on (`PositiveNumber`: neither number below
-    /// zero). As the database reads them, Limit 0 (or not a number) is no
-    /// limit, and a Skip that is not a number is 0.
+    /// zero, and both must be finite numbers when provided). Limit 0 acts on
+    /// no record.
     fn page(self) -> Result<Page, StepError> {
+        if !self.limit.is_finite() {
+            return Err(StepError::Failed("Limit must be a number.".to_string()));
+        }
+        if !self.skip.is_finite() {
+            return Err(StepError::Failed("Skip must be a number.".to_string()));
+        }
         if self.limit < 0.0 || self.skip < 0.0 {
             return Err(StepError::Failed(
                 "positiveNumber cannot be less than 0".to_string(),
             ));
         }
-        let limit = if self.limit == 0.0 || self.limit.is_nan() {
-            usize::MAX
-        } else {
-            self.limit as usize
-        };
         Ok(Page {
             skip: self.skip as usize,
-            limit,
+            limit: self.limit as usize,
         })
     }
 }

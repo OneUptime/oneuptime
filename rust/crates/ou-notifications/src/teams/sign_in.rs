@@ -114,6 +114,17 @@ impl MicrosoftTeamsClient {
         service: &PgService,
         connection: &TeamsConnection,
     ) -> Result<String, NoGraphToken> {
+        self.graph_token_for_connection(app, Some(service), connection)
+            .await
+    }
+
+    /// Like [`Self::graph_token`], persisting a refreshed token when `service` is provided.
+    pub async fn graph_token_for_connection(
+        &self,
+        app: &TeamsAppCredentials,
+        service: Option<&PgService>,
+        connection: &TeamsConnection,
+    ) -> Result<String, NoGraphToken> {
         self.check_cloud().map_err(NoGraphToken::NotSignedIn)?;
         let tenant_id = connection.tenant_id.trim();
         if tenant_id.is_empty() {
@@ -136,7 +147,9 @@ impl MicrosoftTeamsClient {
         };
         match signed_in {
             Ok(new) => {
-                keep(service, connection, &new).await;
+                if let Some(service) = service {
+                    keep(service, connection, &new).await;
+                }
                 Ok(new.token)
             }
             Err(error) => {

@@ -1514,11 +1514,6 @@ async fn find_many_reads_skip_and_limit_as_node_does() {
         // Ten unless told otherwise.
         (json!({}), json!(first_ten), vec![]),
         (json!({ "limit": "", "skip": "" }), json!(first_ten), vec![]),
-        (
-            json!({ "limit": true, "skip": true }),
-            json!(first_ten),
-            vec![],
-        ),
         (json!({ "limit": null }), json!(first_ten), vec![]),
         (json!({ "limit": 2 }), json!([1, 2]), vec![]),
         (json!({ "limit": "2", "skip": "1" }), json!([2, 3]), vec![]),
@@ -1538,16 +1533,93 @@ async fn find_many_reads_skip_and_limit_as_node_does() {
                 "Setting the limit to 10000".to_string(),
             ],
         ),
-        // The database reads Limit 0, or one that is not a number, as no
-        // limit, and a Skip that is not a number as 0.
-        (json!({ "limit": 0 }), json!(all), vec![]),
-        (json!({ "limit": "-0" }), json!(all), vec![]),
-        (json!({ "limit": "abc", "skip": "x" }), json!(all), vec![]),
+        // Limit 0 returns no records; non-numeric Limit or Skip takes the Error output.
+        (json!({ "limit": 0 }), json!([]), vec![]),
+        (json!({ "limit": "-0" }), json!([]), vec![]),
+        (json!({ "limit": 0, "skip": 2 }), json!([]), vec![]),
     ] {
         let (outcome, log) = found(&store, page.clone()).await;
         assert_eq!(outcome, numbers, "{page}");
         assert_eq!(log, logs, "{page}");
     }
+}
+
+#[tokio::test]
+async fn limit_zero_and_non_numeric_limit_or_skip_touch_no_records() -> Result<(), WorkflowError> {
+    let store = twelve_labels();
+
+    // Limit 0 returns 0 models and updates/deletes 0 records.
+    for limit in [json!(0), json!("0"), json!("-0")] {
+        let (outcome, _) = found(&store, json!({ "limit": limit })).await;
+        assert_eq!(outcome, json!([]), "find-many limit={limit}");
+
+        let (outcome, logs) = run_label(
+            &store,
+            "update-many",
+            json!({ "data": { "name": "changed" }, "query": {}, "limit": limit }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            success(json!({ "items-updated": 0 })),
+            "update-many {limit}"
+        );
+        assert_eq!(logs, vec!["Updated 0 Label(s)."], "update-many {limit}");
+
+        let (outcome, logs) = run_label(
+            &store,
+            "delete-many",
+            json!({ "query": {}, "limit": limit }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            success(json!({ "items-deleted": 0 })),
+            "delete-many {limit}"
+        );
+        assert_eq!(logs, vec!["Deleted 0 Label(s)."], "delete-many {limit}");
+    }
+
+    // Non-numeric Limit (unresolved reference, text, boolean, object) or Skip takes Error output
+    // and leaves all 12 records untouched.
+    let bad_limit = "Limit must be a number.";
+    let bad_skip = "Skip must be a number.";
+    for (page, reason) in [
+        (json!({ "limit": "abc" }), bad_limit),
+        (
+            json!({ "limit": "{{local.components.nothere.returnValues.count}}" }),
+            bad_limit,
+        ),
+        (json!({ "limit": true }), bad_limit),
+        (json!({ "limit": { "n": 1 } }), bad_limit),
+        (json!({ "skip": "x" }), bad_skip),
+        (json!({ "skip": true }), bad_skip),
+        (json!({ "limit": "abc", "skip": "x" }), bad_limit),
+    ] {
+        let (outcome, logs) = found(&store, page.clone()).await;
+        assert_eq!(outcome, error_port(reason), "find-many {page}");
+        assert_eq!(logs, failed_log(reason), "find-many {page}");
+
+        let mut update_args = page.as_object().cloned().unwrap_or_default();
+        update_args.insert("query".to_string(), json!({}));
+        update_args.insert("data".to_string(), json!({ "name": "changed" }));
+        let (outcome, logs) = run_label(&store, "update-many", Value::Object(update_args)).await;
+        assert_eq!(outcome, error_port(reason), "update-many {page}");
+        assert_eq!(logs, failed_log(reason), "update-many {page}");
+
+        let mut delete_args = page.as_object().cloned().unwrap_or_default();
+        delete_args.insert("query".to_string(), json!({}));
+        let (outcome, logs) = run_label(&store, "delete-many", Value::Object(delete_args)).await;
+        assert_eq!(outcome, error_port(reason), "delete-many {page}");
+        assert_eq!(logs, failed_log(reason), "delete-many {page}");
+    }
+
+    let remaining = rows(&store).await?;
+    assert_eq!(remaining.len(), 12);
+    assert!(remaining
+        .iter()
+        .all(|row| row.get("name").and_then(Value::as_str) != Some("changed")));
+    Ok(())
 }
 
 #[tokio::test]
