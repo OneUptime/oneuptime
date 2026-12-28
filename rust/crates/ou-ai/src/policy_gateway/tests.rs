@@ -142,10 +142,102 @@ fn file_paths_are_normalized_and_traversal_or_nul_refused() {
         normalize_policy_file_path("/src/app.ts"),
         Ok("src/app.ts".to_string())
     );
+    assert_eq!(
+        normalize_policy_file_path("/./.github/workflows/deploy.yml"),
+        Ok(".github/workflows/deploy.yml".to_string())
+    );
+    assert_eq!(
+        normalize_policy_file_path(".github/./workflows/deploy.yml"),
+        Ok(".github/workflows/deploy.yml".to_string())
+    );
+    assert_eq!(
+        normalize_policy_file_path("/./.gitlab-ci.yml"),
+        Ok(".gitlab-ci.yml".to_string())
+    );
+    assert_eq!(normalize_policy_file_path("a/./b/."), Ok("a/b".to_string()));
+    assert_eq!(
+        normalize_policy_file_path("\\./terraform\\.\\prod\\run.sh"),
+        Ok("terraform/prod/run.sh".to_string())
+    );
+    assert!(normalize_policy_file_path(".").is_err());
+    assert!(normalize_policy_file_path("./").is_err());
+    assert!(normalize_policy_file_path("/./").is_err());
     assert!(normalize_policy_file_path("../../etc/passwd").is_err());
+    assert!(normalize_policy_file_path("/./../etc/passwd").is_err());
     assert!(normalize_policy_file_path("src/../secrets.yaml").is_err());
     assert!(normalize_policy_file_path("src/app.ts\0.png").is_err());
     assert!(normalize_policy_file_path("").is_err());
+}
+
+#[test]
+fn dot_segments_do_not_bypass_sensitive_path_invariants_or_file_path_rules() {
+    for path in [
+        "/./.github/workflows/deploy.yml",
+        ".github/./workflows/deploy.yml",
+        "/./.gitlab-ci.yml",
+        "/./terraform/prod/apply.sh",
+        "secrets/./prod.env",
+    ] {
+        let decision = evaluate(
+            &with(|request| {
+                request.plane = PolicyExecutionPlane::CodeWrite;
+                request.action = "edit_file".to_string();
+                request.risk_tier = PolicyRiskTier::StandardWrite;
+                request.target = target(|target| {
+                    target.repository = Some("acme/app".to_string());
+                    target.branch_name = Some("feature/fix".to_string());
+                    target.default_branch_name = Some("main".to_string());
+                    target.file_paths = Some(strings(&[path]));
+                });
+            }),
+            &PolicyEvaluationContext::default(),
+        );
+        assert_eq!(
+            decision.effect,
+            PolicyDecisionEffect::RequireTwoPersonApproval,
+            "path {path} must trigger sensitive-path invariant"
+        );
+        assert_eq!(decision.required_approvals, 2, "path {path}");
+        assert!(
+            has(&decision, PolicyDecisionReasonCode::SensitivePath),
+            "path {path}"
+        );
+    }
+
+    let mut deny_auth = rule(
+        "deny-auth",
+        PolicyDecisionEffect::Deny,
+        &[PolicyExecutionPlane::CodeWrite],
+    );
+    if let Some(scope) = deny_auth.scope.as_mut() {
+        scope.file_paths = Some(strings(&["src/auth/*"]));
+    }
+    let denied = evaluate(
+        &with(|request| {
+            request.plane = PolicyExecutionPlane::CodeWrite;
+            request.action = "edit_file".to_string();
+            request.risk_tier = PolicyRiskTier::StandardWrite;
+            request.target = target(|target| {
+                target.file_paths = Some(strings(&["/./src/./auth/./login.ts"]));
+            });
+        }),
+        &rules(vec![deny_auth]),
+    );
+    assert_eq!(denied.effect, PolicyDecisionEffect::Deny);
+    assert!(denied.denied);
+
+    let empty_dot = evaluate(
+        &with(|request| {
+            request.plane = PolicyExecutionPlane::CodeWrite;
+            request.action = "edit_file".to_string();
+            request.risk_tier = PolicyRiskTier::StandardWrite;
+            request.target = target(|target| {
+                target.file_paths = Some(strings(&["/./"]));
+            });
+        }),
+        &PolicyEvaluationContext::default(),
+    );
+    assert!(empty_dot.fail_closed && empty_dot.denied);
 }
 
 #[test]
