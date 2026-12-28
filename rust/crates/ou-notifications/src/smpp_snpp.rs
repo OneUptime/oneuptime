@@ -6,6 +6,7 @@
 //! error messages, and support TLS.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,7 +82,7 @@ pub struct SmppRawPdu {
 }
 
 /// Parameters for an SMPP `bind_transceiver` / `bind_transmitter` / `bind_receiver` PDU.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmppBindParams {
     pub command_id: SmppCommandId,
     pub sequence_number: u32,
@@ -92,6 +93,22 @@ pub struct SmppBindParams {
     pub addr_ton: u8,
     pub addr_npi: u8,
     pub address_range: String,
+}
+
+impl fmt::Debug for SmppBindParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmppBindParams")
+            .field("command_id", &self.command_id)
+            .field("sequence_number", &self.sequence_number)
+            .field("system_id", &self.system_id)
+            .field("password", &"[REDACTED]")
+            .field("system_type", &self.system_type)
+            .field("interface_version", &self.interface_version)
+            .field("addr_ton", &self.addr_ton)
+            .field("addr_npi", &self.addr_npi)
+            .field("address_range", &self.address_range)
+            .finish()
+    }
 }
 
 /// Parameters for an SMPP `submit_sm` PDU.
@@ -1159,5 +1176,28 @@ mod smpp_snpp_unit_tests {
         eof_srv.abort();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{SmppBindParams, SmppCommandId};
+
+    #[test]
+    fn smpp_bind_params_redacts_password_in_debug() {
+        let params = SmppBindParams {
+            command_id: SmppCommandId::BindTransceiver,
+            sequence_number: 1,
+            system_id: "oneuptime".to_owned(),
+            password: "smpp-secret-pass-21433".to_owned(),
+            system_type: String::new(),
+            interface_version: 0x34,
+            addr_ton: 0,
+            addr_npi: 0,
+            address_range: String::new(),
+        };
+        let rendered = format!("{params:?}");
+        assert!(rendered.contains("password: \"[REDACTED]\""));
+        assert!(!rendered.contains("smpp-secret-pass-21433"));
     }
 }

@@ -4,6 +4,7 @@
 
 mod mqtt;
 
+use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -472,7 +473,7 @@ pub fn render_mqtt_topic_template(template: &str, payload: &Value) -> Result<Str
 }
 
 /// MQTT broker connection settings for a `CustomNotificationChannel`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MqttChannelConfig {
     /// Broker URL (`mqtt://host:1883`, `mqtts://host:8883`, `ws://host/mqtt` or
     /// `wss://host/mqtt`).
@@ -498,8 +499,37 @@ pub struct MqttChannelConfig {
     pub client_key_pem: Option<String>,
 }
 
+impl fmt::Debug for MqttChannelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let broker_url = match Url::parse(self.broker_url.trim()) {
+            Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+                let _ = parsed.set_username("");
+                let _ = parsed.set_password(None);
+                parsed.to_string()
+            }
+            Ok(parsed) => parsed.to_string(),
+            Err(_) => "[REDACTED]".to_owned(),
+        };
+        f.debug_struct("MqttChannelConfig")
+            .field("broker_url", &broker_url)
+            .field("topic_template", &self.topic_template)
+            .field("qos", &self.qos)
+            .field("retain", &self.retain)
+            .field("client_id_prefix", &self.client_id_prefix)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("has_ca_cert_pem", &self.ca_cert_pem.is_some())
+            .field("has_client_cert_pem", &self.client_cert_pem.is_some())
+            .field(
+                "client_key_pem",
+                &self.client_key_pem.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// Transport-neutral configuration for sending to a `CustomNotificationChannel`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CustomChannelConfig {
     /// Channel UUID (if persisted in DB).
     pub id: Option<Uuid>,
@@ -515,6 +545,23 @@ pub struct CustomChannelConfig {
     pub delivery_health: Option<Value>,
     /// Optional MQTT configuration (for MQTT transport).
     pub mqtt: Option<MqttChannelConfig>,
+}
+
+impl fmt::Debug for CustomChannelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomChannelConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("transport", &self.transport)
+            .field(
+                "webhook_url",
+                &self.webhook_url.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("delivery_health", &self.delivery_health)
+            .field("mqtt", &self.mqtt)
+            .finish()
+    }
 }
 
 /// Failure category recorded on `CustomNotificationChannel.deliveryHealth`.
@@ -1400,5 +1447,42 @@ mod tests {
         assert_eq!(d_bad_dns.failure, Some(CustomChannelFailure::HostNotFound));
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{CustomChannelConfig, MqttChannelConfig};
+
+    #[test]
+    fn custom_channel_and_mqtt_configs_redact_secrets_in_debug() {
+        let mqtt = MqttChannelConfig {
+            broker_url: "mqtts://ops:url-secret-21433@broker.example.com:8883".to_owned(),
+            topic_template: "oneuptime/pages".to_owned(),
+            qos: 1,
+            retain: false,
+            client_id_prefix: "oneuptime".to_owned(),
+            username: Some("ops".to_owned()),
+            password: Some("mqtt-field-pass-21433".to_owned()),
+            ca_cert_pem: None,
+            client_cert_pem: None,
+            client_key_pem: Some("-----BEGIN PRIVATE KEY-----\nMQTT_KEY_21433".to_owned()),
+        };
+        let cfg = CustomChannelConfig {
+            id: None,
+            name: "Ops".to_owned(),
+            transport: "mqtt".to_owned(),
+            webhook_url: Some("https://hooks.example.com/secret-token-21433".to_owned()),
+            secret: Some("hmac-secret-21433".to_owned()),
+            delivery_health: None,
+            mqtt: Some(mqtt),
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("url-secret-21433"));
+        assert!(!rendered.contains("mqtt-field-pass-21433"));
+        assert!(!rendered.contains("MQTT_KEY_21433"));
+        assert!(!rendered.contains("secret-token-21433"));
+        assert!(!rendered.contains("hmac-secret-21433"));
     }
 }

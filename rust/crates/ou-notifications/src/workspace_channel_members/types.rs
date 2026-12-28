@@ -1,6 +1,7 @@
 //! Data types, JSON serialization, and feed formatting for workspace channel members.
 
 use super::*;
+use std::fmt;
 
 /// What OneUptime could tell about a channel (`WorkspaceChannelState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,11 +394,21 @@ pub(super) struct Described {
 }
 
 /// A project's Slack connection, as the card needs it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct SlackConnection {
     pub(super) token: String,
     pub(super) team_id: String,
     pub(super) bot_user_id: String,
+}
+
+impl fmt::Debug for SlackConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SlackConnection")
+            .field("token", &"[REDACTED]")
+            .field("team_id", &self.team_id)
+            .field("bot_user_id", &self.bot_user_id)
+            .finish()
+    }
 }
 
 /// Why who somebody is in a workspace could not be told.
@@ -587,5 +598,22 @@ pub(super) fn invite_step(
             );
             InviteStep::Outcome(AddOutcome::Refused)
         }
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::SlackConnection;
+
+    #[test]
+    fn slack_connection_redacts_token_in_debug() {
+        let conn = SlackConnection {
+            token: "xoxb-slack-secret-21433".to_owned(),
+            team_id: "T123".to_owned(),
+            bot_user_id: "U123".to_owned(),
+        };
+        let rendered = format!("{conn:?}");
+        assert!(rendered.contains("token: \"[REDACTED]\""));
+        assert!(!rendered.contains("xoxb-slack-secret-21433"));
     }
 }

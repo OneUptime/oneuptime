@@ -15,6 +15,7 @@
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use reqwest::Method;
 use serde_json::{json, Value};
+use std::fmt;
 
 use super::{ChannelMembers, ChannelState};
 use crate::workspace_bot_posts::ServerError;
@@ -36,12 +37,23 @@ const DEACTIVATED_ACCOUNT_ERROR_ID: &str = "app.channel.add_member.deleted_user.
 
 /// What a project's Mattermost connection holds that the card needs: its server, its bot's token
 /// and id, and the teams a channel's address names.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct MattermostConnection {
     pub(super) server_url: String,
     token: String,
     pub(super) bot_user_id: String,
     pub(super) auth: ProjectAuth,
+}
+
+impl fmt::Debug for MattermostConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MattermostConnection")
+            .field("server_url", &self.server_url)
+            .field("token", &"[REDACTED]")
+            .field("bot_user_id", &self.bot_user_id)
+            .field("auth", &self.auth)
+            .finish()
+    }
 }
 
 impl MattermostConnection {
@@ -444,5 +456,26 @@ mod tests {
         assert!(breaks_a_path("a/b@x.test"));
         assert!(breaks_a_path("a%2F@x.test"));
         assert!(!breaks_a_path("ada+ops@x.test"));
+    }
+
+    #[test]
+    fn mattermost_connection_redacts_token_in_debug() {
+        let conn = MattermostConnection {
+            server_url: "https://mm.example.org".to_string(),
+            token: "mm-bot-token-secret-21433".to_string(),
+            bot_user_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            auth: ProjectAuth {
+                id: None,
+                is_broken: false,
+                workspace_project_id: "team-1".to_string(),
+                auth_token: "mm-auth-token-secret-21433".to_string(),
+                auth_token_expires_at: None,
+                misc_data: json!({}),
+            },
+        };
+        let dbg = format!("{conn:?}");
+        assert!(dbg.contains("token: \"[REDACTED]\""));
+        assert!(!dbg.contains("mm-bot-token-secret-21433"));
+        assert!(!dbg.contains("mm-auth-token-secret-21433"));
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::webhook_address::mask_webhook_address;
 use ou_runtime::job_places::WaitsOutside;
+use std::fmt;
 
 // ============================================================================
 // 3. Discord (Pinned `discord.com` / `discordapp.com`, 2,000-char fit)
@@ -439,7 +440,7 @@ const EXPO_PUSH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Sends pushes to phones: to Expo with this server's access token, or through OneUptime's
 /// push relay. The two are different APIs: Expo takes a list of pushes and answers tickets,
 /// the relay takes one push and answers for that one.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExpoPushClient {
     /// Send endpoint (`https://exp.host/--/api/v2/push/send` or relay/mock URL).
     pub send_url: String,
@@ -450,6 +451,22 @@ pub struct ExpoPushClient {
     is_relay: bool,
     tries: Tries,
     client: Client,
+}
+
+impl fmt::Debug for ExpoPushClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExpoPushClient")
+            .field("send_url", &self.send_url)
+            .field("receipts_url", &self.receipts_url)
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("is_relay", &self.is_relay)
+            .field("tries", &self.tries)
+            .field("client", &self.client)
+            .finish()
+    }
 }
 
 impl ExpoPushClient {
@@ -910,5 +927,22 @@ pub(super) async fn push_to_endpoint(
             scrub_push_tokens: false,
         }
         .read(&answer))
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::ExpoPushClient;
+
+    #[test]
+    fn expo_push_client_redacts_access_token_in_debug() {
+        let client = ExpoPushClient::new(
+            "https://exp.host/--/api/v2/push/send",
+            "https://exp.host/--/api/v2/push/getReceipts",
+            Some("expo-access-secret-21433".to_owned()),
+        );
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("access_token: Some(\"[REDACTED]\")"));
+        assert!(!rendered.contains("expo-access-secret-21433"));
     }
 }

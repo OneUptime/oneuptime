@@ -5,6 +5,7 @@ use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::fit_text_to_length;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fmt;
 use uuid::Uuid;
 
 use super::form;
@@ -127,13 +128,24 @@ impl SlackSender {
 }
 
 /// How Slack lets OneUptime answer them there.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct SlackPlace {
     pub(super) slack: SlackClient,
     /// The project's.
     pub(super) bot_token: String,
     product_name: String,
     pub(super) sender: SlackSender,
+}
+
+impl fmt::Debug for SlackPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SlackPlace")
+            .field("slack", &self.slack)
+            .field("bot_token", &"[REDACTED]")
+            .field("product_name", &self.product_name)
+            .field("sender", &self.sender)
+            .finish()
+    }
 }
 
 impl SlackPlace {
@@ -455,5 +467,24 @@ mod tests {
         });
         let in_a_window = SlackSender::of_press(&workspace, &in_a_window);
         assert_eq!(in_a_window.window_id.as_deref(), Some("V0ASKED"));
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{SlackPlace, SlackSender};
+    use crate::slack::SlackClient;
+
+    #[test]
+    fn slack_place_redacts_bot_token_in_debug() {
+        let place = SlackPlace {
+            slack: SlackClient::default(),
+            bot_token: "xoxb-place-secret-21433".to_owned(),
+            product_name: "OneUptime".to_owned(),
+            sender: SlackSender::default(),
+        };
+        let rendered = format!("{place:?}");
+        assert!(rendered.contains("bot_token: \"[REDACTED]\""));
+        assert!(!rendered.contains("xoxb-place-secret-21433"));
     }
 }

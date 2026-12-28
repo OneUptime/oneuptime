@@ -9,6 +9,7 @@ use ou_crypto::read_stored_value;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::fmt;
 use url::Url;
 use uuid::Uuid;
 
@@ -32,7 +33,7 @@ const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const A_GATEWAY: &str = "your SMS and call gateway";
 
 /// Server-wide WhatsApp Cloud API configuration resolved from `GlobalConfig`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ServerWhatsAppConfig {
     pub access_token: Option<String>,
     pub phone_number_id: Option<String>,
@@ -40,13 +41,47 @@ pub struct ServerWhatsAppConfig {
     pub webhook_verify_token: Option<String>,
 }
 
+impl fmt::Debug for ServerWhatsAppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerWhatsAppConfig")
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("phone_number_id", &self.phone_number_id)
+            .field(
+                "app_secret",
+                &self.app_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "webhook_verify_token",
+                &self.webhook_verify_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// Server-wide Telegram Bot configuration resolved from `GlobalConfig`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ServerTelegramConfig {
     pub bot_token: Option<String>,
     pub bot_username: Option<String>,
     pub webhook_secret_token: Option<String>,
     pub poll_for_updates: bool,
+}
+
+impl fmt::Debug for ServerTelegramConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerTelegramConfig")
+            .field("bot_token", &self.bot_token.as_ref().map(|_| "[REDACTED]"))
+            .field("bot_username", &self.bot_username)
+            .field(
+                "webhook_secret_token",
+                &self.webhook_secret_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("poll_for_updates", &self.poll_for_updates)
+            .finish()
+    }
 }
 
 /// What the server's own SMS go out through, or its calls.
@@ -587,5 +622,36 @@ fn read_named(
             typed: Some((kind, typed)),
         }),
         None => Ok(SentThrough::provider(kind, typed)),
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::{ServerTelegramConfig, ServerWhatsAppConfig};
+
+    #[test]
+    fn server_whatsapp_and_telegram_configs_redact_secrets_in_debug() {
+        let wa = ServerWhatsAppConfig {
+            access_token: Some("wa-access-21433".to_owned()),
+            phone_number_id: Some("100200".to_owned()),
+            app_secret: Some("wa-secret-21433".to_owned()),
+            webhook_verify_token: Some("wa-verify-21433".to_owned()),
+        };
+        let wa_dbg = format!("{wa:?}");
+        assert!(wa_dbg.contains("[REDACTED]"));
+        assert!(!wa_dbg.contains("wa-access-21433"));
+        assert!(!wa_dbg.contains("wa-secret-21433"));
+        assert!(!wa_dbg.contains("wa-verify-21433"));
+
+        let tg = ServerTelegramConfig {
+            bot_token: Some("tg-bot-21433".to_owned()),
+            bot_username: Some("oneuptime_bot".to_owned()),
+            webhook_secret_token: Some("tg-webhook-21433".to_owned()),
+            poll_for_updates: true,
+        };
+        let tg_dbg = format!("{tg:?}");
+        assert!(tg_dbg.contains("[REDACTED]"));
+        assert!(!tg_dbg.contains("tg-bot-21433"));
+        assert!(!tg_dbg.contains("tg-webhook-21433"));
     }
 }

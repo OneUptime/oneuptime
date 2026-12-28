@@ -5,6 +5,7 @@
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use reqwest::Method;
 use serde_json::{json, Value};
+use std::fmt;
 
 use super::{ChannelMembers, ChannelState};
 use crate::workspace_bot_posts::ServerError;
@@ -12,13 +13,24 @@ use crate::workspace_channel_links::{encode_uri_component, is_matrix_room_id};
 use crate::workspace_connection::ProjectAuth;
 
 /// What a project's Matrix connection holds that the card needs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct MatrixConnection {
     homeserver_url: String,
     token: String,
     pub(super) bot_user_id: String,
     /// The Matrix web client the project's links open rooms on, when it names one.
     pub(super) web_client_url: Option<String>,
+}
+
+impl fmt::Debug for MatrixConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MatrixConnection")
+            .field("homeserver_url", &self.homeserver_url)
+            .field("token", &"[REDACTED]")
+            .field("bot_user_id", &self.bot_user_id)
+            .field("web_client_url", &self.web_client_url)
+            .finish()
+    }
 }
 
 impl MatrixConnection {
@@ -299,5 +311,18 @@ mod tests {
             ChannelState::Unavailable
         );
         assert_eq!(channel_state(&refused(None, "")), ChannelState::Unavailable);
+    }
+
+    #[test]
+    fn matrix_connection_redacts_token_in_debug() {
+        let conn = MatrixConnection {
+            homeserver_url: "https://matrix.example.org".to_string(),
+            token: "syt_matrix_secret_21433".to_string(),
+            bot_user_id: "@bot:example.org".to_string(),
+            web_client_url: None,
+        };
+        let dbg = format!("{conn:?}");
+        assert!(dbg.contains("token: \"[REDACTED]\""));
+        assert!(!dbg.contains("syt_matrix_secret_21433"));
     }
 }
