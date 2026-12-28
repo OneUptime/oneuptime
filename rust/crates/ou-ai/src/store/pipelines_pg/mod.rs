@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::{DbError, PgService};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -104,17 +104,11 @@ impl PgAiPipelinesStore {
     }
 
     pub(super) fn decrypt_if_encrypted(&self, raw: String) -> String {
-        let trimmed = raw.trim();
-        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            decrypt_with_rotation(
-                trimmed,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .unwrap_or(raw)
-        } else {
-            raw
-        }
+        decrypt_pipeline_secret(
+            raw,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
     }
 
     /// Returns a reference to the underlying PostgreSQL pool.
@@ -177,14 +171,18 @@ impl PgAiPipelinesStore {
             gitlab_project_id: row
                 .try_get("gitLabProjectId")
                 .map_err(failed("CodeRepository"))?,
-            secret_token: secret_token.map(|v| self.decrypt_if_encrypted(v)),
+            secret_token: secret_token
+                .map(|v| self.decrypt_if_encrypted(v))
+                .filter(|v| !v.is_empty()),
             connection_provider: row
                 .try_get("connProvider")
                 .map_err(failed("CodeRepositoryConnection"))?,
             connection_host_url: row
                 .try_get("connHostUrl")
                 .map_err(failed("CodeRepositoryConnection"))?,
-            connection_credentials: conn_credentials.map(|v| self.decrypt_if_encrypted(v)),
+            connection_credentials: conn_credentials
+                .map(|v| self.decrypt_if_encrypted(v))
+                .filter(|v| !v.is_empty()),
         })
     }
 }
@@ -669,5 +667,59 @@ impl AiPipelineStore for PgAiPipelinesStore {
     }
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         self.pg_encryption_keys()
+    }
+}
+
+/// Decrypts a stored pipeline credential (`AIAgent.key`, `Runner.key`, `CodeRepository.secretToken`,
+/// `CodeRepositoryConnection.credentials`). Legacy plaintext passes through untouched; unreadable
+/// `enc:v1:` ciphertext returns an empty string rather than leaking raw ciphertext (`#21464`).
+fn decrypt_pipeline_secret(
+    raw: String,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        read_stored_value(trimmed, encryption_secret, previous_encryption_secret)
+            .unwrap_or_default()
+    } else {
+        raw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_crypto::encrypt;
+
+    #[test]
+    fn decrypt_pipeline_secret_never_returns_undecryptable_ciphertext() {
+        let current = "pipeline-current-secret";
+        let previous = "pipeline-previous-secret";
+        let wrong = "pipeline-unrelated-secret";
+
+        let with_current = encrypt("ghp_current_token", current);
+        let with_previous = encrypt("ghp_previous_token", previous);
+        let with_wrong = encrypt("ghp_unreachable_token", wrong);
+
+        assert_eq!(
+            decrypt_pipeline_secret(with_current, current, Some(previous)),
+            "ghp_current_token"
+        );
+        assert_eq!(
+            decrypt_pipeline_secret(with_previous, current, Some(previous)),
+            "ghp_previous_token"
+        );
+        // Undecryptable ciphertext returns empty string instead of raw `enc:v1:...` (#21464).
+        assert_eq!(
+            decrypt_pipeline_secret(with_wrong.clone(), current, Some(previous)),
+            ""
+        );
+        assert_eq!(decrypt_pipeline_secret(with_wrong, "", None), "");
+        // Legacy plaintext passes through untouched.
+        assert_eq!(
+            decrypt_pipeline_secret("ghp_plain_token".to_string(), current, None),
+            "ghp_plain_token"
+        );
     }
 }

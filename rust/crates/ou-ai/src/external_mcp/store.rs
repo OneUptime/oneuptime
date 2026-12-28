@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -262,16 +262,19 @@ impl PgExternalMcpServerStore {
         }
     }
 
-    /// A stored secret, decrypted when it is encrypted.
+    /// A stored secret, decrypted when it is encrypted. Undecryptable ciphertext returns an empty
+    /// string rather than leaking raw `enc:v1:...` ciphertext outbound (`#21464`).
     fn decrypted(&self, text: &str) -> String {
-        match text.trim().starts_with(ENCRYPTED_VALUE_PREFIX) {
-            true => decrypt_with_rotation(
-                text.trim(),
+        let trimmed = text.trim();
+        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            read_stored_value(
+                trimmed,
                 &self.encryption_secret,
                 self.previous_encryption_secret.as_deref(),
             )
-            .unwrap_or_else(|_| text.to_string()),
-            false => text.to_string(),
+            .unwrap_or_default()
+        } else {
+            text.to_string()
         }
     }
 
@@ -344,6 +347,17 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
         let Some(mut row) = row else {
             return Ok(None);
         };
+        for secret_col in ["bearerToken", "oauthClientSecret"] {
+            let Some(text) = row.get(secret_col).and_then(Value::as_str) else {
+                continue;
+            };
+            let plain = self.decrypted(text);
+            if plain.is_empty() {
+                row.remove(secret_col);
+            } else {
+                row.insert(secret_col.to_string(), Value::String(plain));
+            }
+        }
         let headers = self.decrypted_headers(row.remove("headers"));
         if let Some(headers) = headers {
             row.insert("headers".to_string(), headers);
@@ -374,7 +388,8 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
                 let secret = |name: &str| -> Result<Option<String>, sqlx::Error> {
                     Ok(row
                         .try_get::<Option<String>, _>(name)?
-                        .map(|stored| self.decrypted(&stored)))
+                        .map(|stored| self.decrypted(&stored))
+                        .filter(|plain| !plain.is_empty()))
                 };
                 Ok((
                     StoredMcpServer {

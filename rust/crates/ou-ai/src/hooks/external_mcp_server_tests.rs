@@ -37,13 +37,16 @@ async fn external_mcp_server_hooks_cover_auth_columns_timeout_and_header_decrypt
     read_tool_call_timeout_write(&mut bad);
     assert_eq!(bad.get("toolCallTimeoutInSeconds"), Some(&json!("12abc")));
 
-    // decrypted_headers decrypts encrypted header values in-place
+    // decrypted_headers decrypts encrypted header values in-place under current and previous
+    // secrets, leaves plaintext intact, and clears undecryptable ciphertext (#21464).
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let secret = "mcp-hook-secret-key";
+    let previous = "mcp-hook-previous-key";
     let db = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool, None)),
         PgServiceConfig {
             encryption_secret: secret.to_string(),
+            previous_encryption_secret: Some(previous.to_string()),
             ..PgServiceConfig::default()
         },
     ));
@@ -52,14 +55,23 @@ async fn external_mcp_server_hooks_cover_auth_columns_timeout_and_header_decrypt
         service: &db,
         table,
     };
-    let enc = ou_crypto::encrypt("secret-api-key", secret);
+    let enc_current = ou_crypto::encrypt("secret-api-key", secret);
+    let enc_previous = ou_crypto::encrypt("rotated-api-key", previous);
+    let enc_wrong = ou_crypto::encrypt("unreachable-api-key", "unrelated-other-key");
     let mut row: PgRow = Map::new();
     row.insert(
         "headers".to_string(),
-        json!({ "X-Api-Key": enc, "X-Plain": "hello" }),
+        json!({
+            "X-Api-Key": enc_current,
+            "X-Rotated": enc_previous,
+            "X-Unreadable": enc_wrong,
+            "X-Plain": "hello",
+        }),
     );
     decrypted_headers(&ctx, &mut row);
     assert_eq!(row["headers"]["X-Api-Key"], json!("secret-api-key"));
+    assert_eq!(row["headers"]["X-Rotated"], json!("rotated-api-key"));
+    assert_eq!(row["headers"]["X-Unreadable"], json!(""));
     assert_eq!(row["headers"]["X-Plain"], json!("hello"));
 
     Ok(())

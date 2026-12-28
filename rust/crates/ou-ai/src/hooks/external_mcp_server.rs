@@ -6,7 +6,7 @@
 //! once.
 
 use async_trait::async_trait;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{read_stored_value, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::hooks::create_limit::ProjectCountLimit;
 use ou_db_pg::query::validate_uuid;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
@@ -204,19 +204,18 @@ pub fn clear_other_sign_ins(data: &mut Map<String, Value>) {
     }
 }
 
-/// A stored server's headers as Node reads them: each value decrypted.
+/// A stored server's headers as Node reads them: each value decrypted under the current or
+/// previous encryption secret, with undecryptable ciphertext cleared rather than kept raw.
 fn decrypted_headers(ctx: &HookContext<'_>, row: &mut PgRow) {
     let Some(Value::Object(headers)) = row.get_mut("headers") else {
         return;
     };
+    let (current, previous) = ctx.service.encryption_secrets();
     for value in headers.values_mut() {
         if let Value::String(text) = value {
-            if text.trim().starts_with(ENCRYPTED_VALUE_PREFIX) {
-                if let Ok(plain) =
-                    decrypt_with_rotation(text.trim(), ctx.service.encryption_secret(), None)
-                {
-                    *text = plain;
-                }
+            let trimmed = text.trim();
+            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                *text = read_stored_value(trimmed, current, previous).unwrap_or_default();
             }
         }
     }
