@@ -17,6 +17,8 @@ pub mod types;
 mod coverage_tests;
 #[cfg(test)]
 mod rating_regions_tests;
+#[cfg(test)]
+mod recorded_clouds_tests;
 
 use crate::openstack::access_check::{
     get_openstack_access_level, get_plain_http_message, run_openstack_access_check,
