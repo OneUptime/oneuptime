@@ -2,11 +2,12 @@
 
 use async_trait::async_trait;
 use ou_config::js;
+use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, FailedStatement, HookContext, HookRegistryError, ModelHooks,
-    OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
+    PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::project_defaults::most_telemetry_days;
 use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
@@ -151,7 +152,7 @@ impl ModelHooks for MonitorPaygHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
             let is_manual =
@@ -169,9 +170,13 @@ impl ModelHooks for MonitorPaygHooks {
                         .map_err(ingestion_key_error_to_db_error)?;
                     if let Some(pool) = ctx.service.primary_pool() {
                         let project_uuid = Self::parse_project_uuid(&pid)?;
-                        self.monitor_plans
+                        if let Some(limit) = self
+                            .monitor_plans
                             .assert_create_allowed(pool, project_uuid)
-                            .await?;
+                            .await?
+                        {
+                            create_by.limits.push(Arc::new(limit));
+                        }
                     }
                 }
             }
@@ -179,83 +184,11 @@ impl ModelHooks for MonitorPaygHooks {
         Ok(OnCreate::new(create_by))
     }
 
-    async fn on_create_permitted(
-        &self,
-        ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        if on_create.create_by.props.ignore_hooks {
-            return Ok(());
-        }
-        let is_manual = on_create
-            .create_by
-            .data
-            .get("monitorType")
-            .and_then(Value::as_str)
-            == Some("Manual");
-        if is_manual {
-            return Ok(());
-        }
-        let Some(pid) = on_create
-            .create_by
-            .props
-            .normalized_tenant_id()
-            .or_else(|| {
-                on_create
-                    .create_by
-                    .data
-                    .get("projectId")
-                    .and_then(ou_db_pg::relation_id::read)
-            })
-        else {
-            return Ok(());
-        };
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(());
-        };
-        let project_uuid = Self::parse_project_uuid(&pid)?;
-        if let Some(guard) = self
-            .monitor_plans
-            .lock_and_assert_room(pool, project_uuid, 1)
-            .await?
-        {
-            on_create.carry_forward = CarryForward::new(guard);
-        }
-        Ok(())
-    }
-
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        if let Some(guard) = on_create.carry_forward.take::<ActiveMonitorLimitGuard>() {
-            guard.release().await;
-        }
-        Ok(created)
-    }
-
-    async fn on_create_error(
-        &self,
-        _ctx: HookContext<'_>,
-        _error: &DbError,
-        on_create: Option<&mut OnCreate>,
-        _statement: FailedStatement,
-    ) {
-        if let Some(guard) =
-            on_create.and_then(|carry| carry.carry_forward.take::<ActiveMonitorLimitGuard>())
-        {
-            guard.release().await;
-        }
-    }
-
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let mut guards: Vec<ActiveMonitorLimitGuard> = Vec::new();
         if !update_by.props.ignore_hooks {
             let explicit_type: Option<String> = update_by
                 .data
@@ -281,7 +214,7 @@ impl ModelHooks for MonitorPaygHooks {
                     .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                     .await?;
                 let mut checked_projects: HashSet<String> = HashSet::new();
-                let mut made_active_by_project: BTreeMap<Uuid, usize> = BTreeMap::new();
+                let mut activated_projects: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
                 for row in &rows {
                     let stored_type = row.get("monitorType").and_then(Value::as_str);
                     let effective_type = explicit_type.as_deref().or(stored_type);
@@ -300,26 +233,33 @@ impl ModelHooks for MonitorPaygHooks {
                             .await
                             .map_err(ingestion_key_error_to_db_error)?;
                     }
+                    let project_uuid = Self::parse_project_uuid(&project_id)?;
+                    let promoted = activated_projects.entry(project_uuid).or_default();
                     if sets_non_manual_type && stored_type == Some("Manual") {
-                        let project_uuid = Self::parse_project_uuid(&project_id)?;
-                        *made_active_by_project.entry(project_uuid).or_insert(0) += 1;
+                        if let Some(row_id) = row
+                            .get("_id")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Uuid::parse_str(s).ok())
+                        {
+                            promoted.push(row_id);
+                        }
                     }
                 }
-                if !made_active_by_project.is_empty() {
+                if !activated_projects.is_empty() {
                     if let Some(pool) = ctx.service.primary_pool() {
-                        for (project_uuid, adding) in made_active_by_project {
-                            match self
+                        for (project_uuid, promoted_ids) in activated_projects {
+                            if let Some(limit) = self
                                 .monitor_plans
-                                .lock_and_assert_room(pool, project_uuid, adding)
-                                .await
+                                .assert_update_room(pool, project_uuid, promoted_ids.len())
+                                .await?
                             {
-                                Ok(Some(guard)) => guards.push(guard),
-                                Ok(None) => {}
-                                Err(err) => {
-                                    for guard in guards {
-                                        guard.release().await;
-                                    }
-                                    return Err(err);
+                                let limit: Arc<dyn CreateLimit> = Arc::new(limit);
+                                for row_id in promoted_ids {
+                                    update_by
+                                        .limits
+                                        .entry(row_id)
+                                        .or_default()
+                                        .push(Arc::clone(&limit));
                                 }
                             }
                         }
@@ -327,47 +267,7 @@ impl ModelHooks for MonitorPaygHooks {
                 }
             }
         }
-        if guards.is_empty() {
-            Ok(OnUpdate::new(update_by))
-        } else {
-            Ok(OnUpdate::with_carry_forward(
-                update_by,
-                CarryForward::new(guards),
-            ))
-        }
-    }
-
-    async fn on_update_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if let Some(guards) = on_update
-            .carry_forward
-            .take::<Vec<ActiveMonitorLimitGuard>>()
-        {
-            for guard in guards {
-                guard.release().await;
-            }
-        }
-        Ok(())
-    }
-
-    async fn on_update_error(
-        &self,
-        _ctx: HookContext<'_>,
-        _error: &DbError,
-        on_update: Option<&mut OnUpdate>,
-        _statement: FailedStatement,
-    ) {
-        if let Some(guards) =
-            on_update.and_then(|carry| carry.carry_forward.take::<Vec<ActiveMonitorLimitGuard>>())
-        {
-            for guard in guards {
-                guard.release().await;
-            }
-        }
+        Ok(OnUpdate::new(update_by))
     }
 }
 

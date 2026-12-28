@@ -53,9 +53,7 @@ use ou_ee::billing::{
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, ProjectBillingHooks,
-    StatusPageBillingHooks, StatusPageSubscriberBillingHooks, TelemetryIngestionKeyBillingHooks,
-    MONITOR_TABLE, PROJECT_TABLE, STATUS_PAGE_SUBSCRIBER_TABLE, STATUS_PAGE_TABLE,
-    TELEMETRY_INGESTION_KEY_TABLE,
+    MONITOR_TABLE, PROJECT_TABLE,
 };
 use ou_ee::cloud_marketplace_adapters::MarketplacePurchaseFacts;
 use ou_ee::license::{
@@ -847,6 +845,24 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         ..BillingHookRuntime::default()
     }));
     let mut hooks = PgHookRegistry::new();
+    let hook_deps = ou_model_hooks::ModelHookDeps::default()
+        .with_billing_enabled(true)
+        .with_postgres(pool.clone());
+    ou_model_hooks::register_model_hooks(&mut hooks, &hook_deps)?;
+    let admission = Arc::new(ou_telemetry::PgBillingProjectAdmission::new(
+        pool.clone(),
+        true,
+        plans.clone(),
+        None,
+        None,
+        Arc::new(ou_telemetry::SystemClock) as Arc<dyn ou_telemetry::CacheClock>,
+    ));
+    let monitor_plans = ou_domain_core::network_alert_policy_engine::MonitorPlanCheck::new(
+        true,
+        plans.clone(),
+        ou_billing::ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN,
+    );
+    ou_app::database::register_payg_hooks(&mut hooks, admission, monitor_plans)?;
     register_billing_model_hooks(&mut hooks, runtime_cell)?;
     let cfg = PgServiceConfig {
         hooks,
@@ -855,8 +871,8 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
     let root = InteractionProps::root();
 
-    // StatusPage Free cap = 1
-    let sp_table = find_table(STATUS_PAGE_TABLE).ok_or("StatusPage")?;
+    // StatusPage Free cap = 1 (enforced by core ou-model-hooks, not duplicate EE hook)
+    let sp_table = find_table("StatusPage").ok_or("StatusPage")?;
     let mut sp1 = PgRow::new();
     sp1.insert("projectId".into(), json!(free_proj.to_string()));
     sp1.insert("name".into(), json!("SP1"));
@@ -876,7 +892,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     ));
 
     // TelemetryIngestionKey requires PAYG card -> refused with PaymentRequired for free_proj without card!
-    let tik_table = find_table(TELEMETRY_INGESTION_KEY_TABLE).ok_or("TelemetryIngestionKey")?;
+    let tik_table = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
     let mut tik = PgRow::new();
     tik.insert("projectId".into(), json!(free_proj.to_string()));
     tik.insert("name".into(), json!("Key 1"));
@@ -886,6 +902,14 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     ));
 
     // Monitor: non-Manual refused with PaymentRequired without card on PAYG
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(free_proj)
+    .execute(&pool)
+    .await?;
     let mon_table = find_table(MONITOR_TABLE).ok_or("Monitor")?;
     let mut web_mon = PgRow::new();
     web_mon.insert("projectId".into(), json!(free_proj.to_string()));
@@ -898,7 +922,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     ));
 
     // StatusPageSubscriber Free cap = 100
-    let sub_table = find_table(STATUS_PAGE_SUBSCRIBER_TABLE).ok_or("StatusPageSubscriber")?;
+    let sub_table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
     for i in 0..100 {
         sqlx::query(
             r#"INSERT INTO "StatusPageSubscriber" (_id, version, "projectId", "statusPageId", "subscriberEmail")
@@ -1912,22 +1936,12 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         format!("{:?}", ProjectBillingHooks::new(runtime_cell.clone()))
             .contains("ProjectBillingHooks")
     );
-    assert!(
-        format!("{:?}", StatusPageBillingHooks::new(runtime_cell.clone()))
-            .contains("StatusPageBillingHooks")
-    );
-    assert!(format!(
-        "{:?}",
-        StatusPageSubscriberBillingHooks::new(runtime_cell.clone())
-    )
-    .contains("StatusPageSubscriberBillingHooks"));
-    assert!(format!(
-        "{:?}",
-        TelemetryIngestionKeyBillingHooks::new(runtime_cell.clone())
-    )
-    .contains("TelemetryIngestionKeyBillingHooks"));
 
     let mut hooks = PgHookRegistry::new();
+    let hook_deps_2 = ou_model_hooks::ModelHookDeps::default()
+        .with_billing_enabled(true)
+        .with_postgres(pool.clone());
+    ou_model_hooks::register_model_hooks(&mut hooks, &hook_deps_2)?;
     register_billing_model_hooks(&mut hooks, runtime_cell.clone())?;
     let svc = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1937,11 +1951,11 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         },
     );
     let proj_table = find_table(PROJECT_TABLE).ok_or("Project")?;
-    let sp_table = find_table(STATUS_PAGE_TABLE).ok_or("StatusPage")?;
-    let sub_table = find_table(STATUS_PAGE_SUBSCRIBER_TABLE).ok_or("StatusPageSubscriber")?;
+    let sp_table = find_table("StatusPage").ok_or("StatusPage")?;
+    let sub_table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
     let root = InteractionProps::root();
 
-    // Non-existent project in StatusPage create hits load_project_plan_state None branch before DB FK
+    // Non-existent project in StatusPage create fails cleanly before DB FK
     let mut ghost_sp = PgRow::new();
     ghost_sp.insert("projectId".into(), json!(Uuid::new_v4().to_string()));
     ghost_sp.insert("name".into(), json!("Ghost"));

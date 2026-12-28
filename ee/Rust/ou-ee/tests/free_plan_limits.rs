@@ -7,6 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use ou_app::database::register_payg_hooks;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -15,16 +16,18 @@ use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_ee::billing::{PgPayAsYouGoService, StripeBillingProvider};
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    ACTIVE_MONITOR_USAGE_REPORT_JOB, MONITOR_TABLE, STATUS_PAGE_SUBSCRIBER_TABLE,
-    STATUS_PAGE_TABLE, TELEMETRY_INGESTION_KEY_TABLE,
+    ACTIVE_MONITOR_USAGE_REPORT_JOB, MONITOR_TABLE,
 };
 use ou_jobs::PgJobQueue;
-use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
+use ou_model_hooks::{register_model_hooks as register_core_model_hooks, ModelHookDeps};
+use ou_telemetry::{forget_billing_answer, CacheClock, PgBillingProjectAdmission, SystemClock};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::future::IntoFuture;
@@ -49,11 +52,15 @@ fn plans() -> SubscriptionPlans {
     ])
 }
 
+const STATUS_PAGE_TABLE: &str = "StatusPage";
+const STATUS_PAGE_SUBSCRIBER_TABLE: &str = "StatusPageSubscriber";
+const TELEMETRY_INGESTION_KEY_TABLE: &str = "TelemetryIngestionKey";
+
 async fn free_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
-           VALUES ($1, 1, 'Free project', $2, 'Free')"#,
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "paymentProviderPlanId")
+           VALUES ($1, 1, 'Free project', $2, 'Free', 'plan_free_m')"#,
     )
     .bind(id)
     .bind(format!("free-{id}"))
@@ -62,11 +69,45 @@ async fn free_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     Ok(id)
 }
 
+/// Builds a `PgService` wired with the real unified hook stack (`ou-model-hooks` + `ou-app` PAYG
+/// & `ActiveMonitorLimit` + `ou-ee` billing job hooks, `#21811`).
 fn service_on(
     pool: &PgPool,
     runtime: Arc<BillingHookRuntimeCell>,
+    free_limits: FreePlanLimits,
 ) -> Result<PgService, Box<dyn std::error::Error>> {
+    let snap = runtime.get();
     let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::default()
+        .with_billing_enabled(snap.is_billing_enabled)
+        .with_postgres(pool.clone())
+        .with_free_plan_limits(free_limits);
+    register_core_model_hooks(&mut hooks, &deps)?;
+    if snap.is_billing_enabled {
+        let billing_service = snap.provider.as_ref().map(|provider| {
+            Arc::new(BillingService::new(
+                BillingSettings {
+                    enabled: true,
+                    ..BillingSettings::default()
+                },
+                Some(Arc::clone(provider)),
+            ))
+        });
+        let admission = Arc::new(PgBillingProjectAdmission::new(
+            pool.clone(),
+            true,
+            snap.plans.clone(),
+            billing_service,
+            snap.cache.clone(),
+            Arc::new(SystemClock) as Arc<dyn CacheClock>,
+        ));
+        let monitor_plans = MonitorPlanCheck::new(
+            true,
+            snap.plans.clone(),
+            usize::try_from(free_limits.active_monitors).unwrap_or(usize::MAX),
+        );
+        register_payg_hooks(&mut hooks, admission, monitor_plans)?;
+    }
     register_billing_model_hooks(&mut hooks, runtime)?;
     let config = PgServiceConfig {
         hooks,
@@ -149,19 +190,21 @@ async fn a_project_adds_until_its_subscription_has_ended() -> TestResult {
         ..BillingHookRuntime::default()
     }));
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
-    let service = service_on(&pool, runtime)?;
+    let service = service_on(&pool, runtime, FreePlanLimits::default())?;
     let project = free_project(&pool).await?;
     sqlx::query(
         r#"UPDATE "Project"
-           SET "planName" = 'Growth', "paymentProviderPlanId" = 'plan_growth_m'
+           SET "planName" = 'Growth', "paymentProviderPlanId" = 'plan_growth_m',
+               "paymentProviderHasPaymentMethod" = true,
+               "paymentProviderPaymentMethodReadAt" = NOW()
            WHERE _id = $1"#,
     )
     .bind(project)
     .execute(&pool)
     .await?;
     let up: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
-           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
     )
     .bind(project)
     .fetch_one(&pool)
@@ -214,14 +257,12 @@ async fn a_free_project_is_held_to_the_limits_the_settings_give() -> TestResult 
         plans: plans(),
         ..BillingHookRuntime::default()
     }));
-    // Node's limits until the settings say otherwise.
-    assert_eq!(runtime.free_plan_limits(), FreePlanLimits::default());
     let env = EnvSource::from_pairs([
         ("ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN", "2"),
         ("ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN", "1"),
     ]);
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env, &mut Vec::new()));
-    let service = service_on(&pool, Arc::clone(&runtime))?;
+    let limits = FreePlanLimits::from_env(&env, &mut Vec::new());
+    let service = service_on(&pool, Arc::clone(&runtime), limits)?;
     let project = free_project(&pool).await?;
 
     // Two status pages, where Node's default allows one; not a third.
@@ -242,14 +283,18 @@ async fn a_free_project_is_held_to_the_limits_the_settings_give() -> TestResult 
     );
 
     // 0 allows none.
-    runtime.set_free_plan_limits(FreePlanLimits {
-        active_monitors: 0,
-        status_pages: 0,
-        subscribers: 0,
-    });
+    let zero_service = service_on(
+        &pool,
+        Arc::clone(&runtime),
+        FreePlanLimits {
+            active_monitors: 0,
+            status_pages: 0,
+            subscribers: 0,
+        },
+    )?;
     let other = free_project(&pool).await?;
     assert!(matches!(
-        create_status_page(&service, other, "None").await,
+        create_status_page(&zero_service, other, "None").await,
         Err(DbError::BadData(_))
     ));
     Ok(())
@@ -281,7 +326,7 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
         plans: plans.clone(),
         ..BillingHookRuntime::default()
     }));
-    let service = service_on(&pool, Arc::clone(&runtime))?;
+    let service = service_on(&pool, Arc::clone(&runtime), FreePlanLimits::default())?;
     let mon_table = find_table(MONITOR_TABLE).ok_or("Monitor table")?;
     let key_table = find_table(TELEMETRY_INGESTION_KEY_TABLE).ok_or("TelemetryIngestionKey")?;
     let root = InteractionProps::root();
@@ -291,9 +336,9 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
     sqlx::query(
         r#"INSERT INTO "Project"
            (_id, version, name, slug, "planName", "paymentProviderPlanId",
-            "paymentProviderHasPaymentMethod", "paymentProviderPaymentMethodReadAt",
-            "paymentProviderSubscriptionStatus")
-           VALUES ($1, 1, 'PaygUpdateOrg', $2, 'Free', 'plan_free_m', false, NOW(), 'active')"#,
+            "paymentProviderCustomerId", "paymentProviderHasPaymentMethod",
+            "paymentProviderPaymentMethodReadAt", "paymentProviderSubscriptionStatus")
+           VALUES ($1, 1, 'PaygUpdateOrg', $2, 'Free', 'plan_free_m', 'cus_payg_upd', false, NOW(), 'active')"#,
     )
     .bind(project_id)
     .bind(format!("payg-upd-{}", project_id.simple()))
@@ -302,8 +347,8 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
 
     let status_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
-           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"#,
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1, true)"#,
     )
     .bind(status_id)
     .bind(project_id)
@@ -543,8 +588,9 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
         plans,
         ..BillingHookRuntime::default()
     });
+    let billing_off_service = service_on(&pool, Arc::clone(&runtime), FreePlanLimits::default())?;
     assert_eq!(
-        service
+        billing_off_service
             .update_one_by_id(
                 key_table,
                 key_id,
@@ -655,7 +701,9 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
         plans: sub_plans.clone(),
         ..BillingHookRuntime::default()
     }));
-    let service = service_on(&pool, Arc::clone(&runtime))?;
+    let env_12 = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "12")]);
+    let limits_12 = FreePlanLimits::from_env(&env_12, &mut Vec::new());
+    let service = service_on(&pool, Arc::clone(&runtime), limits_12)?;
     let mon_table = find_table(MONITOR_TABLE).ok_or("Monitor table")?;
     let key_table = find_table(TELEMETRY_INGESTION_KEY_TABLE).ok_or("TelemetryIngestionKey")?;
     let root = InteractionProps::root();
@@ -672,16 +720,15 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .execute(&pool)
     .await?;
     let up: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
-           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
     )
     .bind(project)
     .fetch_one(&pool)
     .await?;
 
-    // 1. Live admission check (as MonitorPaygHooks / TelemetryIngestionKeyPaygHooks run) hits
-    //    Stripe ONCE; subsequent MonitorBillingHooks and TelemetryIngestionKeyBillingHooks must
-    //    reuse the fresh positive verdict with ZERO extra Stripe calls.
+    // 1. Live admission check hits Stripe ONCE across the unified stack; Enterprise hooks
+    //    never duplicate PAYG or limit queries (#21811).
     let billing_service = Arc::new(BillingService::new(
         BillingSettings {
             enabled: true,
@@ -700,10 +747,6 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     admission.require_live(&project.to_string()).await?;
     assert_eq!(stripe.take_payment_method_calls(), 1);
 
-    // Raise Free plan active monitor limit ABOVE the old hardcoded 10 (to 12).
-    let env_12 = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "12")]);
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env_12, &mut Vec::new()));
-
     for i in 1..=11 {
         create_monitor(&service, project, up, &format!("cap-mon-{i}")).await?;
     }
@@ -719,7 +762,7 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     assert_eq!(
         stripe.take_payment_method_calls(),
         0,
-        "MonitorBillingHooks and TelemetryIngestionKeyBillingHooks must not duplicate live Stripe calls"
+        "unified hooks must not duplicate live Stripe calls"
     );
 
     // Promote a Manual monitor to Website as monitor #12 -> allowed under limit 12;
@@ -757,7 +800,11 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     // 2. Lower Free plan limit BELOW 10 (to 2) on a fresh project: 2 allowed, 3rd refused,
     //    and Manual -> Website promotion at cap 2 is refused.
     let env_2 = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "2")]);
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env_2, &mut Vec::new()));
+    let service_2 = service_on(
+        &pool,
+        Arc::clone(&runtime),
+        FreePlanLimits::from_env(&env_2, &mut Vec::new()),
+    )?;
     let project_low = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project"
@@ -771,15 +818,15 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .execute(&pool)
     .await?;
     let up_low: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
-           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
     )
     .bind(project_low)
     .fetch_one(&pool)
     .await?;
-    create_monitor(&service, project_low, up_low, "low-1").await?;
-    create_monitor(&service, project_low, up_low, "low-2").await?;
-    let over_2 = create_monitor(&service, project_low, up_low, "low-3").await;
+    create_monitor(&service_2, project_low, up_low, "low-1").await?;
+    create_monitor(&service_2, project_low, up_low, "low-2").await?;
+    let over_2 = create_monitor(&service_2, project_low, up_low, "low-3").await;
     assert!(
         matches!(&over_2, Err(DbError::BadData(msg)) if msg.contains("limit of 2 active monitors")),
         "expected configured limit of 2 refusal, got {over_2:?}"
@@ -795,7 +842,7 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .bind(up_low)
     .execute(&pool)
     .await?;
-    let promote_over_2 = service
+    let promote_over_2 = service_2
         .update_one_by_id(
             mon_table,
             manual_low,
@@ -829,7 +876,6 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
             Duration::from_secs(60),
         )
         .await?;
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env_12, &mut Vec::new()));
     create_monitor(&service, project_low, up_low, "unblocked-after-card").await?;
     assert_eq!(
         stripe.take_payment_method_calls(),
@@ -839,7 +885,11 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
 
     // 4. Limit of 0 allows no active monitors on Free plan.
     let env_0 = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "0")]);
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env_0, &mut Vec::new()));
+    let service_0 = service_on(
+        &pool,
+        Arc::clone(&runtime),
+        FreePlanLimits::from_env(&env_0, &mut Vec::new()),
+    )?;
     let project_zero = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project"
@@ -853,13 +903,13 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .execute(&pool)
     .await?;
     let up_zero: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
-           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
     )
     .bind(project_zero)
     .fetch_one(&pool)
     .await?;
-    let over_0 = create_monitor(&service, project_zero, up_zero, "zero-1").await;
+    let over_0 = create_monitor(&service_0, project_zero, up_zero, "zero-1").await;
     assert!(
         matches!(&over_0, Err(DbError::BadData(msg)) if msg.contains("0 active monitors")),
         "expected configured limit of 0 refusal, got {over_0:?}"
@@ -876,9 +926,7 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .bind(project_low)
     .execute(&pool)
     .await?;
-    cache
-        .delete(&PgPayAsYouGoService::verdict_key(project_low))
-        .await?;
+    forget_billing_answer(Some(cache.as_ref()), &project_low.to_string()).await;
     let no_card = create_monitor(&service, project_low, up_low, "denied-without-card").await;
     assert!(matches!(no_card, Err(DbError::PaymentRequired(_))));
 
@@ -886,7 +934,6 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     //    then reuses the kept/cached answer on a second create.
     stripe.set_cards("cus_cap_payg", &["pm_live_1"]);
     stripe.take_payment_method_calls();
-    runtime.set_free_plan_limits(FreePlanLimits::from_env(&env_12, &mut Vec::new()));
     let project_null = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project"
@@ -899,8 +946,8 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     .execute(&pool)
     .await?;
     let up_null: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
-           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1) RETURNING _id"#,
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
     )
     .bind(project_null)
     .fetch_one(&pool)
@@ -910,5 +957,131 @@ async fn monitor_billing_hooks_honor_configured_free_plan_limit_and_reuse_live_p
     create_monitor(&service, project_null, up_null, "null-2").await?;
     assert_eq!(stripe.take_payment_method_calls(), 0);
 
+    Ok(())
+}
+
+/// Regression for #21811:
+/// 1. `ActiveMonitorLimit` runs as a `CreateLimit` inside the `INSERT` / `UPDATE`'s own
+///    transaction, so creating and promoting active monitors works cleanly even on a
+///    single-connection pool (`max_connections = 1`) where the old two-connection lock deadlocked.
+/// 2. `register_billing_model_hooks` alone enqueues usage reports without performing duplicate
+///    Stripe payment-method or plan-limit checks.
+#[tokio::test]
+async fn active_monitor_limit_runs_in_write_transaction_without_second_connection_or_ee_duplication(
+) -> TestResult {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let single_conn_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect(db.url())
+        .await?;
+
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project"
+               (_id, version, name, slug, "planName", "paymentProviderPlanId",
+                "paymentProviderCustomerId", "paymentProviderHasPaymentMethod",
+                "paymentProviderPaymentMethodReadAt", "paymentProviderSubscriptionStatus")
+           VALUES ($1, 1, 'OneConn', $2, 'Free', 'plan_free_m', 'cus_one_conn', true, NOW(), 'active')"#,
+    )
+    .bind(project)
+    .bind(format!("one-conn-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+    let up: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING _id"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+
+    // 1. Unified hook stack on a 1-connection pool: create + Manual->Website promote succeed
+    //    without deadlocking, and exceeding the limit of 2 is still refused cleanly.
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        semaphore: Arc::new(Semaphore::in_process()),
+        plans: plans(),
+        ..BillingHookRuntime::default()
+    }));
+    let limits_2 = FreePlanLimits {
+        active_monitors: 2,
+        ..FreePlanLimits::default()
+    };
+    let single_service = service_on(&single_conn_pool, Arc::clone(&runtime), limits_2)?;
+    create_monitor(&single_service, project, up, "one-conn-1").await?;
+
+    let manual_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor"
+               (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'OneConnManual', 'one-conn-manual', 'Manual', $3)"#,
+    )
+    .bind(manual_id)
+    .bind(project)
+    .bind(up)
+    .execute(&pool)
+    .await?;
+    let mon_table = find_table(MONITOR_TABLE).ok_or("Monitor")?;
+    let root = InteractionProps::root();
+    assert_eq!(
+        single_service
+            .update_one_by_id(
+                mon_table,
+                manual_id,
+                PgRow::from_iter([("monitorType".into(), json!("Website"))]),
+                None,
+                &root,
+            )
+            .await?,
+        1
+    );
+    let third = create_monitor(&single_service, project, up, "one-conn-3").await;
+    assert!(
+        matches!(&third, Err(DbError::BadData(msg)) if msg.contains("limit of 2 active monitors")),
+        "{third:?}"
+    );
+
+    // 2. Enterprise hooks registered alone make zero Stripe calls and enforce no duplicate
+    //    plan limit while still queueing `ActiveMonitoring:ReportUsage`.
+    let stripe = CountingStripe::default();
+    let provider: Arc<dyn BillingProvider> = Arc::new(
+        StripeBillingProvider::new("sk_test_ee_only", Some(stripe.serve().await?))?
+            .with_retry_scale_ms(1),
+    );
+    let ee_only_runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(provider),
+        semaphore: Arc::new(Semaphore::in_process()),
+        plans: plans(),
+        ..BillingHookRuntime::default()
+    }));
+    let mut ee_hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut ee_hooks, ee_only_runtime)?;
+    let ee_only_svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: ee_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    sqlx::query("DELETE FROM ou_jobs").execute(&pool).await?;
+    create_monitor(&ee_only_svc, project, up, "ee-only-usage-report").await?;
+    assert_eq!(
+        stripe.take_payment_method_calls(),
+        0,
+        "MonitorBillingHooks must not make duplicate Stripe PAYG calls"
+    );
+    let queued: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM ou_jobs WHERE payload->>'jobName' = $1"#)
+            .bind(ACTIVE_MONITOR_USAGE_REPORT_JOB)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(queued, 1);
     Ok(())
 }

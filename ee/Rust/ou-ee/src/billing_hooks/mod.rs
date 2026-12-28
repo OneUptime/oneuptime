@@ -34,10 +34,8 @@ use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::VercelBilling;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_billing::{active_monitor_limit_refusal_message, ActiveMonitorPlanLimit};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::FreePlanLimits;
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::{
     CarryForward, CountBy, CreateBy, DatabaseRequestType, DbError, DeleteBy, FailedStatement,
@@ -65,10 +63,7 @@ mod project_and_limits;
 mod seats_and_monitors;
 
 pub use payment_and_invoice::{BillingInvoiceHooks, BillingPaymentMethodHooks};
-pub use project_and_limits::{
-    MarketplacePlanChanges, ProjectBillingHooks, StatusPageBillingHooks,
-    StatusPageSubscriberBillingHooks, TelemetryIngestionKeyBillingHooks,
-};
+pub use project_and_limits::{MarketplacePlanChanges, ProjectBillingHooks};
 pub use seats_and_monitors::{MonitorBillingHooks, TeamMemberBillingHooks};
 
 /// Table name for `BillingPaymentMethod`.
@@ -85,15 +80,6 @@ pub const MONITOR_TABLE: &str = "Monitor";
 
 /// Table name for `Project`.
 pub const PROJECT_TABLE: &str = "Project";
-
-/// Table name for `StatusPage`.
-pub const STATUS_PAGE_TABLE: &str = "StatusPage";
-
-/// Table name for `StatusPageSubscriber`.
-pub const STATUS_PAGE_SUBSCRIBER_TABLE: &str = "StatusPageSubscriber";
-
-/// Table name for `TelemetryIngestionKey`.
-pub const TELEMETRY_INGESTION_KEY_TABLE: &str = "TelemetryIngestionKey";
 
 /// Minimum interval between best-effort subscription pin cleanups per customer (10 minutes).
 pub const SUBSCRIPTION_PIN_SYNC_THROTTLE_MS: i64 = 10 * 60 * 1000;
@@ -187,17 +173,14 @@ impl Default for BillingHookRuntime {
 #[derive(Debug, Default)]
 pub struct BillingHookRuntimeCell {
     inner: RwLock<BillingHookRuntime>,
-    /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
-    free_plan: RwLock<FreePlanLimits>,
 }
 
 impl BillingHookRuntimeCell {
-    /// Creates a cell initialized with `runtime` and Node's Free plan limits.
+    /// Creates a cell initialized with `runtime`.
     #[cfg(any(test, feature = "testkit"))]
     pub fn new(runtime: BillingHookRuntime) -> Self {
         Self {
             inner: RwLock::new(runtime),
-            free_plan: RwLock::new(FreePlanLimits::default()),
         }
     }
 
@@ -210,20 +193,12 @@ impl BillingHookRuntimeCell {
     pub fn get(&self) -> BillingHookRuntime {
         self.inner.read().clone()
     }
-
-    /// Holds a project on the Free plan to `limits` from now on.
-    pub fn set_free_plan_limits(&self, limits: FreePlanLimits) {
-        *self.free_plan.write() = limits;
-    }
-
-    /// What a project on the Free plan may have now.
-    pub fn free_plan_limits(&self) -> FreePlanLimits {
-        *self.free_plan.read()
-    }
 }
 
-/// Registers all billing model hooks (`BillingPaymentMethod`, `BillingInvoice`,
-/// `TeamMember`, `Monitor`) into `registry`.
+/// Registers all Enterprise billing model hooks (`BillingPaymentMethod`, `BillingInvoice`,
+/// `TeamMember`, `Monitor` usage reporting, `Project` promo codes/invoice sync/delete) into
+/// `registry`. Plan limits and PAYG checks live in one place in `ou-model-hooks` and `ou-app`
+/// (`#21811`).
 pub fn register_billing_model_hooks(
     registry: &mut PgHookRegistry,
     runtime: Arc<BillingHookRuntimeCell>,
@@ -244,22 +219,7 @@ pub fn register_billing_model_hooks(
         MONITOR_TABLE,
         Arc::new(MonitorBillingHooks::new(Arc::clone(&runtime))),
     )?;
-    registry.register_additional(
-        PROJECT_TABLE,
-        Arc::new(ProjectBillingHooks::new(Arc::clone(&runtime))),
-    )?;
-    registry.register_additional(
-        STATUS_PAGE_TABLE,
-        Arc::new(StatusPageBillingHooks::new(Arc::clone(&runtime))),
-    )?;
-    registry.register_additional(
-        STATUS_PAGE_SUBSCRIBER_TABLE,
-        Arc::new(StatusPageSubscriberBillingHooks::new(Arc::clone(&runtime))),
-    )?;
-    registry.register_additional(
-        TELEMETRY_INGESTION_KEY_TABLE,
-        Arc::new(TelemetryIngestionKeyBillingHooks::new(runtime)),
-    )?;
+    registry.register_additional(PROJECT_TABLE, Arc::new(ProjectBillingHooks::new(runtime)))?;
     Ok(())
 }
 

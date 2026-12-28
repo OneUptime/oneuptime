@@ -445,6 +445,25 @@ impl BillingProvider for BillingProviderRelay {
     }
 }
 
+/// Registers the server's single PAYG and active-monitor plan limit hooks
+/// (`TelemetryIngestionKeyPaygHooks` and `MonitorPaygHooks`) used when `BILLING_ENABLED=true`
+/// (`#21811`).
+pub fn register_payg_hooks(
+    registry: &mut PgHookRegistry,
+    admission: Arc<PgBillingProjectAdmission>,
+    monitor_plans: MonitorPlanCheck,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional(
+        "TelemetryIngestionKey",
+        Arc::new(TelemetryIngestionKeyPaygHooks::new(Arc::clone(&admission))),
+    )?;
+    registry.register_additional(
+        "Monitor",
+        Arc::new(MonitorPaygHooks::new(admission, monitor_plans)),
+    )?;
+    Ok(())
+}
+
 /// Registers every crate's model hooks into `registry`, the one the app
 /// hands every `PgService`, with `deps`, what they need beside the service:
 /// whether the server bills its projects (only then do a plan's limits
@@ -1162,14 +1181,7 @@ impl AppDatabase {
                 Some(datastores.cache_backend()),
                 Arc::new(SystemClock) as Arc<dyn CacheClock>,
             ));
-            hooks.register_additional(
-                "TelemetryIngestionKey",
-                Arc::new(TelemetryIngestionKeyPaygHooks::new(Arc::clone(&admission))),
-            )?;
-            hooks.register_additional(
-                "Monitor",
-                Arc::new(MonitorPaygHooks::new(Arc::clone(&admission), monitor_plans)),
-            )?;
+            register_payg_hooks(&mut hooks, Arc::clone(&admission), monitor_plans)?;
             payg_admission = Some(Arc::clone(&admission));
             trial_gate = admission as Arc<dyn TrialFeatureGate>;
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
