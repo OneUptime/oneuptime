@@ -30,6 +30,7 @@ use crate::network_controller::meraki::{
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_config::js::is_uuid;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions, NETWORK_DEVICE};
@@ -131,10 +132,6 @@ fn read_short_text(value: Option<&Value>, max: usize) -> String {
     substring_utf16(&read_text(value), max).to_string()
 }
 
-fn is_uuid(text: &str) -> bool {
-    Uuid::parse_str(text.trim()).is_ok()
-}
-
 fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -199,7 +196,7 @@ impl DeviceAddRequest {
         let probe_id = match object.get("probeId") {
             None | Some(Value::Null) => None,
             Some(Value::String(probe)) if probe.is_empty() => None,
-            Some(Value::String(probe)) if is_uuid(probe) => Some(probe.trim().to_string()),
+            Some(Value::String(probe)) if is_uuid(probe.trim()) => Some(probe.trim().to_string()),
             Some(_) => return Err(DEVICE_ADD_REQUEST_PROBE),
         };
         Ok(Self {
@@ -418,7 +415,7 @@ impl DeviceAddState {
         let request = DeviceAddRequest::read(object.get("request")?).ok()?;
         let requested_at = read_time(object.get("requestedAt"))?;
         let requested_by_user_id = read_short_text(object.get("requestedByUserId"), 64);
-        if !is_uuid(&requested_by_user_id) {
+        if !is_uuid(requested_by_user_id.trim()) {
             return None;
         }
         let message = read_short_text(object.get("message"), MAX_FAILURE_TEXT_LENGTH);
@@ -2538,5 +2535,27 @@ mod coverage_push_tests {
             .contains(&to_name_key(&huge_site)));
 
         Ok(())
+    }
+
+    #[test]
+    fn device_add_request_rejects_non_canonical_uuid_forms() {
+        let canonical = "550e8400-e29b-41d4-a716-446655440000";
+        let ok = DeviceAddRequest::read(&json!({
+            "productTypes": ["switch"],
+            "probeId": canonical,
+        }));
+        assert!(ok.is_ok());
+
+        for non_canonical in [
+            format!("{{{canonical}}}"),
+            format!("urn:uuid:{canonical}"),
+            canonical.replace('-', ""),
+        ] {
+            let err = DeviceAddRequest::read(&json!({
+                "productTypes": ["switch"],
+                "probeId": non_canonical,
+            }));
+            assert_eq!(err, Err(DEVICE_ADD_REQUEST_PROBE));
+        }
     }
 }

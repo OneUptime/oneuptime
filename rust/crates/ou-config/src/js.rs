@@ -466,6 +466,18 @@ pub fn is_valid_email(raw: &str) -> bool {
     is_valid_email_strict(trim(raw))
 }
 
+/// Whether `id` is a canonical hyphenated 8-4-4-4-12 UUID in either case
+/// (`ObjectID.isValidUUID`): refuses braced (`{...}`), URN (`urn:uuid:...`),
+/// and compact 32-character forms.
+pub fn is_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 fn is_email_local_part(local: &str) -> bool {
     let Some(quoted) = local.strip_prefix('"') else {
         return local.split('.').all(|atom| {
@@ -789,11 +801,25 @@ mod tests {
         // RFC 5322 shapes & length bounds.
         assert!(is_valid_email_strict("\"a@b\"@example.com"));
         assert!(is_valid_email_strict("a@[IPv6:2001:db8::1]"));
+        assert!(is_valid_email_strict("ivan@xn--e1afmkfd.xn--p1ai"));
+        assert!(!is_valid_email_strict("a@b.com,c"));
         assert!(!is_valid_email_strict("Alice <a@example.com>"));
         assert!(!is_valid_email_strict("a@example.com, b@example.com"));
         let max = format!("{}@example.com", "a".repeat(MAX_EMAIL_ADDRESS_LENGTH - 12));
         assert!(is_valid_email_strict(&max));
         let too_long = format!("{}@example.com", "a".repeat(MAX_EMAIL_ADDRESS_LENGTH - 11));
         assert!(!is_valid_email_strict(&too_long));
+    }
+
+    #[test]
+    fn uuid_check_requires_canonical_hyphenated_form() {
+        assert!(is_uuid("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_uuid("550E8400-E29B-41D4-A716-446655440000"));
+        assert!(!is_uuid("{550e8400-e29b-41d4-a716-446655440000}"));
+        assert!(!is_uuid("urn:uuid:550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_uuid("550e8400e29b41d4a716446655440000"));
+        assert!(!is_uuid(" 550e8400-e29b-41d4-a716-446655440000 "));
+        assert!(!is_uuid("550e8400-e29b-41d4-a716-44665544000g"));
+        assert!(!is_uuid(""));
     }
 }

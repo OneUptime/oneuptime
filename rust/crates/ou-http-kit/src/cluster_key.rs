@@ -13,6 +13,7 @@
 use crate::connect::connecting_within;
 use crate::metrics::MeasuredRequestExt;
 use crate::tls::trusting_process_roots;
+use crate::uri::encode_uri_component;
 pub use ou_config::setup::{
     is_shipped_secret_value, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
@@ -47,26 +48,6 @@ pub fn encode_cluster_key_header_value(raw_key: &str) -> Result<String, ClusterK
         return Err(ClusterKeyError::ShippedOrEmpty);
     }
     Ok(encode_uri_component(raw_key))
-}
-
-fn encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let unescaped = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if unescaped {
-            out.push(char::from(byte));
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[(byte >> 4) as usize]));
-            out.push(char::from(HEX[(byte & 0x0F) as usize]));
-        }
-    }
-    out
 }
 
 fn map_transport(err: reqwest::Error) -> ClusterKeyError {

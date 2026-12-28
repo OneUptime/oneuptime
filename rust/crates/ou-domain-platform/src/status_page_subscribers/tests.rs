@@ -2220,6 +2220,8 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
     assert!(normalize_subscriber_language(Some(&json!("xx-YY"))).is_err());
 
     assert!(is_valid_email("user@example.com"));
+    assert!(is_valid_email("ivan@xn--e1afmkfd.xn--p1ai"));
+    assert!(!is_valid_email("a@b.com,c"));
     assert!(!is_valid_email("bad email@example.com"));
     assert!(!is_valid_email("no-at-sign"));
     assert!(!is_valid_email("a@.example.com"));
