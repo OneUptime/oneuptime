@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
-use crate::ClickHouseClient;
+use crate::{quote_clickhouse_string, ClickHouseClient};
 
 /// Timeout applied to ClickHouse diagnostic read queries (seconds).
 pub const QUERY_TIMEOUT_SECONDS: u64 = 10;
@@ -175,10 +175,6 @@ fn to_iso_or_null(value: &Value) -> Value {
 
 fn clip_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-fn literal(value: &str) -> String {
-    value.replace('\'', "''")
 }
 
 fn text_of(value: Option<&Value>) -> String {
@@ -592,13 +588,13 @@ pub async fn tiered_storage(
     database: &str,
     scrub: fn(&str) -> String,
 ) -> Value {
-    let cluster = literal(cluster_name);
-    let database = literal(database);
+    let cluster = quote_clickhouse_string(cluster_name);
+    let database = quote_clickhouse_string(database);
     let disk_rows = first_answer(
         client,
         &[
-            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM clusterAllReplicas('{cluster}', system.disks) ORDER BY host ASC, name ASC"),
-            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM clusterAllReplicas('{cluster}', system.disks) ORDER BY host ASC, name ASC"),
+            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM clusterAllReplicas({cluster}, system.disks) ORDER BY host ASC, name ASC"),
+            format!("SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM clusterAllReplicas({cluster}, system.disks) ORDER BY host ASC, name ASC"),
             "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM system.disks ORDER BY name ASC".to_string(),
             "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM system.disks ORDER BY name ASC".to_string(),
         ],
@@ -614,14 +610,14 @@ pub async fn tiered_storage(
     let per_node_part_rows = first_answer(
         client,
         &[
-            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM clusterAllReplicas('{cluster}', system.parts) WHERE active AND database = '{database}' GROUP BY host, disk_name"),
-            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM system.parts WHERE active AND database = '{database}' GROUP BY host, disk_name"),
+            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM clusterAllReplicas({cluster}, system.parts) WHERE active AND database = {database} GROUP BY host, disk_name"),
+            format!("SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM system.parts WHERE active AND database = {database} GROUP BY host, disk_name"),
         ],
     )
     .await;
     let cluster_part_rows = probe(
         client,
-        &format!("SELECT disk_name, sum(bytes_on_disk) AS bytes_on_disk FROM cluster('{cluster}', system.parts) WHERE active AND database = '{database}' GROUP BY disk_name"),
+        &format!("SELECT disk_name, sum(bytes_on_disk) AS bytes_on_disk FROM cluster({cluster}, system.parts) WHERE active AND database = {database} GROUP BY disk_name"),
         "per-shard ClickHouse disk bytes",
     )
     .await
@@ -796,18 +792,18 @@ async fn populate_cluster_health_fields(
     database: &str,
     scrub: fn(&str) -> String,
 ) {
-    let cluster = literal(cluster_name);
+    let cluster = quote_clickhouse_string(cluster_name);
 
     let data_rows = probe(
         client,
-        &format!("SELECT hostName() AS host, sum(bytes_on_disk) AS data_bytes FROM clusterAllReplicas('{cluster}', system.parts) WHERE active GROUP BY host"),
+        &format!("SELECT hostName() AS host, sum(bytes_on_disk) AS data_bytes FROM clusterAllReplicas({cluster}, system.parts) WHERE active GROUP BY host"),
         "per-node ClickHouse data size",
     )
     .await
     .unwrap_or_default();
     let disk_rows = probe(
         client,
-        &format!("SELECT hostName() AS host, sum(free_space) AS free, sum(total_space) AS total FROM clusterAllReplicas('{cluster}', system.disks) GROUP BY host"),
+        &format!("SELECT hostName() AS host, sum(free_space) AS free, sum(total_space) AS total FROM clusterAllReplicas({cluster}, system.disks) GROUP BY host"),
         "per-node ClickHouse disk capacity",
     )
     .await
@@ -816,7 +812,7 @@ async fn populate_cluster_health_fields(
 
     let clusters = probe(
         client,
-        &format!("SELECT shard_num, replica_num, host_name, errors_count, slowdowns_count, estimated_recovery_time FROM system.clusters WHERE cluster = '{cluster}' ORDER BY shard_num ASC, replica_num ASC"),
+        &format!("SELECT shard_num, replica_num, host_name, errors_count, slowdowns_count, estimated_recovery_time FROM system.clusters WHERE cluster = {cluster} ORDER BY shard_num ASC, replica_num ASC"),
         "system.clusters",
     )
     .await;
@@ -935,6 +931,7 @@ pub async fn clickhouse_cluster_health(
 mod tests {
     use super::*;
     use crate::ClickHouseConfig;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1293,6 +1290,62 @@ mod tests {
             json!([])
         );
         down_handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tiered_storage_and_cluster_health_escape_backslashes_quotes_and_nuls(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_cb = Arc::clone(&recorded);
+        let (url, handle) = spawn_mock_clickhouse(move |sql| {
+            if let Ok(mut guard) = recorded_cb.lock() {
+                guard.push(sql.to_string());
+            }
+            (200, String::new())
+        })
+        .await?;
+
+        let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+        let _ = collect_cluster_health_fields(
+            &client,
+            "prod\\'\0cluster",
+            "db\\'\0name",
+            identity_scrub,
+        )
+        .await;
+        handle.abort();
+
+        let queries = recorded
+            .lock()
+            .map_err(|err| format!("mutex poisoned: {err}"))?
+            .clone();
+        let expected_cluster = r"'prod\\\'cluster'";
+        let expected_db = r"'db\\\'name'";
+
+        let cluster_queries = queries
+            .iter()
+            .filter(|sql| sql.contains(expected_cluster))
+            .count();
+        let db_queries = queries
+            .iter()
+            .filter(|sql| sql.contains(expected_db))
+            .count();
+        assert!(
+            cluster_queries >= 6,
+            "expected cluster queries to use quote_clickhouse_string ({expected_cluster}), saw: {queries:?}"
+        );
+        assert!(
+            db_queries >= 2,
+            "expected database queries to use quote_clickhouse_string ({expected_db}), saw: {queries:?}"
+        );
+        for sql in &queries {
+            assert!(!sql.contains('\0'), "NUL byte leaked into SQL: {sql}");
+            assert!(
+                !sql.contains("''"),
+                "unescaped double-single-quote or double-wrapped literal in SQL: {sql}"
+            );
+        }
         Ok(())
     }
 }
