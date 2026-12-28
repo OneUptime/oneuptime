@@ -297,70 +297,12 @@ pub(super) fn verify_master_password_cookie(
     token_page_id == status_page_id && claimed_type == Some(STATUS_PAGE_MASTER_PASSWORD_TYPE)
 }
 
-/// Normalizes an IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) into its IPv4 form.
-fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
-    }
-}
-
 /// Checks whether `client_ip` matches any line in a newline-separated status page `ipWhitelist`
-/// (exact IPv4/IPv6 match or IPv4/IPv6 CIDR match; preserves Node's non-widening `/0` behavior).
+/// using the shared `ou_security::ip_allowlist_matches` matcher (IPv4 and IPv6 exact + CIDR,
+/// preserving Node's non-widening `/0` behavior, `#21743`).
 pub fn is_ip_in_whitelist(client_ip: IpAddr, whitelist_raw: &str) -> bool {
-    let normalized_client = normalize_ip(client_ip);
-    for raw_line in whitelist_raw.lines() {
-        let entry = raw_line.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        if let Some((net_str, prefix_str)) = entry.split_once('/') {
-            let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
-                continue;
-            };
-            match (normalized_client, net_str.trim().parse::<IpAddr>()) {
-                (IpAddr::V4(ip_v4), Ok(IpAddr::V4(net_v4)))
-                    if prefix <= 32 && ipv4_cidr_matches(ip_v4, net_v4, prefix) =>
-                {
-                    return true;
-                }
-                (IpAddr::V6(ip_v6), Ok(IpAddr::V6(net_v6)))
-                    if prefix <= 128 && ipv6_cidr_matches(ip_v6, net_v6, prefix) =>
-                {
-                    return true;
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if let Ok(entry_ip) = entry.parse::<IpAddr>() {
-            if normalize_ip(entry_ip) == normalized_client {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn ipv4_cidr_matches(ip: Ipv4Addr, network: Ipv4Addr, prefix: u32) -> bool {
-    let ip_u32 = u32::from(ip);
-    let net_u32 = u32::from(network);
-    // Match Node's IP.isInWhitelist: `/0` degenerates to exact match rather than widening to 0.0.0.0/0.
-    if prefix == 0 {
-        return ip_u32 == net_u32;
-    }
-    let mask = !0u32 << (32 - prefix);
-    (ip_u32 & mask) == (net_u32 & mask)
-}
-
-fn ipv6_cidr_matches(ip: Ipv6Addr, network: Ipv6Addr, prefix: u32) -> bool {
-    let ip_u128 = u128::from(ip);
-    let net_u128 = u128::from(network);
-    if prefix == 0 {
-        return ip_u128 == net_u128;
-    }
-    let mask = !0u128 << (128 - prefix);
-    (ip_u128 & mask) == (net_u128 & mask)
+    let entries: Vec<String> = whitelist_raw.lines().map(ToString::to_string).collect();
+    ou_security::ip_allowlist_matches(&entries, &client_ip.to_string())
 }
 
 #[cfg(test)]
