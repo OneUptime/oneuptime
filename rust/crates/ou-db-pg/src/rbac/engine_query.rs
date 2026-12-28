@@ -447,24 +447,20 @@ impl RbacEngine {
                     if let Some(ref kept) = kept {
                         member_projects.retain(|pid| kept.keeps(pid));
                     }
-                    let branches = if member_projects.is_empty() {
-                        vec![ScopedQueryBranch {
-                            query: q,
-                            scope_predicates: vec![ScopePredicate::False],
-                        }]
-                    } else {
-                        member_projects
-                            .into_iter()
-                            .map(|pid| {
-                                let mut branch_q = q.clone();
-                                branch_q.insert(tc.to_string(), Value::String(pid));
-                                ScopedQueryBranch {
-                                    query: branch_q,
-                                    scope_predicates: Vec::new(),
-                                }
-                            })
-                            .collect()
-                    };
+                    if member_projects.is_empty() {
+                        return Ok(RbacQueryResult::of_none(q));
+                    }
+                    let branches = member_projects
+                        .into_iter()
+                        .map(|pid| {
+                            let mut branch_q = q.clone();
+                            branch_q.insert(tc.to_string(), Value::String(pid));
+                            ScopedQueryBranch {
+                                query: branch_q,
+                                scope_predicates: Vec::new(),
+                            }
+                        })
+                        .collect();
                     return Ok(RbacQueryResult {
                         branches,
                         withholding: ColumnWithholdingPlan::default(),
@@ -472,9 +468,12 @@ impl RbacEngine {
                 }
             }
             let mut q = raw_query.clone();
-            if !props.is_multi_tenant_request {
-                if let (Some(tc), Some(tid)) = (table.tenant_column, props.normalized_tenant_id()) {
-                    q.insert(tc.to_string(), Value::String(tid));
+            let named = props
+                .normalized_tenant_id()
+                .filter(|_| !props.is_multi_tenant_request);
+            if let Some(tid) = named {
+                if !hold_to_project(table, &mut q, tid)? {
+                    return Ok(RbacQueryResult::of_none(q));
                 }
             }
             // A run of OneUptime's own whose writing everyone who may see its subject reads - a
@@ -495,6 +494,16 @@ impl RbacEngine {
 
         // 1. Public & read-only credential gate
         self.check_public_and_credential_rules(table, props, op)?;
+
+        // Who is in no project and asks for their projects has none, which is no refusal. Whoever
+        // names a project is held to it below, in none or not.
+        if table.table_name == "Project"
+            && op == DatabaseRequestType::Read
+            && props.normalized_tenant_id().is_none()
+            && is_in_no_project(props)
+        {
+            return Ok(RbacQueryResult::of_none(raw_query.clone()));
+        }
 
         // 2. A request across projects of what belongs to the person rather than to a project
         // (`@AllowUserQueryWithoutTenant`: their memberships, an invitation to accept or decline
@@ -639,18 +648,13 @@ impl RbacEngine {
         // Billing checks (unpaid + plan gate)
         self.check_billing_permissions(table, props, op, update_data)?;
 
-        // The request's project is what a read or a write reaches, whatever project its query
-        // names: Node replaces the filter (`TenantPermission.addTenantScopeToQuery`). Only a
-        // project asked for by its own id is that project or none. A query that keeps none goes
+        // The request's project is what a read or a write reaches. A query that keeps none goes
         // through every check below all the same, so who may not ask is still refused (#16131).
         let mut keeps_no_project = false;
-        if let Some(tc) = table.tenant_column {
+        if table.tenant_column.is_some() {
             if let Some(ref tid) = tenant_id {
                 let tid = validate_uuid(tid)?.to_string();
-                if let Some(filter) = query.get(tc).filter(|_| tc == "_id") {
-                    keeps_no_project = !projects_the_filter_keeps(table, filter)?.keeps(&tid);
-                }
-                query.insert(tc.to_string(), Value::String(tid));
+                keeps_no_project = !hold_to_project(table, &mut query, tid)?;
             } else if !table.allow_user_query_without_tenant
                 && !Self::table_permissions(table, op).contains(&"Public")
             {

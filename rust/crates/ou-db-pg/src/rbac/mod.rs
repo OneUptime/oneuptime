@@ -1068,6 +1068,19 @@ pub struct RbacQueryResult {
     pub withholding: ColumnWithholdingPlan,
 }
 
+impl RbacQueryResult {
+    /// A read, or a write, that reaches no record, whatever `query` asks for.
+    fn of_none(query: Map<String, Value>) -> Self {
+        Self {
+            branches: vec![ScopedQueryBranch {
+                query,
+                scope_predicates: vec![ScopePredicate::False],
+            }],
+            withholding: ColumnWithholdingPlan::default(),
+        }
+    }
+}
+
 /// The caller's projects a read across projects asks, of the ones its filter on the tenant
 /// column names (Node's `TenantPermission.getProjectsTheFilterKeeps`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1160,6 +1173,32 @@ fn projects_read_across(props: &InteractionProps) -> BTreeSet<&str> {
     global
         .map(|global| global.project_ids.iter().map(String::as_str).collect())
         .unwrap_or_default()
+}
+
+/// Whether the caller is in no project, as far as the request knows.
+fn is_in_no_project(props: &InteractionProps) -> bool {
+    let global = props.user_global_access_permission.as_ref();
+    props.user_tenant_access_permission.is_empty()
+        && global.is_none_or(|global| global.project_ids.is_empty())
+}
+
+/// Holds `query` to `project`, the one the request names, whatever project the query names: Node
+/// replaces the filter (`TenantPermission.addTenantScopeToQuery`). Only a project asked for by its
+/// own id is that project or none: whether the query asks for `project` at all.
+fn hold_to_project(
+    table: &PgTableDescriptor,
+    query: &mut Map<String, Value>,
+    project: String,
+) -> Result<bool, DbError> {
+    let Some(column) = table.tenant_column else {
+        return Ok(true);
+    };
+    let is_asked_for = match query.get(column).filter(|_| column == "_id") {
+        Some(filter) => projects_the_filter_keeps(table, filter)?.keeps(&project),
+        None => true,
+    };
+    query.insert(column.to_string(), Value::String(project));
+    Ok(is_asked_for)
 }
 
 /// What a read across projects asks of the tenant column, worked out on each project's id as the
