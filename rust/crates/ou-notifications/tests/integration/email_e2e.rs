@@ -23,9 +23,12 @@ use ou_notifications::email::{
     AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, HttpMailApi,
     InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
     PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
-    SnsMessage,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpSessionPool, SmtpTimeouts, SmtpTlsMode,
+    SmtpTransport, SnsMessage,
 };
+use ou_notifications::email_service::{MailTransports, ProviderMailTransports};
+use ou_notifications::email_settings::{EmailServer, MailTransportType};
+use ou_notifications::smtp_egress::EgressPolicy;
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::BTreeMap;
@@ -1004,5 +1007,180 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
     assert!(!ou_notifications::email::is_valid_sns_signing_cert_url(
         "http://sns.us-east-1.amazonaws.com/cert.pem"
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn smtp_session_pool_reuses_connections_handles_stale_drops_and_rotates_on_max_messages_or_credentials(
+) -> TestResult {
+    // 1. Rate-limited SMTP server: rejects any connection beyond the 2nd with 421, counts
+    //    total TCP connections and AUTH commands.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let total_conns = Arc::new(AtomicUsize::new(0));
+    let total_auths = Arc::new(AtomicUsize::new(0));
+    let total_msgs = Arc::new(AtomicUsize::new(0));
+    let close_after_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let c_srv = Arc::clone(&total_conns);
+    let a_srv = Arc::clone(&total_auths);
+    let m_srv = Arc::clone(&total_msgs);
+    let drop_srv = Arc::clone(&close_after_first);
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let conn_no = c_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            let a_c = Arc::clone(&a_srv);
+            let m_c = Arc::clone(&m_srv);
+            let drop_c = Arc::clone(&drop_srv);
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                if conn_no > 6 {
+                    let _ = write_half
+                        .write_all(b"421 4.7.0 too many connections from your address\r\n")
+                        .await;
+                    return;
+                }
+                let _ = write_half.write_all(b"220 mock.pooled ESMTP\r\n").await;
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let cmd = line.trim().to_owned();
+                    line.clear();
+                    if cmd.starts_with("EHLO") {
+                        let _ = write_half
+                            .write_all(b"250-mock.pooled\r\n250 AUTH PLAIN\r\n")
+                            .await;
+                    } else if cmd.starts_with("AUTH PLAIN") {
+                        a_c.fetch_add(1, Ordering::SeqCst);
+                        let _ = write_half.write_all(b"235 2.7.0 OK\r\n").await;
+                    } else if cmd.starts_with("MAIL FROM:") || cmd.starts_with("RCPT TO:") {
+                        let _ = write_half.write_all(b"250 2.1.0 OK\r\n").await;
+                    } else if cmd == "DATA" {
+                        let _ = write_half.write_all(b"354 Send body\r\n").await;
+                        let mut body_line = String::new();
+                        while let Ok(dn) = reader.read_line(&mut body_line).await {
+                            if dn == 0 || body_line == ".\r\n" || body_line == ".\n" {
+                                break;
+                            }
+                            body_line.clear();
+                        }
+                        m_c.fetch_add(1, Ordering::SeqCst);
+                        let _ = write_half
+                            .write_all(b"250 2.0.0 Queued as pool-ok\r\n")
+                            .await;
+                        if drop_c.swap(false, Ordering::SeqCst) {
+                            break;
+                        }
+                    } else if cmd == "QUIT" {
+                        let _ = write_half.write_all(b"221 2.0.0 Bye\r\n").await;
+                        break;
+                    } else {
+                        let _ = write_half.write_all(b"500 Unknown\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    // Send 12 emails sequentially through ProviderMailTransports: all 12 must reuse 1 TCP
+    // connection and 1 AUTH handshake.
+    let transports = ProviderMailTransports::new(
+        Arc::new(LocalCacheBackend::new(16)),
+        EgressPolicy {
+            block_private_addresses: false,
+            include_resolution_detail: true,
+        },
+    );
+    let server_cfg = EmailServer {
+        transport_type: MailTransportType::Smtp,
+        host: Some("127.0.0.1".to_owned()),
+        port: Some(port),
+        secure: Some(false),
+        auth_type: Some("Username and Password".to_owned()),
+        username: Some("mailer@example.com".to_owned()),
+        password: Some("pass-1".to_owned()),
+        from_email: "alerts@oneuptime.local".to_owned(),
+        from_name: "OneUptime".to_owned(),
+        ..EmailServer::default()
+    };
+    let msg = sample_message("<p>Status update</p>");
+    for _ in 0..12 {
+        let transport = transports.transport(&server_cfg, None).await?;
+        transport.send_mail(&msg).await?;
+    }
+    assert_eq!(total_msgs.load(Ordering::SeqCst), 12);
+    assert_eq!(
+        total_conns.load(Ordering::SeqCst),
+        1,
+        "12 sequential emails to the same server must reuse 1 pooled SMTP connection"
+    );
+    assert_eq!(total_auths.load(Ordering::SeqCst), 1);
+
+    // 2. When the server drops an idle socket after sending a message, the next send transparently
+    //    retries once on a fresh connection and succeeds.
+    close_after_first.store(true, Ordering::SeqCst);
+    transports
+        .transport(&server_cfg, None)
+        .await?
+        .send_mail(&msg)
+        .await?;
+    // Give the server task a brief tick to close the socket after the 250.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    transports
+        .transport(&server_cfg, None)
+        .await?
+        .send_mail(&msg)
+        .await?;
+    assert_eq!(total_msgs.load(Ordering::SeqCst), 14);
+    assert_eq!(
+        total_conns.load(Ordering::SeqCst),
+        2,
+        "dropped idle socket must transparently reconnect once"
+    );
+
+    // 3. Changing the password uses a distinct pool (opens a new connection & authenticates again).
+    let mut rotated_cfg = server_cfg.clone();
+    rotated_cfg.password = Some("pass-2".to_owned());
+    transports
+        .transport(&rotated_cfg, None)
+        .await?
+        .send_mail(&msg)
+        .await?;
+    assert_eq!(total_conns.load(Ordering::SeqCst), 3);
+    assert_eq!(total_auths.load(Ordering::SeqCst), 3);
+
+    // 4. Pool rotates a session after `max_messages` (3) messages.
+    let small_pool = SmtpSessionPool::with_limits(4, Duration::from_secs(60), 3);
+    let direct = SmtpTransport {
+        host: "127.0.0.1".to_owned(),
+        port,
+        tls_mode: SmtpTlsMode::None,
+        ehlo_domain: "localhost".to_owned(),
+        auth: SmtpAuth::Plain {
+            username: "mailer@example.com".to_owned(),
+            password: "pass-2".to_owned(),
+        },
+        pinned_addresses: Vec::new(),
+        oauth_service: None,
+        timeouts: SmtpTimeouts::default(),
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: Duration::from_millis(1),
+        },
+    };
+    let conns_before = total_conns.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        direct.send_mail_pooled(&small_pool, &msg).await?;
+    }
+    assert_eq!(
+        total_conns.load(Ordering::SeqCst) - conns_before,
+        2,
+        "5 emails with max_messages=3 must open exactly 2 connections (3 + 2)"
+    );
+
+    server_task.abort();
     Ok(())
 }

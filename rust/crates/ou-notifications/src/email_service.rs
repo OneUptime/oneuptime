@@ -41,7 +41,6 @@ use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
-use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
@@ -52,8 +51,8 @@ use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
     EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
-    SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
-    SmtpTransport,
+    SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpSessionPool, SmtpTimeouts,
+    SmtpTlsMode, SmtpTransport,
 };
 use crate::email_address::{
     is_valid_email_address, new_email, read_email_address, read_email_addresses, to_email,
@@ -98,12 +97,12 @@ const BRANDING_CACHE_TTL: Duration = Duration::from_secs(30);
 /// How soon they are read again after a read that failed.
 const BRANDING_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
-/// Concurrency-pooled wrapper around [`SmtpTransport`] enforcing bounded parallel
-/// SMTP sessions per `(host, port, username)` config key (`#14452` Finding 6).
+/// Pooled wrapper around [`SmtpTransport`] reusing signed-in SMTP sessions and
+/// enforcing bounded parallel connections per server configuration (`#14452`, `#21681`).
 #[derive(Debug, Clone)]
 pub struct PooledSmtpTransport {
     inner: SmtpTransport,
-    slots: Arc<Semaphore>,
+    pool: Arc<SmtpSessionPool>,
 }
 
 #[async_trait]
@@ -117,12 +116,7 @@ impl MailTransport for PooledSmtpTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let _permit = self
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| EmailError::Transport("SMTP connection pool closed".to_owned()))?;
-        self.inner.send_mail(message).await
+        self.inner.send_mail_pooled(&self.pool, message).await
     }
 }
 
@@ -366,8 +360,8 @@ pub struct ProviderMailTransports {
     pub amazon_ses_origin: Option<String>,
     /// AWS STS client used for Amazon SES server IAM role and project cross-account role sign-in.
     pub aws_sts: AwsStsClient,
-    /// Per-SMTP-server bounded concurrency semaphores (`<= 100` active sessions per server).
-    smtp_pools: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// Per-SMTP-server reusable session pools (`<= 100` concurrent sessions per server).
+    smtp_pools: Arc<Mutex<HashMap<String, Arc<SmtpSessionPool>>>>,
 }
 
 impl ProviderMailTransports {
@@ -392,19 +386,36 @@ impl ProviderMailTransports {
         }
     }
 
-    fn smtp_pool_for(&self, server: &EmailServer) -> Arc<Semaphore> {
-        let key = format!(
-            "{}:{}:{}:{}",
+    fn smtp_pool_for(&self, server: &EmailServer) -> Arc<SmtpSessionPool> {
+        let mut fingerprint = String::new();
+        for part in [
             server.id.as_deref().unwrap_or("server"),
             server.host.as_deref().unwrap_or(""),
-            server.port.unwrap_or(0),
-            server.username.as_deref().unwrap_or("")
-        );
+            &server.port.unwrap_or(0).to_string(),
+            &server.secure.unwrap_or(false).to_string(),
+            server.auth_type.as_deref().unwrap_or(""),
+            server.username.as_deref().unwrap_or(""),
+            server.password.as_deref().unwrap_or(""),
+            server.client_id.as_deref().unwrap_or(""),
+            server.client_secret.as_deref().unwrap_or(""),
+            server.token_url.as_deref().unwrap_or(""),
+            server.scope.as_deref().unwrap_or(""),
+            server.oauth_provider_type.as_deref().unwrap_or(""),
+        ] {
+            fingerprint.push_str(&part.len().to_string());
+            fingerprint.push(':');
+            fingerprint.push_str(part);
+            fingerprint.push('\0');
+        }
+        let key = ou_http_kit::aws_sigv4::sha256_hex(fingerprint.as_bytes());
         let mut pools = self.smtp_pools.lock();
+        if pools.len() >= 256 && !pools.contains_key(&key) {
+            pools.retain(|_, pool| pool.idle_count() > 0 || Arc::strong_count(pool) > 1);
+        }
         Arc::clone(
             pools
                 .entry(key)
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_SMTP_CONCURRENT_CONNECTIONS))),
+                .or_insert_with(|| Arc::new(SmtpSessionPool::new(MAX_SMTP_CONCURRENT_CONNECTIONS))),
         )
     }
 
@@ -605,7 +616,7 @@ impl ProviderMailTransports {
         Ok(match server.transport_type {
             MailTransportType::Smtp => Box::new(PooledSmtpTransport {
                 inner: self.smtp_transport(server, timeout).await?,
-                slots: self.smtp_pool_for(server),
+                pool: self.smtp_pool_for(server),
             }),
             MailTransportType::MicrosoftGraph => {
                 let subject = server
@@ -1382,10 +1393,23 @@ impl MailService {
                     .map_err(|_| not_set_up())?,
                 // Custom SMTP: SendGrid, the other type without a provider transport, has
                 // its own path above.
-                None => global_smtp_config(read, admin)
-                    .ok()
-                    .flatten()
-                    .ok_or_else(not_set_up)?,
+                None => match global_smtp_config(read, admin) {
+                    Ok(Some(server)) => server,
+                    _ => {
+                        if let Some(bad_port) = read
+                            .settings
+                            .as_ref()
+                            .filter(|s| s.smtp_transport_type.as_deref() != Some("Microsoft Graph"))
+                            .and_then(|s| s.invalid_smtp_port)
+                        {
+                            return Err(EmailSendError::BadData(format!(
+                                "Invalid server SMTP port ({bad_port}): Port must be a whole number between 0 and 65535."
+                            ))
+                            .into());
+                        }
+                        return Err(not_set_up().into());
+                    }
+                },
             },
             (None, None) => {
                 let not_found = EMAIL_SERVER_NOT_FOUND_MESSAGE.to_string();

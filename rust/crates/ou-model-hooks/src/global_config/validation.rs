@@ -876,6 +876,40 @@ pub(super) fn validate_retention_pair(
     Ok(())
 }
 
+/// Validates `GlobalConfig.smtpPort`: must be a whole number from 0 to 65535
+/// (matching Node's `Port` transformer and `ProjectSMTPConfig` `check_mail_server`, `#21688`).
+pub(super) fn validate_smtp_port(data: &mut PgRow) -> Result<(), DbError> {
+    let Some(raw) = data.get("smtpPort").cloned() else {
+        return Ok(());
+    };
+    if raw.is_null() {
+        return Ok(());
+    }
+    let unwrapped = match &raw {
+        Value::Object(obj) if obj.get("_type").and_then(Value::as_str) == Some("Port") => {
+            obj.get("value").cloned().unwrap_or(Value::Null)
+        }
+        other => other.clone(),
+    };
+    if unwrapped.is_null() {
+        data.insert("smtpPort".to_string(), Value::Null);
+        return Ok(());
+    }
+    if let Value::String(s) = &unwrapped {
+        if js::trim(s).is_empty() {
+            data.insert("smtpPort".to_string(), Value::Null);
+            return Ok(());
+        }
+    }
+    let port = parse_integer_value("smtpPort", &unwrapped)
+        .map_err(|_| DbError::BadData("Port is not in valid format.".to_string()))?;
+    if !(0..=65_535).contains(&port) {
+        return Err(DbError::BadData("Port is not in valid format.".to_string()));
+    }
+    data.insert("smtpPort".to_string(), Value::from(port));
+    Ok(())
+}
+
 pub(super) async fn validate_config_write(
     ctx: HookContext<'_>,
     data: &mut PgRow,
@@ -883,6 +917,7 @@ pub(super) async fn validate_config_write(
     existing_query: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
     assert_not_set_by_environment(data, props, ctx.service.rbac().is_billing_enabled)?;
+    validate_smtp_port(data)?;
     validate_telegram_secret(data)?;
     validate_session_lengths(data)?;
     validate_gateway_url(data)?;

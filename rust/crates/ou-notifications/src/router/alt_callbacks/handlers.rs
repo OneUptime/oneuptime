@@ -242,6 +242,35 @@ fn may_report_on(accounts: &[Option<String>], project: Option<&str>) -> bool {
     })
 }
 
+/// What a provider's delivery report says about an SMS or a call.
+struct ParsedReport {
+    status: &'static str,
+    message: Option<String>,
+    error_code: Option<String>,
+}
+
+impl ParsedReport {
+    fn status_only(status: &'static str) -> Self {
+        Self {
+            status,
+            message: None,
+            error_code: None,
+        }
+    }
+
+    fn as_provider_report(
+        &self,
+        provider: TelephonyProviderKind,
+        config: DeliveryConfig,
+    ) -> ProviderReport<'_> {
+        ProviderReport {
+            message: self.message.as_deref(),
+            error_code: self.error_code.as_deref(),
+            ..ProviderReport::new(self.status, provider.delivery_provider(), config)
+        }
+    }
+}
+
 /// Takes a report on an SMS that names it by the id the provider gave it, and came in on
 /// `accounts`. False when these may not report on it.
 async fn take_report_of_sent_sms(
@@ -249,7 +278,7 @@ async fn take_report_of_sent_sms(
     accounts: &[Option<String>],
     provider: TelephonyProviderKind,
     message_id: &str,
-    status: &str,
+    parsed: &ParsedReport,
 ) -> Result<bool, DbError> {
     let log = store
         .find_sms_log_by_provider_message_id(message_id)
@@ -262,7 +291,7 @@ async fn take_report_of_sent_sms(
         return Ok(false);
     }
     let config = config_of_accounts(accounts, project);
-    let report = ProviderReport::new(status, provider.delivery_provider(), config);
+    let report = parsed.as_provider_report(provider, config);
     take_sms_report(store, &log, &report).await?;
     Ok(true)
 }
@@ -274,25 +303,30 @@ async fn take_signed_report(
     request: &ProviderRequest<'_>,
     (log_id, token): (&str, &str),
     (provider, is_call): (TelephonyProviderKind, bool),
-    status_of: fn(&[u8]) -> Option<&'static str>,
+    parse_report: fn(&[u8]) -> Option<ParsedReport>,
 ) -> Result<Response, Response> {
     let ProviderRequest { headers, uri, body } = *request;
     let config = provider_config_of_query(uri.query());
-    let report = |status| ProviderReport::new(status, provider.delivery_provider(), config);
     let written = if is_call {
         let (store, log) = reported_call(state, headers, log_id, token).await?;
         let project = log.project_id.as_deref();
         signed_by_provider(state, request, project, provider, is_call).await?;
-        match status_of(body) {
-            Some(status) => take_call_report(store, &log, &report(status)).await,
+        match parse_report(body) {
+            Some(parsed) => {
+                let report = parsed.as_provider_report(provider, config);
+                take_call_report(store, &log, &report).await
+            }
             None => Ok(()),
         }
     } else {
         let (store, log) = reported_sms(state, headers, log_id, token).await?;
         let project = log.project_id.as_deref();
         signed_by_provider(state, request, project, provider, is_call).await?;
-        match status_of(body) {
-            Some(status) => take_sms_report(store, &log, &report(status)).await,
+        match parse_report(body) {
+            Some(parsed) => {
+                let report = parsed.as_provider_report(provider, config);
+                take_sms_report(store, &log, &report).await
+            }
             None => Ok(()),
         }
     };
@@ -406,6 +440,35 @@ impl SmppReceipts for StoreSmppReceipts {
     }
 }
 
+/// Extracts a trimmed non-empty string from a JSON string or number value.
+fn value_to_scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// The first of the fields `names` that has a string or numeric value, in a body of JSON or a form.
+fn posted_scalar(body: &[u8], names: &[&str]) -> Option<String> {
+    let json = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let form = parse_form_params(body);
+    let in_json = names
+        .iter()
+        .filter_map(|name| json.get(name).and_then(value_to_scalar));
+    let in_form = names.iter().filter_map(|name| {
+        form.get(*name)?
+            .first()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    });
+    in_json.chain(in_form).next()
+}
+
 /// The first of the fields `names` that has a value, in a body of JSON or of a form.
 fn posted(body: &[u8], names: &[&str]) -> Option<String> {
     let json = serde_json::from_slice::<Value>(body).unwrap_or_default();
@@ -479,7 +542,14 @@ pub async fn handle_aws_sms_status_callback(
         .or_else(|| payload.get("status"))
         .or_else(|| payload.pointer("/delivery/status"))
         .and_then(Value::as_str)
+        .map(str::trim)
         .unwrap_or("");
+    let carrier_desc = payload
+        .get("messageStatusDescription")
+        .or_else(|| payload.pointer("/delivery/providerResponse"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let message_id = payload
         .get("originationMessageId")
         .or_else(|| payload.get("messageId"))
@@ -488,8 +558,19 @@ pub async fn handle_aws_sms_status_callback(
         .unwrap_or("");
 
     if let (Some(store), Some(status)) = (&state.data_store, map_aws_sms_status(event_type)) {
+        let status_message = match carrier_desc {
+            Some(desc) => format!("AWS End User Messaging: {event_type} ({desc})."),
+            None => format!("AWS End User Messaging reported SMS status: {event_type}."),
+        };
+        let error_code =
+            (status != "Delivered" && !event_type.is_empty()).then(|| event_type.to_owned());
+        let parsed = ParsedReport {
+            status,
+            message: Some(status_message),
+            error_code,
+        };
         let store = store.as_ref();
-        match take_report_of_sent_sms(store, &accounts, provider, message_id, status).await {
+        match take_report_of_sent_sms(store, &accounts, provider, message_id, &parsed).await {
             Ok(true) => {}
             Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token"),
             Err(error) => return not_taken(&headers, &error),
@@ -498,13 +579,15 @@ pub async fn handle_aws_sms_status_callback(
     taken()
 }
 
-fn telnyx_sms_status(body: &[u8]) -> Option<&'static str> {
+fn telnyx_sms_status(body: &[u8]) -> Option<ParsedReport> {
     let report = serde_json::from_slice::<Value>(body).ok()?;
     let status = report
         .pointer("/data/payload/to/0/status")
         .or_else(|| report.pointer("/data/payload/status"))
         .or_else(|| report.get("status"))?;
-    map_telnyx_sms_status(status.as_str()?)
+    Some(ParsedReport::status_only(map_telnyx_sms_status(
+        status.as_str()?,
+    )?))
 }
 
 /// `POST /sms/telnyx-status-callback/{sms_log_id}/{token}` (`TelnyxDeliveryCallback.ts`).
@@ -524,8 +607,20 @@ pub async fn handle_telnyx_sms_status_callback(
     take_signed_report(&state, &request, (&log_id, &token), sent, telnyx_sms_status).await
 }
 
-fn vonage_sms_status(body: &[u8]) -> Option<&'static str> {
-    map_vonage_sms_status(&posted(body, &["status"])?)
+fn vonage_sms_status(body: &[u8]) -> Option<ParsedReport> {
+    let raw_status = posted(body, &["status"])?;
+    let status = map_vonage_sms_status(&raw_status)?;
+    let err_code = posted_scalar(body, &["err-code"]).filter(|code| code != "0");
+    let code_suffix = err_code
+        .as_deref()
+        .map(|code| format!(" (code {code})"))
+        .unwrap_or_default();
+    let message = format!("Vonage reported SMS status: {raw_status}{code_suffix}.");
+    Some(ParsedReport {
+        status,
+        message: Some(message),
+        error_code: err_code,
+    })
 }
 
 /// `POST /sms/vonage-status-callback/{sms_log_id}/{token}` (`VonageDeliveryCallback.ts`).
@@ -545,8 +640,20 @@ pub async fn handle_vonage_sms_status_callback(
     take_signed_report(&state, &request, (&log_id, &token), sent, vonage_sms_status).await
 }
 
-fn plivo_sms_status(body: &[u8]) -> Option<&'static str> {
-    map_plivo_sms_status(&posted(body, &["Status", "MessageStatus", "status"])?)
+fn plivo_sms_status(body: &[u8]) -> Option<ParsedReport> {
+    let raw_status = posted(body, &["Status", "MessageStatus", "status"])?;
+    let status = map_plivo_sms_status(&raw_status)?;
+    let err_code = posted_scalar(body, &["ErrorCode", "error_code", "errorCode"]);
+    let code_suffix = err_code
+        .as_deref()
+        .map(|code| format!(" (code {code})"))
+        .unwrap_or_default();
+    let message = format!("Plivo reported SMS status: {raw_status}{code_suffix}.");
+    Some(ParsedReport {
+        status,
+        message: Some(message),
+        error_code: err_code,
+    })
 }
 
 /// `POST /sms/plivo-status-callback/{sms_log_id}/{token}` (`PlivoDeliveryCallback.ts`).
@@ -611,11 +718,41 @@ pub async fn handle_azure_acs_sms_events(
                 let delivery_status = ev
                     .pointer("/data/deliveryStatus")
                     .and_then(Value::as_str)
+                    .map(str::trim)
                     .unwrap_or("");
+                let details = ev
+                    .pointer("/data/deliveryStatusDetails")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let explicit_code = ev.pointer("/data/errorCode").and_then(value_to_scalar);
                 if let Some(status) = map_azure_sms_status(delivery_status) {
+                    let status_message = match details {
+                        Some(d) => {
+                            format!("Azure ACS reported SMS status: {delivery_status} ({d}).")
+                        }
+                        None => format!("Azure ACS reported SMS status: {delivery_status}."),
+                    };
+                    let error_code = if status != "Delivered" {
+                        explicit_code.or_else(|| {
+                            (!delivery_status.is_empty()).then(|| delivery_status.to_owned())
+                        })
+                    } else {
+                        None
+                    };
+                    let report_details = ParsedReport {
+                        status,
+                        message: Some(status_message),
+                        error_code,
+                    };
                     let store = store.as_ref();
-                    let report =
-                        take_report_of_sent_sms(store, &accounts, provider, message_id, status);
+                    let report = take_report_of_sent_sms(
+                        store,
+                        &accounts,
+                        provider,
+                        message_id,
+                        &report_details,
+                    );
                     if let Err(error) = report.await {
                         failed.get_or_insert(error);
                     }
@@ -636,13 +773,30 @@ pub async fn handle_sinch_sms_status_callback(
 ) -> Result<Response, Response> {
     let (store, log) = reported_sms(&state, &headers, &sms_log_id, &token).await?;
     let report = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-    let status = report
+    let raw_status = report
         .get("status")
         .or_else(|| report.pointer("/statuses/0/status"))
-        .and_then(Value::as_str);
-    if let Some(status) = status.and_then(map_sinch_sms_status) {
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let code = report
+        .get("code")
+        .or_else(|| report.pointer("/statuses/0/code"))
+        .and_then(value_to_scalar);
+    if let (Some(raw_status), Some(status)) =
+        (raw_status, raw_status.and_then(map_sinch_sms_status))
+    {
+        let code_suffix = code
+            .as_deref()
+            .map(|c| format!(" (code {c})"))
+            .unwrap_or_default();
+        let status_message = format!("Sinch reported SMS status: {raw_status}{code_suffix}.");
+        let error_code = if status != "Delivered" { code } else { None };
         let config = provider_config_of_query(query.as_deref());
-        let report = ProviderReport::new(status, DeliveryProvider::Sinch, config);
+        let report = ProviderReport {
+            message: Some(&status_message),
+            error_code: error_code.as_deref(),
+            ..ProviderReport::new(status, DeliveryProvider::Sinch, config)
+        };
         take_sms_report(store, &log, &report)
             .await
             .map_err(|error| not_taken(&headers, &error))?;
@@ -654,7 +808,7 @@ pub async fn handle_sinch_sms_status_callback(
 // Call Delivery-Status & Answer Callback Handlers (7 Routes)
 // ============================================================================
 
-fn telnyx_call_status(body: &[u8]) -> Option<&'static str> {
+fn telnyx_call_status(body: &[u8]) -> Option<ParsedReport> {
     let status = posted(body, &["CallStatus", "callStatus", "status"]).or_else(|| {
         let report = serde_json::from_slice::<Value>(body).ok()?;
         let event = report.pointer("/data/event_type")?.as_str()?;
@@ -665,6 +819,7 @@ fn telnyx_call_status(body: &[u8]) -> Option<&'static str> {
         &status.unwrap_or_default(),
         &answered_by.unwrap_or_default(),
     )
+    .map(ParsedReport::status_only)
 }
 
 /// `POST /call/telnyx-status-callback/{call_log_id}/{token}` (`TelnyxDeliveryCallback.ts`).
@@ -691,9 +846,9 @@ pub async fn handle_telnyx_call_status_callback(
     .await
 }
 
-fn vonage_call_status(body: &[u8]) -> Option<&'static str> {
+fn vonage_call_status(body: &[u8]) -> Option<ParsedReport> {
     let report = serde_json::from_slice::<Value>(body).ok()?;
-    map_vonage_call_status(report.get("status")?.as_str()?)
+    map_vonage_call_status(report.get("status")?.as_str()?).map(ParsedReport::status_only)
 }
 
 /// `POST /call/vonage-status-callback/{call_log_id}/{token}` (`VonageDeliveryCallback.ts`).
@@ -768,10 +923,11 @@ fn plivo_xml_of(words: Option<Value>) -> String {
     }
 }
 
-fn plivo_call_status(body: &[u8]) -> Option<&'static str> {
+fn plivo_call_status(body: &[u8]) -> Option<ParsedReport> {
     let status = posted(body, &["CallStatus", "status"]);
     let machine = posted(body, &["Machine", "machine"]);
     map_plivo_call_status(&status.unwrap_or_default(), &machine.unwrap_or_default())
+        .map(ParsedReport::status_only)
 }
 
 /// `POST /call/plivo-status-callback/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`).

@@ -1073,14 +1073,30 @@ pub struct SmtpDelivery {
     pub refused: Vec<(String, String)>,
 }
 
-/// Sends the envelope and the message (`send`): `MAIL FROM`, a `RCPT TO` for each
-/// recipient - the email goes when the server takes one of them - then `DATA`.
-/// Answers the server's reply to the message, and who it refused with what it said.
-pub(super) async fn smtp_send(
+/// Result of [`smtp_send_message`] when sending fails, noting whether failure happened on
+/// `MAIL FROM` (before any `RCPT TO` or `DATA` was sent) so a pooled connection that went stale
+/// can safely be replaced with a fresh session.
+struct SmtpSendError {
+    error: EmailError,
+    failed_before_rcpt: bool,
+}
+
+impl From<EmailError> for SmtpSendError {
+    fn from(error: EmailError) -> Self {
+        Self {
+            error,
+            failed_before_rcpt: false,
+        }
+    }
+}
+
+/// Sends the envelope and the message (`MAIL FROM`, `RCPT TO`, `DATA`, body) without closing
+/// the connection with `QUIT`, so a pooled session can be returned to the idle list after `250`.
+async fn smtp_send_message(
     conn: &mut SmtpConnection,
     composed: &ComposedMessage,
     extensions: &SmtpExtensions,
-) -> Result<(String, Vec<(String, String)>), EmailError> {
+) -> Result<(String, Vec<(String, String)>), SmtpSendError> {
     let international = std::iter::once(&composed.envelope_from)
         .chain(&composed.envelope_to)
         .any(|address| !address.is_ascii());
@@ -1090,7 +1106,12 @@ pub(super) async fn smtp_send(
         ""
     };
     let mail_from = format!("MAIL FROM:<{}>{utf8}", composed.envelope_from);
-    let (code, reply) = smtp_exchange(conn, &mail_from).await?;
+    let (code, reply) = smtp_exchange(conn, &mail_from)
+        .await
+        .map_err(|error| SmtpSendError {
+            error,
+            failed_before_rcpt: true,
+        })?;
     if code / 100 != 2 {
         let refused_utf8 =
             !utf8.is_empty() && reply.starts_with("550 ") && !composed.envelope_from.is_ascii();
@@ -1099,7 +1120,10 @@ pub(super) async fn smtp_send(
         } else {
             "Mail command failed"
         };
-        return Err(smtp_error(what, code, reply));
+        return Err(SmtpSendError {
+            error: smtp_error(what, code, reply),
+            failed_before_rcpt: true,
+        });
     }
     let mut refused = Vec::new();
     let mut deferred: Option<(u16, String)> = None;
@@ -1116,11 +1140,11 @@ pub(super) async fn smtp_send(
     }
     if refused.len() == composed.envelope_to.len() {
         let (code, reply) = deferred.unwrap_or(last);
-        return Err(smtp_error(NO_RECIPIENT_TAKEN, code, reply));
+        return Err(smtp_error(NO_RECIPIENT_TAKEN, code, reply).into());
     }
     let (code, reply) = smtp_exchange(conn, "DATA").await?;
     if !matches!(code / 100, 2 | 3) {
-        return Err(smtp_error(DATA_REFUSED, code, reply));
+        return Err(smtp_error(DATA_REFUSED, code, reply).into());
     }
     smtp_write(conn, &smtp_data(composed.message.as_bytes())).await?;
     let (code, reply) = smtp_read_reply(conn).await.map_err(|error| match error {
@@ -1128,10 +1152,180 @@ pub(super) async fn smtp_send(
         other => other,
     })?;
     if code / 100 != 2 {
-        return Err(smtp_error(MESSAGE_REFUSED, code, reply));
+        return Err(smtp_error(MESSAGE_REFUSED, code, reply).into());
     }
-    let _ = smtp_exchange(conn, "QUIT").await;
     Ok((reply, refused))
+}
+
+/// Sends the envelope and the message (`send`): `MAIL FROM`, a `RCPT TO` for each
+/// recipient - the email goes when the server takes one of them - then `DATA` and `QUIT`.
+/// Answers the server's reply to the message, and who it refused with what it said.
+pub(super) async fn smtp_send(
+    conn: &mut SmtpConnection,
+    composed: &ComposedMessage,
+    extensions: &SmtpExtensions,
+) -> Result<(String, Vec<(String, String)>), EmailError> {
+    let sent = smtp_send_message(conn, composed, extensions)
+        .await
+        .map_err(|err| err.error)?;
+    let _ = smtp_exchange(conn, "QUIT").await;
+    Ok(sent)
+}
+
+/// Maximum number of idle signed-in SMTP connections kept per mail server configuration.
+const MAX_SMTP_IDLE_SESSIONS: usize = 32;
+
+/// How long an idle pooled SMTP session is kept before being closed.
+const SMTP_IDLE_TTL: Duration = Duration::from_secs(60);
+
+/// Maximum number of emails sent over one pooled SMTP connection before closing it
+/// (matches nodemailer's `maxMessages: 100`).
+const SMTP_MAX_MESSAGES_PER_SESSION: usize = 100;
+
+struct IdleSmtpSession {
+    conn: SmtpConnection,
+    extensions: SmtpExtensions,
+    sent_count: usize,
+    returned_at: Instant,
+}
+
+/// Reusable pool of signed-in SMTP sessions with a bounded concurrency semaphore
+/// per `(server, credentials, TLS)` configuration (`#21681`, matching nodemailer `pool: true`).
+pub struct SmtpSessionPool {
+    slots: Arc<Semaphore>,
+    idle: Arc<Mutex<Vec<IdleSmtpSession>>>,
+    reaper_active: Arc<std::sync::atomic::AtomicBool>,
+    idle_ttl: Duration,
+    max_messages: usize,
+}
+
+impl std::fmt::Debug for SmtpSessionPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpSessionPool")
+            .field("available_permits", &self.slots.available_permits())
+            .field("idle_sessions", &self.idle.lock().len())
+            .finish()
+    }
+}
+
+impl SmtpSessionPool {
+    /// Creates a new SMTP session pool allowing at most `max_concurrent` active sessions.
+    pub fn new(max_concurrent: usize) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(max_concurrent.max(1))),
+            idle: Arc::new(Mutex::new(Vec::new())),
+            reaper_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            idle_ttl: SMTP_IDLE_TTL,
+            max_messages: SMTP_MAX_MESSAGES_PER_SESSION,
+        }
+    }
+
+    /// Creates a pool with custom idle TTL and max messages per session (for tests).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_limits(max_concurrent: usize, idle_ttl: Duration, max_messages: usize) -> Self {
+        Self {
+            idle_ttl,
+            max_messages: max_messages.max(1),
+            ..Self::new(max_concurrent)
+        }
+    }
+
+    /// Number of currently cached idle sessions (for diagnostics and tests).
+    pub fn idle_count(&self) -> usize {
+        self.idle.lock().len()
+    }
+
+    fn take_idle(&self) -> Option<IdleSmtpSession> {
+        let mut guard = self.idle.lock();
+        let now = Instant::now();
+        while let Some(session) = guard.pop() {
+            if now.saturating_duration_since(session.returned_at) < self.idle_ttl
+                && session.sent_count < self.max_messages
+            {
+                return Some(session);
+            }
+        }
+        None
+    }
+
+    /// Returns a healthy session to the idle list if it has room and remaining message budget;
+    /// otherwise returns the session so the caller can close it cleanly with `QUIT`.
+    fn put_idle(&self, mut session: IdleSmtpSession) -> Option<IdleSmtpSession> {
+        if session.sent_count >= self.max_messages {
+            return Some(session);
+        }
+        session.returned_at = Instant::now();
+        let overflow = {
+            let mut guard = self.idle.lock();
+            let now = session.returned_at;
+            guard.retain(|s| {
+                now.saturating_duration_since(s.returned_at) < self.idle_ttl
+                    && s.sent_count < self.max_messages
+            });
+            if guard.len() >= MAX_SMTP_IDLE_SESSIONS {
+                Some(session)
+            } else {
+                guard.push(session);
+                None
+            }
+        };
+        if overflow.is_none() {
+            self.ensure_reaper();
+        }
+        overflow
+    }
+
+    fn ensure_reaper(&self) {
+        use std::sync::atomic::Ordering;
+        if self
+            .reaper_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let idle = Arc::downgrade(&self.idle);
+        let active = Arc::downgrade(&self.reaper_active);
+        let ttl = self.idle_ttl;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(ttl).await;
+                let (Some(idle), Some(active)) = (idle.upgrade(), active.upgrade()) else {
+                    return;
+                };
+                let empty = {
+                    let mut guard = idle.lock();
+                    let now = Instant::now();
+                    guard.retain(|s| now.saturating_duration_since(s.returned_at) < ttl);
+                    guard.is_empty()
+                };
+                if empty {
+                    active.store(false, Ordering::Release);
+                    // Re-check in case a session was returned right as we released the flag.
+                    if idle.lock().is_empty()
+                        || active
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Whether an error on `MAIL FROM` of a reused pooled connection indicates the server closed
+/// or timed out the idle socket and we should immediately retry once on a fresh connection.
+fn is_stale_pooled_error(err: &EmailError) -> bool {
+    matches!(
+        err,
+        EmailError::Transport(_)
+            | EmailError::Smtp {
+                response_code: Some(421),
+                ..
+            }
+    )
 }
 
 impl SmtpTransport {
@@ -1245,6 +1439,112 @@ impl SmtpTransport {
             tokio::time::sleep(base + jitter).outside().await;
             attempt += 1;
         }
+    }
+
+    /// Sends `message` reusing signed-in sessions from `pool` (`#21681`).
+    pub async fn send_mail_pooled(
+        &self,
+        pool: &SmtpSessionPool,
+        message: &EmailMessage,
+    ) -> Result<Option<String>, EmailError> {
+        Ok(self.deliver_pooled(pool, message).await?.message_id)
+    }
+
+    /// [`Self::deliver`] backed by a reusable [`SmtpSessionPool`]: reuses idle signed-in
+    /// sessions, transparently retries once on a fresh connection when a kept socket was closed
+    /// before `RCPT TO`, and closes sessions on any error, idle expiry, or after 100 emails.
+    pub async fn deliver_pooled(
+        &self,
+        pool: &SmtpSessionPool,
+        message: &EmailMessage,
+    ) -> Result<SmtpDelivery, EmailError> {
+        let _permit = pool
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| EmailError::Transport("SMTP connection pool closed".to_owned()))?;
+        let security = self.security()?;
+        let composed = self.compose(message, Utc::now(), &MimeIds::random());
+        if composed.envelope_to.is_empty() {
+            return Err(EmailError::Validation("no recipients defined".to_owned()));
+        }
+        let attempts = self.retries.attempts.max(1);
+        let mut attempt = 1;
+        loop {
+            let err = match self
+                .pooled_session(pool, &security, &composed)
+                .outside()
+                .await
+            {
+                Ok(delivery) => return Ok(delivery),
+                Err(err) => err,
+            };
+            let refused_images = !message.inline_images.is_empty()
+                && matches!(
+                    err,
+                    EmailError::Smtp {
+                        refused_inline_images: true,
+                        ..
+                    }
+                );
+            if refused_images || attempt >= attempts {
+                return Err(err);
+            }
+            let base = self.retries.base_delay * 2u32.saturating_pow(attempt - 1);
+            let jitter = self.retries.base_delay.mul_f64(rand::random::<f64>());
+            tokio::time::sleep(base + jitter).outside().await;
+            attempt += 1;
+        }
+    }
+
+    async fn pooled_session(
+        &self,
+        pool: &SmtpSessionPool,
+        security: &SmtpSecurity,
+        composed: &ComposedMessage,
+    ) -> Result<SmtpDelivery, EmailError> {
+        if let Some(mut idle) = pool.take_idle() {
+            idle.conn.idle = self.timeouts.socket;
+            match smtp_send_message(&mut idle.conn, composed, &idle.extensions).await {
+                Ok((reply, refused)) => {
+                    idle.sent_count += 1;
+                    if let Some(mut retired) = pool.put_idle(idle) {
+                        let _ = smtp_exchange(&mut retired.conn, "QUIT").await;
+                    }
+                    return Ok(SmtpDelivery {
+                        message_id: smtp_answer_message_id(&reply, &composed.message_id),
+                        refused,
+                    });
+                }
+                Err(err) if err.failed_before_rcpt && is_stale_pooled_error(&err.error) => {
+                    // The server closed or timed out this idle connection before taking the
+                    // envelope; drop it and immediately retry once on a fresh connection.
+                    drop(idle);
+                }
+                Err(err) => {
+                    drop(idle);
+                    return Err(err.error);
+                }
+            }
+        }
+        let login = self.login().await?;
+        let (mut conn, extensions) = self.signed_in(security, &login).await?;
+        let (reply, refused) = smtp_send_message(&mut conn, composed, &extensions)
+            .await
+            .map_err(|err| err.error)?;
+        let session = IdleSmtpSession {
+            conn,
+            extensions,
+            sent_count: 1,
+            returned_at: Instant::now(),
+        };
+        if let Some(mut retired) = pool.put_idle(session) {
+            let _ = smtp_exchange(&mut retired.conn, "QUIT").await;
+        }
+        Ok(SmtpDelivery {
+            message_id: smtp_answer_message_id(&reply, &composed.message_id),
+            refused,
+        })
     }
 
     /// One try: a session from the connection to the server's answer to the

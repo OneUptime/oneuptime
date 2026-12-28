@@ -314,6 +314,11 @@ pub fn global_smtp_config(
         if !is_set(&config.smtp_host) {
             return missing("SMTP Host");
         }
+        if let Some(bad_port) = config.invalid_smtp_port {
+            return Err(IncompleteSettings(format!(
+                "SMTP Port ({bad_port}) is out of range (must be between 0 and 65535). Please set this in the Admin Dashboard: {admin_dashboard_url}"
+            )));
+        }
         if config.smtp_port.is_none() {
             return missing("SMTP Port");
         }

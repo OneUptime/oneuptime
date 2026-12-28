@@ -997,3 +997,53 @@ async fn a_failed_server_email_log_write_is_logged_without_the_recipients_addres
     assert!(!logged.contains("Ada@example.com"), "{logged}");
     Ok(())
 }
+
+/// #21688: when `GlobalConfig.smtpPort` holds an out-of-range value (such as 70000), sending
+/// names the invalid port in the email log instead of reporting "This server has no email set up".
+#[tokio::test]
+async fn out_of_range_saved_smtp_port_is_named_in_email_log_reason() -> TestResult {
+    let h = harness(ServerEmailEnvironmentReading::default());
+    let saved_row = json!({
+        "emailServerType": "Custom SMTP",
+        "smtpTransportType": "SMTP",
+        "smtpAuthType": "None",
+        "smtpHost": "smtp.example.com",
+        "smtpPort": 70000,
+        "smtpFromEmail": "alerts@example.com",
+        "smtpFromName": "OneUptime",
+    });
+    let saved =
+        ServerEmailSettings::from_saved_row(saved_row.as_object().ok_or("saved_row object")?);
+    assert_eq!(saved.smtp_port, None);
+    assert_eq!(saved.invalid_smtp_port, Some(70000));
+    *h.store.saved.lock() = Some(saved);
+
+    let err = h
+        .service
+        .send(&email("<p>Reset password</p>"), &for_project(None))
+        .await
+        .err()
+        .ok_or("expected out-of-range port error")?;
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("70000"),
+        "error should name the out-of-range port: {rendered}"
+    );
+    assert!(
+        !rendered.contains(SERVER_EMAIL_NOT_SET_UP_MESSAGE),
+        "error must not hide invalid port behind missing-email message: {rendered}"
+    );
+
+    let logs = h.store.email_logs.lock();
+    assert_eq!(logs.len(), 1);
+    let status_msg = logs[0].status_message.as_str();
+    assert!(
+        status_msg.contains("70000"),
+        "email log statusMessage must name the invalid port: {status_msg}"
+    );
+    assert!(
+        !status_msg.contains(SERVER_EMAIL_NOT_SET_UP_MESSAGE),
+        "email log statusMessage must not say server has no email set up: {status_msg}"
+    );
+    Ok(())
+}

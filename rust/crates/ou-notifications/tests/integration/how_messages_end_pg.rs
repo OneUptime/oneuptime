@@ -499,3 +499,156 @@ async fn a_page_somebody_answered_stays_so_whatever_is_reported_of_its_call() ->
     }
     Ok(())
 }
+
+/// #21689: delivery reports from Plivo, Vonage, Sinch, AWS End User Messaging, and Azure ACS
+/// keep their provider status, error code, and carrier description in both `SmsLog` and the
+/// on-call log timeline instead of losing them to a bare `"Delivery status: Undelivered."`.
+#[tokio::test]
+async fn alternative_sms_provider_delivery_reports_keep_reason_and_error_code_in_logs_and_page(
+) -> TestResult {
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+
+    // 1. Plivo: Status=undelivered, ErrorCode=300
+    let plivo_msg = installation.paged_through("Plivo", false).await?;
+    let plivo_path = format!("/sms/plivo-status-callback/{}/{TOKEN}", plivo_msg.id);
+    let plivo_hook = Webhook::by(
+        "Plivo",
+        SECRET,
+        &plivo_path,
+        &[("Status", "undelivered"), ("ErrorCode", "300")],
+    )?;
+    assert_eq!(installation.answers(&plivo_hook).await?, StatusCode::OK);
+    let expected_plivo = "Plivo reported SMS status: undelivered (code 300).";
+    assert_eq!(
+        says(&installation, "SmsLog", plivo_msg).await?,
+        [
+            said("Undelivered", Some(expected_plivo)),
+            said("Error", Some(expected_plivo)),
+        ]
+    );
+    let plivo_code: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorCode" FROM "SmsLog" WHERE "_id" = $1"#)
+            .bind(plivo_msg.id)
+            .fetch_one(&installation.pool)
+            .await?;
+    assert_eq!(plivo_code.as_deref(), Some("300"));
+
+    // 2. Vonage: status=rejected, err-code=7
+    let vonage_msg = installation.paged_through("Vonage", false).await?;
+    let vonage_path = format!("/sms/vonage-status-callback/{}/{TOKEN}", vonage_msg.id);
+    let vonage_hook = Webhook::by(
+        "Vonage",
+        SECRET,
+        &vonage_path,
+        &[("status", "rejected"), ("err-code", "7")],
+    )?;
+    assert_eq!(installation.answers(&vonage_hook).await?, StatusCode::OK);
+    let expected_vonage = "Vonage reported SMS status: rejected (code 7).";
+    assert_eq!(
+        says(&installation, "SmsLog", vonage_msg).await?,
+        [
+            said("Undelivered", Some(expected_vonage)),
+            said("Error", Some(expected_vonage)),
+        ]
+    );
+    let vonage_code: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorCode" FROM "SmsLog" WHERE "_id" = $1"#)
+            .bind(vonage_msg.id)
+            .fetch_one(&installation.pool)
+            .await?;
+    assert_eq!(vonage_code.as_deref(), Some("7"));
+
+    // 3. Sinch: status=Failed, code=406 (numeric JSON)
+    let sinch_msg = installation.paged_through("Sinch", false).await?;
+    let sinch_path = format!("/sms/sinch-status-callback/{}/{TOKEN}", sinch_msg.id);
+    let sinch_hook = Webhook::with_json(
+        "",
+        SECRET,
+        &sinch_path,
+        &json!({ "status": "Failed", "code": 406 }),
+    )?;
+    assert_eq!(installation.answers(&sinch_hook).await?, StatusCode::OK);
+    let expected_sinch = "Sinch reported SMS status: Failed (code 406).";
+    assert_eq!(
+        says(&installation, "SmsLog", sinch_msg).await?,
+        [
+            said("Failed", Some(expected_sinch)),
+            said("Error", Some(expected_sinch)),
+        ]
+    );
+    let sinch_code: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorCode" FROM "SmsLog" WHERE "_id" = $1"#)
+            .bind(sinch_msg.id)
+            .fetch_one(&installation.pool)
+            .await?;
+    assert_eq!(sinch_code.as_deref(), Some("406"));
+
+    // 4. AWS End User Messaging: TEXT_CARRIER_BLOCKED with messageStatusDescription
+    let aws_msg = installation
+        .paged_through("AWS End User Messaging", false)
+        .await?;
+    let aws_event = json!({
+        "eventType": "TEXT_CARRIER_BLOCKED",
+        "originationMessageId": format!("sent-{}", aws_msg.id),
+        "messageStatusDescription": "Blocked as spam by phone carrier",
+    });
+    let aws_hook = Webhook::with_json(
+        "AWS End User Messaging",
+        SECRET,
+        &format!("/sms/aws-status-callback/{SECRET}"),
+        &json!({ "Type": "Notification", "Message": aws_event.to_string() }),
+    )?;
+    assert_eq!(installation.answers(&aws_hook).await?, StatusCode::OK);
+    let expected_aws =
+        "AWS End User Messaging: TEXT_CARRIER_BLOCKED (Blocked as spam by phone carrier).";
+    assert_eq!(
+        says(&installation, "SmsLog", aws_msg).await?,
+        [
+            said("Undelivered", Some(expected_aws)),
+            said("Error", Some(expected_aws)),
+        ]
+    );
+    let aws_code: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorCode" FROM "SmsLog" WHERE "_id" = $1"#)
+            .bind(aws_msg.id)
+            .fetch_one(&installation.pool)
+            .await?;
+    assert_eq!(aws_code.as_deref(), Some("TEXT_CARRIER_BLOCKED"));
+
+    // 5. Azure ACS: Failed with deliveryStatusDetails
+    let azure_msg = installation
+        .paged_through("Azure Communication Services", false)
+        .await?;
+    let azure_hook = Webhook::with_json(
+        "Azure Communication Services",
+        SECRET,
+        &format!("/sms/azure-acs-events/{SECRET}"),
+        &json!([{
+            "eventType": "Microsoft.Communication.SMSDeliveryReportReceived",
+            "data": {
+                "messageId": format!("sent-{}", azure_msg.id),
+                "deliveryStatus": "Failed",
+                "deliveryStatusDetails": "Carrier rejected message",
+            }
+        }]),
+    )?;
+    assert_eq!(installation.answers(&azure_hook).await?, StatusCode::OK);
+    let expected_azure = "Azure ACS reported SMS status: Failed (Carrier rejected message).";
+    assert_eq!(
+        says(&installation, "SmsLog", azure_msg).await?,
+        [
+            said("Failed", Some(expected_azure)),
+            said("Error", Some(expected_azure)),
+        ]
+    );
+    let azure_code: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorCode" FROM "SmsLog" WHERE "_id" = $1"#)
+            .bind(azure_msg.id)
+            .fetch_one(&installation.pool)
+            .await?;
+    assert_eq!(azure_code.as_deref(), Some("Failed"));
+
+    Ok(())
+}
