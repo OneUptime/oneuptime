@@ -3,8 +3,9 @@
 //! of theirs.
 
 use super::{RunbookExecution, RunbookExecutionEngine};
+use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, RecordChange, UserType};
-use ou_model_hooks::runbook_execution::record_run_started;
+use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -34,11 +35,37 @@ impl RunbookExecutionEngine {
         *self.records.write() = Some(records);
     }
 
+    /// Returns the attached `PgService` used for audit logging, if any.
+    pub(super) fn audit_records(&self) -> Option<Arc<PgService>> {
+        self.records.read().clone()
+    }
+
     /// Tells the audit log that `by` started `run`, which is written.
     pub(super) async fn record_start(&self, run: &RunbookExecution, by: &InteractionProps) {
         let records = self.records.read().clone();
         if let Some(records) = records {
             record_run_started(&records, (run.id, run.project_id), by).await;
+        }
+    }
+
+    /// Tells the audit log that OneUptime failed `run` from `status_before`.
+    pub(super) async fn record_failed(
+        &self,
+        run: &RunbookExecution,
+        status_before: &str,
+        failed_at: DateTime<Utc>,
+        reason: &str,
+    ) {
+        let records = self.records.read().clone();
+        if let Some(records) = records {
+            record_run_failed(
+                &records,
+                (run.id, run.project_id),
+                status_before,
+                failed_at,
+                reason,
+            )
+            .await;
         }
     }
 

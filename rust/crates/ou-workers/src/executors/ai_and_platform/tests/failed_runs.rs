@@ -3,8 +3,10 @@
 use super::*;
 use ou_db_pg::RecordingAuditEmitter;
 
-/// A run that stopped making progress, one whose job was lost and one that could not be queued:
-/// each is an entry of OneUptime's, that the run failed, when and why (#17802).
+/// A run that stopped making progress and one whose job was lost each leave an entry of
+/// OneUptime's in the audit log, while a scheduled run whose queue enqueue fails rolls back
+/// atomically leaving neither an orphaned execution nor a failed-start audit entry (#17802,
+/// #21717).
 #[tokio::test]
 async fn a_run_that_oneuptime_fails_is_in_the_audit_log_with_when_and_why() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -58,17 +60,25 @@ async fn a_run_that_oneuptime_fails_is_in_the_audit_log_with_when_and_why() -> T
     )
     .await?;
     assert!(!is_started);
+    let total_runs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(Uuid::parse_str(&runbook)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        total_runs, 2,
+        "failed enqueue must roll back the scheduled RunbookExecution insert"
+    );
 
     let told = audit.updates();
-    let [of_stuck, of_lost, of_not_queued] = told.as_slice() else {
-        return Err(format!("one entry for each run: {told:?}").into());
+    let [of_stuck, of_lost] = told.as_slice() else {
+        return Err(format!("one entry for each failed run: {told:?}").into());
     };
     assert_eq!(of_stuck.event.record_id, stuck);
     assert_eq!(of_lost.event.record_id, lost);
     for (entry, status_before, why) in [
         (of_stuck, "Running", "stopped making progress"),
         (of_lost, "Scheduled", "no worker took this run"),
-        (of_not_queued, "Scheduled", "could not queue this run"),
     ] {
         assert_eq!(entry.event.table_name, "RunbookExecution");
         assert_eq!(entry.event.actor_type, "System");

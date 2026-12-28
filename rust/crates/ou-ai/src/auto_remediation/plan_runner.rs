@@ -48,7 +48,7 @@ use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
 use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
-use super::runbook_start::{start_runbook, RunbookStart, StartRefusal};
+use super::runbook_start::{start_runbook, RunbookStart};
 use super::suggestion::{
     attempt_status_transition, StatusTransition, Subject, Suggestion, SuggestionStatus, COLUMNS,
     DEFAULT_VERIFICATION_WINDOW_MINUTES,
@@ -1186,11 +1186,8 @@ async fn start_picked_runbook(
         now,
     )
     .await;
-    // A run that was written and could not be queued was failed at once: the fix links it, and
-    // its verification reads that it failed.
     let execution_id = match started {
         Ok(Ok(started)) => Some(started.execution_id),
-        Ok(Err(StartRefusal::NotQueued(execution_id))) => Some(execution_id),
         Ok(Err(refusal)) => {
             tracing::warn!(suggestion_id = %fix.id, runbook_id = %runbook.id, "AI: the runbook OneUptime AI picked was not started: {refusal}");
             None

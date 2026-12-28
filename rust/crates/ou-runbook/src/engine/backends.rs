@@ -12,6 +12,13 @@ use ou_http_kit::{clean_header_name, clean_header_value, url_encoded_form};
 pub trait RunbookQueueDispatcher: Send + Sync + std::fmt::Debug {
     /// Enqueues an execution check/resume job with optional `delay`.
     async fn enqueue(&self, job: QueuedRunbookJob) -> Result<(), String>;
+
+    /// Whether this dispatcher writes directly to PostgreSQL's `ou_jobs` table, allowing
+    /// [`crate::RunbookExecutionEngine::start_execution_by`] to insert the `RunbookExecution`
+    /// row and enqueue its `Runbook:Execute` job in a single database transaction (#21717).
+    fn uses_pg_jobs_table(&self) -> bool {
+        false
+    }
 }
 
 /// Production queue dispatcher backed by `ou_jobs::PgJobQueue` (ADR-002).
@@ -41,6 +48,10 @@ impl RunbookQueueDispatcher for PgRunbookQueueDispatcher {
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    fn uses_pg_jobs_table(&self) -> bool {
+        true
     }
 }
 

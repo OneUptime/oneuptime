@@ -204,20 +204,14 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
         assert!(!not_queued.started);
         assert_eq!(not_queued.status, "Failed");
         assert_eq!(not_queued.error.as_deref(), Some(why));
-        let ended: (String, String, Option<String>) = sqlx::query_as(
-            r#"SELECT "_id"::text, "status", "failureReason"
-               FROM "RunbookExecution" WHERE "runbookId" = $1"#,
-        )
-        .bind(rb_id)
-        .fetch_one(&live_pool)
-        .await?;
+        let remaining_runs: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+                .bind(rb_id)
+                .fetch_one(&live_pool)
+                .await?;
         assert_eq!(
-            ended,
-            (
-                not_queued.execution_id,
-                "Failed".to_string(),
-                Some(why.to_string())
-            )
+            remaining_runs, 0,
+            "failed enqueue must roll back the RunbookExecution insert"
         );
 
         // Refusing RunbookExecution insert exercises create error mapping!

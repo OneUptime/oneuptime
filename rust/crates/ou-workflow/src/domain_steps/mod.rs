@@ -14,6 +14,7 @@ use std::ops::RangeInclusive;
 
 use async_trait::async_trait;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
+use ou_model_hooks::runbook_starter::{runbook_name_snapshot, RUNBOOK_STUCK_AFTER_MINUTES};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -761,8 +762,6 @@ pub async fn run_runbook_step(
     }
 }
 
-const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
-
 async fn start_runbook_with_model_store(
     req: RunbookStartRequest,
     ctx: &ComponentRunContext<'_>,
@@ -801,13 +800,7 @@ async fn start_runbook_with_model_store(
             )),
         });
     }
-    let name_snapshot: String = runbook
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(100).collect())
-        .unwrap_or_else(|| "Runbook".to_string());
+    let name_snapshot = runbook_name_snapshot(runbook.get("name").and_then(Value::as_str));
 
     let mut data = Map::new();
     data.insert("projectId".to_string(), Value::String(req.project_id));
@@ -821,7 +814,7 @@ async fn start_runbook_with_model_store(
     data.insert(
         "stuckAfter".to_string(),
         Value::String(
-            (ctx.now + chrono::Duration::minutes(RUNBOOK_LOST_QUEUE_MINUTES)).to_rfc3339(),
+            (ctx.now + chrono::Duration::minutes(RUNBOOK_STUCK_AFTER_MINUTES)).to_rfc3339(),
         ),
     );
     data.insert("requeueCount".to_string(), json!(0));

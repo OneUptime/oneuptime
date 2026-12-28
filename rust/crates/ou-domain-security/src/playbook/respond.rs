@@ -25,9 +25,8 @@ use ou_db_ch::{
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
 };
-use ou_db_pg::{find_table, InteractionProps, UserType};
+use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::security_case_event_evidence::{add_events_as_root, EventReference};
-use ou_domain_platform::security_data_hooks::common::enqueue_runbook_execution_job;
 use ou_domain_platform::security_playbook_ai_fix::{
     fix_data_security_case, fix_telemetry_exceptions, PlaybookExceptionToFix, MAX_FIXED_EXCEPTIONS,
 };
@@ -39,7 +38,13 @@ use ou_domain_platform::security_signals::entities::{
     ENTITY_IP_ADDRESS, ENTITY_PROCESS, ENTITY_URL, ENTITY_USER,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::runbook_execution::run_started_by;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
+pub use ou_model_hooks::runbook_starter::RUNBOOK_RUN_NOT_QUEUED_REASON;
+use ou_model_hooks::runbook_starter::{
+    is_project_unblocked, runbook_name_snapshot, start_runbook_execution_tx, NewRunbookExecution,
+    RunbookStartError,
+};
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -65,11 +70,6 @@ const EVIDENCE_WINDOW_PADDING_HOURS: i64 = 1;
 const MAX_EVIDENCE_WINDOW_DAYS: i64 = 30;
 /// Lookback before the evidence window for browser sessions (`SESSION_LOOKBACK_IN_HOURS`).
 const SESSION_LOOKBACK_HOURS: i64 = 24;
-/// How long a newly queued runbook waits before stuck recovery looks at it.
-const RUNBOOK_STUCK_AFTER_MINUTES: i64 = 10;
-/// Failure reason written if a runbook execution could not be queued (`RUNBOOK_RUN_NOT_QUEUED_REASON`).
-pub const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
-    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
 /// Exception fingerprint attribute on `SecurityEventItemV1`.
 const EXCEPTION_FINGERPRINT_ATTR: &str = "oneuptime.exception.fingerprint";
 
@@ -507,12 +507,21 @@ impl StepContext<'_> {
         let runbook_id: Uuid = row
             .try_get("_id")
             .map_err(|error| format!("Runbook id read failed: {error}"))?;
-        let runbook_name: String = row
-            .try_get::<Option<String>, _>("name")
-            .ok()
-            .flatten()
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Runbook".to_string());
+        let runbook_name = runbook_name_snapshot(
+            row.try_get::<Option<String>, _>("name")
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
+        if !is_project_unblocked(&self.deps.pool, self.case.project_id)
+            .await
+            .map_err(|error| format!("The project could not be read: {error}"))?
+        {
+            return Ok(Outcome::failed(describe_runbook_refusal(
+                RunbookStartRefusal::ProjectBlocked,
+                &runbook_name,
+            )));
+        }
         let is_enabled: Option<bool> = row.try_get("isEnabled").ok().flatten();
         if is_enabled == Some(false) {
             return Ok(Outcome::failed(describe_runbook_refusal(
@@ -575,84 +584,53 @@ impl StepContext<'_> {
         );
 
         let now = Utc::now();
-        let stuck_after = now + Duration::minutes(RUNBOOK_STUCK_AFTER_MINUTES);
-        let name_snapshot: String = runbook_name.chars().take(100).collect();
-        let mut record = Map::from_iter([
-            ("projectId".to_string(), json!(self.case.project_id)),
-            ("runbookId".to_string(), json!(runbook_id)),
-            ("runbookNameSnapshot".to_string(), json!(name_snapshot)),
-            ("status".to_string(), json!("Scheduled")),
-            ("stepExecutions".to_string(), Value::Array(step_executions)),
-            ("triggerType".to_string(), json!("SecurityPlaybook")),
-            (
-                "triggerDetails".to_string(),
-                json!({
-                    "securityCaseId": self.case.id.to_string(),
-                    "caseNumber": self.case.number,
-                    "playbookName": self.run.playbook_name,
-                    "playbookRunId": self.run.id.to_string(),
-                }),
-            ),
-            ("inputs".to_string(), Value::Object(built.inputs)),
-            (
-                "stuckAfter".to_string(),
-                json!(stuck_after.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            ),
-            ("requeueCount".to_string(), json!(0)),
-        ]);
-        let mut create_props = InteractionProps::root();
-        if let Some(user_id) = self.run.triggered_by_user_id {
-            record.insert("triggeredByUserId".to_string(), json!(user_id));
-            create_props.user_id = Some(user_id.to_string());
-            create_props.user_type = UserType::User;
-        }
-
-        let executions =
-            find_table("RunbookExecution").ok_or("The RunbookExecution table is not known.")?;
-        let created = self
-            .deps
-            .service
-            .create(executions, record, &create_props, Vec::new())
-            .await
-            .map_err(|error| format!("The runbook execution could not be created: {error}"))?;
-        let execution_id = created
-            .record
-            .get("_id")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .ok_or("The runbook execution was created without an id.")?;
-
-        if let Err(error) = enqueue_runbook_execution_job(&self.deps.pool, execution_id, now).await
+        let new_run = NewRunbookExecution {
+            execution_id: None,
+            project_id: self.case.project_id,
+            runbook_id,
+            runbook_name: Some(runbook_name.as_str()),
+            step_executions,
+            trigger_type: "SecurityPlaybook",
+            trigger_details: Some(json!({
+                "securityCaseId": self.case.id.to_string(),
+                "caseNumber": self.case.number,
+                "playbookName": self.run.playbook_name,
+                "playbookRunId": self.run.id.to_string(),
+            })),
+            inputs: Value::Object(built.inputs),
+            incident_id: None,
+            alert_id: None,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: self.run.triggered_by_user_id,
+            now,
+        };
+        let by = run_started_by(self.run.triggered_by_user_id);
+        let execution_id = match start_runbook_execution_tx(
+            &self.deps.pool,
+            Some(&self.deps.service),
+            &by,
+            &new_run,
+        )
+        .await
         {
-            tracing::error!(
-                %runbook_id,
-                %execution_id,
-                %error,
-                "RunbookStarter: runbook execution could not be queued; failing it."
-            );
-            if let Err(rollback_error) = sqlx::query(
-                r#"UPDATE "RunbookExecution"
-                   SET "status" = 'Failed', "completedAt" = NOW(), "failureReason" = $2,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(execution_id)
-            .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
-            .execute(&self.deps.pool)
-            .await
-            {
-                tracing::warn!(
+            Ok(id) => id,
+            Err(RunbookStartError::Queue(error)) => {
+                tracing::error!(
                     %runbook_id,
-                    %execution_id,
-                    error = %rollback_error,
-                    "RunbookStarter: could not mark unqueued RunbookExecution as Failed"
+                    %error,
+                    "RunbookStarter: runbook execution could not be queued; transaction rolled back."
                 );
+                return Ok(Outcome::failed(describe_runbook_refusal(
+                    RunbookStartRefusal::NotQueued,
+                    &runbook_name,
+                )));
             }
-            return Ok(Outcome::failed(describe_runbook_refusal(
-                RunbookStartRefusal::NotQueued,
-                &runbook_name,
-            )));
-        }
+            Err(RunbookStartError::Insert(error) | RunbookStartError::Transaction(error)) => {
+                return Err(format!(
+                    "The runbook execution could not be created: {error}"
+                ));
+            }
+        };
 
         let url = DashboardUrl::from_env(&self.deps.env).add_route(&format!(
             "/{}/runbooks/{runbook_id}/executions/{execution_id}",

@@ -510,3 +510,74 @@ async fn an_approval_after_a_step_is_asked_before_the_next_whatever_starts_the_r
     }
     Ok(())
 }
+
+/// Regression test for `#21717`: `RunbookExecutionEngine::start_execution` backed by PostgreSQL +
+/// `PgRunbookQueueDispatcher` writes the `RunbookExecution` row and its `Runbook:Execute` job in
+/// a single transaction, audits every committed start, and rolls back cleanly with no orphaned
+/// row or audit entry if `ou_jobs` rejects the enqueue.
+#[tokio::test]
+async fn pg_backed_engine_start_writes_run_and_job_in_one_transaction_and_audits() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool).await?;
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let queue = Arc::new(ou_runbook::PgRunbookQueueDispatcher::new(
+        ou_jobs::PgJobQueue::new(pool.clone()),
+    ));
+    let engine = RunbookExecutionEngine::new(
+        queue,
+        Arc::new(ou_runbook::DefaultWorkerStepExecutor::default()),
+    )
+    .with_pg_store(Arc::clone(&store));
+    engine.set_records(Arc::clone(&world.service));
+    let rb = store
+        .get_runbook(world.runbook)
+        .await?
+        .ok_or("no runbook")?;
+    engine.upsert_runbook(rb);
+
+    let req = || StartRunbookRequest {
+        runbook_id: world.runbook,
+        project_id: world.project,
+        trigger_type: RunbookTriggerType::Webhook,
+        trigger_details: None,
+        inputs_body: None,
+        raw_body_len: None,
+        incident_id: None,
+        alert_id: None,
+        scheduled_maintenance_id: None,
+        triggered_by_user_id: None,
+    };
+
+    // 1. Committed start inserts both RunbookExecution and ou_jobs row and audits the start.
+    let started = engine.start_execution(req(), Utc::now()).await?;
+    let queued: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'Runbook' AND "payload" ->> 'runbookExecutionId' = $1"#,
+    )
+    .bind(started.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued, 1);
+    assert_eq!(world.starts_in_audit_log().len(), 1);
+
+    // 2. When ou_jobs rejects the enqueue, the transaction rolls back cleanly.
+    sqlx::query(r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_none" CHECK (FALSE) NOT VALID"#)
+        .execute(&pool)
+        .await?;
+    let err = engine.start_execution(req(), Utc::now()).await;
+    assert!(
+        matches!(err, Err(ou_runbook::EngineError::QueueDispatchFailed(_))),
+        "expected QueueDispatchFailed, got: {err:?}"
+    );
+    let total_runs: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution" WHERE "runbookId" = $1"#)
+            .bind(world.runbook)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        total_runs, 1,
+        "failed enqueue must roll back the RunbookExecution insert"
+    );
+    assert_eq!(world.starts_in_audit_log().len(), 1);
+    Ok(())
+}
