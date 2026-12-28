@@ -1219,6 +1219,58 @@ async fn a_self_hosted_server_signs_up_an_address_at_a_disposable_service() -> T
     Ok(())
 }
 
+/// While sign-up is turned off, an invited person posting the Accounts page's
+/// typed `{ "_type": "Email", "value": ... }` payload still receives their
+/// completion link.
+async fn while_sign_up_is_off_an_invited_typed_email_envelope_still_gets_its_link() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    app.store.set_global_settings(GlobalAuthSettings {
+        disable_signup: true,
+        ..GlobalAuthSettings::default()
+    });
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    let mut account = user("invited-typed@example.com", &password())?;
+    account.password_hash = String::new();
+    account.password_salt = None;
+    app.store.upsert_user(account).await?;
+    app.store.seed_invitation(InvitationRecord {
+        token: Uuid::new_v4().to_string(),
+        email: "invited-typed@example.com".to_string(),
+        project_id: PROJECT.to_string(),
+        team_id: TEAM.to_string(),
+        accepted: false,
+    });
+
+    let typed_body = json!({
+        "data": {
+            "name": { "_type": "Name", "value": "Ada Lovelace" },
+            "email": { "_type": "Email", "value": "  Invited-Typed@Example.com  " },
+            "password": { "_type": "HashedString", "value": password() },
+        },
+        "miscDataProps": {},
+    });
+    let (status, _, answer) = app.post("/api/identity/signup", typed_body).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let turned_off = answer["message"].as_str().unwrap_or_default();
+    assert!(turned_off.starts_with("Sign up is turned off"), "{answer}");
+
+    let mail = app.outbox().await?;
+    let sent: Vec<_> = mail
+        .iter()
+        .map(|mail| (mail.kind, mail.to.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            AccountMailKind::CompleteRegistration,
+            "invited-typed@example.com"
+        )]
+    );
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     an_address_at_a_blocked_domain_makes_no_account_on_any_server,
     on_cloud_a_disposable_address_makes_no_account_and_is_told_why,
@@ -1246,5 +1298,6 @@ ou_auth::twin_tests!(
     a_sign_up_waits_while_the_servers_email_settings_cannot_be_read,
     an_invited_account_is_claimed_through_its_emailed_link_alone,
     while_sign_up_is_off_only_somebody_invited_is_sent_a_link,
+    while_sign_up_is_off_an_invited_typed_email_envelope_still_gets_its_link,
     enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );

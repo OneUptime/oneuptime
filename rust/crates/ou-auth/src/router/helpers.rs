@@ -590,34 +590,73 @@ pub(super) async fn send_verification_email(
     state: &IdentityAppState,
     user: &UserRecord,
 ) -> Result<(), AuthError> {
-    send_verification_email_of_kind(state, user, AccountMailKind::VerifyEmail).await
+    let token = mint_email_link(state, user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
+    state
+        .mailer
+        .send(verification_email_message(
+            state,
+            user,
+            AccountMailKind::VerifyEmail,
+            &token,
+        ))
+        .await;
+    Ok(())
 }
 
-/// Mails `user` a fresh sign-up welcome verification link (used when resending
-/// the email from an initial sign-up attempt).
-pub(super) async fn send_sign_up_verification_email(
+/// Fallible verification email delivery for resend endpoints: removes the
+/// minted link and answers 503 if the mail server refuses delivery, so the
+/// resend fence is released and the caller can try again immediately.
+pub(super) async fn try_send_verification_email(
     state: &IdentityAppState,
     user: &UserRecord,
 ) -> Result<(), AuthError> {
-    send_verification_email_of_kind(state, user, AccountMailKind::SignUpWelcome).await
+    try_send_verification_email_of_kind(state, user, AccountMailKind::VerifyEmail).await
 }
 
-async fn send_verification_email_of_kind(
+/// Fallible sign-up welcome verification link delivery for sign-up resend
+/// endpoints.
+pub(super) async fn try_send_sign_up_verification_email(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    try_send_verification_email_of_kind(state, user, AccountMailKind::SignUpWelcome).await
+}
+
+/// 503 error returned when a resend email cannot be delivered right now.
+pub(super) fn verification_mail_unavailable() -> AuthError {
+    let (_, message) = IdentityRateLimitBucket::VerificationEmailResend.refusal_messages();
+    AuthError::ServiceUnavailable(message.to_string())
+}
+
+fn verification_email_message(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    kind: AccountMailKind,
+    token: &str,
+) -> AccountMail {
+    let server = state.config.server_address();
+    AccountMail {
+        kind,
+        to: user.email.clone(),
+        subject: "Please verify email.".to_string(),
+        link: Some(format!("{server}/accounts/verify-email/{token}")),
+    }
+}
+
+async fn try_send_verification_email_of_kind(
     state: &IdentityAppState,
     user: &UserRecord,
     kind: AccountMailKind,
 ) -> Result<(), AuthError> {
     let token = mint_email_link(state, user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
-    let server = state.config.server_address();
-    state
-        .mailer
-        .send(AccountMail {
-            kind,
-            to: user.email.clone(),
-            subject: "Please verify email.".to_string(),
-            link: Some(format!("{server}/accounts/verify-email/{token}")),
-        })
-        .await;
+    let mail = verification_email_message(state, user, kind, &token);
+    if let Err(error) = state.mailer.try_send(mail).await {
+        tracing::warn!(%error, user_id = %user.id, "Verification email could not be delivered.");
+        if let Err(cleanup) = state.store.delete_email_verification_token(&token).await {
+            tracing::warn!(%cleanup, "Unsent email verification token could not be deleted.");
+        }
+        return Err(verification_mail_unavailable());
+    }
     Ok(())
 }
 

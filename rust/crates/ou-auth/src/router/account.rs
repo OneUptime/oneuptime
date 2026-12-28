@@ -115,9 +115,9 @@ pub(super) async fn handle_signup(
             .is_some_and(|(given, expected)| first_admin::setup_token_matches(expected, given));
     if settings.disable_signup && !is_creating_first_admin && registration_token.is_none() {
         let data = payload_data(&body);
-        if let Some(raw_email) = field_str(data, "email")
-            .map(str::trim)
-            .filter(|e| !e.is_empty() && is_valid_email(e))
+        if let Some(raw_email) = request_fields::email(data, "email")
+            .ok()
+            .filter(|e| is_valid_email(e))
             .map(str::to_ascii_lowercase)
         {
             let bg_state = state.clone();
@@ -681,6 +681,16 @@ pub(super) async fn email_the_address(
     sign_up_attempt::record(&*state.challenges, &attempt_id, &user_id, kind).await
 }
 
+fn account_already_exists_mail(state: &IdentityAppState, user: &UserRecord) -> AccountMail {
+    let server = state.config.server_address();
+    AccountMail {
+        kind: AccountMailKind::AccountAlreadyExists,
+        to: user.email.clone(),
+        subject: format!("You already have a {PRODUCT_NAME} account"),
+        link: Some(format!("{server}/accounts/login")),
+    }
+}
+
 /// Tells an account that has signed up that somebody signed up with its
 /// address (`AuthenticationEmail.sendAccountAlreadyExistsEmail`), when, from
 /// where and on which device: its owner tells their own from a stranger's.
@@ -689,15 +699,43 @@ pub(super) async fn send_account_already_exists(
     user: &UserRecord,
     origin: &RequestOrigin,
 ) {
-    let server = state.config.server_address();
-    let mail = AccountMail {
-        kind: AccountMailKind::AccountAlreadyExists,
-        to: user.email.clone(),
-        subject: format!("You already have a {PRODUCT_NAME} account"),
-        link: Some(format!("{server}/accounts/login")),
-    };
+    let mail = account_already_exists_mail(state, user);
     let asked_from = written_for(user, origin);
     state.mailer.send_asked_from(mail, asked_from).await;
+}
+
+/// Fallible delivery of the "already have an account" email for sign-up
+/// resends, returning 503 so the resend fence is released on mail failure.
+async fn try_send_account_already_exists(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    origin: &RequestOrigin,
+) -> Result<(), AuthError> {
+    let mail = account_already_exists_mail(state, user);
+    let asked_from = written_for(user, origin);
+    if let Err(error) = state.mailer.try_send_asked_from(mail, asked_from).await {
+        tracing::warn!(%error, user_id = %user.id, "Account already exists email could not be delivered.");
+        return Err(verification_mail_unavailable());
+    }
+    Ok(())
+}
+
+async fn complete_registration_mail_with_token(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(String, AccountMail), AuthError> {
+    let token = mint_email_link(state, user, REGISTRATION_LINK_EXPIRY_DAYS).await?;
+    let server = state.config.server_address();
+    let email = encode_uri_component(&user.email);
+    let mail = AccountMail {
+        kind: AccountMailKind::CompleteRegistration,
+        to: user.email.clone(),
+        subject: format!("Finish setting up your {PRODUCT_NAME} account"),
+        link: Some(format!(
+            "{server}/accounts/register?email={email}&token={token}"
+        )),
+    };
+    Ok((token, mail))
 }
 
 /// An account nobody has signed up to yet, sent a new link to finish setting
@@ -706,17 +744,26 @@ pub(super) async fn complete_registration_mail(
     state: &IdentityAppState,
     user: &UserRecord,
 ) -> Result<AccountMail, AuthError> {
-    let token = mint_email_link(state, user, REGISTRATION_LINK_EXPIRY_DAYS).await?;
-    let server = state.config.server_address();
-    let email = encode_uri_component(&user.email);
-    Ok(AccountMail {
-        kind: AccountMailKind::CompleteRegistration,
-        to: user.email.clone(),
-        subject: format!("Finish setting up your {PRODUCT_NAME} account"),
-        link: Some(format!(
-            "{server}/accounts/register?email={email}&token={token}"
-        )),
-    })
+    complete_registration_mail_with_token(state, user)
+        .await
+        .map(|(_, mail)| mail)
+}
+
+/// Fallible delivery of the "finish setting up your account" link for sign-up
+/// resends: deletes the minted token and returns 503 if mail delivery fails.
+async fn try_send_complete_registration(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    let (token, mail) = complete_registration_mail_with_token(state, user).await?;
+    if let Err(error) = state.mailer.try_send(mail).await {
+        tracing::warn!(%error, user_id = %user.id, "Complete registration email could not be delivered.");
+        if let Err(cleanup) = state.store.delete_email_verification_token(&token).await {
+            tracing::warn!(%cleanup, "Unsent registration link token could not be deleted.");
+        }
+        return Err(verification_mail_unavailable());
+    }
+    Ok(())
 }
 
 /// A new link emailed to `user`'s address, working for `days`
@@ -1353,7 +1400,7 @@ pub(super) async fn resend_verification_email(
         } => return Ok(reply(false, false, retry_after_seconds)),
         ResendDecision::Allowed => {}
     }
-    let send = send_verification_email(state, &user);
+    let send = try_send_verification_email(state, &user);
     let sent = send_behind_resend_fence(state, &user.id, now, send).await?;
     if sent {
         tracing::info!(user_id = %user.id, "Verification email resent");
@@ -1455,15 +1502,13 @@ pub(super) async fn send_sign_up_email_again(
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     if kind == SignUpAttemptKind::NewAccount {
-        return send_sign_up_verification_email(state, user).await;
+        return try_send_sign_up_verification_email(state, user).await;
     }
     if user.password_hash.is_empty() {
-        let mail = complete_registration_mail(state, user).await?;
-        state.mailer.send(mail).await;
+        try_send_complete_registration(state, user).await
     } else {
-        send_account_already_exists(state, user, origin).await;
+        try_send_account_already_exists(state, user, origin).await
     }
-    Ok(())
 }
 
 /// The cache key of the fence a resend for `user_id` claims.

@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
-use ou_auth::account_mail::AccountMailKind;
+use ou_auth::account_mail::{AccountMailError, AccountMailKind};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::oidc::is_valid_email;
 use ou_auth::passkeys::{ChallengeStore, FailingChallengeStore, InMemoryChallengeStore};
@@ -842,6 +842,116 @@ async fn a_sign_up_email_that_did_not_go_is_not_waited_for() -> TestResult {
     Ok(())
 }
 
+async fn a_failed_mail_delivery_on_sign_up_resend_returns_503_and_does_not_burn_cooldown_or_cap(
+) -> TestResult {
+    let app = App::cloud()?;
+    let issued = Utc::now() - Duration::minutes(10);
+    let unavailable = "Unable to send a verification email right now. Please try again shortly.";
+
+    // 1. New account (SignUpWelcome)
+    let ada = unverified(&app, "ada@example.com").await?;
+    let token_new = attempt(
+        &app,
+        &ada,
+        "ada@example.com",
+        SignUpAttemptKind::NewAccount,
+        issued,
+        &[],
+    )
+    .await?;
+
+    // 2. Unclaimed invited account (CompleteRegistration)
+    let mut grace_user = user("grace@example.com", "unused")?;
+    grace_user.password_hash = String::new();
+    grace_user.password_salt = None;
+    let grace = grace_user.id.clone();
+    app.store.upsert_user(grace_user).await?;
+    let token_unclaimed = attempt(
+        &app,
+        &grace,
+        "grace@example.com",
+        SignUpAttemptKind::UnclaimedAccount,
+        issued,
+        &[],
+    )
+    .await?;
+
+    // 3. Existing registered account (AccountAlreadyExists via try_send_asked_from)
+    let linus_user = user("linus@example.com", "Existing-Password-1")?;
+    let linus = linus_user.id.clone();
+    app.store.upsert_user(linus_user).await?;
+    let token_existing = attempt(
+        &app,
+        &linus,
+        "linus@example.com",
+        SignUpAttemptKind::ExistingAccount,
+        issued,
+        &[],
+    )
+    .await?;
+
+    let cases = [
+        (&ada, &token_new, AccountMailKind::SignUpWelcome, true),
+        (
+            &grace,
+            &token_unclaimed,
+            AccountMailKind::CompleteRegistration,
+            true,
+        ),
+        (
+            &linus,
+            &token_existing,
+            AccountMailKind::AccountAlreadyExists,
+            false,
+        ),
+    ];
+
+    for (user_id, token, expected_kind, mints_link) in cases {
+        let before_tokens = app
+            .store
+            .email_verification_send_times(user_id, Utc::now() - Duration::hours(1), 20)
+            .await?;
+        let before_outbox = app.outbox().await?.len();
+
+        app.mailer
+            .set_try_send_error(Some(AccountMailError::DeliveryFailed(
+                "SMTP connection refused".to_string(),
+            )));
+        for _ in 0..2 {
+            assert_eq!(
+                resend(&app, token).await?,
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({ "error": unavailable })
+                )
+            );
+        }
+        assert_eq!(app.outbox().await?.len(), before_outbox);
+        let record = sign_up_attempt::read(&*app.state.challenges, &attempt_of(token)?).await?;
+        assert_eq!(record.map(|record| record.resent_at.len()), Some(0));
+        if mints_link {
+            let after_fail_tokens = app
+                .store
+                .email_verification_send_times(user_id, Utc::now() - Duration::hours(1), 20)
+                .await?;
+            assert_eq!(after_fail_tokens.len(), before_tokens.len());
+        }
+
+        // Mail recovers: retry immediately succeeds and sends the expected template.
+        app.mailer.set_try_send_error(None);
+        assert_eq!(resend(&app, token).await?, reply(true, false, 60));
+        let sent = app.outbox().await?;
+        assert_eq!(sent.len(), before_outbox + 1);
+        assert_eq!(
+            sent.last().map(|mail| mail.kind),
+            Some(expected_kind),
+            "{expected_kind:?}"
+        );
+    }
+    assert_eq!(app.mailer.origins().len(), 1);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_new_account_is_sent_its_verification_link_again,
     what_a_sign_up_sent_is_what_is_sent_again,
@@ -853,4 +963,5 @@ ou_auth::twin_tests!(
     a_sign_up_resend_without_its_cache_is_refused,
     a_sign_up_resend_that_cannot_be_counted_still_sends,
     a_sign_up_email_that_did_not_go_is_not_waited_for,
+    a_failed_mail_delivery_on_sign_up_resend_returns_503_and_does_not_burn_cooldown_or_cap,
 );
