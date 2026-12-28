@@ -468,3 +468,151 @@ async fn deleting_project_monitor_rules_or_nested_groups_hides_published_images(
     );
     Ok(())
 }
+
+/// Regression for #21738: when one surface table cannot be read (e.g. lock timeout while an
+/// ACCESS EXCLUSIVE lock is held on `StatusPageGroup`) during an update that removes an image
+/// from an incident, the image MUST stay public (`File.isPublic = true`) because it is still
+/// shown on `StatusPageGroup`, and the failure must be logged. Once the lock clears and the last
+/// reference is removed, the image becomes private as normal.
+#[tokio::test]
+async fn failed_surface_read_during_update_keeps_still_shown_image_public() -> TestResult {
+    let (database, pool, _service) = ou_testkit::or_skip!(seeded().await?);
+    let root = InteractionProps::root();
+    let page_id = Uuid::parse_str(PAGE)?;
+    let project_id = Uuid::parse_str(PROJECT)?;
+
+    // Build a service pool with a short lock_timeout (150ms) so locking StatusPageGroup fails
+    // deterministically and quickly just like a 3s lock_timeout in production.
+    let short_opts: sqlx::postgres::PgConnectOptions = database.url().parse()?;
+    let short_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(short_opts.options([("jit", "off"), ("lock_timeout", "150ms")]))
+        .await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(short_pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+
+    let file_id = Uuid::new_v4();
+    let token = "aa99887766554433221100ffeeddccbb";
+    let markdown_with_img = format!("See screenshot ![shot](/api/file/image/access-token/{token})");
+
+    sqlx::query(
+        r#"INSERT INTO "File" (_id, version, "projectId", "createdByUserId", name, file, "fileType", slug, "isPublic", "imageAccessToken")
+           VALUES ($1, 1, $2, $3::uuid, 'shot.png', '\x89504e47', 'image/png', $4, true, $5)"#,
+    )
+    .bind(file_id)
+    .bind(project_id)
+    .bind(ADA)
+    .bind(file_id.to_string())
+    .bind(token)
+    .execute(&pool)
+    .await?;
+
+    // StatusPageGroup shows the same image on the status page.
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageGroup" (_id, version, "projectId", "statusPageId", name, slug, description, "order")
+           VALUES ($1, 1, $2, $3, 'Core', 'core-lock-test', $4, 1)"#,
+    )
+    .bind(group_id)
+    .bind(project_id)
+    .bind(page_id)
+    .bind(&markdown_with_img)
+    .execute(&pool)
+    .await?;
+
+    // Visible Incident also shows the same image.
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (_id, version, "projectId", name, slug, color, "isCreatedState", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'inv-lock', '#ff0000', true, 1)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order")
+           VALUES ($1, 1, $2, 'Major', 'maj-lock', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (_id, version, "projectId", title, description, slug, "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage")
+           VALUES ($1, 1, $2, 'Outage', $3, $4, $5, $6, true)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(&markdown_with_img)
+    .bind(format!("inc-lock-{}", inc_id.simple()))
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+
+    // Hold ACCESS EXCLUSIVE lock on StatusPageGroup in another transaction while updating Incident.
+    let mut locker = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "StatusPageGroup" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *locker)
+        .await?;
+
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
+    service
+        .update_one_by_id(
+            table("Incident")?,
+            inc_id,
+            row(json!({ "description": "Image removed from incident" })),
+            None,
+            &root,
+        )
+        .await?;
+    drop(listening);
+
+    locker.rollback().await?;
+
+    // Image MUST still be public because StatusPageGroup could not be read during the lock.
+    let still_public: bool = sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE _id = $1"#)
+        .bind(file_id)
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        still_public,
+        "failed surface read must keep File.isPublic = true instead of hiding still-shown images"
+    );
+    assert!(
+        log.lines()
+            .iter()
+            .any(|line| line.contains("Could not tell whether images are still shown")),
+        "failed surface read must be logged, got: {:?}",
+        log.lines()
+    );
+
+    // Once the lock is gone and the group also drops the image, it becomes private cleanly.
+    service
+        .update_one_by_id(
+            table("StatusPageGroup")?,
+            group_id,
+            row(json!({ "description": "Image removed from group too" })),
+            None,
+            &root,
+        )
+        .await?;
+    let after_last_removed: bool =
+        sqlx::query_scalar(r#"SELECT "isPublic" FROM "File" WHERE _id = $1"#)
+            .bind(file_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        !after_last_removed,
+        "after lock clears and last reference is removed, File.isPublic must become false"
+    );
+
+    short_pool.close().await;
+    Ok(())
+}
