@@ -55,7 +55,6 @@ use first_tries::FirstTries;
 use loading::PagingSwitches;
 use ou_base_api::signing_key::token_signing_key;
 use ou_cache::CacheBackend;
-use ou_config::escape::escape_html;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::milestones::ProjectMilestones;
@@ -69,7 +68,7 @@ use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
 };
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
 use ou_notifications::push_support::build_expo_push_client;
 use ou_notifications::rules::{
@@ -85,7 +84,6 @@ use ou_workers::external_calendars::{
 };
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
-use serde_json::{json, Map};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -1016,16 +1014,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
 
         let email = OutgoingEmail {
             to_email: person.user_email.trim().to_string(),
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars: Map::from_iter([
-                    ("subject".to_string(), json!(subject)),
-                    ("message".to_string(), json!(message)),
-                ]),
-                ..EmailEnvelope::default()
-            },
+            envelope: EmailEnvelope::simple_message(&subject, &message),
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {
@@ -1135,33 +1124,23 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 project_uuid
             )
         });
-        let link_html = settings_link
-            .as_deref()
-            .map(|href| {
-                format!(
-                    r#"<br/><br/><a href="{}">Review your notification rules</a>"#,
-                    escape_html(href)
-                )
-            })
-            .unwrap_or_default();
-        let message = format!(
-            "{} {verb} your on-call notification rules in {}.<br/><br/>{consequence}{link_html}",
-            escape_html(&actor_description),
-            escape_html(&project_name),
-        );
+        let mut message = SafeHtml::new()
+            .text(&actor_description)
+            .lit(" ")
+            .lit(verb)
+            .lit(" your on-call notification rules in ")
+            .text(&project_name)
+            .lit(".<br/><br/>")
+            .lit(consequence);
+        if let Some(href) = settings_link.as_deref() {
+            message = message
+                .lit("<br/><br/>")
+                .link(href, "Review your notification rules");
+        }
 
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(subject));
-        vars.insert("message".to_string(), json!(message));
         let email = OutgoingEmail {
             to_email: owner_email,
-            envelope: EmailEnvelope {
-                subject,
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                ..EmailEnvelope::default()
-            },
+            envelope: EmailEnvelope::simple_message(&subject, &message),
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {

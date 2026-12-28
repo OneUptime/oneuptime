@@ -35,7 +35,7 @@ use ou_notifications::custom_channel::{
     CustomChannelConfig, CustomChannelPageInput, CustomChannelPerson, CustomChannelRecord,
     CustomChannelReference, CustomChannelTestInput,
 };
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::PushDeliveryLevel;
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
@@ -58,7 +58,7 @@ use ou_runtime::job_places::WaitsOutside;
 use ou_workers::user_notifications::{
     ChannelDispatcher, NotificationAbout, WorkspaceDirectMessageBlocks,
 };
-use serde_json::{json, Map};
+use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1534,29 +1534,23 @@ impl LiveNotificationDispatcher {
 fn email_about_no_record(ctx: &MethodDeliveryContext<'_>) -> EmailEnvelope {
     let (project, clean_title) = (&ctx.content.project_name, ctx.clean_title);
     let subject = format!("ACTION REQUIRED: {} — {project}", fit(clean_title, 120));
-    let message = format!(
-        "<p>{}</p><p><a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a></p>",
-        escape_html(clean_title),
-        escape_html(&ctx.ack_link),
-        escape_html(&ctx.pass_on_link),
-    );
-    let mut vars = Map::new();
+    let message = SafeHtml::new()
+        .lit("<p>")
+        .text(clean_title)
+        .lit("</p><p>")
+        .link(&ctx.ack_link, "Acknowledge")
+        .lit(" | ")
+        .link(&ctx.pass_on_link, "Escalate")
+        .lit("</p>");
+    let mut envelope = EmailEnvelope::simple_message(&subject, &message);
     for (name, value) in [
-        ("subject", subject.as_str()),
-        ("preheader", &fit(clean_title, 140)),
-        ("projectName", project),
-        ("title", clean_title),
-        ("message", &message),
+        ("preheader", fit(clean_title, 140)),
+        ("projectName", project.clone()),
+        ("title", clean_title.to_string()),
     ] {
-        vars.insert(name.to_string(), json!(value));
+        envelope.vars.insert(name.to_string(), json!(value));
     }
-    EmailEnvelope {
-        subject,
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        ..EmailEnvelope::default()
-    }
+    envelope
 }
 
 /// The one record `page` is for, as its channels are found: none when it names none, or more

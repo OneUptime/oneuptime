@@ -14,9 +14,9 @@ use crate::pg::PgOnCallStore;
 use crate::state::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
-use ou_config::escape::escape_html;
 use ou_db_pg::project_people::owners;
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::email_templates::SafeHtml;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, JobDomain};
 use ou_workers::cron::HandlerError;
@@ -43,7 +43,7 @@ const MAX_LISTED: usize = 20;
 struct Digest {
     subject: String,
     /// HTML: every name in it is escaped.
-    message: String,
+    message: SafeHtml,
 }
 
 /// The owners of a project are to be emailed whom of its on-call people nobody can page.
@@ -209,26 +209,32 @@ fn digest_of(summary: &ReadinessSummary, project: &str, link: &str) -> Option<Di
             &not_delivered,
         ),
     ];
-    let link = escape_html(link);
-    let mut parts = vec![format!(
-        "This is the weekly on-call readiness check for {}. It lists people who are on an on-call policy and cannot be paged the way the policy assumes. You only get this email when there is something in it - a week with nothing wrong is a week with no email.",
-        escape_html(project)
-    )];
+    let mut parts = vec![SafeHtml::new()
+        .lit("This is the weekly on-call readiness check for ")
+        .text(project)
+        .lit(". It lists people who are on an on-call policy and cannot be paged the way the policy assumes. You only get this email when there is something in it - a week with nothing wrong is a week with no email.")];
     parts.extend(
         sections
             .iter()
             .filter(|(.., people)| !people.is_empty())
             .map(|(title, meaning, people)| {
                 let count = people.len();
-                format!(
-                    "<b>{title} ({count})</b><br/>{meaning}<br/>{}",
-                    list(people)
-                )
+                SafeHtml::new()
+                    .lit("<b>")
+                    .lit(title)
+                    .lit(" (")
+                    .text(&count.to_string())
+                    .lit(")</b><br/>")
+                    .lit(meaning)
+                    .lit("<br/>")
+                    .push(&list(people))
             }),
     );
-    parts.push(format!(
-        "The full picture, per person and per severity, is on the readiness page: <a href=\"{link}\">{link}</a>"
-    ));
+    parts.push(
+        SafeHtml::new()
+            .lit("The full picture, per person and per severity, is on the readiness page: ")
+            .link(link, link),
+    );
 
     let responders = |count: usize| {
         let plural = if count == 1 { "" } else { "s" };
@@ -253,23 +259,25 @@ fn digest_of(summary: &ReadinessSummary, project: &str, link: &str) -> Option<Di
     };
     Some(Digest {
         subject,
-        message: parts.join("<br/><br/>"),
+        message: SafeHtml::join(&parts, "<br/><br/>"),
     })
 }
 
 /// One line a person: who they are, and what is missing in the words readiness says it in.
-fn list(people: &[&PersonReadiness]) -> String {
-    let mut lines: Vec<String> = people
+fn list(people: &[&PersonReadiness]) -> SafeHtml {
+    let mut lines: Vec<SafeHtml> = people
         .iter()
         .take(MAX_LISTED)
         .map(|person| {
-            let mut line = format!("&bull; <b>{}</b>", escape_html(&person.user_name));
+            let mut line = SafeHtml::new()
+                .lit("&bull; <b>")
+                .text(&person.user_name)
+                .lit("</b>");
             if !person.user_email.is_empty() {
-                line.push_str(&format!(" ({})", escape_html(&person.user_email)));
+                line = line.lit(" (").text(&person.user_email).lit(")");
             }
             if !person.reasons.is_empty() {
-                let reasons = escape_html(&person.reasons.join("; "));
-                line.push_str(&format!(" &mdash; {reasons}"));
+                line = line.lit(" &mdash; ").text(&person.reasons.join("; "));
             }
             line
         })
@@ -279,11 +287,11 @@ fn list(people: &[&PersonReadiness]) -> String {
         .checked_sub(MAX_LISTED)
         .filter(|left| *left > 0)
     {
-        lines.push(format!(
-            "&bull; …and {others} more. The readiness page lists all of them."
-        ));
+        lines.push(SafeHtml::new().lit("&bull; ").text(&format!(
+            "…and {others} more. The readiness page lists all of them."
+        )));
     }
-    lines.join("<br/>")
+    SafeHtml::join(&lines, "<br/>")
 }
 
 fn unavailable(error: sqlx::Error) -> DomainError {
@@ -371,7 +379,7 @@ mod tests {
         let people = [gone, off.clone(), person("Ada", false), person("Bo", true)];
         let Digest { subject, message } = email(&people).unwrap_or(Digest {
             subject: String::new(),
-            message: String::new(),
+            message: SafeHtml::new(),
         });
         assert_eq!(
             subject,

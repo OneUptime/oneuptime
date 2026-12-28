@@ -12,13 +12,11 @@ use crate::paging_feed::channels::OnCallPageChannel;
 use crate::paging_feed::text::{STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_SKIPPED};
 use crate::readiness::who_turns_on;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
-use ou_config::escape::escape_html;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::installation_brand;
 use ou_notifications::rules::UserOnCallPageStatus;
-use serde_json::{json, Map};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -157,7 +155,7 @@ impl Became {
     }
 
     /// What the log says of each channel that did not take it, for an email.
-    fn why_not_taken(&self) -> Vec<String> {
+    fn why_not_taken(&self) -> Vec<SafeHtml> {
         let lines = match self {
             Self::NotTaken(lines) => lines.as_slice(),
             Self::SentOn(_) | Self::SwitchedOff | Self::NoMethod => &[],
@@ -167,7 +165,10 @@ impl Became {
             .iter()
             .map(|(channel, line)| {
                 let line = fit(line, LONGEST_LINE);
-                format!("{channel}: {}", escape_html(&brand.text(&line)))
+                SafeHtml::new()
+                    .text(channel)
+                    .lit(": ")
+                    .text(&brand.text(&line))
             })
             .collect()
     }
@@ -269,7 +270,7 @@ impl PageWithoutRule {
 
     /// What is wrong with the methods that their rules name and who sets it right, for an email
     /// to `reader`.
-    fn what_to_set_right(&self, reader: Reader) -> Vec<String> {
+    fn what_to_set_right(&self, reader: Reader) -> Vec<SafeHtml> {
         let unusable = match &self.why {
             NoRuleSends::Unusable { methods, .. } => methods.as_slice(),
             NoRuleSends::NoRule | NoRuleSends::ChannelsOff(_) => &[],
@@ -278,7 +279,7 @@ impl PageWithoutRule {
         let of_channels = who_turns_on(self.why.off());
         let of_channels = of_channels
             .iter()
-            .map(|sentence| format!("{}.", escape_html(sentence)));
+            .map(|sentence| SafeHtml::new().text(sentence).lit("."));
         of_methods.chain(of_channels).collect()
     }
 
@@ -403,7 +404,7 @@ impl DispatchChannel {
 /// An email, before it is addressed.
 struct Letter {
     subject: String,
-    message: String,
+    message: SafeHtml,
 }
 
 /// Whoever was paged, and where, for the emails.
@@ -442,26 +443,25 @@ fn letter_to_owners(
     paged: &Paged,
     policy: Option<(String, String)>,
 ) -> Letter {
-    let (project, severity) = (escape_html(&paged.project), escape_html(&page.severity));
     let noun = page.noun;
     let person = match &paged.name {
-        Some(name) => format!("{} ({})", escape_html(name), escape_html(&paged.email)),
-        None => escape_html(&paged.email),
+        Some(name) => format!("{name} ({})", paged.email),
+        None => paged.email.clone(),
     };
     let rules = rules_that_send_nothing(&page.why);
     let on_a_channel = ", and no verified notification method on a channel that is on";
     let (no_method, to_do) = match &page.why {
         NoRuleSends::NoRule => (
             " and no verified notification method to fall back on",
-            format!("Ask them to add a rule for {severity} {noun} in"),
+            format!("Ask them to add a rule for {} {noun} in", page.severity),
         ),
         NoRuleSends::ChannelsOff(_) => (
             on_a_channel,
-            format!("Switch that on again, or ask them to add a rule for {severity} {noun} on another channel in"),
+            format!("Switch that on again, or ask them to add a rule for {} {noun} on another channel in", page.severity),
         ),
         NoRuleSends::Unusable { .. } => (
             on_a_channel,
-            format!("Have that set right, or ask them to add a rule for {severity} {noun} with another method in"),
+            format!("Have that set right, or ask them to add a rule for {} {noun} with another method in", page.severity),
         ),
     };
     let nowhere = "so this page reached them on no channel at all. If they are the only responder on this escalation level, it reached nobody.";
@@ -491,24 +491,31 @@ fn letter_to_owners(
         Became::NoMethod => reached_nobody(format!("They have {rules}{no_method}, {nowhere}")),
     };
     let mut lines = vec![
-        format!("{person} was paged for a {severity} {noun} in {project}{went_out}."),
-        how,
+        SafeHtml::new()
+            .text(&person)
+            .lit(" was paged for a ")
+            .text(&page.severity)
+            .lit(" ")
+            .lit(noun)
+            .lit(" in ")
+            .text(&paged.project)
+            .text(&went_out)
+            .lit("."),
+        SafeHtml::new().text(&how),
     ];
     lines.extend(became.why_not_taken());
     lines.extend(page.what_to_set_right(Reader::AnOwner));
     if let Some((name, link)) = policy {
-        lines.push(format!(
-            r#"On-call policy: <a href="{}">{}</a>"#,
-            escape_html(&link),
-            escape_html(&name)
-        ));
+        lines.push(SafeHtml::new().lit("On-call policy: ").link(&link, &name));
     }
-    lines.push(format!(
-        "{to_do} User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it."
-    ));
+    lines.push(
+        SafeHtml::new()
+            .text(&to_do)
+            .lit(" User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it."),
+    );
     Letter {
         subject,
-        message: lines.join("<br/><br/>"),
+        message: SafeHtml::join(&lines, "<br/><br/>"),
     }
 }
 
@@ -519,38 +526,34 @@ fn letter_to_person(
     rules_link: &str,
 ) -> Letter {
     let paged = format!(
-        "You were paged for a {} {} in {}",
-        escape_html(&page.severity),
-        page.noun,
-        escape_html(project)
+        "You were paged for a {} {} in {project}",
+        page.severity, page.noun
     );
-    let link = escape_html(rules_link);
-    let link = format!(r#"<a href="{link}">{link}</a>"#);
     let could_not_reach_you = format!("A page in {project} could not reach you");
     let safety_net = "That fallback is a safety net, not a setting: it ignores everything you may have configured about how and when you want to be reached.";
     let is_off = matches!(page.why, NoRuleSends::ChannelsOff(_));
     let (subject, mut lines, to_do) = match (&page.why, became) {
         (why, Became::NotTaken(_)) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have {}. We tried the methods you verified instead, and none of them took it so far.", rules_that_send_nothing(why))],
+            vec![SafeHtml::new().text(&format!("{paged} and we could not deliver it. You have {}. We tried the methods you verified instead, and none of them took it so far.", rules_that_send_nothing(why)))],
             "Until that is set right, or you add another verified notification method, every page like it that is routed to you can be lost",
         ),
         (NoRuleSends::NoRule, Became::SentOn(channels)) => (
             format!("You were paged in {project} without a notification rule"),
             vec![
-                format!("{paged}, but you have no notification rule configured for it. We reached you on your verified {} instead.", list(channels)),
-                safety_net.to_string(),
+                SafeHtml::new().text(&format!("{paged}, but you have no notification rule configured for it. We reached you on your verified {} instead.", list(channels))),
+                SafeHtml::new().text(safety_net),
             ],
             "Set up a rule so future pages arrive the way you want them to",
         ),
         (NoRuleSends::NoRule, Became::SwitchedOff) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have no notification rule for it, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.")],
+            vec![SafeHtml::new().text(&format!("{paged} and we could not deliver it. You have no notification rule for it, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere."))],
             "Until you add a rule, every page like it that is routed to you is lost",
         ),
         (NoRuleSends::NoRule, Became::NoMethod) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere.")],
+            vec![SafeHtml::new().text(&format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere."))],
             "Until you add a verified notification method and a rule, every page routed to you is lost",
         ),
         (why, Became::SentOn(channels)) => (
@@ -559,8 +562,8 @@ fn letter_to_person(
                 if is_off { "channel" } else { "method" }
             ),
             vec![
-                format!("{paged}, but you have {}. We reached you on your verified {} instead.", rules_that_send_nothing(why), list(channels)),
-                safety_net.to_string(),
+                SafeHtml::new().text(&format!("{paged}, but you have {}. We reached you on your verified {} instead.", rules_that_send_nothing(why), list(channels))),
+                SafeHtml::new().text(safety_net),
             ],
             if is_off {
                 "Add a rule on another channel so future pages arrive the way you want them to"
@@ -570,7 +573,7 @@ fn letter_to_person(
         ),
         (why, Became::SwitchedOff) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", rules_that_send_nothing(why))],
+            vec![SafeHtml::new().text(&format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", rules_that_send_nothing(why)))],
             if is_off {
                 "Until you add a rule on another channel, every page like it that is routed to you is lost"
             } else {
@@ -579,7 +582,7 @@ fn letter_to_person(
         ),
         (why, Became::NoMethod) => (
             could_not_reach_you,
-            vec![format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", rules_that_send_nothing(why))],
+            vec![SafeHtml::new().text(&format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", rules_that_send_nothing(why)))],
             if is_off {
                 "Until you add a verified notification method on another channel, every page like it that is routed to you is lost"
             } else {
@@ -589,10 +592,15 @@ fn letter_to_person(
     };
     lines.extend(became.why_not_taken());
     lines.extend(page.what_to_set_right(Reader::Themselves));
-    lines.push(format!("{to_do}: {link}"));
+    lines.push(
+        SafeHtml::new()
+            .lit(to_do)
+            .lit(": ")
+            .link(rules_link, rules_link),
+    );
     Letter {
         subject,
-        message: lines.join("<br/><br/>"),
+        message: SafeHtml::join(&lines, "<br/><br/>"),
     }
 }
 
@@ -936,19 +944,9 @@ impl LiveNotificationDispatcher {
         email: String,
         letter: &Letter,
     ) -> bool {
-        let vars = Map::from_iter([
-            ("subject".to_string(), json!(letter.subject)),
-            ("message".to_string(), json!(letter.message)),
-        ]);
         let outgoing = OutgoingEmail {
             to_email: email,
-            envelope: EmailEnvelope {
-                subject: letter.subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                ..EmailEnvelope::default()
-            },
+            envelope: EmailEnvelope::simple_message(&letter.subject, &letter.message),
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {

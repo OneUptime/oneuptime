@@ -13,7 +13,7 @@ use super::affected_monitors::{
     monitors_that_say_so, start_telling_owners_of_monitors, EVENT_PROBE_STATUS_OF_MONITORS_CHANGED,
 };
 use super::connection_news::{all_told, change_id_of};
-use super::owner_notices::{probes_status_email, requests, send, Notice, ToldMonitor};
+use super::owner_notices::{probes_status_email, requests, send, Notice, NoticeEmail, ToldMonitor};
 use super::probe_status::ProbeFlipCandidate;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::build_whatsapp_payload;
@@ -115,8 +115,10 @@ fn notice(monitor: &ToldMonitor, news: ProbesNews) -> Notice {
     };
     Notice {
         subject: format!("[{status} Monitor Probes] {name}"),
-        email_template: "MonitorProbesStatus.hbs",
-        email_vars: probes_status_email(monitor, title, status),
+        email: NoticeEmail::Template {
+            template: "MonitorProbesStatus.hbs",
+            vars: probes_status_email(monitor, title, status),
+        },
         push_tag: "monitor-probe-status",
         whatsapp: Some(whatsapp),
         sentence,

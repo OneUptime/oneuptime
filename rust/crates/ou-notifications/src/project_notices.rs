@@ -9,11 +9,13 @@ use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_markdown::decode_character_references;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
+use crate::email_templates::SafeHtml;
 use crate::project_messaging::project_name;
 use crate::project_sending::{ProjectMessage, SenderRow};
 use crate::sms_or_call_auto_recharge::{
@@ -45,7 +47,7 @@ pub struct ProjectEmail {
     /// The email's subject, as it stands.
     pub subject: String,
     /// What it says, as HTML.
-    pub html: String,
+    pub html: SafeHtml,
 }
 
 /// The project's name, as an email to its people has it.
@@ -211,7 +213,7 @@ impl RechargeFailedNotice {
                 "ACTION REQUIRED: SMS and Call Recharge Failed for project - {}",
                 project.unwrap_or_default()
             ),
-            html: self.html.clone(),
+            html: SafeHtml::new().text(&decode_character_references(&self.html)),
         }))
     }
 

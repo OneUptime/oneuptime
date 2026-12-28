@@ -23,7 +23,6 @@ use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, trusting_process_roots,
     AddressTier, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
-use ou_markdown::email::render_email_markdown;
 use ou_model_hooks::openstack_notice_deliveries::{record_if_new, DeliveryToRecord};
 use ou_model_hooks::state_order::{
     reached_built_in, StateListDefinition, StateListRow, INCIDENT_STATE,
@@ -32,7 +31,7 @@ use ou_model_hooks::state_order::{
 use ou_notifications::blocked_projects::not_sent_reason;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::webhook_address::mask_webhook_address_in;
 use ou_openstack::js::iso;
 use ou_openstack::notice_text::{write_notice, NoticeMessage};
@@ -875,21 +874,10 @@ async fn send_email_with_timeout(
     message: &NoticeMessage,
     timeout: Duration,
 ) -> Outcome {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(message.subject));
-    vars.insert(
-        "message".to_string(),
-        json!(render_email_markdown(&message.markdown)),
-    );
+    let body = SafeHtml::new().markdown(&message.markdown);
     let outgoing = OutgoingEmail {
         to_email: email.to_string(),
-        envelope: EmailEnvelope {
-            subject: message.subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            ..EmailEnvelope::default()
-        },
+        envelope: EmailEnvelope::simple_message(&message.subject, &body),
         ..OutgoingEmail::default()
     };
     let mut options = EmailSendOptions {

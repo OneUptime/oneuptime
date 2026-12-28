@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_markdown::email::render_email_markdown;
+use ou_markdown::SafeHtml;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::JobDomain;
@@ -370,7 +370,7 @@ impl Notice for FixNotApplied {
         let subject = get_fix_not_applied_subject(&self.fix);
         for (StoreOwner { id, email }, stores) in &readers {
             let markdown = build_fix_not_applied_markdown(&self.fix, stores, 0);
-            let envelope = simple_message(&subject, &render_email_markdown(markdown.as_str()));
+            let envelope = simple_message(&subject, &SafeHtml::new().markdown(markdown.as_str()));
             telling.email_person(project_id, *id, email, envelope).await;
         }
         if !telling.is_over() {

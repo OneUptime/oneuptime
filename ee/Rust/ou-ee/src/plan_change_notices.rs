@@ -23,6 +23,7 @@ use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::PlanChanged;
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::email_templates::SafeHtml;
 use ou_notifications::slack::SlackClient;
 use ou_telemetry::forget_billing_answer;
 use ou_workers::catalog::JobDomain;
@@ -159,22 +160,6 @@ pub async fn count_stopped(
     Ok(stopped)
 }
 
-/// `SafeHtml.escape`: text placed in the email's HTML as text.
-fn escape_html(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
 /// A project name as the notice names it, `fallback` for none.
 fn named<'a>(project_name: Option<&'a str>, fallback: &'a str) -> &'a str {
     project_name
@@ -228,11 +213,11 @@ pub fn notice_html(
     to_plan: PlanType,
     stopped: StoppedByPlanChange,
     dashboard_url: &str,
-) -> String {
+) -> SafeHtml {
     let project = named(project_name, "Your project");
     let api_key_plan = PlanCutoffCredential::ApiKey.required_plan().as_str();
     let scim_plan = PlanCutoffCredential::ProjectScim.required_plan().as_str();
-    let mut paragraphs = vec![escape_html(&format!(
+    let mut paragraphs = vec![SafeHtml::new().text(&format!(
         "{project} moved from the {} plan to the {} plan.",
         from_plan.as_str(),
         to_plan.as_str()
@@ -243,7 +228,7 @@ pub fn notice_html(
         } else {
             format!("The project's {} API keys", stopped.api_keys)
         };
-        paragraphs.push(escape_html(&format!(
+        paragraphs.push(SafeHtml::new().text(&format!(
             "{keys} stopped working: API keys need the {api_key_plan} plan. Every request made with one is refused - from Terraform, the CLI, an MCP client or your own scripts - until the project is back on {api_key_plan}."
         )));
     }
@@ -256,7 +241,7 @@ pub fn notice_html(
                 stopped.scim_connections
             )
         };
-        paragraphs.push(escape_html(&format!(
+        paragraphs.push(SafeHtml::new().text(&format!(
             "{connections} stopped adding people: SCIM needs the {scim_plan} plan. Your identity provider can still remove people from the project, so anyone who leaves loses their access as before, but it can no longer add people or change them until the project is back on {scim_plan}."
         )));
     }
@@ -265,19 +250,16 @@ pub fn notice_html(
         nothing_to_redo(stopped)
     );
     paragraphs.push(match settings_link(dashboard_url, project_id) {
-        Some(link) => {
-            let link = escape_html(&link);
-            format!(
-                "{} <br/> <a href=\"{link}\">{link}</a>",
-                escape_html(&nothing_deleted)
-            )
-        }
-        None => escape_html(&nothing_deleted),
+        Some(link) => SafeHtml::new()
+            .text(&nothing_deleted)
+            .lit(" <br/> ")
+            .link(&link, &link),
+        None => SafeHtml::new().text(&nothing_deleted),
     });
-    paragraphs.push(escape_html(
+    paragraphs.push(SafeHtml::new().text(
         "Project Owners get this email when a plan change stops the project's API keys or SCIM provisioning.",
     ));
-    paragraphs.join(" <br/> <br/> ")
+    SafeHtml::join(&paragraphs, " <br/> <br/> ")
 }
 
 /// The plan `plan_id` is a price of (`getPlanType`), none when it is no configured plan's.
@@ -774,7 +756,7 @@ mod tests {
         assert_eq!(settings_link("not a url", project), None);
         assert_eq!(settings_link("file:///tmp", project), None);
         assert_eq!(
-            escape_html(r#"<a href="x">'"#),
+            SafeHtml::new().text(r#"<a href="x">'"#),
             "&lt;a href=&quot;x&quot;&gt;&#39;"
         );
     }

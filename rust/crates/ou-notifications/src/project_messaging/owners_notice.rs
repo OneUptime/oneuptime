@@ -7,15 +7,13 @@ use std::sync::Arc;
 
 use ou_db_pg::project_people::owners;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use serde_json::{json, Map};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{MessageForProject, PaidMessagingChannel, CHANNELS_PAGE};
 use crate::email_log::EmailAbout;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
-use crate::handlebars::escape_html;
+use crate::email_templates::{EmailEnvelope, SafeHtml};
 
 /// Why the message was not sent.
 #[derive(Debug, Clone, Copy)]
@@ -146,19 +144,9 @@ impl OwnersNotice<'_> {
             let Some(to_email) = owner.email.filter(|email| !email.trim().is_empty()) else {
                 continue;
             };
-            let mut vars = Map::new();
-            vars.insert("subject".to_owned(), json!(subject));
-            vars.insert("message".to_owned(), json!(html));
             let email = OutgoingEmail {
                 to_email,
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_owned()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
+                envelope: EmailEnvelope::simple_message(&subject, &html),
                 ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {
@@ -202,7 +190,7 @@ impl OwnersNotice<'_> {
 
     /// The email's message, as the HTML its template places: which message was not sent, why, and
     /// a link to the page where the owner can put it right.
-    fn html(&self) -> String {
+    fn html(&self) -> SafeHtml {
         let why = match self.held_for {
             HeldFor::ChannelOff => channel_off_for_owners(self.message.channel),
             HeldFor::Balance(cents) => format!(
@@ -210,41 +198,46 @@ impl OwnersNotice<'_> {
                 self.message.shortfall(cents)
             ),
         };
-        let mut html = format!("{} {}", self.not_sent(), escape_html(&why));
+        let mut html = self.not_sent().lit(" ").text(&why);
         let server = self.public_base_url.trim().trim_end_matches('/');
         // A server without an address of its own has nowhere to link to: the page is named.
         if !server.is_empty() {
             let project_id = self.project_id;
             let link = format!("{server}/dashboard/{project_id}/settings/notification-settings");
-            let link = escape_html(&link);
-            html.push_str(&format!(r#" <br/> <br/> <a href="{link}">{link}</a>"#));
+            html = html.lit(" <br/> <br/> ").link(&link, &link);
         }
         html
     }
 
     /// Which message was not sent: to whom, and what it said as its log keeps it.
-    fn not_sent(&self) -> String {
-        let to = escape_html(self.message.to);
+    fn not_sent(&self) -> SafeHtml {
         let said = match self.message.said {
-            Some(said) => {
-                let said = escape_html(said).replace('\n', "<br/>");
-                format!(" with message: <br/> <br/> {said}")
-            }
-            None => ".".to_owned(),
+            Some(said) => SafeHtml::new()
+                .lit(" with message: <br/> <br/> ")
+                .lines_with(said, "<br/>"),
+            None => SafeHtml::new().lit("."),
         };
         match self.message.channel {
-            PaidMessagingChannel::Sms => {
-                format!("We tried to send an SMS to {to}{said} <br/> <br/> This SMS was not sent.")
-            }
-            PaidMessagingChannel::Call => {
-                format!("We tried to make a call to {to}{said} <br/> <br/> This call was not made.")
-            }
-            PaidMessagingChannel::WhatsApp => format!(
-                "We tried to send a WhatsApp message to {to}{said} <br/> <br/> This WhatsApp message was not sent."
-            ),
+            PaidMessagingChannel::Sms => SafeHtml::new()
+                .lit("We tried to send an SMS to ")
+                .text(self.message.to)
+                .push(&said)
+                .lit(" <br/> <br/> This SMS was not sent."),
+            PaidMessagingChannel::Call => SafeHtml::new()
+                .lit("We tried to make a call to ")
+                .text(self.message.to)
+                .push(&said)
+                .lit(" <br/> <br/> This call was not made."),
+            PaidMessagingChannel::WhatsApp => SafeHtml::new()
+                .lit("We tried to send a WhatsApp message to ")
+                .text(self.message.to)
+                .push(&said)
+                .lit(" <br/> <br/> This WhatsApp message was not sent."),
             // Neither the chat nor the text, as Node decided: it can hold secrets of an incident,
             // and this email has other readers.
-            PaidMessagingChannel::Telegram => "A Telegram notification was not sent.".to_owned(),
+            PaidMessagingChannel::Telegram => {
+                SafeHtml::new().lit("A Telegram notification was not sent.")
+            }
         }
     }
 }

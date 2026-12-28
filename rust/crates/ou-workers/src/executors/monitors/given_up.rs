@@ -2,15 +2,15 @@
 //! could not be opened, or that what was sent to the monitor could not be judged, however often
 //! OneUptime tried (#17754): nobody was paged for it.
 
-use super::owner_notices::{tell_owners, Notice, ToldMonitor};
+use super::owner_notices::{tell_owners, Notice, NoticeEmail, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
-use ou_config::escape::escape_html;
 use ou_crypto::sha256_hex;
 use ou_jobs::EnqueueJob;
+use ou_notifications::email_templates::SafeHtml;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -99,17 +99,15 @@ fn notice(monitor: &ToldMonitor, what: &NotOpened) -> Notice {
         ),
     };
     let link = format!("{link}/logs");
-    let message = format!(
-        "{} <br/> <br/> OneUptime tried several times. The logs of the monitor say what went \
-         wrong. <br/> <br/> <a href=\"{link}\">{link}</a>",
-        escape_html(&sentence)
-    );
+    let message = SafeHtml::new()
+        .text(&sentence)
+        .lit(
+            " <br/> <br/> OneUptime tried several times. The logs of the monitor say what went \
+             wrong. <br/> <br/> ",
+        )
+        .link(&link, &link);
     Notice {
-        email_template: "SimpleMessage.hbs",
-        email_vars: Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            ("message".to_string(), json!(message)),
-        ]),
+        email: NoticeEmail::Simple(message),
         push_tag: "monitor-not-opened",
         whatsapp: None,
         subject,

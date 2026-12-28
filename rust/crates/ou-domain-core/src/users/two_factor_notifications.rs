@@ -4,7 +4,7 @@ use super::*;
 use crate::account_emails::change_account_and_tell;
 use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::paging_methods::Reachability;
 use ou_workers::user_notifications::DeliveryChannel;
@@ -394,15 +394,6 @@ async fn authorize_method_read(
     Ok((project_id, target_uid))
 }
 
-fn escape_html_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 /// Tells the audit log of an administrator's change to somebody's notification method
 /// (`UserNotificationMethodAdminService.writeAuditLog`), where a changed method is the old one
 /// deleted and a new one created. What is gone is told by three facts, never by its address: the
@@ -547,52 +538,48 @@ fn admin_method_email(
         "Any notification rules that used it were removed with it, so you may no longer be paged the way you were. Check your notification methods and rules now, and tell your Project Owners if you were not expecting this."
     };
     let body_html = if let Some(old_masked) = notice.replaced_masked_identifier {
-        format!(
-            "{} updated your {} notification method from ({}) to ({}) in {}.<br/><br/>{}",
-            escape_html_text(&owner.actor),
-            escape_html_text(notice.meta.label),
-            escape_html_text(old_masked),
-            escape_html_text(notice.masked_identifier),
-            escape_html_text(&owner.project),
-            consequence
-        )
+        SafeHtml::new()
+            .text(&owner.actor)
+            .lit(" updated your ")
+            .text(notice.meta.label)
+            .lit(" notification method from (")
+            .text(old_masked)
+            .lit(") to (")
+            .text(notice.masked_identifier)
+            .lit(") in ")
+            .text(&owner.project)
+            .lit(".<br/><br/>")
+            .lit(consequence)
     } else {
         let (verb, prep) = if is_add {
             ("added", "to")
         } else {
             ("removed", "from")
         };
-        format!(
-            "{} {verb} a {} notification method ({}) {prep} your account in {}.<br/><br/>{}",
-            escape_html_text(&owner.actor),
-            escape_html_text(notice.meta.label),
-            escape_html_text(notice.masked_identifier),
-            escape_html_text(&owner.project),
-            consequence
-        )
+        SafeHtml::new()
+            .text(&owner.actor)
+            .lit(" ")
+            .lit(verb)
+            .lit(" a ")
+            .text(notice.meta.label)
+            .lit(" notification method (")
+            .text(notice.masked_identifier)
+            .lit(") ")
+            .lit(prep)
+            .lit(" your account in ")
+            .text(&owner.project)
+            .lit(".<br/><br/>")
+            .lit(consequence)
     };
     let settings_link = format!(
         "{}/dashboard/{}/user-settings/notification-methods",
         public_base_url_of(state),
         notice.project_id
     );
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), json!(subject));
-    vars.insert(
-        "message".to_string(),
-        json!(format!(
-            "{body_html}<br/><br/><a href=\"{}\">Review your notification methods</a>",
-            escape_html_text(&settings_link)
-        )),
-    );
-    let envelope = EmailEnvelope {
-        subject: subject.to_string(),
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        body: Some(String::new()),
-        language: None,
-    };
+    let message = body_html
+        .lit("<br/><br/>")
+        .link(&settings_link, "Review your notification methods");
+    let envelope = EmailEnvelope::simple_message(subject, &message);
     OwedEmail {
         project_id: Some(notice.project_id.to_string()),
         user_id: Some(notice.target_uid.to_string()),

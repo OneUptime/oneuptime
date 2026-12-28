@@ -5,7 +5,7 @@
 use super::scrub_action::containment_of_scrub;
 use crate::data_security::feed::{issue_link, write_issue_line, IssueLine, BLUE_500};
 use async_trait::async_trait;
-use ou_markdown::email::render_email_markdown;
+use ou_markdown::SafeHtml;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::JobDomain;
@@ -272,7 +272,7 @@ impl Notice for ChangeMadeWithoutAsking {
         let subject = containment_notice_subject(store_name, change.is_secret);
         let markdown =
             build_containment_notice_markdown(store_name, &change.content, &issue_url, &ai_url);
-        let message = render_email_markdown(markdown.as_str());
+        let message = SafeHtml::new().markdown(markdown.as_str());
         for NoticeRecipient { id, email } in &recipients {
             let envelope = simple_message(&subject, &message);
             telling.email_person(project_id, *id, email, envelope).await;

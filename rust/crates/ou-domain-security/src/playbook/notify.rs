@@ -20,10 +20,9 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::workspace_bot_posts::{BotPost, BotPostResponse, PostBlock};
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
-use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -36,8 +35,6 @@ const DATA_SENSITIVITIES: [&str; 4] = ["Public", "Internal", "Confidential", "Re
 
 /// How long the mail service is waited on for each email a step sends (`timeoutInMs`).
 const EMAIL_TIMEOUT: Duration = Duration::from_secs(20);
-/// The template a step's email is written with (`EmailTemplateType.SimpleMessage`).
-const SIMPLE_MESSAGE_TEMPLATE: &str = "SimpleMessage.hbs";
 /// What a word of a reason that held an address is said as (`ADDRESS_LEFT_OUT`).
 pub const ADDRESS_LEFT_OUT: &str = "[address]";
 
@@ -208,25 +205,14 @@ impl StepContext<'_> {
             ));
         }
         let values = self.template_values().await?;
-        let html = ou_markdown::render_email_markdown(self.message_markdown(&values).as_str());
+        let html = SafeHtml::new().markdown(self.message_markdown(&values).as_str());
         let subject = format!("[{}] {}", values.number, values.title);
         let mail = self.deps.effective_mail_service();
         let mut failures: Vec<(Uuid, String)> = Vec::new();
         for (_, person) in &people.0 {
-            let vars = Map::from_iter([
-                ("subject".to_string(), json!(subject)),
-                ("message".to_string(), json!(html)),
-            ]);
             let email = OutgoingEmail {
                 to_email: person.email.clone(),
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
+                envelope: EmailEnvelope::simple_message(&subject, &html),
                 ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {
@@ -392,21 +378,10 @@ impl StepContext<'_> {
 
         for (owner_id, owner_email, owned_stores) in &recipients {
             let md = build_data_store_owners_message(&values, owned_stores, template);
-            let html = ou_markdown::render_email_markdown(md.as_str());
-            let vars = Map::from_iter([
-                ("subject".to_string(), json!(subject)),
-                ("message".to_string(), json!(html)),
-            ]);
+            let html = SafeHtml::new().markdown(md.as_str());
             let email = OutgoingEmail {
                 to_email: owner_email.clone(),
-                envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
+                envelope: EmailEnvelope::simple_message(&subject, &html),
                 ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {

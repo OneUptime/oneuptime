@@ -5,7 +5,7 @@
 //! that no rule could send say how it is set right.
 
 use super::{DispatchChannel, DispatchTargetMethod};
-use ou_config::escape::escape_html;
+use ou_notifications::email_templates::SafeHtml;
 use uuid::Uuid;
 
 /// What the log says of a page to a phone that no longer receives push notifications
@@ -122,7 +122,7 @@ impl UnusableMethod {
 
     /// What an email to `reader` says of it: which method it is, why no page goes there, and how
     /// that is set right.
-    pub(super) fn sentence(&self, reader: Reader) -> String {
+    pub(super) fn sentence(&self, reader: Reader) -> SafeHtml {
         let (whose, they) = match reader {
             Reader::Themselves => ("Your", "you"),
             Reader::AnOwner => ("Their", "they"),
@@ -171,7 +171,7 @@ impl UnusableMethod {
                 app.name()
             ),
         };
-        escape_html(&sentence)
+        SafeHtml::new().text(&sentence)
     }
 
     /// Whether its person sees to it, and not a server admin.

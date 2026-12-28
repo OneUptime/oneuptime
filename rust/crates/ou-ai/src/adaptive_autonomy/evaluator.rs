@@ -27,7 +27,6 @@ use crate::auto_remediation::feed::{write_entry, FixNote};
 use crate::auto_remediation::iso_time;
 use crate::auto_remediation::suggestion::{Subject, SuggestionStatus, VerificationStatus};
 use crate::hooks::table;
-use crate::notifications::escape_html;
 use crate::owner_notices::RuleAsksAgainNotice;
 
 /// The job that runs the sweep every hour.
@@ -423,15 +422,14 @@ fn owners_email(
     } else {
         "incidents/ai/settings"
     };
-    let url = escape_html(&format!("{}/{project_id}/{page}", services.dashboard_url));
+    let settings_url = format!("{}/{project_id}/{page}", services.dashboard_url);
     RuleAsksAgainNotice {
         project_id,
         rule_id: rule.id,
         subject: notice.subject.clone(),
-        html: format!(
-            "{} <br/> <br/> Review AI rule settings here: <a href=\"{url}\">{url}</a>",
-            escape_html(&notice.summary)
-        ),
+        summary: notice.summary.clone(),
+        settings_url,
+        html: String::new(),
     }
 }
 

@@ -858,20 +858,12 @@ async fn send_bulk_profile_updated_email(
     };
     let (subject, message) =
         admin_profile_updated_email_content(actor_description, changed_fields, &home);
-    let vars = Map::from_iter([
-        ("homeURL".to_string(), json!(home)),
-        ("homeUrl".to_string(), json!(home)),
-        ("productName".to_string(), json!(PRODUCT_NAME)),
-        ("subject".to_string(), json!(subject)),
-        ("message".to_string(), json!(message)),
-    ]);
-    let envelope = EmailEnvelope {
-        subject: subject.to_string(),
-        is_subject_literal: true,
-        template_type: Some("SimpleMessage.hbs".to_string()),
-        vars,
-        ..EmailEnvelope::default()
-    };
+    let mut envelope = EmailEnvelope::simple_message(subject, &message);
+    envelope.vars.insert("homeURL".to_string(), json!(home));
+    envelope.vars.insert("homeUrl".to_string(), json!(home));
+    envelope
+        .vars
+        .insert("productName".to_string(), json!(PRODUCT_NAME));
     mail.send_or_owe(&OwedEmail::new(target_email, envelope))
         .await;
 }

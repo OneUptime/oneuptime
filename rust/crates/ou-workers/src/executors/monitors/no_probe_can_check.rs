@@ -8,7 +8,7 @@
 //! hands a monitor out again, queues this job with the monitors it is about. A probe that cannot
 //! ping, and hears nothing of a host otherwise, reports that: what judges its checks queues it.
 
-use super::owner_notices::{probes_status_email, requests, Notice, ToldMonitor};
+use super::owner_notices::{probes_status_email, requests, Notice, NoticeEmail, ToldMonitor};
 use crate::catalog::JobDomain;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::build_whatsapp_payload;
@@ -233,8 +233,10 @@ fn notice(monitor: &ToldMonitor, reason: Option<&str>) -> Notice {
     Notice {
         subject: words.subject,
         sentence: words.sentence,
-        email_template: "MonitorProbesStatus.hbs",
-        email_vars: vars,
+        email: NoticeEmail::Template {
+            template: "MonitorProbesStatus.hbs",
+            vars,
+        },
         push_tag: "monitor-probe-status",
         whatsapp: Some(build_whatsapp_payload(
             words.whatsapp,

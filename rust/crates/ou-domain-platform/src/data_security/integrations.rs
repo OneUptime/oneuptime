@@ -46,10 +46,9 @@ use crate::security_signals::entities::SecurityEntity;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::utf16_prefix;
-use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
@@ -826,7 +825,8 @@ pub async fn notify_owners(
     let link = store_link(&dashboard, project_id, store_id);
     // The template places the message as HTML: written from Markdown, never as it is.
     let message_with = |analysis: &[Vec<MarkdownText>]| {
-        render_email_markdown(notice_markdown(issues, &link, analysis, ai_link.as_deref()).as_str())
+        SafeHtml::new()
+            .markdown(notice_markdown(issues, &link, analysis, ai_link.as_deref()).as_str())
     };
     let shared_message = message_with(&[]);
     let opened_at = notice.opened_at;
@@ -861,18 +861,7 @@ pub async fn notify_owners(
             }
             None => shared_message.clone(),
         };
-        let vars = Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            ("message".to_string(), json!(message)),
-        ]);
-        let envelope = EmailEnvelope {
-            subject: subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
+        let envelope = EmailEnvelope::simple_message(&subject, &message);
         let about = NotificationAbout {
             project_id: Some(project_id),
             user_id: Some(owner.id),

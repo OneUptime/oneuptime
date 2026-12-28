@@ -47,13 +47,12 @@ use ou_cache::{CacheBackend, DistributedLock, RenewableLockGuard, RenewableLockO
 use ou_db_pg::project_people::owners;
 use ou_db_pg::{DbError, PgService};
 use ou_markdown::escape_markdown_value;
-use serde_json::{json, Map};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::email_log::EmailAbout;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
+use crate::email_templates::{EmailEnvelope, SafeHtml};
 use crate::handlebars::escape_html;
 use crate::project_messaging::AutoRechargeHandler;
 use crate::project_notices::RechargeFailedNotice;
@@ -680,15 +679,16 @@ impl SmsOrCallAutoRecharge {
         let billed_through = project
             .marketplace()
             .map(|marketplace| {
-                let marketplace = escape_html(cloud_marketplace_display_name(marketplace));
-                format!(" It is billed through {marketplace}.")
+                format!(
+                    " It is billed through {}.",
+                    cloud_marketplace_display_name(marketplace)
+                )
             })
             .unwrap_or_default();
-        let message = format!(
-            "We have successfully recharged your SMS and Call balance for project - {} by {amount_in_usd}\u{00A0}USD. Your current balance is {}\u{00A0}USD.{billed_through}",
-            escape_html(name),
+        let message = SafeHtml::new().text(&format!(
+            "We have successfully recharged your SMS and Call balance for project - {name} by {amount_in_usd}\u{00A0}USD. Your current balance is {}\u{00A0}USD.{billed_through}",
             f64::from(balance_in_usd_cents) / 100.0,
-        );
+        ));
         let sender = self.clone();
         ou_runtime::requests::spawn(async move {
             sender.email_owners(project_id, &subject, &message).await;
@@ -697,7 +697,7 @@ impl SmsOrCallAutoRecharge {
 
     /// Emails each of the project's owners `message` (`ProjectService.sendEmailToProjectOwners`):
     /// one owner's failure is logged, and nobody else's.
-    async fn email_owners(&self, project_id: Uuid, subject: &str, message: &str) {
+    async fn email_owners(&self, project_id: Uuid, subject: &str, message: &SafeHtml) {
         let Some(mail) = &self.mail else {
             return;
         };
@@ -717,19 +717,9 @@ impl SmsOrCallAutoRecharge {
             else {
                 continue;
             };
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), json!(subject));
-            vars.insert("message".to_string(), json!(message));
             let email = OutgoingEmail {
                 to_email: address.to_string(),
-                envelope: EmailEnvelope {
-                    subject: subject.to_string(),
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
+                envelope: EmailEnvelope::simple_message(subject, message),
                 ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {

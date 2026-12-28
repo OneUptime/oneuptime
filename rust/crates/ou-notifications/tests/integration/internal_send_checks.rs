@@ -1256,7 +1256,7 @@ async fn owners_are_told_what_the_balance_lacks_and_where_to_add_to_it() -> Test
     for said in [
         "We tried to send an SMS to +15557654321 with message:",
         "Checkout API is down",
-        &format!("This SMS was not sent. This project&#x27;s balance (0.03\u{A0}USD) is less than this SMS costs (0.05\u{A0}USD). {add}"),
+        &format!("This SMS was not sent. This project&#39;s balance (0.03\u{A0}USD) is less than this SMS costs (0.05\u{A0}USD). {add}"),
         &format!(r#"<a href="{page}">{page}</a>"#),
     ] {
         assert!(html.contains(said), "{said} is missing in {html}");
@@ -1284,9 +1284,8 @@ async fn owners_are_told_what_the_balance_lacks_and_where_to_add_to_it() -> Test
     check_project_channel_gate_with_notice(&server.pool, project, &message, mail, "").await?;
     let (subject, html) = server.last_email()?;
     assert_eq!(subject, "Low WhatsApp message balance for Acme");
-    let said = format!(
-        "This WhatsApp message was not sent. This project&#x27;s balance is used up. {add}"
-    );
+    let said =
+        format!("This WhatsApp message was not sent. This project&#39;s balance is used up. {add}");
     assert!(html.contains(&said), "{said} is missing in {html}");
     assert!(!html.contains("settings/notification-settings"), "{html}");
     assert_eq!(server.mail.sent().len(), 2);

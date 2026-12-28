@@ -257,11 +257,19 @@ pub fn owner_added_sentence(noun: &str, name: &str) -> String {
     format!("You have been added as an owner of the {noun} {name}")
 }
 
+/// The email part of an owner-added notice.
+enum ToldEmail {
+    Simple(SafeHtml),
+    Template {
+        template: &'static str,
+        vars: Map<String, Value>,
+    },
+}
+
 /// What an owner is told: Node's `buildOwnerAddedMessages` and each job's own words.
 struct Told {
     subject: String,
-    template: &'static str,
-    vars: Map<String, Value>,
+    email: ToldEmail,
     sms: String,
     call: String,
     push: OwnerPush,
@@ -282,8 +290,7 @@ fn owner_added_messages(
     let sentence = owner_added_sentence(noun, name);
     Told {
         subject: sentence.clone(),
-        template,
-        vars,
+        email: ToldEmail::Template { template, vars },
         sms: sms(&format!("{sentence}.")),
         call: call(&format!("{sentence}.")),
         push: OwnerPush::generic(
@@ -398,27 +405,31 @@ pub(crate) async fn owner_added_request(
     };
     let Told {
         subject,
-        template,
-        mut vars,
+        email,
         sms,
         call,
         push,
         whatsapp,
     } = told;
-    push.carry_data_in(&mut vars);
-    Ok(SendUserNotificationRequest {
-        project_id,
-        user_id,
-        event_type: spec.event_type.to_string(),
-        channels: NotificationChannelsScope::All,
-        email_envelope: EmailEnvelope {
+    let mut email_envelope = match email {
+        ToldEmail::Simple(message) => EmailEnvelope::simple_message(&subject, &message),
+        ToldEmail::Template { template, vars } => EmailEnvelope {
             subject,
             is_subject_literal: true,
             template_type: Some(template.to_string()),
             vars,
             body: None,
-            language: load_user_language(pool, user_id).await,
+            language: None,
         },
+    };
+    push.carry_data_in(&mut email_envelope.vars);
+    email_envelope.language = load_user_language(pool, user_id).await;
+    Ok(SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: spec.event_type.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope,
         sms_message: sms,
         call_message: call,
         push_title: push.title,
@@ -653,8 +664,10 @@ async fn told_for_agent_probe_page_slo(
             let sentence = format!("You have been added as the owner of the AI agent: {name}.");
             Told {
                 subject: format!("[AI Agent] Owner of {name}"),
-                template: "AIAgentOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "AIAgentOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&sentence),
                 call: call(&sentence),
                 push: OwnerPush::generic(
@@ -701,8 +714,10 @@ async fn told_for_agent_probe_page_slo(
             let sentence = format!("You have been added as the owner of the probe: {name}.");
             Told {
                 subject: format!("[Probe] Owner of {name}"),
-                template: "ProbeOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "ProbeOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&sentence),
                 // Node's says it with two spaces before "Good bye".
                 call: format!(
@@ -745,8 +760,10 @@ async fn told_for_agent_probe_page_slo(
             put(&mut vars, "statusPageViewLink", link.as_str());
             Told {
                 subject: "You have been added as the owner of the status page.".to_string(),
-                template: "StatusPageOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "StatusPageOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&format!(
                     "You have been added as the owner of the status page. Status Page Name: {name}."
                 )),
@@ -813,13 +830,9 @@ async fn told_for_agent_probe_page_slo(
             let message = SafeHtml::new().text(&format!(
                 "You have been added as the owner of the service level objective {slo_name} in the project {project_name}. Its objective is {objective}. You can view the SLO here: {link}"
             ));
-            let mut vars = Map::new();
-            put(&mut vars, "subject", subject.as_str());
-            put(&mut vars, "message", message.as_str());
             Told {
                 subject,
-                template: "SimpleMessage.hbs",
-                vars,
+                email: ToldEmail::Simple(message),
                 sms: sms(&format!(
                     "You have been added as the owner of the service level objective - {slo_name}."
                 )),
@@ -916,8 +929,10 @@ async fn told_for_incident_or_alert(
                 subject: format!(
                     "You have been added as the owner of Incident {incident_number} - {title}"
                 ),
-                template: "IncidentOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "IncidentOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&sentence),
                 // Node's says it with two spaces before "Good bye".
                 call: format!(
@@ -1013,8 +1028,10 @@ async fn told_for_incident_or_alert(
                 subject: format!(
                     "You have been added as the owner of Alert {alert_number} - {title}"
                 ),
-                template: "AlertOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "AlertOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&sentence),
                 call: call(&sentence),
                 push: OwnerPush::generic(
@@ -1151,8 +1168,7 @@ async fn told_for_episode_maintenance_monitor(
                 subject: format!(
                     "You have been added as the owner of {kind_title} {episode_number} - {title}"
                 ),
-                template,
-                vars,
+                email: ToldEmail::Template { template, vars },
                 sms: sms(&sentence),
                 call: call(&sentence),
                 push: OwnerPush::generic(
@@ -1237,8 +1253,10 @@ async fn told_for_episode_maintenance_monitor(
                 subject: format!(
                     "You have been added as the owner of Scheduled Maintenance {event_number} - {title}"
                 ),
-                template: "ScheduledMaintenanceOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "ScheduledMaintenanceOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&format!(
                     "You have been added as the owner of the maintenance event - {identifier}."
                 )),
@@ -1311,8 +1329,10 @@ async fn told_for_episode_maintenance_monitor(
             put(&mut vars, "monitorType", destination.monitor_type);
             Told {
                 subject: "You have been added as the owner of the monitor.".to_string(),
-                template: "MonitorOwnerAdded.hbs",
-                vars,
+                email: ToldEmail::Template {
+                    template: "MonitorOwnerAdded.hbs",
+                    vars,
+                },
                 sms: sms(&format!(
                     "You have been added as the owner of the monitor - {name}."
                 )),

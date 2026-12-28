@@ -38,9 +38,8 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_i18n::ServerTranslator;
-use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_service::MailService;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::operator_slack::{OperatorSlackWebhooks, UserCreatedNotice};
 use ou_notifications::owed_emails::OwedEmail;
 use parking_lot::Mutex;
@@ -383,16 +382,24 @@ struct Sender {
     home_url: String,
 }
 
+/// The template and variables, or a simple message body, of an account email.
+enum AccountEmailBody {
+    Simple(SafeHtml),
+    Template {
+        template: &'static str,
+        vars: Vec<(&'static str, String)>,
+    },
+}
+
 /// One email of an account's.
 struct AccountEmail {
     /// The account.
     about: String,
     to: String,
-    template: &'static str,
     /// The subject in English, with `{{product}}` for the product's name.
     subject: &'static str,
     language: Option<String>,
-    vars: Vec<(&'static str, String)>,
+    body: AccountEmailBody,
 }
 
 impl Sender {
@@ -419,25 +426,29 @@ impl Sender {
     fn written(&self, email: AccountEmail) -> OwedEmail {
         let subject = ServerTranslator::plain(email.language.as_deref())
             .translate_template(email.subject, &[("product", PRODUCT_NAME)]);
-        let mut vars = Map::from_iter([
-            ("homeURL".to_string(), json!(self.home_url)),
-            ("homeUrl".to_string(), json!(self.home_url)),
-            ("productName".to_string(), json!(PRODUCT_NAME)),
-        ]);
-        vars.extend(
-            email
-                .vars
-                .into_iter()
-                .map(|(name, value)| (name.to_string(), json!(value))),
-        );
-        let envelope = EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some(email.template.to_string()),
-            vars,
-            language: email.language,
-            ..EmailEnvelope::default()
+        let mut envelope = match email.body {
+            AccountEmailBody::Simple(message) => EmailEnvelope::simple_message(&subject, &message),
+            AccountEmailBody::Template { template, vars } => EmailEnvelope {
+                subject,
+                is_subject_literal: true,
+                template_type: Some(template.to_string()),
+                vars: vars
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), json!(value)))
+                    .collect(),
+                ..EmailEnvelope::default()
+            },
         };
+        envelope
+            .vars
+            .insert("homeURL".to_string(), json!(self.home_url));
+        envelope
+            .vars
+            .insert("homeUrl".to_string(), json!(self.home_url));
+        envelope
+            .vars
+            .insert("productName".to_string(), json!(PRODUCT_NAME));
+        envelope.language = email.language;
         OwedEmail {
             user_id: Some(email.about),
             ..OwedEmail::new(email.to, envelope)
@@ -511,10 +522,12 @@ impl ChangesTold {
             emails.push(AccountEmail {
                 about: account.id.clone(),
                 to: left.to_string(),
-                template: "EmailAddressChanged.hbs",
                 subject: "Your {{product}} email address was changed",
                 language: account.language.clone(),
-                vars: with_origin(vars, &changed),
+                body: AccountEmailBody::Template {
+                    template: "EmailAddressChanged.hbs",
+                    vars: with_origin(vars, &changed),
+                },
             });
         }
         let had_password = account.has_password && now.has_password;
@@ -530,10 +543,12 @@ impl ChangesTold {
             emails.push(AccountEmail {
                 about: account.id.clone(),
                 to: to.clone(),
-                template: "PasswordChanged.hbs",
                 subject: "Password Changed.",
                 language: None,
-                vars: with_origin(vars, &account.asked(None, theirs, at)),
+                body: AccountEmailBody::Template {
+                    template: "PasswordChanged.hbs",
+                    vars: with_origin(vars, &account.asked(None, theirs, at)),
+                },
             });
         }
         emails.extend(self.changed_profile(account, now));
@@ -558,10 +573,9 @@ impl ChangesTold {
         Some(AccountEmail {
             about: account.id.clone(),
             to,
-            template: "SimpleMessage.hbs",
             subject,
             language: None,
-            vars: vec![("subject", subject.to_string()), ("message", message)],
+            body: AccountEmailBody::Simple(message),
         })
     }
 }
@@ -633,10 +647,12 @@ impl AccountEmailHooks {
                 AccountEmail {
                     about: account.id.clone(),
                     to: address.to_string(),
-                    template: "ConfirmEmailChange.hbs",
                     subject: "Confirm your new {{product}} email address",
                     language: account.language.clone(),
-                    vars: with_origin(vars, &asked),
+                    body: AccountEmailBody::Template {
+                        template: "ConfirmEmailChange.hbs",
+                        vars: with_origin(vars, &asked),
+                    },
                 }
             }
             None => {
@@ -650,10 +666,15 @@ impl AccountEmailHooks {
                 AccountEmail {
                     about: account.id.clone(),
                     to: address.to_string(),
-                    template: "EmailChangeAddressTaken.hbs",
                     subject: "This address already has a {{product}} account",
-                    vars: with_origin(vec![("signInLink", sender.accounts_url("login"))], &asked),
                     language: holder.language,
+                    body: AccountEmailBody::Template {
+                        template: "EmailChangeAddressTaken.hbs",
+                        vars: with_origin(
+                            vec![("signInLink", sender.accounts_url("login"))],
+                            &asked,
+                        ),
+                    },
                 }
             }
         };
@@ -697,17 +718,19 @@ impl AccountEmailHooks {
         sender.send_later(sender.written(AccountEmail {
             about: account.id.clone(),
             to: address.to_string(),
-            template: "EmailChanged.hbs",
             subject: "Verify the new email address of your {{product}} account",
             language: account.language.clone(),
-            vars: vec![
-                (
-                    "tokenVerifyUrl",
-                    sender.accounts_url(&format!("verify-email/{token}")),
-                ),
-                ("changedAt", changed.requested_at),
-                (changer.variable(), "true".to_string()),
-            ],
+            body: AccountEmailBody::Template {
+                template: "EmailChanged.hbs",
+                vars: vec![
+                    (
+                        "tokenVerifyUrl",
+                        sender.accounts_url(&format!("verify-email/{token}")),
+                    ),
+                    ("changedAt", changed.requested_at),
+                    (changer.variable(), "true".to_string()),
+                ],
+            },
         }));
         Ok(())
     }
@@ -800,27 +823,20 @@ pub(crate) fn admin_profile_updated_email_content(
     admin_description: &str,
     changed_fields: &[&str],
     home_url: &str,
-) -> (&'static str, String) {
+) -> (&'static str, SafeHtml) {
     const SUBJECT: &str = "Your profile was updated by an administrator";
-    let phone_note = if changed_fields.contains(&"Phone Number") {
-        "<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified."
-    } else {
-        ""
-    };
-    let fields_html = changed_fields
-        .iter()
-        .map(|field| safe_html_escape(field))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let profile = safe_html_escape(&format!(
-        "{}/dashboard/user-profile",
-        home_url.trim_end_matches('/')
-    ));
-    let message = format!(
-        "{} updated the following profile fields on your account: <strong>{}</strong>.{phone_note}<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/><a href=\"{profile}\">Review your profile</a>",
-        safe_html_escape(admin_description),
-        fields_html
-    );
+    let mut message = SafeHtml::new()
+        .text(admin_description)
+        .lit(" updated the following profile fields on your account: <strong>")
+        .text(&changed_fields.join(", "))
+        .lit("</strong>.");
+    if changed_fields.contains(&"Phone Number") {
+        message = message.lit("<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified.");
+    }
+    let profile = format!("{}/dashboard/user-profile", home_url.trim_end_matches('/'));
+    let message = message
+        .lit("<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/>")
+        .link(&profile, "Review your profile");
     (SUBJECT, message)
 }
 

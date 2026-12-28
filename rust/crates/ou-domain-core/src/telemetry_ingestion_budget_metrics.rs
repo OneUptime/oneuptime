@@ -28,6 +28,7 @@ use ou_cache::{CacheBackend, CacheScript, CacheStructures, ScriptAnswer};
 use ou_config::js;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::owed_notices::OwedNotice;
+use ou_notifications::email_templates::SafeHtml;
 use ou_notifications::handlebars::js_number_to_string;
 use ou_runtime::job_failures::one_failed;
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
@@ -575,16 +576,9 @@ pub struct Notice {
     /// Its subject.
     pub subject: String,
     /// Its body, HTML.
-    pub html: String,
-}
-
-/// Text made safe for HTML (`SafeHtml.escape`).
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    pub html: SafeHtml,
+    /// Plain-text paragraphs before the closing links, kept for [`BudgetNotice`].
+    paragraphs: Vec<String>,
 }
 
 /// Digits with a comma between each three, as `en-US` writes them.
@@ -644,21 +638,32 @@ fn capitalized(words: &str) -> String {
 
 /// The last two paragraphs every notice ends with: where to look, and how
 /// often it is sent.
-fn closing_paragraphs(link: Option<&str>) -> [String; 2] {
+fn closing_paragraphs(link: Option<&str>) -> [SafeHtml; 2] {
     [
         link.map_or_else(
-            || escape(&format!("See today's budgets under {PROJECT_LOCATION}.")),
+            || SafeHtml::new().text(&format!("See today's budgets under {PROJECT_LOCATION}.")),
             |link| {
-                format!(
-                    "{} <br/> <a href=\"{}\">{}</a>",
-                    escape(&format!("See today's budgets under {PROJECT_LOCATION}:")),
-                    escape(link),
-                    escape(link)
-                )
+                SafeHtml::new()
+                    .text(&format!("See today's budgets under {PROJECT_LOCATION}:"))
+                    .lit(" <br/> ")
+                    .link(link, link)
             },
         ),
-        escape("Project Owners get this email once a day for each budget: when it crosses the warning threshold, and when it is used up."),
+        SafeHtml::new().text("Project Owners get this email once a day for each budget: when it crosses the warning threshold, and when it is used up."),
     ]
+}
+
+/// Builds the HTML body of a budget notice from its plain-text paragraphs and optional Usage page
+/// link.
+fn budget_html(paragraphs: &[&str], link: Option<&str>) -> SafeHtml {
+    let [look, how_often] = closing_paragraphs(link);
+    let mut parts: Vec<SafeHtml> = paragraphs
+        .iter()
+        .map(|paragraph| SafeHtml::new().text(paragraph))
+        .collect();
+    parts.push(look);
+    parts.push(how_often);
+    SafeHtml::join(&parts, " <br/> <br/> ")
 }
 
 /// What a notice says of a day's use.
@@ -669,7 +674,6 @@ struct NoticeFacts<'a> {
     resets_at: String,
     percent: i64,
     warning_percent: String,
-    link: Option<&'a str>,
 }
 
 /// The notice a scope's Project Owners are sent, or none without a daily
@@ -683,6 +687,32 @@ pub fn notice(
     resets_at: DateTime<Utc>,
     link: Option<&str>,
 ) -> Option<Notice> {
+    let (subject, paragraphs) = notice_parts(
+        kind,
+        project_name,
+        scope,
+        counters,
+        warning_percent,
+        resets_at,
+    )?;
+    let refs: Vec<&str> = paragraphs.iter().map(String::as_str).collect();
+    Some(Notice {
+        subject,
+        html: budget_html(&refs, link),
+        paragraphs,
+    })
+}
+
+/// Subject and plain-text paragraphs of a budget notice before closing paragraphs and HTML
+/// formatting.
+fn notice_parts(
+    kind: NoticeKind,
+    project_name: Option<&str>,
+    scope: &SweepScope,
+    counters: &DayCounters,
+    warning_percent: f64,
+    resets_at: DateTime<Utc>,
+) -> Option<(String, Vec<String>)> {
     let daily_budget_bytes = scope.limits.daily_budget.bytes?;
     let project_name = project_name
         .map(js::trim)
@@ -698,13 +728,12 @@ pub fn notice(
             .unwrap_or(0.0)
             .floor() as i64,
         warning_percent: js_number_to_string(warning_percent),
-        link,
     };
     let Some(signal) = scope.signal.filter(|_| !scope.is_total) else {
-        return Some(total_notice(&facts));
+        return Some(total_notice_parts(&facts));
     };
     if matches!(scope.member.scope, BudgetScope::Team | BudgetScope::Label) {
-        return Some(team_label_notice(&facts, signal, scope));
+        return Some(team_label_notice_parts(&facts, signal, scope));
     }
 
     let words = signal.words();
@@ -764,15 +793,11 @@ pub fn notice(
     } else {
         "Only the instance admin can change the project's budget. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted."
     };
-    let [look, how_often] = closing_paragraphs(facts.link);
-    Some(Notice {
-        subject,
-        html: [escape(&opening), escape(who_can_change), look, how_often].join(" <br/> <br/> "),
-    })
+    Some((subject, vec![opening, who_can_change.to_string()]))
 }
 
 /// The notice of the project's total across every signal (`getTotalNotice`).
-fn total_notice(facts: &NoticeFacts<'_>) -> Notice {
+fn total_notice_parts(facts: &NoticeFacts<'_>) -> (String, Vec<String>) {
     let NoticeFacts {
         kind,
         project_name,
@@ -780,7 +805,7 @@ fn total_notice(facts: &NoticeFacts<'_>) -> Notice {
         resets_at,
         percent,
         warning_percent,
-        link,
+        ..
     } = facts;
     let is_exhausted = *kind == NoticeKind::Exhausted;
     let subject = if is_exhausted {
@@ -793,21 +818,21 @@ fn total_notice(facts: &NoticeFacts<'_>) -> Notice {
     } else {
         format!("{project_name} has used {percent}% of its total daily ingestion budget of {budget} (the warning is at {warning_percent}%). Once it is used up, telemetry from this project is refused until the budget resets at {resets_at}.")
     };
-    let [look, how_often] = closing_paragraphs(*link);
-    Notice {
+    (
         subject,
-        html: [
-            escape(&opening),
-            escape("Only the instance admin can change the project's total budget. Project Owners and Project Admins can split it by signal on the Usage page so one noisy signal cannot use up the rest. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted."),
-            look,
-            how_often,
-        ]
-        .join(" <br/> <br/> "),
-    }
+        vec![
+            opening,
+            "Only the instance admin can change the project's total budget. Project Owners and Project Admins can split it by signal on the Usage page so one noisy signal cannot use up the rest. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted.".to_string(),
+        ],
+    )
 }
 
 /// The notice of a team's or a label's budget (`getTeamLabelNotice`).
-fn team_label_notice(facts: &NoticeFacts<'_>, signal: BudgetSignal, scope: &SweepScope) -> Notice {
+fn team_label_notice_parts(
+    facts: &NoticeFacts<'_>,
+    signal: BudgetSignal,
+    scope: &SweepScope,
+) -> (String, Vec<String>) {
     let NoticeFacts {
         kind,
         project_name,
@@ -815,7 +840,7 @@ fn team_label_notice(facts: &NoticeFacts<'_>, signal: BudgetSignal, scope: &Swee
         resets_at,
         percent,
         warning_percent,
-        link,
+        ..
     } = facts;
     let words = signal.words();
     let is_team = scope.member.scope == BudgetScope::Team;
@@ -857,19 +882,14 @@ fn team_label_notice(facts: &NoticeFacts<'_>, signal: BudgetSignal, scope: &Swee
     } else {
         format!("{whose} used {percent}% of {its} daily {words} ingestion budget of {budget} (the warning is at {warning_percent}%). Once it is used up, {words} from {services} are dropped until the budget resets at {resets_at}.")
     };
-    let [look, how_often] = closing_paragraphs(*link);
-    Notice {
+    (
         subject,
-        html: [
-            escape(&opening),
-            escape(
-                "Project Owners and Project Admins can change the budget, up to the project's own.",
-            ),
-            look,
-            how_often,
-        ]
-        .join(" <br/> <br/> "),
-    }
+        vec![
+            opening,
+            "Project Owners and Project Admins can change the budget, up to the project's own."
+                .to_string(),
+        ],
+    )
 }
 
 /// The Usage page of a project, or none when this server has no host to
@@ -897,6 +917,13 @@ struct BudgetNotice {
     /// When the budget starts anew, and the notice is over.
     resets_at: DateTime<Utc>,
     subject: String,
+    /// Plain-text paragraphs of the notice, followed by the optional Usage page link.
+    #[serde(default)]
+    paragraphs: Vec<String>,
+    #[serde(default)]
+    link: Option<String>,
+    /// Legacy fallback for notices written before `paragraphs` was stored.
+    #[serde(default)]
     html: String,
 }
 
@@ -931,8 +958,14 @@ impl NoticeToTell for BudgetNotice {
         if is_over {
             return Ok(());
         }
+        let html = if self.paragraphs.is_empty() {
+            SafeHtml::new().lines(&self.html)
+        } else {
+            let refs: Vec<&str> = self.paragraphs.iter().map(String::as_str).collect();
+            budget_html(&refs, self.link.as_deref())
+        };
         telling
-            .email_project_owners(self.project_id, &self.subject, &self.html)
+            .email_project_owners(self.project_id, &self.subject, &html)
             .await
     }
 }
@@ -1185,7 +1218,7 @@ impl Sweep<'_> {
             }
         };
         let link = usage_page_link(self.deps, &scope.member.project_id);
-        let Some(Notice { subject, html }) = notice(
+        let Some(built) = notice(
             kind,
             project_name.as_deref(),
             scope,
@@ -1201,8 +1234,10 @@ impl Sweep<'_> {
             kind,
             day_key: day_key.to_string(),
             resets_at: self.day.resets_at,
-            subject,
-            html,
+            subject: built.subject,
+            paragraphs: built.paragraphs,
+            link,
+            html: String::new(),
         };
         owed.of_the_day()
             .write_down(&self.deps.pool)
@@ -2003,6 +2038,8 @@ mod tests {
             day_key: day_key.to_string(),
             resets_at,
             subject: format!("Used up: {day_key}"),
+            paragraphs: Vec::new(),
+            link: None,
             html: "Nothing is stored.".to_string(),
         };
         let today = notice("today", Utc::now() + ChronoDuration::hours(1)).of_the_day();

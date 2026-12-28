@@ -27,6 +27,7 @@ use super::NotificationRouterState;
 use crate::email_address::new_email;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService};
 use crate::email_settings::{js_text, js_truthy};
+use crate::email_templates::SafeHtml;
 use crate::emails_to_all_users::{announcement_email, EmailsToAllUsers};
 
 /// What a request without a session is told (`NotAuthenticatedException`).
@@ -223,7 +224,7 @@ pub(crate) async fn handle_send_test(
             ));
         }
         let to = new_email(test_email).map_err(EmailSendError::BadData)?;
-        let html = ou_markdown::render_email_markdown(&message);
+        let html = SafeHtml::new().markdown(&message);
         mail_service(&state)?
             .send(
                 &announcement_email(to, &subject, &html),

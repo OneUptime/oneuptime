@@ -21,10 +21,10 @@ use ou_config::escape::escape_html;
 use ou_config::js;
 use ou_db_pg::owed_notices::change_owing;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_realtime::postmortem::{PostmortemMentionDispatch, POSTMORTEM_MENTION_NOTICE_JOB_NAME};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Row};
 use std::collections::HashSet;
@@ -372,15 +372,12 @@ pub(super) fn message_to(
     let push = OwnerPush::generic(format!("{by} mentioned you"), push_body, Some(&url))
         .with_tag(format!("postmortem-mention-{}", mentions.incident_id));
     // Whoever can comment writes the excerpt.
-    let email = format!(
-        r#"{} You can open the postmortem here: <a href="{link}">{link}</a>"#,
-        escape_html(&said)
-    );
-    let mut vars = Map::from_iter([
-        ("subject".to_string(), json!(subject)),
-        ("message".to_string(), json!(email)),
-    ]);
-    push.carry_data_in(&mut vars);
+    let email = SafeHtml::new()
+        .text(&said)
+        .lit(" You can open the postmortem here: ")
+        .link(&url, &url);
+    let mut email_envelope = EmailEnvelope::simple_message(&subject, &email);
+    push.carry_data_in(&mut email_envelope.vars);
     let open = FeedMarkdown::link(MarkdownArg::Text("Open the postmortem"), &url);
     let chat = FeedMarkdown::builder()
         .lit("🔔 **")
@@ -415,14 +412,7 @@ pub(super) fn message_to(
             incident_id: Some(mentions.incident_id),
             ..NotificationAbout::default()
         },
-        email_envelope: EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        },
+        email_envelope,
     }
 }
 

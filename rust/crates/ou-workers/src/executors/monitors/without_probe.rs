@@ -9,9 +9,7 @@ use super::affected_monitors::{
 use super::connection_news::{change_id_of, TRIED_AGAIN_AFTER_MS};
 use super::owner_notices::EVENT_NO_PROBE_MONITORS;
 use crate::cron::{HandlerError, WorkerJobContext};
-use crate::executors::owner_notifications::{
-    build_whatsapp_payload, owners_told, render_safe_markdown,
-};
+use crate::executors::owner_notifications::{build_whatsapp_payload, owners_told};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::executors::unfinished_monitors::unfinished_monitors;
 use crate::owner_words::{call, sms};
@@ -24,9 +22,9 @@ use crate::JOB_BACKOFF_DELAY_FIELD;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_markdown::escape_markdown_inline;
 use ou_model_hooks::monitor_probe::PROBED_MONITOR_TYPES;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -209,24 +207,14 @@ fn message(
         ),
     };
     let subject = format!("[No Probe Enabled] {what}");
-    let email = render_safe_markdown(&email_text(project_name, recipient, &list_link));
+    let email = SafeHtml::new().markdown(&email_text(project_name, recipient, &list_link));
 
     SendUserNotificationRequest {
         project_id,
         user_id: recipient.user_id,
         event_type: EVENT_NO_PROBE_MONITORS.to_string(),
         channels: NotificationChannelsScope::All,
-        email_envelope: EmailEnvelope {
-            subject: subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars: Map::from_iter([
-                ("subject".to_string(), json!(subject)),
-                ("message".to_string(), json!(email)),
-            ]),
-            body: None,
-            language: None,
-        },
+        email_envelope: EmailEnvelope::simple_message(&subject, &email),
         sms_message: sms(&summary),
         call_message: call(&summary),
         push_title: "No Probe Enabled".to_string(),

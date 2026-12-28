@@ -78,3 +78,24 @@ fn a_text_with_links_keeps_its_lines() {
         "Shop<br/>Main Street 1<br/>Berlin<br/><a href=\"https://example.com\">Our<br/>site</a>",
     );
 }
+
+#[test]
+fn links_markdown_custom_breaks_and_joins_escape_people_text() {
+    let first = SafeHtml::new()
+        .lines_with("A <b>\r\nB & \"C\"", "<br>\n")
+        .lit(" ")
+        .link("https://example.com/?a=1&b=\"2\"", "Open <here>");
+    assert_eq!(
+        first,
+        "A &lt;b&gt;<br>\nB &amp; &quot;C&quot; <a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">Open &lt;here&gt;</a>"
+    );
+
+    let second = SafeHtml::new().markdown("Hello **<world>**");
+    assert!(second.contains("<strong>"));
+    assert!(second.contains("&lt;world&gt;"));
+
+    let joined = SafeHtml::join(&[first.clone(), SafeHtml::new().push(&second)], " <br/> ");
+    assert!(joined.starts_with(first.as_str()));
+    assert!(joined.contains(" <br/> "));
+    assert!(joined.ends_with(second.as_str()));
+}

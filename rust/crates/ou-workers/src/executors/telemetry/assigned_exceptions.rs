@@ -22,9 +22,8 @@ use ou_config::escape::escape_html;
 use ou_config::js;
 use ou_db_pg::owed_notices::change_owing;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Row};
 use uuid::Uuid;
@@ -308,15 +307,12 @@ pub(super) fn message_to(
             assignment.telemetry_exception_id
         ));
     // The name came from outside: a page that failed can put anything in it.
-    let email = format!(
-        r#"{} You can view it here: <a href="{link}">{link}</a>"#,
-        escape_html(&said)
-    );
-    let mut vars = Map::from_iter([
-        ("subject".to_string(), json!(subject)),
-        ("message".to_string(), json!(email)),
-    ]);
-    push.carry_data_in(&mut vars);
+    let email = SafeHtml::new()
+        .text(&said)
+        .lit(" You can view it here: ")
+        .link(&url, &url);
+    let mut email_envelope = EmailEnvelope::simple_message(&subject, &email);
+    push.carry_data_in(&mut email_envelope.vars);
     let view = FeedMarkdown::link(MarkdownArg::Text("View the exception"), &url);
     let chat = FeedMarkdown::builder()
         .lit("🔔 **")
@@ -351,13 +347,6 @@ pub(super) fn message_to(
             team_id,
             ..NotificationAbout::default()
         },
-        email_envelope: EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        },
+        email_envelope,
     }
 }

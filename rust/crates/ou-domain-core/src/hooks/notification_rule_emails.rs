@@ -8,10 +8,9 @@
 
 use super::*;
 use ou_auth::account_mail::PRODUCT_NAME;
-use ou_markdown::escape::safe_html_escape;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::OutgoingEmail;
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 
 /// What a request did to somebody's rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,24 +185,19 @@ impl Notice {
             self.change.word()
         );
         let message = self.message(rule.project, &person, project.flatten().as_deref());
-        let vars = [
-            ("homeURL", &self.home_url),
-            ("homeUrl", &self.home_url),
-            ("subject", &subject),
-            ("message", &message),
-        ]
-        .map(|(name, value)| (name.to_string(), json!(value)));
-        let mut vars = Map::from_iter(vars);
-        vars.insert("productName".to_string(), json!(PRODUCT_NAME));
+        let mut envelope = EmailEnvelope::simple_message(&subject, &message);
+        envelope
+            .vars
+            .insert("homeURL".to_string(), json!(self.home_url));
+        envelope
+            .vars
+            .insert("homeUrl".to_string(), json!(self.home_url));
+        envelope
+            .vars
+            .insert("productName".to_string(), json!(PRODUCT_NAME));
         let email = OutgoingEmail {
             to_email,
-            envelope: EmailEnvelope {
-                subject,
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                ..EmailEnvelope::default()
-            },
+            envelope,
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {
@@ -220,7 +214,7 @@ impl Notice {
 
     /// The email's words, as HTML: the template shows them as they are, and people name
     /// themselves and their projects as they like.
-    fn message(&self, project: Option<Uuid>, person: &str, project_name: Option<&str>) -> String {
+    fn message(&self, project: Option<Uuid>, person: &str, project_name: Option<&str>) -> SafeHtml {
         let who_reaches_you = format!(
             "Your notification rules decide how {PRODUCT_NAME} reaches you when you are paged."
         );
@@ -229,20 +223,25 @@ impl Notice {
         } else {
             "If you were not expecting this change, review your rules now and tell your Project Owners."
         };
-        let link = project.map(|project| {
+        let project_label = said(project_name).unwrap_or_else(|| "your project".to_string());
+        let mut html = SafeHtml::new()
+            .text(person)
+            .lit(" ")
+            .lit(self.change.word())
+            .lit(" your on-call notification rules in ")
+            .text(&project_label)
+            .lit(".<br/><br/>")
+            .text(&who_reaches_you)
+            .lit(" ")
+            .lit(what_to_do);
+        if let Some(project) = project {
             let page = format!("/{project}/user-settings/on-call-rules");
-            format!(
-                r#"<br/><br/><a href="{}">Review your notification rules</a>"#,
-                safe_html_escape(&self.dashboard.add_route(&page))
-            )
-        });
-        format!(
-            "{} {} your on-call notification rules in {}.<br/><br/>{who_reaches_you} {what_to_do}{}",
-            safe_html_escape(person),
-            self.change.word(),
-            safe_html_escape(&said(project_name).unwrap_or_else(|| "your project".to_string())),
-            link.unwrap_or_default()
-        )
+            let href = self.dashboard.add_route(&page);
+            html = html
+                .lit("<br/><br/>")
+                .link(&href, "Review your notification rules");
+        }
+        html
     }
 }
 

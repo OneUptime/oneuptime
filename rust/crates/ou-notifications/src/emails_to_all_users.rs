@@ -15,7 +15,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::DbError;
 use ou_runtime::again::until_it_works;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -25,16 +25,13 @@ use crate::email_address::is_valid_email_address;
 use crate::email_log::failure_status_message;
 use crate::email_providers::unverified_identities;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
+use crate::email_templates::{EmailEnvelope, SafeHtml};
 use crate::sending_entry::iso;
 use crate::sending_health::ServerSendingFailureScope;
 use crate::whose_failure::FailedSend;
 
 /// The job that sends one. Node had none: it went through everybody in the memory of one server.
 pub const SEND_EMAIL_TO_ALL_USERS_JOB: &str = "Email:SendToAllUsers";
-
-/// The template it is written with (`EmailTemplateType.SimpleMessage`).
-const SIMPLE_MESSAGE_TEMPLATE: &str = "SimpleMessage.hbs";
 
 /// How long one run sends before other jobs have their turn.
 const RUN: Duration = Duration::from_secs(60);
@@ -107,7 +104,7 @@ pub struct LeftOut {
 struct Sending {
     id: Uuid,
     subject: String,
-    html: String,
+    html: SafeHtml,
     /// How often in a row it had to wait for the mail server.
     waits: i32,
 }
@@ -279,7 +276,7 @@ impl EmailsToAllUsers {
         Ok(Some(Sending {
             id,
             subject: row.try_get("subject")?,
-            html: ou_markdown::render_email_markdown(&message),
+            html: SafeHtml::new().markdown(&message),
             waits: row.try_get("waits")?,
         }))
     }
@@ -519,20 +516,14 @@ fn unanswered(error: sqlx::Error) -> DbError {
 }
 
 /// The announcement to `to_email`, its message as HTML and its subject as it is.
-pub(crate) fn announcement_email(to_email: String, subject: &str, html: &str) -> OutgoingEmail {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), Value::String(subject.to_string()));
-    vars.insert("message".to_string(), Value::String(html.to_string()));
+pub(crate) fn announcement_email(
+    to_email: String,
+    subject: &str,
+    html: &SafeHtml,
+) -> OutgoingEmail {
     OutgoingEmail {
         to_email,
-        envelope: EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some(SIMPLE_MESSAGE_TEMPLATE.to_string()),
-            vars,
-            body: Some(String::new()),
-            language: None,
-        },
+        envelope: EmailEnvelope::simple_message(subject, html),
         ..OutgoingEmail::default()
     }
 }
