@@ -193,9 +193,13 @@ test.describe("Telemetry pay-as-you-go modal notice", () => {
       await expect(
         replay.getByRole("heading", { name: "Session replay", level: 4 }),
       ).toBeVisible();
-      await expect(replay.getByText("Session replay recordings")).toBeVisible();
-      await expect(replay.getByText("$2", { exact: true })).toBeVisible();
-      await expect(replay.getByText("per GB", { exact: true })).toBeVisible();
+      await expect(
+        replay.getByText(
+          "Needs the Growth plan, where recordings are billed at $2 per GB. Until then nothing is recorded, and nothing is billed for it.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(replay.getByText("$2", { exact: true })).toHaveCount(0);
       await expect(
         notice.getByText("15 day retention for both."),
       ).toBeVisible();
