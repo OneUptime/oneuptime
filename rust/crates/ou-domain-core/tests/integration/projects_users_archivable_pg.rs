@@ -3295,14 +3295,24 @@ async fn r3_t2_02_team_member_api_blocks_api_key_blocked_member_and_unreadable_t
     assert_eq!(key_reach["people"][0]["hasTeamInReach"], json!(false));
     assert!(!key_reach.to_string().contains("Executive Security Team"));
 
-    // Restricted API key is also refused on project numbering and resolved-record-retention.
+    // Project numbering and resolved-record-retention follow Project.incidentNumbersStartAt /
+    // incidentRetentionInDays schema read permissions (which include ProjectApiKey), while
+    // telemetry-retention-limits keeps the narrower defaultTelemetryRetentionInDays list.
     for uri in [
         format!("/api/project/{project_id}/numbering"),
         format!("/api/project/{project_id}/resolved-record-retention"),
     ] {
         let (st, _) = send_with_key(Method::GET, &uri, &restricted_key_str, None).await?;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(st, StatusCode::OK, "{uri}");
     }
+    let (st, _) = send_with_key(
+        Method::GET,
+        &format!("/api/project/{project_id}/telemetry-retention-limits"),
+        &restricted_key_str,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // B. Owner-level API key still cannot enumerate server-wide accounts on invite-suggestions,
     //    and foreign teamId is rejected with 400.
