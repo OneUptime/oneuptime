@@ -105,6 +105,16 @@ describe("the Build workflow runs these checks", () => {
     expect(runtime).toBeGreaterThan(build);
   });
 
+  test("the global Runner check asks for a heartbeat fast enough to carry hostInfo.javaScriptSandbox while keeping above the Runner minimum", () => {
+    const source = fs.readFileSync(__filename, "utf8");
+    const match = /ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS=(\d+)/.exec(source);
+    expect(match).not.toBeNull();
+    const intervalMs = Number(match[1]);
+    // ou-runbook ignores values below 5000 ms and falls back to 60000 ms.
+    expect(intervalMs).toBeGreaterThanOrEqual(5000);
+    expect(intervalMs).toBeLessThanOrEqual(10000);
+  });
+
   test("the bash sandbox escape helpers are present and syntactically valid", () => {
     for (const file of [
       "RunnerSandboxEscapeCheck.sh",
@@ -624,13 +634,29 @@ function startGlobalRunner({ securityOptions }) {
       `PORT=${await freePort()}`,
       "-e",
       "ONEUPTIME_RUNNER_POLL_INTERVAL_MS=1000",
+      // Global Runner sandbox capability is reported starting on the second
+      // heartbeat (after the first reply confirms isGlobalRunner=true). 5000 ms
+      // is ou-runbook's minimum; lower values fall back to 60000 ms.
+      "-e",
+      "ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS=5000",
       IMAGE,
     ]);
     expect(started.stderr).toBe("");
     expect(started.status).toBe(0);
 
+    const hasSandboxHeartbeat = () => {
+      return state.stand.requests.some((request) => {
+        return (
+          request.url === "/runner-ingest/heartbeat" &&
+          Boolean(request.body?.hostInfo?.javaScriptSandbox)
+        );
+      });
+    };
     const deadline = Date.now() + WAIT_FOR_RESULTS_MS;
-    while (Date.now() < deadline && !state.stand.results.has(slowJob.jobId)) {
+    while (
+      Date.now() < deadline &&
+      (!state.stand.results.has(slowJob.jobId) || !hasSandboxHeartbeat())
+    ) {
       const running = docker([
         "inspect",
         "--format",

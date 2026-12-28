@@ -143,4 +143,26 @@ describe("the jobs that build the server's program for a release", () => {
     });
     expect(short).toEqual([]);
   });
+
+  test("build.yml gives docker-build-home swap and at least 90 minutes for its Rust build", () => {
+    const workflow = yaml.load(
+      fs.readFileSync(path.join(WORKFLOWS_DIR, "build.yml"), "utf8"),
+    );
+    const steps = workflow.jobs["docker-build-home"].steps || [];
+    const buildIndex = steps.findIndex((step) => {
+      return /\bdocker build\b.*packages\/Home\/Dockerfile/.test(
+        commandOf(step),
+      );
+    });
+    expect(buildIndex).toBeGreaterThanOrEqual(0);
+    const swapIndex = steps.findIndex((step) => {
+      return step.uses === ADD_SWAP;
+    });
+    expect(swapIndex).toBeGreaterThanOrEqual(0);
+    expect(swapIndex).toBeLessThan(buildIndex);
+    const buildStep = steps[buildIndex];
+    expect(
+      buildStep.with && buildStep.with.timeout_minutes,
+    ).toBeGreaterThanOrEqual(90);
+  });
 });

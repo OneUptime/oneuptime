@@ -32,11 +32,7 @@ const yaml = require("js-yaml");
 const WORKFLOWS = path.resolve(__dirname, "..", "..", ".github", "workflows");
 
 // Every pull request runs it, and main need not: each with the reason.
-const NOT_ON_MAIN = {
-  // Every push to main builds the same images in test-release.yaml, from
-  // the same Dockerfiles (build.yml's header says so).
-  "build.yml": "test-release.yaml builds these images on every push to main",
-};
+const NOT_ON_MAIN = {};
 
 const workflows = fs
   .readdirSync(WORKFLOWS)

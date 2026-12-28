@@ -293,6 +293,26 @@ jobs:
           "$RUNNER_TEMP/pebble/pebble" -version
           echo "OU_TEST_PEBBLE=$RUNNER_TEMP/pebble" >> "$GITHUB_ENV"
 
+      # ou-realtime's dashboard_client integration test starts the Rust
+      # Socket.IO/Engine.IO server and runs the Dashboard's own client
+      # (packages/Common/Tests/UI/Utils/RealtimeAgainstRustServer.test.ts)
+      # through packages/Common's jest (#21817). Without packages/Common's
+      # node_modules, the test fails under OU_TEST_REQUIRE_SERVICES=1.
+      - name: Set up Node for the Dashboard live-update client test
+        if: matrix.part == 'others'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: packages/Common/package-lock.json
+
+      - name: Install packages/Common dependencies for the Dashboard live-update client test
+        if: matrix.part == 'others'
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+          command: ci
+
       # The tools and the downloaded crates, not the target: a part's is over
       # 10 GB, all that GitHub keeps for the whole repository.
       - name: Cache Cargo registry, git and tools
