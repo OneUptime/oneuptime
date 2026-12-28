@@ -76,13 +76,25 @@ impl Signal {
 }
 
 /// Whether `error` says the person may not, rather than that nobody could tell.
-fn is_a_no(error: &DbError) -> bool {
+pub(crate) fn is_a_no(error: &DbError) -> bool {
     matches!(
         error,
         DbError::NotAuthorized(_)
             | DbError::NotAuthenticated(_)
             | DbError::NotFound(_)
             | DbError::Forbidden(_)
+            | DbError::SsoRequired(_)
+    )
+}
+
+/// Whether the model service refused the read under RBAC/plan/SSO enforcement.
+pub(crate) fn is_rbac_refusal(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotAuthenticated(_)
+            | DbError::PaymentRequired(_)
             | DbError::SsoRequired(_)
     )
 }

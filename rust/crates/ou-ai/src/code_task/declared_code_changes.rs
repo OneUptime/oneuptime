@@ -28,6 +28,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::viewer::is_a_no;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -228,18 +229,6 @@ fn read_sequence(raw: Option<&Value>) -> Result<i64, DbError> {
         // A whole number JavaScript holds exactly, so an i64 holds it too.
         .map(|sequence| sequence as i64)
         .ok_or_else(|| DbError::BadData(DECLARED_CODE_SEQUENCE_MESSAGE.to_string()))
-}
-
-/// Whether `error` says the person may not read the row, rather than that nobody could tell.
-fn is_a_no(error: &DbError) -> bool {
-    matches!(
-        error,
-        DbError::NotAuthorized(_)
-            | DbError::NotAuthenticated(_)
-            | DbError::NotFound(_)
-            | DbError::Forbidden(_)
-            | DbError::SsoRequired(_)
-    )
 }
 
 /// `findReadableSuggestionId`: the fix `raw` names, read with the person's own permissions -

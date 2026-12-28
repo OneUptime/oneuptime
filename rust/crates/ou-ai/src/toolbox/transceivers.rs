@@ -14,11 +14,11 @@ use serde_json::{json, Map, Value};
 use sqlx::Row as _;
 use uuid::Uuid;
 
-use super::pg_viewer_reads::is_rbac_refusal;
 use super::*;
 use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::setup_actions::words::{text as said, Sentence};
 use crate::tool_serialize::{serialize_rows, Row, HIDE_ALL};
+use crate::viewer::is_rbac_refusal;
 
 const TRANSCEIVER_MIN_POWER_DBM: f64 = -40.0;
 const MAX_TREND_POINTS: usize = 31;

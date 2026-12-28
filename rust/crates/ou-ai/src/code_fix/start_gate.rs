@@ -33,7 +33,9 @@ use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::code_task::access::{connection_summaries, Access, ConnectionState, Repository};
+use crate::code_task::access::{
+    connection_summaries, is_refusal as is_read_refusal, Access, ConnectionState, Repository,
+};
 use crate::code_task::gate::{Blocker, Gate};
 use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace, ResolvableRepository};
 use crate::policy_gateway::types::{
@@ -552,15 +554,6 @@ pub(crate) fn repository_choices(usage: &RepositoryUse) -> Vec<Value> {
         .take(MAX_CODE_FIX_REPOSITORY_CHOICES)
         .map(|(id, name)| json!({ "id": id, "name": name }))
         .collect()
-}
-
-/// Whether a read by the person was refused outright (`isReadRefusal`): none of the
-/// repositories is theirs.
-fn is_read_refusal(error: &DbError) -> bool {
-    matches!(
-        error,
-        DbError::NotAuthorized(_) | DbError::PaymentRequired(_) | DbError::NotFound(_)
-    )
 }
 
 /// The repositories of `resolvable` an allowance lets a fix use, in their order.

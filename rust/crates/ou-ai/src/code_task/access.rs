@@ -306,7 +306,7 @@ impl Access<'_> {
 }
 
 /// Whether `error` is the permission layer refusing, which leaves the reader unable to ask.
-fn is_refusal(error: &DbError) -> bool {
+pub(crate) fn is_refusal(error: &DbError) -> bool {
     matches!(
         error,
         DbError::NotAuthorized(_)

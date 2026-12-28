@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::cluster_behind_a_runner::{cluster_with_a_runner, sent_to};
-use crate::commands_of_a_run::{cluster, play_agents, prints, Does, PODS};
+use crate::commands_of_a_run::{ai_service, cluster, play_agents, prints, Does, PODS};
 use ou_model_hooks::resource_ai_access::cluster_steps;
 
 /// The fixture of the chat.
@@ -197,5 +197,164 @@ async fn a_conversation_about_a_cluster_without_an_agent_is_told_how_to_install_
     ] {
         assert!(step.contains(command), "{step}");
     }
+    Ok(())
+}
+
+/// `run_infrastructure_command` without `resourceType` resolves the resource's kind from its
+/// `ResourceAiAgent` row, enforces the caller's RBAC on that table, and rejects other projects'
+/// or soft-deleted agents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_infrastructure_command_resolves_resource_type_from_its_agent_and_enforces_rbac(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = chat(pool).await?;
+    ai_service(&f.pool, f.project).await?;
+
+    let host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", version, "projectId", name, slug, "hostIdentifier", "isAiInvestigationEnabled")
+           VALUES ($1, 1, $2, 'app-docker-01', 'app-docker-01', 'app-docker-01', TRUE)"#,
+    )
+    .bind(host_id)
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent"
+               (version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
+           VALUES (1, $1, 'DockerHost', $2, 'app-docker-01', 'connected', now(), $3)"#,
+    )
+    .bind(f.project)
+    .bind(host_id)
+    .bind(json!({ "resourceType": "DockerHost", "resourceIdentifier": "app-docker-01" }))
+    .execute(&f.pool)
+    .await?;
+
+    // Cross-project host and agent that must never be resolved from f.project.
+    let other_host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DockerHost" ("_id", version, "projectId", name, slug, "hostIdentifier", "isAiInvestigationEnabled")
+           VALUES ($1, 1, $2, 'other-docker', 'other-docker', 'other-docker', TRUE)"#,
+    )
+    .bind(other_host_id)
+    .bind(f.other_project)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent"
+               (version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
+           VALUES (1, $1, 'DockerHost', $2, 'other-docker', 'connected', now(), $3)"#,
+    )
+    .bind(f.other_project)
+    .bind(other_host_id)
+    .bind(json!({ "resourceType": "DockerHost", "resourceIdentifier": "other-docker" }))
+    .execute(&f.pool)
+    .await?;
+
+    play_agents(
+        &f.pool,
+        &[("%", prints("CONTAINER ID   STATUS\nweb-1   Up"))],
+    )
+    .await?;
+
+    // Omit resourceType so tool_run_infrastructure_command calls kind_its_agent_serves().
+    let own_call: &'static str = json!({
+        "resourceId": host_id,
+        "command": "docker ps",
+        "rationale": "List running containers"
+    })
+    .to_string()
+    .leak();
+    let other_call: &'static str = json!({
+        "resourceId": other_host_id,
+        "command": "docker ps",
+        "rationale": "Cross-tenant attempt"
+    })
+    .to_string()
+    .leak();
+
+    f.llm.script.lock().extend([
+        Reply::Call("run_infrastructure_command", own_call),
+        Reply::Call("run_infrastructure_command", other_call),
+        Reply::Answer("web-1 is up [C1]."),
+    ]);
+    let asked = f
+        .ask(json!({
+            "content": "What containers are running on app-docker-01?",
+            "pageContext": {
+                "type": "Resource",
+                "resourceType": "DockerHost",
+                "entityId": host_id,
+                "entityTitle": "app-docker-01"
+            },
+            "permissionMode": "ReadOnly"
+        }))
+        .await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+
+    let own_result = told_for(&f.llm, "call-run_infrastructure_command");
+    assert!(own_result.contains("web-1   Up"), "{own_result}");
+    let other_result = told_for(&f.llm, "call-run_infrastructure_command-2");
+    assert!(!other_result.contains("web-1   Up"), "{other_result}");
+    assert!(
+        other_result.contains("resourceId is not one of the resources OneUptime AI may inspect")
+            || other_result
+                .contains("Infrastructure resource not found or you do not have access to it."),
+        "{other_result}"
+    );
+
+    // A user blocked from reading DockerHosts cannot run commands on app-docker-01.
+    let limited_user = seed_user(&f.pool).await?;
+    f.resolver.set_user_tenant_permissions(
+        limited_user.to_string(),
+        f.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block("ReadDockerHost"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    f.llm.script.lock().extend([
+        Reply::Call("run_infrastructure_command", own_call),
+        Reply::Answer("No access."),
+    ]);
+    let (status, reply) = f
+        .post_as(
+            limited_user,
+            f.project,
+            "send-message",
+            json!({
+                "content": "Run docker ps on app-docker-01",
+                "pageContext": {
+                    "type": "Resource",
+                    "resourceType": "DockerHost",
+                    "entityId": host_id,
+                    "entityTitle": "app-docker-01"
+                },
+                "permissionMode": "ReadOnly"
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let limited_run = Uuid::parse_str(reply["aiRunId"].as_str().ok_or("no run")?)?;
+    assert_eq!(f.finished(limited_run).await?, "Completed");
+    let denied = f
+        .llm
+        .calls_of(OBSERVABILITY_CHAT_FEATURE)
+        .last()
+        .and_then(|call| call.messages.last())
+        .map(|msg| msg.content.clone())
+        .unwrap_or_default();
+    assert!(!denied.contains("web-1   Up"), "{denied}");
+    assert!(
+        denied.contains("is not available in this conversation")
+            || denied.contains("Permission denied")
+            || denied.contains("does not have permission")
+            || denied.contains("not found or you do not have access"),
+        "{denied}"
+    );
     Ok(())
 }

@@ -491,3 +491,38 @@ fn who_may_start_a_runbook_may_change_something_through_an_mcp_server() {
         )
     );
 }
+
+#[tokio::test]
+async fn unreachable_mcp_server_reports_call_failure_words() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let toolkit = f
+        .investigation(&McpServerAllowance::Every)
+        .await?
+        .ok_or("the project has a server")?;
+    // List tools while fake MCP server is running so the toolkit knows the tool is read-only.
+    let listed = toolkit
+        .execute(LIST_MCP_TOOLS, &serde_json::Map::new())
+        .await;
+    assert!(listed.success, "{}", listed.text);
+
+    // Stop the fake MCP server so the follow-up tools/call fails and hits call_failure.
+    let Fixture { fake, .. } = f;
+    fake.stop().await;
+    let mut call_args = serde_json::Map::new();
+    call_args.insert("server".to_string(), json!("kagent"));
+    call_args.insert("tool".to_string(), json!("get_pod_logs"));
+    call_args.insert(
+        "arguments".to_string(),
+        json!({ "pod": "web-1", "namespace": "shop" }),
+    );
+    let outcome = toolkit.execute(CALL_MCP_TOOL, &call_args).await;
+    assert!(!outcome.success, "{}", outcome.text);
+    assert!(
+        outcome
+            .text
+            .starts_with("Error calling get_pod_logs on kagent:"),
+        "{}",
+        outcome.text
+    );
+    Ok(())
+}

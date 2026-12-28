@@ -671,3 +671,53 @@ async fn a_read_the_person_may_not_use_is_answered_with_why_and_cites_nothing() 
     assert_eq!(cited, ["query_alerts"], "{citations}");
     Ok(())
 }
+
+#[tokio::test]
+async fn unserved_action_is_refused_through_not_served_and_records_activity() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+    let ids = chat.answer_to_write().await?;
+    let tool_call_resp = ScriptedReply {
+        content: String::new(),
+        tool_calls: vec![LLMToolCall {
+            id: "call_unserved_action".to_string(),
+            name: "create_incident".to_string(),
+            arguments: map_of(json!({ "title": "API down", "description": "503 spike" })),
+            arguments_parse_error: None,
+        }],
+        stop_reason: StopReason::ToolUse,
+    };
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        Ok(tool_call_resp),
+        Ok(text_llm_response(
+            "I cannot create incidents here.",
+            StopReason::Stop,
+        )),
+    ]));
+    // No ActionDeps -> TurnActionGate::gate routes the action call through TurnActionGate::not_served.
+    let deps = TurnDeps {
+        actions: None,
+        ..chat.deps(llm, Arc::new(StubObsTools))
+    };
+    let turn = make_turn(deps, ids, PermissionMode::AskForApproval, None);
+    let end = answer(&turn).await.map_err(|e| e.to_string())?;
+    assert_eq!(end, TurnEnd::Answered);
+
+    let failed: Vec<(String, Value)> = sqlx::query_as(
+        r#"SELECT "toolName", "resultSummary" FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 AND "eventType" = 'ToolCallFailed' ORDER BY "sequence""#,
+    )
+    .bind(ids.ai_run_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "create_incident");
+    assert_eq!(
+        failed[0].1["errorMessage"],
+        json!(super::super::actions::not_served_told_model(
+            "create_incident"
+        ))
+    );
+    assert_eq!(failed[0].1["isAction"], json!(true));
+    Ok(())
+}

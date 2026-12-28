@@ -355,3 +355,136 @@ async fn no_page_of_a_product_that_is_switched_off_is_offered() -> TestResult {
     assert!(found.contains("Billing and Invoices > Invoices"), "{found}");
     Ok(())
 }
+
+#[tokio::test]
+async fn record_pages_resolve_each_supported_record_kind_with_viewer_rbac() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let shop = Shop::open(&pool).await?;
+    let svc = service(&pool, RbacEngine::default());
+    let owner = owner(shop.project);
+
+    // Seed real rows across supported record kinds so table_of_kind hits every table in Postgres.
+    let monitor_status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES (1, $1, 'Operational', 'operational', '#22c55e', TRUE, 1) RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let monitor_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'API Monitor', 'api-monitor', 'API', $2) RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .bind(monitor_status_id)
+    .fetch_one(&pool)
+    .await?;
+    let service_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Service" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Payments Service', 'payments-service') RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Platform Team', 'platform-team') RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let workflow_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Workflow" (version, "projectId", name, slug, "isEnabled")
+           VALUES (1, $1, 'Escalate P1', 'escalate-p1', TRUE) RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let runbook_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled", steps)
+           VALUES (1, $1, 'Restart API', 'restart-api', TRUE, '[]'::jsonb) RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let on_call_policy_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicy" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Primary On-Call', 'primary-on-call') RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+    let on_call_schedule_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Weekly Rotation', 'weekly-rotation') RETURNING "_id""#,
+    )
+    .bind(shop.project)
+    .fetch_one(&pool)
+    .await?;
+
+    for (kind, id, query, expected_name) in [
+        ("monitors", monitor_id, "Overview", "API Monitor"),
+        ("services", service_id, "Overview", "Payments Service"),
+        ("teams", team_id, "Members", "Platform Team"),
+        ("workflows", workflow_id, "Builder", "Escalate P1"),
+        ("runbooks", runbook_id, "Overview", "Restart API"),
+        (
+            "on-call-policies",
+            on_call_policy_id,
+            "Escalation",
+            "Primary On-Call",
+        ),
+        (
+            "on-call-schedules",
+            on_call_schedule_id,
+            "Layers",
+            "Weekly Rotation",
+        ),
+    ] {
+        let out = shop
+            .find(
+                &svc,
+                &owner,
+                json!({ "query": query, "recordType": kind, "recordId": id }),
+            )
+            .await?;
+        assert!(
+            out.contains(expected_name),
+            "kind={kind} expected {expected_name} in {out}"
+        );
+    }
+
+    // Remaining record kinds (missing row -> clean refusal without crashing, verifying every table_of_kind arm).
+    for kind in [
+        "alerts",
+        "incoming-call-policies",
+        "scheduled-maintenance",
+        "dashboards",
+        "slos",
+        "forms",
+    ] {
+        let out = shop
+            .find(
+                &svc,
+                &owner,
+                json!({ "query": "Overview", "recordType": kind, "recordId": Uuid::new_v4() }),
+            )
+            .await?;
+        assert!(
+            out.contains("cannot open") || out.contains("not"),
+            "kind={kind} unexpected output: {out}"
+        );
+    }
+    let bad_kind_out = shop
+        .find(
+            &svc,
+            &owner,
+            json!({ "query": "Overview", "recordType": "not-a-real-kind", "recordId": Uuid::new_v4() }),
+        )
+        .await?;
+    assert!(
+        bad_kind_out.contains("recordType must be one of"),
+        "unexpected output for invalid kind: {bad_kind_out}"
+    );
+    Ok(())
+}
