@@ -1,11 +1,9 @@
 //! `MoveRunbookSecretsAndCredentialsToVariables` (#173) and
 //! `RemoveRunbookCredentials` (#174) migrations.
 
-use super::{
-    base64_encode, decrypt_maybe_encrypted, is_transient_sqlx_error, unwrap_hashed_string_envelope,
-};
+use super::{base64_encode, decrypt_maybe_encrypted, is_transient_sqlx_error};
 use ou_config::{js, placeholders::placeholders};
-use ou_crypto::encrypt;
+use ou_crypto::{encrypt, unwrap_hashed_string_envelope};
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use ou_runbook::LEGACY_RUNBOOK_SECRET_PREFIX;
 use serde_json::{json, Map, Value};
@@ -563,7 +561,11 @@ fn secret_of(
     let stored = cred
         .try_get::<Option<String>, _>(column)
         .map_err(|err| NotMoved::by(&err, &format!("{what} could not be read")))?
-        .filter(|stored| !unwrap_hashed_string_envelope(stored).trim().is_empty());
+        .filter(|stored| {
+            let trimmed = stored.trim();
+            let unwrapped = unwrap_hashed_string_envelope(trimmed);
+            !unwrapped.as_deref().unwrap_or(trimmed).trim().is_empty()
+        });
     let Some(stored) = stored else {
         return Ok(None);
     };

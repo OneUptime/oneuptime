@@ -15,7 +15,7 @@ use crate::executors::support::ExecutorDeps;
 use crate::subscriber_webhook::post_to_subscriber_webhook;
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use futures::stream::{self, StreamExt};
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{encrypt, read_stored_value};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
 };
@@ -38,38 +38,25 @@ use uuid::Uuid;
 
 /// Decrypts an encrypted `StatusPageSubscriber` column (`subscriberWebhook`,
 /// `slackIncomingWebhookUrl`, `microsoftTeamsIncomingWebhookUrl`, or
-/// `unsubscribeToken`), handling Rust `enc:v1:` ciphertext, legacy Node
-/// ciphertext (with key rotation), and legacy plaintext values (`#14445`).
+/// `unsubscribeToken`), handling current/rotated ciphertexts, legacy
+/// `HashedString` envelopes, and legacy plaintext values (`#14445`).
 pub(super) fn decrypt_subscriber_secret(
     raw: Option<String>,
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
-    is_plain: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let trimmed = raw?.trim().to_string();
     if trimmed.is_empty() {
         return None;
-    }
-    if !trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && is_plain(&trimmed) {
-        return Some(trimmed);
     }
     let effective_secret = if encryption_secret.is_empty() {
         "secret"
     } else {
         encryption_secret
     };
-    match decrypt_with_rotation(&trimmed, effective_secret, previous_encryption_secret) {
-        Ok(plain) => {
-            let plain_trimmed = plain.trim().to_string();
-            (!plain_trimmed.is_empty()).then_some(plain_trimmed)
-        }
-        Err(_) if !trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) => Some(trimmed),
-        Err(_) => None,
-    }
-}
-
-pub(super) fn is_plaintext_url(value: &str) -> bool {
-    value.starts_with("http://") || value.starts_with("https://")
+    let plain = read_stored_value(&trimmed, effective_secret, previous_encryption_secret)?;
+    let plain_trimmed = plain.trim().to_string();
+    (!plain_trimmed.is_empty()).then_some(plain_trimmed)
 }
 
 /// Which subscribers of a page are read.
@@ -161,7 +148,6 @@ async fn query_subscribers(
             raw_token,
             &encryption_secret,
             previous_encryption_secret.as_deref(),
-            is_valid_hex64,
         );
         let token = match decrypted_token.as_deref() {
             Some(t) if is_valid_hex64(t) => t.to_string(),
@@ -212,7 +198,6 @@ async fn query_subscribers(
                     row.try_get::<Option<String>, _>(col).ok().flatten(),
                     &encryption_secret,
                     previous_encryption_secret.as_deref(),
-                    is_plaintext_url,
                 )
             };
             (

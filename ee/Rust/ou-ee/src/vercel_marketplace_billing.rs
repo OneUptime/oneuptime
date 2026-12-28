@@ -34,7 +34,7 @@ use crate::vercel_marketplace_api::{VercelCredentials, VercelMarketplaceApi};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::LockRequest;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};
 use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
@@ -1092,12 +1092,11 @@ impl VercelBilling<'_> {
                     installation.installation_id
                 )
             })?;
-        let access_token = decrypt_with_rotation(
+        let access_token = read_stored_value(
             stored,
             self.encryption_secret,
             self.previous_encryption_secret,
         )
-        .ok()
         .filter(|token| !token.is_empty())
         .ok_or_else(|| {
             format!(

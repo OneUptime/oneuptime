@@ -463,7 +463,7 @@ impl StoreDesk<'_> {
             .filter(|_| store.collector() == Collector::OneUptime)
             .and_then(|stored| {
                 let (secret, previous) = self.secrets;
-                ou_crypto::decrypt_with_rotation(stored, secret, previous).ok()
+                ou_crypto::read_stored_value(stored, secret, previous)
             })
             // A connection that cannot be read fails its collection, which says why.
             .and_then(|connection| tables_named_in_connection(&connection).ok())

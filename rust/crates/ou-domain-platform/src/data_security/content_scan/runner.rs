@@ -210,6 +210,15 @@ enum Sampled {
     },
 }
 
+fn read_self_managed_connection_string(
+    stored: &str,
+    secret: &str,
+    previous: Option<&str>,
+) -> Result<String, String> {
+    ou_crypto::try_read_stored_value(stored, secret, previous)
+        .map_err(|error| format!("The store's connection string could not be read: {error}"))
+}
+
 async fn sample_store(
     ctx: &ScanContext<'_>,
     project_id: Uuid,
@@ -229,14 +238,11 @@ async fn sample_store(
             return not(SKIPPED, NO_WAY_IN.to_string(), true);
         };
         let (secret, previous) = ctx.secrets;
-        let connection_string = match ou_crypto::decrypt_with_rotation(stored, secret, previous) {
+        let connection_string = match read_self_managed_connection_string(stored, secret, previous)
+        {
             Ok(connection_string) => connection_string,
-            Err(error) => {
-                return not(
-                    FAILED,
-                    format!("The store's connection string could not be read: {error}"),
-                    false,
-                );
+            Err(why) => {
+                return not(FAILED, why, false);
             }
         };
 
@@ -481,5 +487,35 @@ pub async fn scan_store(
             record_failed_scan(ctx.service, ctx.pool, scan, status, &why, next, now).await;
             Ok(ScanOutcome::NotRead(why))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_scan_reads_plaintext_rotated_and_refuses_unreadable_connection_string() {
+        let plain = "postgres://scanner:pw@db.example.com:5432/app";
+        assert_eq!(
+            read_self_managed_connection_string(plain, "cur", None),
+            Ok(plain.to_string())
+        );
+        let rotated = ou_crypto::encrypt_with_salt(plain, "prev", b"scan-s01");
+        assert_eq!(
+            read_self_managed_connection_string(&rotated, "cur", Some("prev")),
+            Ok(plain.to_string())
+        );
+        let wrapped = serde_json::json!({"_type": "HashedString", "value": rotated}).to_string();
+        assert_eq!(
+            read_self_managed_connection_string(&wrapped, "cur", Some("prev")),
+            Ok(plain.to_string())
+        );
+        let wrong = read_self_managed_connection_string(&rotated, "wrong", None);
+        assert!(
+            wrong.err().is_some_and(
+                |why| why.starts_with("The store's connection string could not be read:")
+            )
+        );
     }
 }

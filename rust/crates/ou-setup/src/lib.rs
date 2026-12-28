@@ -86,13 +86,8 @@ pub(crate) fn decrypt_stored(
     encryption: &ou_config::setup::EncryptionSettings,
 ) -> String {
     stored
-        .map(|stored| {
-            ou_crypto::decrypt_with_rotation(
-                stored,
-                &encryption.secret,
-                encryption.previous.as_deref(),
-            )
-            .unwrap_or_default()
+        .and_then(|stored| {
+            ou_crypto::read_stored_value(stored, &encryption.secret, encryption.previous.as_deref())
         })
         .unwrap_or_default()
 }

@@ -24,7 +24,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
+use ou_crypto::{encrypt, read_stored_value, timing_safe_equal};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::code_repository::does_runner_work_in_a_repository;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
@@ -477,19 +477,8 @@ impl PgRunbookStore {
 
     fn decrypt_secret_column(&self, stored: Option<String>) -> Option<String> {
         let raw = stored?;
-        if raw.is_empty() {
-            return Some(String::new());
-        }
-        if raw.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            let current = self.encryption_secret.as_deref()?;
-            return decrypt_with_rotation(
-                &raw,
-                current,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .ok();
-        }
-        Some(raw)
+        let current = self.encryption_secret.as_deref().unwrap_or("");
+        read_stored_value(&raw, current, self.previous_encryption_secret.as_deref())
     }
 
     /// Returns a reference to the underlying PostgreSQL pool.

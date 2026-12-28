@@ -20,7 +20,7 @@ use crate::execution::JobDeadline;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration as Span, NaiveTime, SecondsFormat, Utc};
 use ou_config::{should_block_private_addresses, EnvSource};
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_http_kit::{
     outbound_user_agent, send_pinned_request, HttpClientError, RetryConfig, SsrfError, SsrfPolicy,
 };
@@ -432,10 +432,7 @@ impl LinkSecrets {
     /// A link as it was written.
     fn link(&self, stored: Option<&str>) -> String {
         let stored = stored.unwrap_or_default().trim();
-        if !stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            return stored.to_string();
-        }
-        decrypt_with_rotation(stored, &self.current, self.previous.as_deref()).unwrap_or_default()
+        read_stored_value(stored, &self.current, self.previous.as_deref()).unwrap_or_default()
     }
 }
 

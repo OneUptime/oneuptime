@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_config::{js, EnvSource};
-use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
+use ou_crypto::{encrypt as encrypt_secret_value, read_stored_value, try_read_stored_value};
 use ou_db_pg::enterprise_features::{
     custom_channels_are_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
@@ -1304,13 +1304,8 @@ impl ChannelDispatcher {
                 }
             },
             move |stored| {
-                let trimmed = stored.trim();
-                if trimmed.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
-                    decrypt_with_rotation(trimmed, &secret, prev.as_deref())
-                        .map_err(|e| e.to_string())
-                } else {
-                    Ok(trimmed.to_owned())
-                }
+                try_read_stored_value(stored.trim(), &secret, prev.as_deref())
+                    .map_err(|e| e.to_string())
             },
         )
         .await

@@ -422,22 +422,18 @@ pub(super) async fn repair_target_lookup_hashes(
         let mut last_seen_id = after_id;
         for (id, raw_val, stored_hash) in rows {
             last_seen_id = Some(id);
-            let plaintext = if raw_val.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                match decrypt_with_rotation(&raw_val, secret, previous_secret) {
-                    Ok(plain) => plain,
-                    Err(_) => {
-                        had_errors = true;
-                        tracing::warn!(
-                            table,
-                            column = col,
-                            row_id = %id,
-                            "PresentedKeys:ProtectAtRest could not decrypt stored key while verifying lookup hash"
-                        );
-                        continue;
-                    }
+            let plaintext = match try_read_stored_value(&raw_val, secret, previous_secret) {
+                Ok(plain) => plain,
+                Err(_) => {
+                    had_errors = true;
+                    tracing::warn!(
+                        table,
+                        column = col,
+                        row_id = %id,
+                        "PresentedKeys:ProtectAtRest could not decrypt stored key while verifying lookup hash"
+                    );
+                    continue;
                 }
-            } else {
-                raw_val.clone()
             };
 
             let Some(normalized) = normalize_presented_key(&plaintext, target.normalize) else {

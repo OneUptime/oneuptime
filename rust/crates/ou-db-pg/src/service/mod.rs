@@ -33,8 +33,8 @@ use crate::typed_columns::unwrap_hashed_string_for_unhashed_column;
 use crate::written_rows::RowsWritten;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
-    decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
-    unwrap_hashed_string_envelope, ENCRYPTED_VALUE_PREFIX,
+    encrypt, generate_password_salt, hash_password, legacy_hash_bare, read_stored_value,
+    ENCRYPTED_VALUE_PREFIX,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -857,22 +857,14 @@ impl PgService {
             let Some(val) = row.get(col.name).and_then(Value::as_str) else {
                 continue;
             };
-            let unwrapped = unwrap_hashed_string_envelope(val);
-            let candidate = unwrapped.as_deref().unwrap_or(val);
-            // Pass through plaintext / non-SaltedAES values unchanged, unwrapping any legacy
-            // HashedString JSON envelope to its inner string (Node's EncryptedColumnValue.decrypt).
-            if !candidate.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                if let Some(plain) = unwrapped {
-                    row.insert(col.name.to_string(), Value::String(plain));
-                }
-                continue;
-            }
-            if let Ok(plain) = decrypt_with_rotation(
-                candidate,
+            if let Some(plain) = read_stored_value(
+                val,
                 &self.config.encryption_secret,
                 self.config.previous_encryption_secret.as_deref(),
             ) {
-                row.insert(col.name.to_string(), Value::String(plain));
+                if plain != val {
+                    row.insert(col.name.to_string(), Value::String(plain));
+                }
             }
         }
     }

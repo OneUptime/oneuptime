@@ -152,13 +152,7 @@ fn actor_of(user_id: Option<&str>) -> &'static str {
 /// A column Node keeps encrypted, as it was written (`EncryptedColumnValue`): a value written
 /// before the column was encrypted is read as it is, and one no secret opens is empty.
 fn decrypted(stored: Option<String>, secret: &str, previous: Option<&str>) -> Option<String> {
-    stored.map(|value| {
-        if value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            ou_crypto::decrypt_with_rotation(&value, secret, previous).unwrap_or_default()
-        } else {
-            value
-        }
-    })
+    stored.map(|value| ou_crypto::read_stored_value(&value, secret, previous).unwrap_or_default())
 }
 
 /// `text` cut to the `max` characters its column holds.

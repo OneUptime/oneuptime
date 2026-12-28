@@ -14,7 +14,7 @@ use crate::security_data_hooks::security_block_rules::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http::Method;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_http_kit::parse_retry_after;
 use ou_security_connectors::containment::defender::{
     defender_cloud_endpoints, DefenderCloudEndpoints,
@@ -781,8 +781,10 @@ pub(crate) fn decrypt_secrets_json(
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return json!({});
     };
-    let decoded = decrypt_with_rotation(raw, encryption_secret, previous_encryption_secret)
-        .unwrap_or_else(|_| raw.to_string());
+    let Some(decoded) = read_stored_value(raw, encryption_secret, previous_encryption_secret)
+    else {
+        return json!({});
+    };
     serde_json::from_str::<Value>(&decoded).unwrap_or_else(|_| json!({}))
 }
 

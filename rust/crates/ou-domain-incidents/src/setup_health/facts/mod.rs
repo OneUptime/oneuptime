@@ -789,12 +789,7 @@ async fn read_server_email_row(
         let mut value = text(&row, column);
         if ENCRYPTED_EMAIL_COLUMNS.contains(&column) {
             value = value.map(|written| {
-                if written.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-                    ou_crypto::decrypt_with_rotation(&written, secret, previous_secret)
-                        .unwrap_or_default()
-                } else {
-                    written
-                }
+                ou_crypto::read_stored_value(&written, secret, previous_secret).unwrap_or_default()
             });
         }
         values.insert(column, value);

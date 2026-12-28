@@ -23,7 +23,7 @@ pub(super) use base64::engine::general_purpose::{
 pub(super) use base64::Engine;
 pub(super) use chrono::Utc;
 pub(super) use ou_config::EnvSource;
-pub(super) use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::try_read_stored_value;
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
@@ -140,17 +140,13 @@ pub fn decrypt_secrets_text(
     if trimmed.is_empty() {
         return Ok(Map::new());
     }
-    let plaintext = if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-        let key = primary_secret
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("secret");
-        decrypt_with_rotation(trimmed, key, previous_secret).map_err(|e| {
-            DomainError::ServiceUnavailable(format!("Could not decrypt stored credentials: {e}"))
-        })?
-    } else {
-        trimmed.to_string()
-    };
+    let key = primary_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("secret");
+    let plaintext = try_read_stored_value(trimmed, key, previous_secret).map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not decrypt stored credentials: {e}"))
+    })?;
     let parsed: Value = serde_json::from_str(&plaintext).map_err(|_| {
         DomainError::ServiceUnavailable("Stored credentials are not valid JSON.".to_string())
     })?;

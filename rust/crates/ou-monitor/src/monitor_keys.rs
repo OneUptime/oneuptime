@@ -16,7 +16,7 @@ use crate::json::is_uuid;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_crypto::{
-    decrypt_with_rotation, encrypt, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
+    encrypt, legacy_hash_bare, read_stored_value, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
 use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
@@ -80,15 +80,11 @@ impl KeySecrets {
     /// ciphertext, as written when it is not; `None` when it cannot be
     /// decrypted.
     pub fn reveal(&self, stored: &str) -> Option<String> {
-        if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            return Some(stored.to_string());
-        }
-        decrypt_with_rotation(
+        read_stored_value(
             stored,
             &self.encryption_secret,
             self.previous_encryption_secret.as_deref(),
         )
-        .ok()
     }
 
     /// `text` encrypted as such a column is, for [`Self::reveal`] to read again.

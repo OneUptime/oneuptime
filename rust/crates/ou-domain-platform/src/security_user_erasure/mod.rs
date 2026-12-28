@@ -48,7 +48,7 @@ use events::{
 };
 use findings::scan_findings;
 use mutations::is_any_pending;
-use ou_crypto::{decrypt_with_rotation, encrypt};
+use ou_crypto::{encrypt, try_read_stored_value, CryptoError};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, QuerySettings, TimeoutOverflowMode};
 use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::scrubbed::is_current_scrub_hash_token;
@@ -248,33 +248,33 @@ fn decode_encrypted(
     raw: Option<&str>,
     encryption_secret: &str,
     previous_secret: Option<&str>,
-) -> String {
+) -> Result<String, CryptoError> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return String::new();
+        return Ok(String::new());
     };
-    if let Ok(plain) = decrypt_with_rotation(raw, encryption_secret, previous_secret) {
-        if !plain.trim().is_empty() {
-            return plain;
-        }
-    }
-    raw.to_string()
+    try_read_stored_value(raw, encryption_secret, previous_secret)
 }
 
 fn read_request_names(
     request: &OpenErasureRequest,
     encryption_secret: &str,
     previous_secret: Option<&str>,
-) -> Vec<ErasedName> {
+) -> Result<Vec<ErasedName>, RequestError> {
     let decoded = decode_encrypted(
         request.names_to_erase.as_deref(),
         encryption_secret,
         previous_secret,
-    );
+    )
+    .map_err(|err| {
+        RequestError::Other(format!(
+            "The erasure request's encrypted names could not be read: {err}"
+        ))
+    })?;
     if decoded.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&decoded) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for item in items {
@@ -294,7 +294,7 @@ fn read_request_names(
             });
         }
     }
-    out
+    Ok(out)
 }
 
 fn encode_request_names(names: &[ErasedName], encryption_secret: &str) -> Option<String> {
@@ -309,37 +309,42 @@ fn typed_names(
     request: &OpenErasureRequest,
     encryption_secret: &str,
     previous_secret: Option<&str>,
-) -> Vec<ErasedName> {
+) -> Result<Vec<ErasedName>, RequestError> {
     let user = decode_encrypted(
         request.user_to_erase.as_deref(),
         encryption_secret,
         previous_secret,
-    );
+    )
+    .map_err(|err| {
+        RequestError::Other(format!(
+            "The erasure request's encrypted user could not be read: {err}"
+        ))
+    })?;
     if user.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let project_str = request.project_id.to_string();
-    get_erasure_spellings(&user)
+    Ok(get_erasure_spellings(&user)
         .into_iter()
         .map(|spelling| ErasedName {
             hashed: compute_scrub_hash_token(&project_str, &spelling, encryption_secret),
             named: spelling,
         })
-        .collect()
+        .collect())
 }
 
 fn get_kept_names(
     request: &OpenErasureRequest,
     encryption_secret: &str,
     previous_secret: Option<&str>,
-) -> Vec<ErasedName> {
-    let mut all = typed_names(request, encryption_secret, previous_secret);
+) -> Result<Vec<ErasedName>, RequestError> {
+    let mut all = typed_names(request, encryption_secret, previous_secret)?;
     all.extend(read_request_names(
         request,
         encryption_secret,
         previous_secret,
-    ));
-    distinct_names(all)
+    )?);
+    Ok(distinct_names(all))
 }
 
 fn did_last_run_fail(request: &OpenErasureRequest) -> bool {
@@ -639,7 +644,7 @@ async fn process_request_inner(
 
     let enc = deps.service.encryption_secret();
     let prev = deps.env.previous_encryption_secret();
-    let names = get_kept_names(request, enc, prev.as_deref());
+    let names = get_kept_names(request, enc, prev.as_deref())?;
 
     continue_findings(
         &FindingsContinuation {
@@ -916,7 +921,7 @@ async fn run_erasure(
             .map_err(RequestError::Other)?;
     }
 
-    let mut names = get_kept_names(request, enc, prev.as_deref());
+    let mut names = get_kept_names(request, enc, prev.as_deref())?;
 
     if progress
         .tell
@@ -1166,7 +1171,7 @@ async fn read_check(
 
     let enc = deps.service.encryption_secret();
     let prev = deps.env.previous_encryption_secret();
-    let names = get_kept_names(request, enc, prev.as_deref());
+    let names = get_kept_names(request, enc, prev.as_deref())?;
     let mut by_hour: Option<SecurityEventsByHour> = None;
 
     loop {
@@ -1803,12 +1808,19 @@ mod tests {
             1_000
         ));
 
-        assert_eq!(decode_encrypted(None, "sec", None), "");
-        assert_eq!(decode_encrypted(Some("  "), "sec", None), "");
+        assert_eq!(decode_encrypted(None, "sec", None), Ok(String::new()));
+        assert_eq!(decode_encrypted(Some("  "), "sec", None), Ok(String::new()));
         assert_eq!(
             decode_encrypted(Some("plain-text"), "sec", None),
-            "plain-text"
+            Ok("plain-text".to_string())
         );
+        let encrypted_user =
+            ou_crypto::encrypt_with_salt("alice@example.com", "old-sec", b"erase-s1");
+        assert_eq!(
+            decode_encrypted(Some(&encrypted_user), "new-sec", Some("old-sec")),
+            Ok("alice@example.com".to_string())
+        );
+        assert!(decode_encrypted(Some(&encrypted_user), "wrong-sec", None).is_err());
         assert!(encode_request_names(&[], "sec").is_none());
 
         let long_reason = "x".repeat(MAX_FAILURE_REASON_LEN + 25);
@@ -1841,10 +1853,16 @@ mod tests {
             failure_reason: None,
             updated_at: None,
         };
-        let parsed_names = read_request_names(&req_malformed, "sec", None);
+        let parsed_names = read_request_names(&req_malformed, "sec", None).unwrap_or_default();
         assert_eq!(parsed_names.len(), 1);
         assert_eq!(parsed_names[0].named, "alice");
-        assert!(typed_names(&req_malformed, "sec", None).is_empty());
+        assert!(typed_names(&req_malformed, "sec", None).is_ok_and(|names| names.is_empty()));
+
+        // Unreadable ciphertext must fail instead of falling back to searching telemetry for
+        // the ciphertext string itself (#21823).
+        let mut req_unreadable = req_malformed.clone();
+        req_unreadable.user_to_erase = Some(encrypted_user);
+        assert!(get_kept_names(&req_unreadable, "wrong-sec", None).is_err());
 
         let timeout_err = RequestError::ReadTimeout("t".to_string());
         assert!(timeout_err.is_read_timeout());

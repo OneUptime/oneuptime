@@ -346,13 +346,11 @@ impl PgIdentityStore {
     /// rotation), as written when it was kept before its column was. `None`
     /// when neither secret decrypts it, which can also give an empty text.
     fn decrypted(&self, value: String) -> Option<String> {
-        if !value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-            return Some(value);
-        }
-        let previous = self.previous_encryption_secret.as_deref();
-        ou_crypto::decrypt_with_rotation(&value, &self.encryption_secret, previous)
-            .ok()
-            .filter(|text| !text.is_empty())
+        ou_crypto::read_stored_value(
+            &value,
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
     }
 
     /// [`Self::decrypted`], empty for what cannot be.

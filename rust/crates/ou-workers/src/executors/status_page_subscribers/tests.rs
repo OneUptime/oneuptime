@@ -771,33 +771,23 @@ fn decrypt_subscriber_secret_handles_encrypted_rotated_and_plaintext_values() {
     let enc_token = encrypt(&token, current);
 
     assert_eq!(
-        decrypt_subscriber_secret(Some(enc_webhook), current, Some(previous), is_plaintext_url),
+        decrypt_subscriber_secret(Some(enc_webhook), current, Some(previous)),
         Some(webhook.to_string())
     );
     assert_eq!(
-        decrypt_subscriber_secret(
-            Some(enc_slack_prev),
-            current,
-            Some(previous),
-            is_plaintext_url
-        ),
+        decrypt_subscriber_secret(Some(enc_slack_prev), current, Some(previous)),
         Some(slack.to_string())
     );
     assert_eq!(
-        decrypt_subscriber_secret(Some(enc_token), current, Some(previous), is_valid_hex64),
+        decrypt_subscriber_secret(Some(enc_token), current, Some(previous)),
         Some(token.clone())
     );
     assert_eq!(
-        decrypt_subscriber_secret(
-            Some(webhook.to_string()),
-            current,
-            Some(previous),
-            is_plaintext_url
-        ),
+        decrypt_subscriber_secret(Some(webhook.to_string()), current, Some(previous)),
         Some(webhook.to_string())
     );
     assert_eq!(
-        decrypt_subscriber_secret(Some(token.clone()), current, Some(previous), is_valid_hex64),
+        decrypt_subscriber_secret(Some(token.clone()), current, Some(previous)),
         Some(token)
     );
     assert_eq!(
@@ -805,7 +795,6 @@ fn decrypt_subscriber_secret_handles_encrypted_rotated_and_plaintext_values() {
             Some(format!("{ENCRYPTED_VALUE_PREFIX}corrupted")),
             current,
             None,
-            is_plaintext_url
         ),
         None
     );

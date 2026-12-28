@@ -41,7 +41,7 @@ pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, Utc};
 pub(super) use ou_admin::ingress_certificates::strip_port;
 pub(super) use ou_crypto::{
-    decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX,
+    encrypt, legacy_hash_bare, try_read_stored_value, ENCRYPTED_VALUE_PREFIX,
 };
 pub(super) use ou_jobs::PgJobQueue;
 pub(super) use ou_tz::Tz;

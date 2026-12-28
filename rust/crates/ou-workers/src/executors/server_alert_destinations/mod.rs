@@ -335,12 +335,9 @@ pub fn read_stored_destinations(raw: Option<&str>, env: &EnvSource) -> Vec<Serve
     let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
         return Vec::new();
     };
-    if raw.starts_with('[') {
-        return read_destinations(Some(&Value::String(raw.to_string())));
-    }
     let secret = env.encryption_secret_or_default();
     let previous = env.previous_encryption_secret();
-    match ou_crypto::decrypt_with_rotation(raw, &secret, previous.as_deref()) {
+    match ou_crypto::try_read_stored_value(raw, &secret, previous.as_deref()) {
         Ok(plain) => read_destinations(Some(&Value::String(plain))),
         Err(err) => {
             tracing::warn!(error = %err, "Could not decrypt the server's alert destinations; none is told this time.");
