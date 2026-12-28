@@ -1091,10 +1091,11 @@ fn executor_deps_of(
             ),
         ))),
     );
-    let mut deps = ExecutorDeps::new(
+    let mut deps = ExecutorDeps::for_server(
         composition.datastores.postgres.clone(),
         composition.database.service(),
         cache,
+        composition.database.milestones(),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_branding(branding)

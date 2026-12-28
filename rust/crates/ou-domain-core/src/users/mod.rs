@@ -804,12 +804,25 @@ pub(super) fn build_live_channel_dispatcher_with_env(
     }
     let base_url = public_base_url_of(state);
     let mail_service = build_live_mail_service(state, pool, &env, &base_url);
-    let mut dispatcher = ChannelDispatcher::new(
+    let milestones = state
+        .records
+        .as_deref()
+        .and_then(|service| service.milestones())
+        .or_else(|| ou_db_pg::server_service().and_then(|service| service.milestones()))
+        .unwrap_or_else(|| {
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            ))
+        });
+    let mut dispatcher = ChannelDispatcher::for_server(
         pool.clone(),
         Some(Arc::clone(&mail_service)),
         &env,
         state.config.billing_enabled,
         base_url,
+        milestones,
     );
     if let Some(cache) = state.cache.clone() {
         dispatcher = dispatcher.with_cache(cache);

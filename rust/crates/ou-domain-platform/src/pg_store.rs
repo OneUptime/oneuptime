@@ -765,6 +765,10 @@ impl PlatformStore for PgPlatformStore {
         Some(self.pool())
     }
 
+    fn project_milestones(&self) -> Option<Arc<ProjectMilestones>> {
+        Some(self.milestones())
+    }
+
     fn clickhouse_client(&self) -> Option<&ClickHouseClient> {
         self.clickhouse()
     }

@@ -1089,10 +1089,11 @@ impl ThreatStamps for ProjectThreatStamps {
 /// runs have.
 fn pushed_connection_alerts(context: &Context<'_>) -> Arc<ConnectionPushedAlerts> {
     let cache: Arc<dyn CacheBackend> = context.datastores.app_cache();
-    let mut deps = ExecutorDeps::new(
+    let mut deps = ExecutorDeps::for_server(
         context.datastores.postgres.clone(),
         context.database.service(),
         cache,
+        context.database.milestones(),
     )
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(context.env.clone())

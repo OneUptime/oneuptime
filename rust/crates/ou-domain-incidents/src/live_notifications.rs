@@ -179,7 +179,7 @@ pub struct LiveNotificationDispatcher {
     /// What adds the person a page reaches to the channels of the record it pages for; none,
     /// and nobody is added.
     workspace_messaging: Option<Arc<dyn WorkspaceMessaging>>,
-    milestones: Option<Arc<ProjectMilestones>>,
+    milestones: Arc<ProjectMilestones>,
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -231,13 +231,14 @@ impl DueRule<'_> {
 }
 
 impl LiveNotificationDispatcher {
-    /// Creates a new live notification dispatcher over `pool`, optional `mail_service`, and
-    /// the installation's encryption secret(s).
-    pub fn new(
+    /// Creates a production live notification dispatcher requiring the server's shared
+    /// [`ProjectMilestones`] recorder so omitting milestones does not compile (`#21824`).
+    pub fn for_server(
         pool: PgPool,
         mail_service: Option<Arc<MailService>>,
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
+        milestones: Arc<ProjectMilestones>,
     ) -> Self {
         let default_expo_client = build_expo_push_client(None, None);
         Self {
@@ -262,15 +263,45 @@ impl LiveNotificationDispatcher {
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             workspace_messaging: None,
-            milestones: None,
+            milestones,
         }
     }
 
-    /// Wires a shared [`ProjectMilestones`] recorder to its `ChannelDispatcher` (`#14805`).
+    /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
+    /// must call [`Self::for_server`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn new(
+        pool: PgPool,
+        mail_service: Option<Arc<MailService>>,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let milestones = Arc::new(ProjectMilestones::new(
+            pool.clone(),
+            ou_db_pg::AccessChangeRelay::new(),
+            None,
+        ));
+        Self::for_server(
+            pool,
+            mail_service,
+            encryption_secret,
+            previous_encryption_secret,
+            milestones,
+        )
+    }
+
+    /// Overrides the [`ProjectMilestones`] recorder in tests (`#14805`).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
-        self.milestones = Some(milestones);
+        self.milestones = milestones;
         self
+    }
+
+    /// Returns the shared [`ProjectMilestones`] recorder wired into this dispatcher.
+    #[cfg(test)]
+    pub(crate) fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
     }
 
     /// Asks `features` which Enterprise features work now: a page goes to a custom channel only
@@ -334,12 +365,13 @@ impl LiveNotificationDispatcher {
         if let Some(ref prev) = self.previous_encryption_secret {
             env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
         }
-        let dispatcher = ChannelDispatcher::new(
+        let dispatcher = ChannelDispatcher::for_server(
             self.pool.clone(),
             self.mail_service.clone(),
             &env,
             self.billing_enabled,
             self.public_base_url.clone(),
+            Arc::clone(&self.milestones),
         );
         let teams_client = self
             .teams_client
@@ -359,9 +391,6 @@ impl LiveNotificationDispatcher {
         }
         if let Some(ref cache) = self.cache {
             dispatcher = dispatcher.with_cache(Arc::clone(cache));
-        }
-        if let Some(ref milestones) = self.milestones {
-            dispatcher = dispatcher.with_milestones(Arc::clone(milestones));
         }
         if let Some(ref base) = self.twilio_base_url {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());

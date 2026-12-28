@@ -883,11 +883,24 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
         None,
     ));
     let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "https://ou.test/")
-        .with_milestones(milestones)
+        .with_milestones(Arc::clone(&milestones))
         .with_web_push_allowlist_enforced(false);
     let debug_text = format!("{dispatcher:?}");
     assert!(debug_text.contains("ChannelDispatcher"));
-    let _ = dispatcher.milestones();
+    assert!(Arc::ptr_eq(&dispatcher.milestones(), &milestones));
+
+    let service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::without_key(),
+    ));
+    let deps = ExecutorDeps::for_server(
+        pool.clone(),
+        service,
+        Arc::new(ou_cache::LocalCacheBackend::new(16)),
+        Arc::clone(&milestones),
+    );
+    let from_deps = ChannelDispatcher::from_executor_deps(&deps);
+    assert!(Arc::ptr_eq(&from_deps.milestones(), &milestones));
 
     let unconfigured = ChannelDispatcher::new(pool, None, &EnvSource::new(), false, "");
     let _ = unconfigured.milestones();

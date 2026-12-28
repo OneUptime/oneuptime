@@ -301,18 +301,22 @@ fn server_alert_tests(
         database,
         Some(Arc::clone(&cache)),
     ));
-    let deps =
-        ou_workers::ExecutorDeps::new(datastores.postgres.clone(), database.service(), cache)
-            .with_env(env.clone())
-            .with_billing_enabled(crate::billing_enabled(env))
-            .with_enterprise_edition(edition.is_enterprise())
-            .with_enterprise_features(crate::licensing::server_features(
-                edition.is_enterprise(),
-                crate::billing_enabled(env),
-                database.licensing(),
-            ))
-            .with_mail_service(mail_service)
-            .with_trial_gate(database.trial_gate());
+    let deps = ou_workers::ExecutorDeps::for_server(
+        datastores.postgres.clone(),
+        database.service(),
+        cache,
+        database.milestones(),
+    )
+    .with_env(env.clone())
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_enterprise_edition(edition.is_enterprise())
+    .with_enterprise_features(crate::licensing::server_features(
+        edition.is_enterprise(),
+        crate::billing_enabled(env),
+        database.licensing(),
+    ))
+    .with_mail_service(mail_service)
+    .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 

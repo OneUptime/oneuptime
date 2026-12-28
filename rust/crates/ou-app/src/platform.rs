@@ -131,10 +131,11 @@ pub(crate) fn build_state(
         crate::billing_enabled(env),
         database.licensing(),
     );
-    let mut stores = ExecutorDeps::new(
+    let mut stores = ExecutorDeps::for_server(
         datastores.postgres.clone(),
         database.service(),
         cache.clone(),
+        database.milestones(),
     )
     .with_clickhouse(datastores.clickhouse.clone())
     .with_env(env.clone())
@@ -153,12 +154,13 @@ pub(crate) fn build_state(
         database,
         Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
     ));
-    let sms_dispatcher = ChannelDispatcher::new(
+    let sms_dispatcher = ChannelDispatcher::for_server(
         datastores.postgres.clone(),
         Some(Arc::clone(&server_mail)),
         env,
         crate::billing_enabled(env),
         app_config.base_url(),
+        database.milestones(),
     );
     let live_notifier = Arc::new(
         LiveSubscriberNotifier::with_mail_service(server_mail).with_sms_dispatcher(sms_dispatcher),

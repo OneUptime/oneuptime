@@ -757,6 +757,7 @@ impl PlatformDomainState {
                 is_billing_enabled,
                 host: &host,
                 public_base_url: &public_base_url,
+                milestones: store.project_milestones(),
             },
         ));
         let mail_service = notifier.mail_service();

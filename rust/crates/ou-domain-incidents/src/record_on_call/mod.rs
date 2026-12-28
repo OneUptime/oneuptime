@@ -794,8 +794,21 @@ async fn schedule_on_call_policies_with_clock(
     }
 
     let now = clock.now();
-    let oncall_store: Arc<dyn OnCallStore> =
-        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let milestones = ou_db_pg::server_service()
+        .and_then(|service| service.milestones())
+        .unwrap_or_else(|| {
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            ))
+        });
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::for_server(
+        pool.clone(),
+        String::new(),
+        None,
+        milestones,
+    ));
     let dispatcher: Arc<dyn NotificationDispatcher> =
         Arc::new(RecordingNotificationDispatcher::default());
     let engine = EscalationEngine::new(Arc::clone(&oncall_store), dispatcher, clock);
@@ -1270,8 +1283,22 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
         return Ok(Vec::new());
     };
     let now = Utc::now();
-    let oncall_store: Arc<dyn OnCallStore> =
-        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let milestones = feed
+        .and_then(|f| f.service.milestones())
+        .or_else(|| ou_db_pg::server_service().and_then(|service| service.milestones()))
+        .unwrap_or_else(|| {
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            ))
+        });
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::for_server(
+        pool.clone(),
+        String::new(),
+        None,
+        milestones,
+    ));
     let dispatcher: Arc<dyn NotificationDispatcher> =
         Arc::new(RecordingNotificationDispatcher::default());
     let engine =
@@ -1412,8 +1439,21 @@ async fn run_rules_on_change(
         return Ok(RanOnChange::default());
     };
 
-    let oncall_store: Arc<dyn OnCallStore> =
-        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let milestones = ou_db_pg::server_service()
+        .and_then(|service| service.milestones())
+        .unwrap_or_else(|| {
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            ))
+        });
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::for_server(
+        pool.clone(),
+        String::new(),
+        None,
+        milestones,
+    ));
     let dispatcher: Arc<dyn NotificationDispatcher> =
         Arc::new(RecordingNotificationDispatcher::default());
     let engine = EscalationEngine::new(

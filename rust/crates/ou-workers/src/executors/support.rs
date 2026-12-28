@@ -23,9 +23,13 @@ use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+#[cfg(any(test, feature = "testkit"))]
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::AccessChangeRelay;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_notifications::email_service::MailService;
 use ou_notifications::server_mail::ServerMail;
@@ -279,6 +283,9 @@ pub struct ExecutorDeps {
     /// `notification-global-config-generation` so `Telegram:PollUpdates` (every
     /// 10 seconds) does not query PostgreSQL on every tick (#21289).
     pub telegram_polling_settings: Arc<TelegramPollingSettingsCache>,
+    /// Shared activation milestone recorder (`#14805`, `#21824`) so worker-sent first pages
+    /// capture `activation/...` analytics events just as request-triggered pages do.
+    pub milestones: Arc<ProjectMilestones>,
     /// Says when the server stops: a run that takes long ends then, where the next one goes on.
     pub shutdown_begun: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -321,15 +328,20 @@ impl fmt::Debug for ExecutorDeps {
             .field("auto_import_rules", &self.auto_import_rules)
             .field("has_blob_store", &self.blob_store.is_some())
             .field("telegram_polling_settings", &self.telegram_polling_settings)
+            .field("milestones", &self.milestones)
             .finish_non_exhaustive()
     }
 }
 
 impl ExecutorDeps {
-    /// The executors' stores: `pool`, `service` and the shared `cache`, with
-    /// no publisher, ClickHouse or Valkey client, OneUptime's own branding,
-    /// an empty environment, billing off and no workspace engine.
-    pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
+    /// Builds production [`ExecutorDeps`] requiring the server's shared [`ProjectMilestones`]
+    /// recorder so worker jobs never silently drop activation analytics (`#21824`).
+    pub fn for_server(
+        pool: PgPool,
+        service: Arc<PgService>,
+        cache: Arc<dyn CacheBackend>,
+        milestones: Arc<ProjectMilestones>,
+    ) -> Self {
         Self {
             pool,
             service,
@@ -356,8 +368,31 @@ impl ExecutorDeps {
             auto_import_rules: None,
             blob_store: None,
             telegram_polling_settings: Arc::new(TelegramPollingSettingsCache::new()),
+            milestones,
             shutdown_begun: None,
         }
+    }
+
+    /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
+    /// must call [`Self::for_server`] so omitting the server's milestones does not compile.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
+        let milestones = service.milestones().unwrap_or_else(|| {
+            Arc::new(ProjectMilestones::new(
+                pool.clone(),
+                AccessChangeRelay::new(),
+                None,
+            ))
+        });
+        Self::for_server(pool, service, cache, milestones)
+    }
+
+    /// Overrides the [`ProjectMilestones`] recorder in tests.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones = milestones;
+        self
     }
 
     /// The same stores, using `blob_store` for object storage operations (such as

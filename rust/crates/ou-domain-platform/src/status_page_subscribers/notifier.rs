@@ -8,7 +8,8 @@ use crate::state::{
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::milestones::ProjectMilestones;
+use ou_db_pg::{AccessChangeRelay, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
 };
@@ -159,6 +160,8 @@ pub struct LiveSubscriberNotifierParts<'a> {
     pub host: &'a str,
     /// Public server base URL (`{HTTP_PROTOCOL}://{HOST}`).
     pub public_base_url: &'a str,
+    /// Shared activation milestone recorder (`#21824`).
+    pub milestones: Option<Arc<ProjectMilestones>>,
 }
 
 impl std::fmt::Debug for LiveSubscriberNotifierParts<'_> {
@@ -220,6 +223,7 @@ impl LiveSubscriberNotifier {
             is_billing_enabled,
             host,
             public_base_url,
+            milestones: None,
         })
     }
 
@@ -284,12 +288,23 @@ impl LiveSubscriberNotifier {
             admin_dashboard_url,
         ));
         // The owners are told by email when the project's SMS is off or its balance too low.
-        let sms_dispatcher = ChannelDispatcher::new(
+        let milestones = parts
+            .milestones
+            .or_else(|| ou_db_pg::server_service().and_then(|svc| svc.milestones()))
+            .unwrap_or_else(|| {
+                Arc::new(ProjectMilestones::new(
+                    pool.clone(),
+                    AccessChangeRelay::new(),
+                    None,
+                ))
+            });
+        let sms_dispatcher = ChannelDispatcher::for_server(
             pool,
             Some(Arc::clone(&mail)),
             parts.env,
             parts.is_billing_enabled,
             parts.public_base_url,
+            milestones,
         );
         Self {
             mail_service: Some(mail),

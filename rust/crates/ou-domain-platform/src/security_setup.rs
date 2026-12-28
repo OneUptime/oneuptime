@@ -1559,10 +1559,21 @@ async fn handle_setup_test(
         .await
         .map_err(|e| server_error(&e))?;
 
-    let deps = ExecutorDeps::new(
+    let milestones = service
+        .milestones()
+        .or_else(|| state.store.project_milestones())
+        .unwrap_or_else(|| {
+            Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                pool.clone(),
+                ou_db_pg::AccessChangeRelay::new(),
+                None,
+            ))
+        });
+    let deps = ExecutorDeps::for_server(
         pool.clone(),
         Arc::clone(&service),
         Arc::clone(&state.workspace_cache),
+        milestones,
     )
     .with_clickhouse(clickhouse.clone());
 

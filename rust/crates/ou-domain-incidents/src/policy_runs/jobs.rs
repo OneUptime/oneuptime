@@ -155,11 +155,12 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
-    let mut dispatcher = LiveNotificationDispatcher::new(
+    let mut dispatcher = LiveNotificationDispatcher::for_server(
         deps.pool.clone(),
         Some(deps.effective_mail_service()),
         deps.env.encryption_secret_or_default(),
         deps.env.previous_encryption_secret(),
+        Arc::clone(&deps.milestones),
     )
     .with_billing_enabled(deps.billing_enabled)
     .with_public_base_url(deps.public_base_url())
@@ -198,6 +199,19 @@ pub(crate) fn paging_feed_of(deps: &ExecutorDeps) -> PagingFeed {
     .with_cache(Arc::clone(&deps.cache))
 }
 
+fn build_oncall_store(deps: &ExecutorDeps) -> PgOnCallStore {
+    let secret = deps.env.encryption_secret_or_default();
+    let previous = deps.env.previous_encryption_secret();
+    PgOnCallStore::for_server(
+        deps.pool.clone(),
+        secret,
+        previous,
+        Arc::clone(&deps.milestones),
+    )
+    .with_paging_feed(paging_feed_of(deps))
+    .with_enterprise_features(Arc::clone(&deps.enterprise_features))
+}
+
 fn build_worker_paging_runtime(
     deps: &ExecutorDeps,
 ) -> (
@@ -205,14 +219,8 @@ fn build_worker_paging_runtime(
     Arc<dyn NotificationDispatcher>,
     RunMessageConfig,
 ) {
-    let secret = deps.env.encryption_secret_or_default();
-    let previous = deps.env.previous_encryption_secret();
     let dispatcher = build_live_dispatcher(deps);
-    let oncall_store: Arc<dyn OnCallStore> = Arc::new(
-        PgOnCallStore::new(deps.pool.clone(), secret, previous)
-            .with_paging_feed(paging_feed_of(deps))
-            .with_enterprise_features(Arc::clone(&deps.enterprise_features)),
-    );
+    let oncall_store: Arc<dyn OnCallStore> = Arc::new(build_oncall_store(deps));
     (
         oncall_store,
         Arc::new(dispatcher),
@@ -490,10 +498,11 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let store = PgOnCallStore::new(
+        let store = PgOnCallStore::for_server(
             self.deps.pool.clone(),
             self.deps.env.encryption_secret_or_default(),
             self.deps.env.previous_encryption_secret(),
+            Arc::clone(&self.deps.milestones),
         );
         let links = build_live_dispatcher(&self.deps);
         let read = read_due(&store, &links, &ctx.deadline)
@@ -747,10 +756,11 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
             read_news_of_joining(&deps.pool, &joined, now).await
         } else {
             let left = MembersLeft::deserialize(data).map_err(failed)?;
-            let store = PgOnCallStore::new(
+            let store = PgOnCallStore::for_server(
                 deps.pool.clone(),
                 deps.env.encryption_secret_or_default(),
                 deps.env.previous_encryption_secret(),
+                Arc::clone(&deps.milestones),
             );
             read_news_of_leaving(&deps.pool, &store, &left, now).await
         };
@@ -768,5 +778,112 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
             records_processed: u64::try_from(owed).unwrap_or(u64::MAX),
             summary: format!("{}: {owed} notices", spec.name),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::milestones::{
+        ActivationMilestone, MilestoneAnalyticsEvent, MilestoneAnalyticsSink, ProjectMilestones,
+    };
+    use ou_db_pg::{AccessChangeRelay, PgService, PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Mutex;
+
+    #[derive(Debug, Default)]
+    struct RecordingMilestoneSink {
+        events: Mutex<Vec<MilestoneAnalyticsEvent>>,
+    }
+
+    #[async_trait]
+    impl MilestoneAnalyticsSink for RecordingMilestoneSink {
+        async fn capture(&self, event: MilestoneAnalyticsEvent) {
+            if let Ok(mut guard) = self.events.lock() {
+                guard.push(event);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_paging_runtime_wires_shared_milestones_and_captures_first_page_analytics(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let sink = Arc::new(RecordingMilestoneSink::default());
+        let milestones = Arc::new(ProjectMilestones::new(
+            pool.clone(),
+            AccessChangeRelay::new(),
+            Some(Arc::clone(&sink) as Arc<dyn MilestoneAnalyticsSink>),
+        ));
+        let service = Arc::new(
+            PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::without_key(),
+            )
+            .with_milestones(Arc::clone(&milestones)),
+        );
+        let deps = ExecutorDeps::for_server(
+            pool.clone(),
+            service,
+            Arc::new(LocalCacheBackend::new(32)),
+            Arc::clone(&milestones),
+        );
+
+        let dispatcher = build_live_dispatcher(&deps);
+        assert!(Arc::ptr_eq(&dispatcher.milestones(), &milestones));
+        let oncall_store = build_oncall_store(&deps);
+        assert!(Arc::ptr_eq(&oncall_store.milestones(), &milestones));
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdOwnerEmail", "version")
+               VALUES ($1, 'Worker Milestone', $2, 'founder@acme.test', 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("wm-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        assert!(
+            oncall_store
+                .milestones()
+                .reach(
+                    &project_id.to_string(),
+                    ActivationMilestone::FirstOnCallPolicyExecuted,
+                    None,
+                )
+                .await
+        );
+        assert!(
+            dispatcher
+                .milestones()
+                .reach(
+                    &project_id.to_string(),
+                    ActivationMilestone::FirstNotificationDelivered,
+                    None,
+                )
+                .await
+        );
+
+        let captured: Vec<String> = sink
+            .events
+            .lock()
+            .map(|guard| guard.iter().map(|e| e.event_name.clone()).collect())
+            .unwrap_or_default();
+        assert!(
+            captured
+                .iter()
+                .any(|name| name == &ActivationMilestone::FirstOnCallPolicyExecuted.event_name()),
+            "worker store milestones must capture first-policy-executed event, got {captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|name| name == &ActivationMilestone::FirstNotificationDelivered.event_name()),
+            "worker dispatcher milestones must capture first-notification-delivered event, got {captured:?}"
+        );
+        Ok(())
     }
 }

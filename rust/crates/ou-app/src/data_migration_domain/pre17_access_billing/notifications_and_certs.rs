@@ -372,10 +372,11 @@ pub(super) async fn refresh_on_call_schedules_to_add_current_user_on_roster_with
     previous_encryption_secret: Option<&str>,
     page_size: i64,
 ) -> Result<(), String> {
-    let oncall_store = PgOnCallStore::new(
+    let oncall_store = PgOnCallStore::for_server(
         deps.pool.clone(),
         encryption_secret.to_string(),
         previous_encryption_secret.map(str::to_string),
+        Arc::clone(&deps.milestones),
     )
     .with_enterprise_features(Arc::clone(&deps.enterprise_features));
     let notifications = UserNotificationService::from_executor_deps(deps);

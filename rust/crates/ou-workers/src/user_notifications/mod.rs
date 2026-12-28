@@ -22,8 +22,9 @@ use ou_db_pg::enterprise_features::{
 };
 use ou_db_pg::milestones::{
     is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
-    ProjectMilestonesRelay,
 };
+#[cfg(any(test, feature = "testkit"))]
+#[cfg(any(test, feature = "testkit"))]
 use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryConfig, DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
@@ -629,7 +630,7 @@ pub struct ChannelDispatcher {
     public_base_url: String,
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
-    milestones: ProjectMilestonesRelay,
+    milestones: Arc<ProjectMilestones>,
     /// Where it reads whether a project is blocked, and the answers this server keeps.
     records: Arc<dyn NotificationRecords>,
     blocked_projects: Arc<BlockedProjectCache>,
@@ -649,29 +650,33 @@ impl fmt::Debug for ChannelDispatcher {
 }
 
 impl ChannelDispatcher {
-    /// Builds a [`ChannelDispatcher`] from worker [`ExecutorDeps`].
+    /// Builds a [`ChannelDispatcher`] from worker [`ExecutorDeps`], carrying its shared
+    /// [`ProjectMilestones`] recorder (`#21824`).
     pub fn from_executor_deps(deps: &ExecutorDeps) -> Self {
         let env = deps.env.as_ref();
         let mail = deps.effective_mail_service();
-        Self::new(
+        Self::for_server(
             deps.pool.clone(),
             Some(mail),
             env,
             deps.billing_enabled,
             deps.public_base_url(),
+            Arc::clone(&deps.milestones),
         )
         .with_cache(Arc::clone(&deps.cache))
         .with_enterprise_features(Arc::clone(&deps.enterprise_features))
     }
 
-    /// Constructs a [`ChannelDispatcher`] from explicit pool, optional mail service,
-    /// environment, billing switch, and public base URL.
-    pub fn new(
+    /// Constructs a production [`ChannelDispatcher`] with explicit pool, optional mail service,
+    /// environment, billing switch, public base URL, and required [`ProjectMilestones`] recorder
+    /// so omitting milestones is a compile error (`#21824`).
+    pub fn for_server(
         pool: PgPool,
         mail_service: Option<Arc<MailService>>,
         env: &EnvSource,
         billing_enabled: bool,
         public_base_url: impl Into<String>,
+        milestones: Arc<ProjectMilestones>,
     ) -> Self {
         let encryption_secret = env.encryption_secret_or_default();
         let previous_encryption_secret = env.previous_encryption_secret();
@@ -713,36 +718,48 @@ impl ChannelDispatcher {
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
-            milestones: ProjectMilestonesRelay::new(),
+            milestones,
             records: Arc::new(PgEmailStore::new(records)),
             blocked_projects: blocked_project::kept_answers(),
         }
     }
 
-    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
-    #[must_use]
-    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
-        self.milestones.fill(milestones);
-        self
-    }
-
-    fn milestones(&self) -> Arc<ProjectMilestones> {
-        if let Some(existing) = self.milestones.get() {
-            return Arc::clone(existing);
-        }
-        let created = Arc::new(ProjectMilestones::new(
-            self.pool.clone(),
+    /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
+    /// must call [`Self::for_server`] or [`Self::from_executor_deps`].
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn new(
+        pool: PgPool,
+        mail_service: Option<Arc<MailService>>,
+        env: &EnvSource,
+        billing_enabled: bool,
+        public_base_url: impl Into<String>,
+    ) -> Self {
+        let milestones = Arc::new(ProjectMilestones::new(
+            pool.clone(),
             AccessChangeRelay::new(),
             None,
         ));
-        let _ = self.milestones.fill(created);
-        self.milestones.get().cloned().unwrap_or_else(|| {
-            Arc::new(ProjectMilestones::new(
-                self.pool.clone(),
-                AccessChangeRelay::new(),
-                None,
-            ))
-        })
+        Self::for_server(
+            pool,
+            mail_service,
+            env,
+            billing_enabled,
+            public_base_url,
+            milestones,
+        )
+    }
+
+    /// Overrides the [`ProjectMilestones`] recorder in tests (`#14805`).
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones = milestones;
+        self
+    }
+
+    /// Returns the shared [`ProjectMilestones`] recorder wired into this dispatcher.
+    fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
     }
 
     /// Asks `features` which Enterprise features work now: custom channels are sent to only

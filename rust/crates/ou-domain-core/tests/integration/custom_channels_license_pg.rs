@@ -533,8 +533,18 @@ async fn a_policy_pages_somebody_through_a_custom_channel_only_while_custom_chan
         (Arc::new(CommunityEditionFeatures), false),
     ];
     for (features, is_reached) in licenses {
-        let store = ou_domain_incidents::pg::PgOnCallStore::new(pool.clone(), String::new(), None)
-            .with_enterprise_features(Arc::clone(&features));
+        let milestones = Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+            pool.clone(),
+            ou_db_pg::AccessChangeRelay::new(),
+            None,
+        ));
+        let store = ou_domain_incidents::pg::PgOnCallStore::for_server(
+            pool.clone(),
+            String::new(),
+            None,
+            milestones,
+        )
+        .with_enterprise_features(Arc::clone(&features));
         let readiness = ou_domain_incidents::readiness::DomainPagingMethods::new(Arc::new(store));
         let reaches = ou_notifications::paging_methods::PagingMethods::reaches_somebody(
             &readiness, project, &policies,

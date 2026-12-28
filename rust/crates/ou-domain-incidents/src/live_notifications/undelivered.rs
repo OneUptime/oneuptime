@@ -12,17 +12,15 @@ impl LiveNotificationDispatcher {
     /// The on-call store over this dispatcher's database, for whoever moves a run on or answers
     /// its pages.
     pub(crate) fn oncall_store(&self) -> PgOnCallStore {
-        let mut store = PgOnCallStore::new(
+        let mut store = PgOnCallStore::for_server(
             self.pool.clone(),
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
+            Arc::clone(&self.milestones),
         )
         .with_enterprise_features(Arc::clone(&self.enterprise_features));
         if let Some(feed) = &self.paging_feed {
             store = store.with_paging_feed(feed.clone());
-        }
-        if let Some(milestones) = &self.milestones {
-            store = store.with_milestones(Arc::clone(milestones));
         }
         store
     }

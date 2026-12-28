@@ -13,6 +13,7 @@ use ou_config::js_json::JsValue;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::ReadCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -114,6 +115,11 @@ pub type StoreResult<T> = Result<T, crate::PlatformError>;
 pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Underlying PostgreSQL pool when backed by PostgreSQL (`PgPlatformStore`).
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
+    /// Returns the server's shared [`ProjectMilestones`] recorder when backed by PostgreSQL.
+    fn project_milestones(&self) -> Option<Arc<ProjectMilestones>> {
         None
     }
 

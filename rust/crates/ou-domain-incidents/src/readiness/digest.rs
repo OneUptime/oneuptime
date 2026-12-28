@@ -160,8 +160,13 @@ async fn readiness_of(
     let secret = deps.env.encryption_secret().unwrap_or_default();
     let previous = deps.env.previous_encryption_secret();
     // Who cannot be paged counts a custom channel only while custom channels are active.
-    let store = PgOnCallStore::new(deps.pool.clone(), secret, previous)
-        .with_enterprise_features(Arc::clone(&deps.enterprise_features));
+    let store = PgOnCallStore::for_server(
+        deps.pool.clone(),
+        secret,
+        previous,
+        Arc::clone(&deps.milestones),
+    )
+    .with_enterprise_features(Arc::clone(&deps.enterprise_features));
     summary(&store, &project_id.to_string(), None, now).await
 }
 

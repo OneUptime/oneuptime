@@ -16,7 +16,8 @@ use ou_cache::{
 use ou_config::automatic_records::AutomaticRecord;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::milestones::ProjectMilestones;
+use ou_db_pg::{AccessChangeRelay, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_model_hooks, IncidentsHookDeps,
@@ -127,7 +128,13 @@ impl AppDomainDataMigrationRunner {
             metrics.set_service(&service);
         }
 
-        let mut deps = ExecutorDeps::new(pool, service, cache).with_env(env.clone());
+        let milestones = Arc::new(ProjectMilestones::new(
+            pool.clone(),
+            AccessChangeRelay::new(),
+            None,
+        ));
+        let mut deps =
+            ExecutorDeps::for_server(pool, service, cache, milestones).with_env(env.clone());
         if let Some(ch) = clickhouse {
             deps = deps.with_clickhouse(ch);
         }

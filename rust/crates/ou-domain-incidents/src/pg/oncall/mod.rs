@@ -59,9 +59,11 @@ pub(super) use ou_db_pg::enterprise_features::{
 };
 pub(super) use ou_db_pg::milestones::{
     is_notification_delivered_status, ActivationMilestone, ProjectMilestones,
-    ProjectMilestonesRelay,
 };
-pub(super) use ou_db_pg::{announce_update, announce_upsert, AccessChangeRelay, Slug};
+#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "testing"))]
+use ou_db_pg::AccessChangeRelay;
+pub(super) use ou_db_pg::{announce_update, announce_upsert, Slug};
 use ou_notifications::project_telephony::own_telephony;
 pub(super) use ou_tz::Tz;
 pub(super) use parking_lot::RwLock;
@@ -312,7 +314,7 @@ pub struct PgOnCallStore {
     setup_reminders: SetupReminderMap,
     paging_feed: Option<PagingFeed>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
-    milestones: ProjectMilestonesRelay,
+    milestones: Arc<ProjectMilestones>,
 }
 
 /// The secrets are not printed.
@@ -323,13 +325,13 @@ impl std::fmt::Debug for PgOnCallStore {
 }
 
 impl PgOnCallStore {
-    /// A store over `pool`'s database, encrypting with `encryption_secret`
-    /// (`ENCRYPTION_SECRET`) and reading what `previous_encryption_secret`
-    /// (`ENCRYPTION_SECRET_PREVIOUS`) wrote.
-    pub fn new(
+    /// Constructs a production store over `pool`'s database requiring the server's shared
+    /// [`ProjectMilestones`] recorder so omitting milestones does not compile (`#21824`).
+    pub fn for_server(
         pool: PgPool,
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
+        milestones: Arc<ProjectMilestones>,
     ) -> Self {
         Self {
             pool,
@@ -338,34 +340,42 @@ impl PgOnCallStore {
             setup_reminders: Arc::new(RwLock::new(HashMap::new())),
             paging_feed: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
-            milestones: ProjectMilestonesRelay::new(),
+            milestones,
         }
     }
 
-    /// Wires a shared [`ProjectMilestones`] recorder (`#14805`).
-    #[must_use]
-    pub fn with_milestones(self, milestones: Arc<ProjectMilestones>) -> Self {
-        self.milestones.fill(milestones);
-        self
-    }
-
-    pub(super) fn milestones(&self) -> Arc<ProjectMilestones> {
-        if let Some(existing) = self.milestones.get() {
-            return Arc::clone(existing);
-        }
-        let created = Arc::new(ProjectMilestones::new(
-            self.pool.clone(),
+    /// Test-only constructor with default analytics-free [`ProjectMilestones`]. Production code
+    /// must call [`Self::for_server`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn new(
+        pool: PgPool,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let milestones = Arc::new(ProjectMilestones::new(
+            pool.clone(),
             AccessChangeRelay::new(),
             None,
         ));
-        let _ = self.milestones.fill(created);
-        self.milestones.get().cloned().unwrap_or_else(|| {
-            Arc::new(ProjectMilestones::new(
-                self.pool.clone(),
-                AccessChangeRelay::new(),
-                None,
-            ))
-        })
+        Self::for_server(
+            pool,
+            encryption_secret,
+            previous_encryption_secret,
+            milestones,
+        )
+    }
+
+    /// Overrides the [`ProjectMilestones`] recorder in tests (`#14805`).
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: Arc<ProjectMilestones>) -> Self {
+        self.milestones = milestones;
+        self
+    }
+
+    /// Returns the shared [`ProjectMilestones`] recorder wired into this store.
+    pub(crate) fn milestones(&self) -> Arc<ProjectMilestones> {
+        Arc::clone(&self.milestones)
     }
 
     /// The same store, asking `features` whether custom channels are active before readiness

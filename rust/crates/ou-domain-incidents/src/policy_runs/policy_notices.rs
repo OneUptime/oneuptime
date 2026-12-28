@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -293,10 +294,11 @@ impl PolicyNotice {
 
 /// What reads who is on call in a schedule.
 fn store_of(deps: &ExecutorDeps) -> PgOnCallStore {
-    PgOnCallStore::new(
+    PgOnCallStore::for_server(
         deps.pool.clone(),
         deps.env.encryption_secret_or_default(),
         deps.env.previous_encryption_secret(),
+        Arc::clone(&deps.milestones),
     )
 }
 

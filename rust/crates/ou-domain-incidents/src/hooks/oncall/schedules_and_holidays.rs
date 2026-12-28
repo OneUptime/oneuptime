@@ -1220,10 +1220,20 @@ pub(super) struct EscalationRuleTargetHooks {
 impl EscalationRuleTargetHooks {
     /// What reads who is on call in a schedule.
     fn on_call_store(&self, pool: &PgPool) -> PgOnCallStore {
-        PgOnCallStore::new(
+        let milestones = ou_db_pg::server_service()
+            .and_then(|service| service.milestones())
+            .unwrap_or_else(|| {
+                Arc::new(ou_db_pg::milestones::ProjectMilestones::new(
+                    pool.clone(),
+                    ou_db_pg::AccessChangeRelay::new(),
+                    None,
+                ))
+            });
+        PgOnCallStore::for_server(
             pool.clone(),
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
+            milestones,
         )
     }
 
