@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::{
     active_wal_inserts, collection_name, ClickHouseClient, ClickHouseError, IngestBuffer,
-    LocalDiskWal, WalConfig, WalFlushReport, WalRecord,
+    LocalDiskWal, WalConfig, WalFlushOutcome, WalFlushReport, WalRecord, WalTableHold,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::faults::{caught, essential};
@@ -20,7 +20,7 @@ use parking_lot::{Mutex, RwLock};
 #[cfg(any(test, feature = "testkit"))]
 use serde::Serialize;
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -283,6 +283,7 @@ pub struct WalBatchWriter {
     wal: Arc<LocalDiskWal>,
     state: Mutex<BatcherState>,
     project_pending_bytes: Mutex<HashMap<String, u64>>,
+    committed_tables_since_drain: Mutex<HashSet<String>>,
     flush_notify: Arc<Notify>,
     backpressure: Option<Arc<TelemetryInsertBackpressure>>,
     consecutive_drain_failures: AtomicU32,
@@ -415,6 +416,7 @@ impl WalBatchWriter {
                 in_memory_bytes: 0,
             }),
             project_pending_bytes: Mutex::new(HashMap::new()),
+            committed_tables_since_drain: Mutex::new(HashSet::new()),
             flush_notify: Arc::new(Notify::new()),
             backpressure: None,
             consecutive_drain_failures: AtomicU32::new(0),
@@ -822,6 +824,8 @@ impl WalBatchWriter {
                 .map(|(table, payload, _)| WalRecord { table, payload })
                 .collect();
             let count = records.len();
+            let committed_tables: Vec<String> =
+                records.iter().map(|record| record.table.clone()).collect();
             let written = match self.wal.append_batch(&records).await {
                 Ok(written) => written,
                 Err(err) => {
@@ -833,6 +837,9 @@ impl WalBatchWriter {
                 }
             };
             self.record_project_bytes(project_id, written);
+            self.committed_tables_since_drain
+                .lock()
+                .extend(committed_tables);
             self.flush_notify.notify_one();
             return Ok(count);
         }
@@ -1091,6 +1098,7 @@ impl WalBatchWriter {
         batches: Vec<(String, TableBatch)>,
     ) -> Result<usize, WalWriterError> {
         let mut committed = 0usize;
+        let mut committed_tables = Vec::new();
         let mut failed: Option<(String, TableBatch, ClickHouseError)> = None;
         let mut iter = batches.into_iter();
 
@@ -1113,6 +1121,7 @@ impl WalBatchWriter {
                 ));
                 break;
             }
+            committed_tables.push(rec.table);
             committed += 1;
         }
 
@@ -1127,6 +1136,9 @@ impl WalBatchWriter {
                 }
             }
             if committed > 0 {
+                self.committed_tables_since_drain
+                    .lock()
+                    .extend(committed_tables);
                 self.flush_notify.notify_one();
             }
             let converted: WalWriterError = err.into();
@@ -1137,6 +1149,9 @@ impl WalBatchWriter {
         }
 
         if committed > 0 {
+            self.committed_tables_since_drain
+                .lock()
+                .extend(committed_tables);
             self.flush_notify.notify_one();
         }
         Ok(committed)
@@ -1144,45 +1159,54 @@ impl WalBatchWriter {
 
     /// Drains all committed `LocalDiskWal` segments into ClickHouse and compacts
     /// acknowledged segments. Permanent 4xx poison records are dead-lettered and
-    /// logged so the WAL keeps draining; transient failures leave segments safely
-    /// on disk for retry and, from the second in a row on, record the Valkey
-    /// [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`] marker.
+    /// logged so the WAL keeps draining; transient failures on one table leave
+    /// its segments safely on disk while healthy tables continue draining (#21747).
     pub async fn drain_wal_to_clickhouse(
         &self,
         client: &ClickHouseClient,
     ) -> Result<usize, WalWriterError> {
+        let mut no_holds = HashMap::new();
+        let outcome = self
+            .drain_wal_with_holds(client, &mut no_holds, Duration::ZERO, Duration::ZERO)
+            .await?;
+        if let Some(err) = outcome.first_held_error {
+            return Err(err.into());
+        }
+        Ok(outcome.report.flushed_records)
+    }
+
+    async fn drain_wal_with_holds(
+        &self,
+        client: &ClickHouseClient,
+        holds: &mut HashMap<String, WalTableHold>,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<WalFlushOutcome, WalWriterError> {
         let observers = self.flush_observers.read().clone();
-        let flushed = match observers.as_slice() {
-            [] => client.flush_wal_detailed(&self.wal).await,
+        let outcome = match observers.as_slice() {
+            [] => {
+                client
+                    .flush_wal_with_holds(&self.wal, holds, base_backoff, max_backoff, &|_, _| {})
+                    .await
+            }
             observers => {
                 client
-                    .flush_wal_with_observer(&self.wal, &|table, chunk| {
-                        for observer in observers {
-                            observer.on_flushed(table, chunk);
-                        }
-                    })
+                    .flush_wal_with_holds(
+                        &self.wal,
+                        holds,
+                        base_backoff,
+                        max_backoff,
+                        &|table, chunk| {
+                            for observer in observers {
+                                observer.on_flushed(table, chunk);
+                            }
+                        },
+                    )
                     .await
             }
         };
-        match flushed {
-            Ok(report) => {
-                self.consecutive_drain_failures.store(0, Ordering::Relaxed);
-                self.flushed_records_total.fetch_add(
-                    u64::try_from(report.flushed_records).unwrap_or(0),
-                    Ordering::Relaxed,
-                );
-                if report.dead_lettered_records > 0 {
-                    tracing::warn!(
-                        flushed_records = report.flushed_records,
-                        dead_lettered_records = report.dead_lettered_records,
-                        dead_letter_path = %self.wal.dead_letter_path().display(),
-                        "WAL drain dead-lettered permanently rejected ClickHouse records while continuing delivery"
-                    );
-                    self.record_lost(&report);
-                }
-                self.reconcile_project_pending_bytes();
-                Ok(report.flushed_records)
-            }
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
             Err(err) => {
                 self.drain_failures_total.fetch_add(1, Ordering::Relaxed);
                 self.reconcile_project_pending_bytes();
@@ -1202,9 +1226,67 @@ impl WalBatchWriter {
                         self.mark_backpressure().await;
                     }
                 }
-                Err(err.into())
+                return Err(err.into());
             }
+        };
+
+        let report = outcome.report;
+        if report.flushed_records > 0 {
+            self.flushed_records_total.fetch_add(
+                u64::try_from(report.flushed_records).unwrap_or(0),
+                Ordering::Relaxed,
+            );
         }
+        if report.dead_lettered_records > 0 {
+            tracing::warn!(
+                flushed_records = report.flushed_records,
+                dead_lettered_records = report.dead_lettered_records,
+                dead_letter_path = %self.wal.dead_letter_path().display(),
+                "WAL drain dead-lettered permanently rejected ClickHouse records while continuing delivery"
+            );
+            self.record_lost(&report);
+        }
+        self.reconcile_project_pending_bytes();
+
+        if let Some(err) = &outcome.first_held_error {
+            self.drain_failures_total.fetch_add(1, Ordering::Relaxed);
+            let retryable = is_retryable_clickhouse_insert_error(err);
+            tracing::error!(
+                error = %err,
+                retryable,
+                held_tables = ?outcome.held_tables,
+                flushed_records = report.flushed_records,
+                wal_disk_bytes = self.wal.buffered_bytes(),
+                "WAL drain held failing ClickHouse tables for retry while draining healthy tables"
+            );
+            if report.flushed_records == 0 && retryable {
+                let count = self
+                    .consecutive_drain_failures
+                    .fetch_add(1, Ordering::SeqCst)
+                    .saturating_add(1);
+                if count >= FAILED_DRAINS_OF_BACKPRESSURE {
+                    self.mark_backpressure().await;
+                }
+            } else if report.flushed_records > 0 {
+                self.consecutive_drain_failures.store(0, Ordering::Relaxed);
+            }
+        } else {
+            self.consecutive_drain_failures.store(0, Ordering::Relaxed);
+        }
+
+        Ok(outcome)
+    }
+
+    fn should_drain_with_holds(&self, holds: &HashMap<String, WalTableHold>) -> bool {
+        if holds.is_empty() {
+            return true;
+        }
+        let now = Instant::now();
+        if holds.values().any(|hold| now >= hold.retry_after) {
+            return true;
+        }
+        let committed = self.committed_tables_since_drain.lock();
+        committed.iter().any(|table| !holds.contains_key(table))
     }
 
     /// Telemetry taken and then refused for good by ClickHouse: counted as refused once taken
@@ -1237,18 +1319,26 @@ impl WalBatchWriter {
         self.drain_wal_to_clickhouse(client).await
     }
 
-    /// [`Self::drain_wal_to_clickhouse`], in which a panic is an error to try again after:
+    /// [`Self::drain_wal_with_holds`], in which a panic is an error to try again after:
     /// what it stopped on stays in the log, and what comes after it is still taken in.
-    async fn try_drain(&self, client: &ClickHouseClient) -> Result<(), String> {
-        match caught(self.drain_wal_to_clickhouse(client)).await {
-            Ok(drained) => drained.map(|_| ()).map_err(|err| err.to_string()),
+    async fn try_drain_with_holds(
+        &self,
+        client: &ClickHouseClient,
+        holds: &mut HashMap<String, WalTableHold>,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<bool, String> {
+        self.committed_tables_since_drain.lock().clear();
+        match caught(self.drain_wal_with_holds(client, holds, base_backoff, max_backoff)).await {
+            Ok(Ok(outcome)) => Ok(outcome.first_held_error.is_none()),
+            Ok(Err(err)) => Err(err.to_string()),
             Err(panicked) => Err(panicked.to_string()),
         }
     }
 
     /// Spawns a background flush task that periodically commits aged batches to WAL
-    /// and drains WAL records to ClickHouse (with exponential backoff on transient
-    /// errors and structured error logging) until `shutdown` fires.
+    /// and drains WAL records to ClickHouse (with per-table exponential backoff on
+    /// transient errors so healthy tables keep draining, #21747) until `shutdown` fires.
     pub fn spawn_background_flusher(
         self: &Arc<Self>,
         client: ClickHouseClient,
@@ -1262,8 +1352,9 @@ impl WalBatchWriter {
         let max_backoff = self.config.retry_max_delay.max(base_backoff);
         tokio::spawn(essential("The writer of telemetry", async move {
             let mut ticker = tokio::time::interval(interval_dur);
+            let mut table_holds: HashMap<String, WalTableHold> = HashMap::new();
             let mut drain_failures: u32 = 0;
-            let mut next_drain_at: Option<Instant> = None;
+            let mut next_global_retry_at: Option<Instant> = None;
 
             loop {
                 tokio::select! {
@@ -1278,11 +1369,16 @@ impl WalBatchWriter {
                                 "Background WAL flusher failed to commit expired in-memory batches; batches retained in memory for retry"
                             );
                         }
-                        if next_drain_at.is_none_or(|at| Instant::now() >= at) {
-                            match writer.try_drain(&client).await {
+                        if next_global_retry_at.is_none_or(|at| Instant::now() >= at)
+                            && writer.should_drain_with_holds(&table_holds)
+                        {
+                            match writer
+                                .try_drain_with_holds(&client, &mut table_holds, base_backoff, max_backoff)
+                                .await
+                            {
                                 Ok(_) => {
                                     drain_failures = 0;
-                                    next_drain_at = None;
+                                    next_global_retry_at = None;
                                 }
                                 Err(err) => {
                                     drain_failures = drain_failures.saturating_add(1);
@@ -1291,7 +1387,7 @@ impl WalBatchWriter {
                                         max_backoff,
                                         drain_failures,
                                     );
-                                    next_drain_at = Some(Instant::now() + backoff);
+                                    next_global_retry_at = Some(Instant::now() + backoff);
                                     tracing::error!(
                                         error = %err,
                                         consecutive_failures = drain_failures,
@@ -1303,11 +1399,16 @@ impl WalBatchWriter {
                         }
                     }
                     _ = notify.notified() => {
-                        if next_drain_at.is_none_or(|at| Instant::now() >= at) {
-                            match writer.try_drain(&client).await {
+                        if next_global_retry_at.is_none_or(|at| Instant::now() >= at)
+                            && writer.should_drain_with_holds(&table_holds)
+                        {
+                            match writer
+                                .try_drain_with_holds(&client, &mut table_holds, base_backoff, max_backoff)
+                                .await
+                            {
                                 Ok(_) => {
                                     drain_failures = 0;
-                                    next_drain_at = None;
+                                    next_global_retry_at = None;
                                 }
                                 Err(err) => {
                                     drain_failures = drain_failures.saturating_add(1);
@@ -1316,7 +1417,7 @@ impl WalBatchWriter {
                                         max_backoff,
                                         drain_failures,
                                     );
-                                    next_drain_at = Some(Instant::now() + backoff);
+                                    next_global_retry_at = Some(Instant::now() + backoff);
                                     tracing::error!(
                                         error = %err,
                                         consecutive_failures = drain_failures,
@@ -1335,12 +1436,27 @@ impl WalBatchWriter {
                                     "Shutdown WAL flush failed to commit remaining in-memory batches"
                                 );
                             }
-                            if let Err(err) = writer.try_drain(&client).await {
-                                tracing::error!(
-                                    error = %err,
-                                    wal_disk_bytes = writer.wal().buffered_bytes(),
-                                    "Shutdown ClickHouse WAL drain failed; un-drained segments remain on disk for next boot"
-                                );
+                            let mut shutdown_holds = HashMap::new();
+                            let drain_ok = match writer
+                                .try_drain_with_holds(
+                                    &client,
+                                    &mut shutdown_holds,
+                                    Duration::ZERO,
+                                    Duration::ZERO,
+                                )
+                                .await
+                            {
+                                Ok(all_flushed) => all_flushed,
+                                Err(err) => {
+                                    tracing::error!(
+                                        error = %err,
+                                        wal_disk_bytes = writer.wal().buffered_bytes(),
+                                        "Shutdown ClickHouse WAL drain failed; un-drained segments remain on disk for next boot"
+                                    );
+                                    false
+                                }
+                            };
+                            if !drain_ok {
                                 // What ClickHouse did not take goes to another replica, whose
                                 // log keeps it, where this process's disk may go with it.
                                 match writer.hand_off_wal().await {
@@ -1370,6 +1486,9 @@ mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
     use ou_db_ch::ClickHouseConfig;
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn non_durable_batching_backpressure_and_background_flusher_lifecycle(
@@ -1519,6 +1638,122 @@ mod tests {
         assert_eq!(merged.ndjson, b"{\"first\":1}\n{\"second\":2}\n");
         assert_eq!(merged.created_at, older);
         assert_eq!(state.in_memory_bytes, merged.ndjson.len());
+        Ok(())
+    }
+
+    /// `#21747`: while ClickHouse refuses one table (`LogItemV3` Code 252) and that table is in
+    /// backoff, the background flusher still drains healthy tables (`SpanItemV3`) immediately on
+    /// notification and later drains `LogItemV3` once it heals.
+    #[tokio::test]
+    async fn background_flusher_drains_healthy_tables_while_one_table_is_held(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let refuse_logs = Arc::new(AtomicBool::new(true));
+        let flushed_spans = Arc::new(AtomicU64::new(0));
+        let flushed_logs = Arc::new(AtomicU64::new(0));
+
+        let refuse_srv = Arc::clone(&refuse_logs);
+        let spans_srv = Arc::clone(&flushed_spans);
+        let logs_srv = Arc::clone(&flushed_logs);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let refuse_c = Arc::clone(&refuse_srv);
+                let spans_c = Arc::clone(&spans_srv);
+                let logs_c = Arc::clone(&logs_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32 * 1024];
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let (status, body) = if req.contains("LogItemV3") {
+                        if refuse_c.load(Ordering::SeqCst) {
+                            (
+                                "500 Internal Server Error",
+                                "Code: 252. DB::Exception: Too many parts. (TOO_MANY_PARTS)",
+                            )
+                        } else {
+                            logs_c.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", "")
+                        }
+                    } else {
+                        if req.contains("SpanItemV3") {
+                            spans_c.fetch_add(1, Ordering::SeqCst);
+                        }
+                        ("200 OK", "")
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir()?;
+        let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().to_path_buf()));
+        cfg.flush_interval = Duration::from_millis(25);
+        cfg.retry_base_delay = Duration::from_millis(120);
+        cfg.retry_max_delay = Duration::from_millis(250);
+
+        let writer = Arc::new(WalBatchWriter::open(cfg)?);
+        let ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let handle = Arc::clone(&writer).spawn_background_flusher(ch, rx);
+
+        // First commit LogItemV3 (which hits 252 and enters per-table backoff).
+        writer
+            .commit_request_batches_for_project(
+                "proj-a",
+                vec![("LogItemV3".to_string(), b"{\"log\":1}\n".to_vec(), 1)],
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Now commit SpanItemV3 while LogItemV3 is held: SpanItemV3 must flush immediately.
+        writer
+            .commit_request_batches_for_project(
+                "proj-b",
+                vec![("SpanItemV3".to_string(), b"{\"span\":1}\n".to_vec(), 1)],
+            )
+            .await?;
+        let mut span_delivered = false;
+        for _ in 0..40 {
+            if flushed_spans.load(Ordering::SeqCst) >= 1 {
+                span_delivered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            span_delivered,
+            "SpanItemV3 must drain while LogItemV3 is returning 252"
+        );
+        assert_eq!(flushed_logs.load(Ordering::SeqCst), 0);
+
+        // Heal LogItemV3 and confirm it drains once its per-table backoff elapses.
+        refuse_logs.store(false, Ordering::SeqCst);
+        let mut log_delivered = false;
+        for _ in 0..60 {
+            if flushed_logs.load(Ordering::SeqCst) >= 1 {
+                log_delivered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(log_delivered, "LogItemV3 must drain after ClickHouse heals");
+
+        let _ = tx.send(true);
+        handle.await?;
+        server.abort();
         Ok(())
     }
 }

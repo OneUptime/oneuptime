@@ -45,7 +45,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -833,6 +833,11 @@ pub type ClickHouseInsertObserver = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
 pub struct ClickHouseClient {
     pub(super) config: ClickHouseConfig,
     pub(super) http: Client,
+    // Pool-less HTTP client used to open a fresh TCP connection on retry after
+    // missing-table/missing-database refusals (codes 60/81, HTTP 404) so a
+    // load-balanced ClickHouse Service can route the retry to a host with tables.
+    pub(super) fresh_http: Client,
+    pub(super) fresh_connection_tables: Arc<Mutex<HashSet<String>>>,
     pub(super) lightweight_delete_refused_until: Arc<Mutex<BTreeMap<String, Instant>>>,
     // Turns for requests other than inserts (`max_open_connections`).
     pub(super) request_turns: Arc<Semaphore>,
@@ -948,9 +953,19 @@ impl ClickHouseClient {
             &config,
         )?
         .build()?;
+        let fresh_http = crate::tls::with_tls(
+            Client::builder()
+                .no_proxy()
+                .timeout(config.request_timeout)
+                .pool_max_idle_per_host(0),
+            &config,
+        )?
+        .build()?;
         Ok(Self {
             config,
             http,
+            fresh_http,
+            fresh_connection_tables: Arc::new(Mutex::new(HashSet::new())),
             lightweight_delete_refused_until: Arc::new(Mutex::new(BTreeMap::new())),
             request_turns: Arc::new(Semaphore::new(max_open)),
             insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
@@ -1796,15 +1811,25 @@ impl ClickHouseClient {
         let insert_res: Result<(), ClickHouseError> = async {
             let _turn = self.insert_turn().await?;
             let (rows, body) = rows()?;
+            let use_fresh = self.fresh_connection_tables.lock().contains(table);
+            let http = if use_fresh {
+                &self.fresh_http
+            } else {
+                &self.http
+            };
             let mut request = self
-                .apply_auth(self.http.post(format!("{}/", self.config.url)))
+                .apply_auth(http.post(format!("{}/", self.config.url)))
                 .query(&query_pairs);
+            if use_fresh {
+                request = request.header(reqwest::header::CONNECTION, "close");
+            }
             if let Some(encoding) = compression.content_encoding() {
                 request = request.header("Content-Encoding", encoding);
             }
             let resp = request.body(body).send().outside().await?;
             let status = resp.status();
             if status.is_success() {
+                self.fresh_connection_tables.lock().remove(table);
                 // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
                 // for every insert of `AnalyticsDatabaseService`).
                 let collection = [("db.collection.name", collection_name(table))];
@@ -1821,9 +1846,15 @@ impl ClickHouseClient {
                 } else {
                     ClickHouseError::Http(format!("insert HTTP {status}: {body}"))
                 };
+                if is_missing_table_or_database_error(&err) {
+                    self.fresh_connection_tables
+                        .lock()
+                        .insert(table.to_string());
+                }
                 // A read-only table, a full disk, Keeper out of reach, a password
-                // ClickHouse no longer takes: kept for OneUptime Health to say
-                // (#12765), as nothing else would. Any other error marks nothing.
+                // ClickHouse no longer takes, or a missing table/database: kept for
+                // OneUptime Health to say (#12765, #21749), as nothing else would.
+                // Any other error marks nothing.
                 crate::insert_refusals::record(table, &err);
                 Err(err)
             }

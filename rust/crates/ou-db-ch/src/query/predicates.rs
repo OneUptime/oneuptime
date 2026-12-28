@@ -617,6 +617,9 @@ impl<'a> StatementGenerator<'a> {
                     return Ok(());
                 };
                 if arr.is_empty() {
+                    if !is_arr {
+                        stmt.push_sql(" AND 0");
+                    }
                     return Ok(());
                 }
                 if is_arr {

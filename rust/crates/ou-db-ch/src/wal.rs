@@ -930,7 +930,8 @@ mod tests {
         raw2.extend_from_slice(&h.finalize().to_le_bytes());
         raw2.extend_from_slice(&bad_body);
         fs::write(&bad_utf8_seg, &raw2)?;
-        assert!(read_segment_records(&bad_utf8_seg).is_err());
+        // Corrupted/non-UTF-8 frames are skipped rather than discarding sibling frames (#21750).
+        assert!(read_segment_records(&bad_utf8_seg)?.is_empty());
         assert_eq!(repair_segment_file(&bad_utf8_seg)?, 0);
 
         // Non-numeric wal-*.segz and non-UTF8 filename are ignored by list_segment_files

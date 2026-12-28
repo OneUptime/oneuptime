@@ -360,9 +360,6 @@ fn classifies_permanent_vs_transient_insert_errors_and_splits_ndjson() {
     assert!(is_permanent_clickhouse_insert_error(&ClickHouseError::Http(
         "insert HTTP 400 Bad Request: Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".into()
     )));
-    assert!(is_permanent_clickhouse_insert_error(&ClickHouseError::Http(
-        "insert HTTP 404 Not Found: Code: 60. DB::Exception: Table does not exist (UNKNOWN_TABLE)".into()
-    )));
     assert!(is_permanent_clickhouse_insert_error(
         &ClickHouseError::Http("insert HTTP 422 Unprocessable Entity: invalid row".into())
     ));
@@ -376,11 +373,33 @@ fn classifies_permanent_vs_transient_insert_errors_and_splits_ndjson() {
         &ClickHouseError::BadQuery("bad".into())
     ));
     assert!(is_table_level_clickhouse_error(&ClickHouseError::Http(
-        "insert HTTP 404 Not Found: Code: 60. DB::Exception: Unknown table (UNKNOWN_TABLE)".into()
+        "insert HTTP 400 Bad Request: Code: 16. DB::Exception: No such column foo (NO_SUCH_COLUMN)"
+            .into()
     )));
     assert!(!is_table_level_clickhouse_error(&ClickHouseError::Http(
         "insert HTTP 400 Bad Request: Code: 27. DB::Exception: Cannot parse (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".into()
     )));
+
+    // Missing table/database (60, 81, HTTP 404) are retryable so a newly joined shard
+    // without tables yet never causes dead-letter data loss (#21749).
+    let code_60 = ClickHouseError::Http(
+        "insert HTTP 404 Not Found: Code: 60. DB::Exception: Table does not exist (UNKNOWN_TABLE)"
+            .into(),
+    );
+    let code_81 = ClickHouseError::Http(
+        "insert HTTP 404 Not Found: Code: 81. DB::Exception: Database does not exist (UNKNOWN_DATABASE)"
+            .into(),
+    );
+    let http_404 = ClickHouseError::Http("insert HTTP 404 Not Found: missing".into());
+    assert!(is_missing_table_or_database_error(&code_60));
+    assert!(is_missing_table_or_database_error(&code_81));
+    assert!(is_missing_table_or_database_error(&http_404));
+    assert!(!is_permanent_clickhouse_insert_error(&code_60));
+    assert!(!is_permanent_clickhouse_insert_error(&code_81));
+    assert!(!is_permanent_clickhouse_insert_error(&http_404));
+    assert!(!is_table_level_clickhouse_error(&code_60));
+    assert!(!is_table_level_clickhouse_error(&code_81));
+    assert!(!is_table_level_clickhouse_error(&http_404));
 
     // Transient 5xx, overload, timeout, 429, 401/403, and transport errors.
     assert!(!is_permanent_clickhouse_insert_error(
@@ -647,7 +666,7 @@ fn describe_error_userinfo_decoding_multipart_collision_and_wal_helpers() {
         &ClickHouseError::Protocol("x".into())
     ));
     assert!(is_table_level_clickhouse_error(&ClickHouseError::Http(
-        "insert HTTP 404 Not Found: missing".into()
+        "insert HTTP 400 Bad Request: NO_SUCH_COLUMN".into()
     )));
     assert!(is_permanent_clickhouse_insert_error(
         &ClickHouseError::Http("error: CANNOT_PARSE row".into())
@@ -1239,5 +1258,248 @@ async fn wide_span_backfill_is_isolated_and_sliced_across_direct_and_wal_inserts
     assert_eq!(wal_calls[3].1, 1);
 
     handle.abort();
+    Ok(())
+}
+
+/// `#21747`: while ClickHouse refuses inserts into one table (e.g. Code 252 TOO_MANY_PARTS),
+/// rows of other tables in later WAL segments still drain and compact without waiting, and the
+/// held table retries on its own backoff and drains once healed.
+#[tokio::test]
+async fn wal_flush_drains_healthy_tables_in_later_segments_while_one_table_returns_252(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+
+    // Segment 1: LogItemV3 (will be refused with Code 252).
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"log\":1}\n".to_vec(),
+    })?;
+    wal.seal_active_segment();
+
+    // Segment 2: LogItemV3 (must be skipped once held in seg 1) + SpanItemV3 + MetricItemV3.
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"log\":2}\n".to_vec(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "SpanItemV3".into(),
+        payload: b"{\"span\":1}\n".to_vec(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "MetricItemV3".into(),
+        payload: b"{\"metric\":1}\n".to_vec(),
+    })?;
+    wal.seal_active_segment();
+
+    // Segment 3: SpanItemV3 only (must drain AND compact completely).
+    wal.append_sync(&WalRecord {
+        table: "SpanItemV3".into(),
+        payload: b"{\"span\":2}\n".to_vec(),
+    })?;
+
+    let refuse_logs = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let log_attempts = Arc::new(AtomicUsize::new(0));
+    let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let refuse_srv = Arc::clone(&refuse_logs);
+    let log_attempts_srv = Arc::clone(&log_attempts);
+    let delivered_srv = Arc::clone(&delivered);
+    let (url, server) = spawn_custom_ch_server(move |path_query, _| {
+        if path_query.contains("LogItemV3") {
+            log_attempts_srv.fetch_add(1, Ordering::SeqCst);
+            if refuse_srv.load(Ordering::SeqCst) {
+                return (
+                    "500 Internal Server Error",
+                    b"Code: 252. DB::Exception: Too many parts (3001). (TOO_MANY_PARTS)".to_vec(),
+                );
+            }
+            delivered_srv.lock().push("LogItemV3".to_string());
+        } else if path_query.contains("SpanItemV3") {
+            delivered_srv.lock().push("SpanItemV3".to_string());
+        } else if path_query.contains("MetricItemV3") {
+            delivered_srv.lock().push("MetricItemV3".to_string());
+        }
+        ("200 OK", Vec::new())
+    })
+    .await?;
+
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    let mut holds = std::collections::HashMap::new();
+    let outcome = client
+        .flush_wal_with_holds(
+            &wal,
+            &mut holds,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            &|_, _| {},
+        )
+        .await?;
+
+    assert!(outcome.first_held_error.is_some());
+    assert_eq!(outcome.held_tables, vec!["LogItemV3".to_string()]);
+    assert_eq!(outcome.report.flushed_records, 3);
+    assert_eq!(outcome.report.compacted_segments, 1);
+    assert_eq!(
+        log_attempts.load(Ordering::SeqCst),
+        1,
+        "LogItemV3 must not be retried in segment 2 after failing in segment 1"
+    );
+    assert!(holds.contains_key("LogItemV3"));
+
+    // Both SpanItemV3 records and MetricItemV3 were delivered; only LogItemV3 remains in WAL.
+    let remaining: Vec<String> = wal
+        .read_all_sync()?
+        .into_iter()
+        .map(|(_, r)| r.table)
+        .collect();
+    assert_eq!(remaining, vec!["LogItemV3", "LogItemV3"]);
+
+    // New SpanItemV3 batch arrives while LogItemV3 is still in its per-table backoff window:
+    // SpanItemV3 flushes immediately and LogItemV3 makes ZERO ClickHouse requests.
+    wal.append_sync(&WalRecord {
+        table: "SpanItemV3".into(),
+        payload: b"{\"span\":3}\n".to_vec(),
+    })?;
+    let outcome2 = client
+        .flush_wal_with_holds(
+            &wal,
+            &mut holds,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            &|_, _| {},
+        )
+        .await?;
+    assert_eq!(outcome2.report.flushed_records, 1);
+    assert!(outcome2.first_held_error.is_none());
+    assert_eq!(outcome2.held_tables, vec!["LogItemV3".to_string()]);
+    assert_eq!(
+        log_attempts.load(Ordering::SeqCst),
+        1,
+        "LogItemV3 must stay skipped while its hold backoff has not elapsed"
+    );
+
+    // Heal LogItemV3 and expire its hold: both LogItemV3 segments flush and compact.
+    refuse_logs.store(false, Ordering::SeqCst);
+    if let Some(hold) = holds.get_mut("LogItemV3") {
+        hold.retry_after = Instant::now();
+    }
+    let outcome3 = client
+        .flush_wal_with_holds(
+            &wal,
+            &mut holds,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            &|_, _| {},
+        )
+        .await?;
+    assert!(outcome3.first_held_error.is_none());
+    assert!(outcome3.held_tables.is_empty());
+    assert_eq!(outcome3.report.flushed_records, 2);
+    assert!(!holds.contains_key("LogItemV3"));
+    assert!(wal.read_all_sync()?.is_empty());
+
+    server.abort();
+    Ok(())
+}
+
+/// `#21749`: ClickHouse Code 60 (`UNKNOWN_TABLE`) and Code 81 (`UNKNOWN_DATABASE`) keep the
+/// batch in the WAL (zero dead-lettering) and retry over a fresh TCP connection so a
+/// load-balanced ClickHouse cluster can route to a host that already has the tables.
+#[tokio::test]
+async fn wal_flush_retries_code_60_and_81_on_fresh_connection_without_dead_lettering(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let seen_ports = Arc::new(Mutex::new(Vec::<u16>::new()));
+    let seen_conn_headers = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let attempt = Arc::new(AtomicUsize::new(0));
+
+    let seen_ports_srv = Arc::clone(&seen_ports);
+    let seen_conn_srv = Arc::clone(&seen_conn_headers);
+    let attempt_srv = Arc::clone(&attempt);
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, peer)) = listener.accept().await {
+            let seen_ports_conn = Arc::clone(&seen_ports_srv);
+            let seen_conn_conn = Arc::clone(&seen_conn_srv);
+            let attempt_conn = Arc::clone(&attempt_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let has_close = head.to_ascii_lowercase().contains("connection: close");
+                    seen_ports_conn.lock().push(peer.port());
+                    seen_conn_conn.lock().push(has_close);
+                    let idx = attempt_conn.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = match idx {
+                        0 => (
+                            "404 Not Found",
+                            "Code: 60. DB::Exception: Table default.LogItemV3 does not exist. (UNKNOWN_TABLE)",
+                        ),
+                        1 => (
+                            "404 Not Found",
+                            "Code: 81. DB::Exception: Database default does not exist. (UNKNOWN_DATABASE)",
+                        ),
+                        _ => ("200 OK", ""),
+                    };
+                    // Keep connection alive on response 0 so we prove the client explicitly
+                    // opens a fresh TCP connection on retry rather than reusing socket 0.
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if socket.write_all(resp.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    if has_close {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"body\":\"saved\"}\n".to_vec(),
+    })?;
+
+    let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+    // Attempt 0: Code 60 UNKNOWN_TABLE -> transient error, NOT dead-lettered.
+    assert!(client.flush_wal_detailed(&wal).await.is_err());
+    assert_eq!(wal.dead_letter_count(), 0);
+    assert_eq!(wal.read_all_sync()?.len(), 1);
+
+    // Attempt 1: Code 81 UNKNOWN_DATABASE -> retried on fresh TCP connection, NOT dead-lettered.
+    assert!(client.flush_wal_detailed(&wal).await.is_err());
+    assert_eq!(wal.dead_letter_count(), 0);
+    assert_eq!(wal.read_all_sync()?.len(), 1);
+
+    // Attempt 2: Host has tables -> retried on fresh TCP connection, flushed and compacted.
+    let report = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(report.flushed_records, 1);
+    assert_eq!(report.dead_lettered_records, 0);
+    assert_eq!(wal.dead_letter_count(), 0);
+    assert!(wal.read_all_sync()?.is_empty());
+
+    let ports = seen_ports.lock().clone();
+    let conn_headers = seen_conn_headers.lock().clone();
+    assert_eq!(ports.len(), 3);
+    assert_ne!(
+        ports[0], ports[1],
+        "retry after Code 60 must use a fresh TCP connection"
+    );
+    assert_ne!(
+        ports[1], ports[2],
+        "retry after Code 81 must use a fresh TCP connection"
+    );
+    assert_eq!(conn_headers, vec![false, true, true]);
+
+    server.abort();
     Ok(())
 }

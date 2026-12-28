@@ -11,13 +11,13 @@ use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Semaphore;
 
 pub(super) async fn join_all_futures<'a, T>(
@@ -184,24 +184,43 @@ pub(super) fn coalesce_segment_records_by_table(
         .collect()
 }
 
-/// ClickHouse error codes representing transient overload, timeouts, or ambiguous
-/// server/storage state (matching Node's `RETRYABLE_CLICKHOUSE_CODES`).
+/// ClickHouse error codes representing transient overload, timeouts, missing
+/// tables/databases during replica or shard rollout, or ambiguous server/storage
+/// state (matching Node's `RETRYABLE_CLICKHOUSE_CODES` plus codes 60 and 81, #21749).
 pub(super) const RETRYABLE_CLICKHOUSE_INSERT_CODES: &[&str] = &[
-    "159", "160", "164", "202", "209", "210", "241", "242", "252", "319", "999",
+    "60", "81", "159", "160", "164", "202", "209", "210", "241", "242", "252", "319", "999",
 ];
 
 /// ClickHouse error codes representing permanent client, schema, or row-data errors
 /// that will never succeed on verbatim retry (matching Node's `ROW_DATA_CLICKHOUSE_CODES`
-/// plus missing table/database/syntax errors).
+/// plus missing column/syntax errors).
 pub(super) const PERMANENT_CLICKHOUSE_INSERT_CODES: &[&str] = &[
-    "6", "16", "25", "26", "27", "32", "33", "36", "38", "41", "47", "53", "60", "62", "69", "70",
-    "72", "81", "117", "128", "130", "131", "190", "321", "349", "376", "407", "441", "467", "469",
-    "563", "632", "675", "676", "691",
+    "6", "16", "25", "26", "27", "32", "33", "36", "38", "41", "47", "53", "62", "69", "70", "72",
+    "117", "128", "130", "131", "190", "321", "349", "376", "407", "441", "467", "469", "563",
+    "632", "675", "676", "691",
 ];
 
 /// ClickHouse error codes indicating a table/schema/syntax refusal where splitting rows
 /// inside the same batch cannot help.
-pub(super) const TABLE_LEVEL_CLICKHOUSE_INSERT_CODES: &[&str] = &["16", "47", "60", "62", "81"];
+pub(super) const TABLE_LEVEL_CLICKHOUSE_INSERT_CODES: &[&str] = &["16", "47", "62"];
+
+/// Detects whether a ClickHouse insert error indicates a missing table or database
+/// (Code 60 `UNKNOWN_TABLE`, Code 81 `UNKNOWN_DATABASE`, or HTTP 404). These are
+/// retried on a fresh connection rather than dead-lettered (#21749) so a newly joined
+/// shard or restored host does not cause permanent telemetry loss.
+pub fn is_missing_table_or_database_error(err: &ClickHouseError) -> bool {
+    let ClickHouseError::Http(msg) = err else {
+        return false;
+    };
+    if clickhouse_error_code_and_type(msg).is_some_and(|(code, _)| matches!(code, "60" | "81")) {
+        return true;
+    }
+    if extract_http_status_code(msg) == Some(404) {
+        return true;
+    }
+    let upper = msg.to_ascii_uppercase();
+    upper.contains("UNKNOWN_TABLE") || upper.contains("UNKNOWN_DATABASE")
+}
 
 /// Detects whether a ClickHouse insert error is a `TOO_MANY_PARTITIONS` block refusal
 /// (Code 252 `Too many partitions for single insert block` or `TOO_MANY_PARTITIONS_PER_INSERT_BLOCK`).
@@ -252,6 +271,9 @@ pub fn is_permanent_clickhouse_insert_error(err: &ClickHouseError) -> bool {
             if is_too_many_partitions_error(err) {
                 return true;
             }
+            if is_missing_table_or_database_error(err) {
+                return false;
+            }
             if let Some((code, _)) = clickhouse_error_code_and_type(msg) {
                 if RETRYABLE_CLICKHOUSE_INSERT_CODES.contains(&code) {
                     return false;
@@ -261,7 +283,7 @@ pub fn is_permanent_clickhouse_insert_error(err: &ClickHouseError) -> bool {
                 }
             }
             if let Some(status) = extract_http_status_code(msg) {
-                if matches!(status, 401 | 403 | 408 | 429) {
+                if matches!(status, 401 | 403 | 404 | 408 | 429) {
                     return false;
                 }
                 if (400..500).contains(&status) {
@@ -273,8 +295,6 @@ pub fn is_permanent_clickhouse_insert_error(err: &ClickHouseError) -> bool {
                 "CANNOT_PARSE",
                 "NO_SUCH_COLUMN",
                 "TYPE_MISMATCH",
-                "UNKNOWN_TABLE",
-                "UNKNOWN_DATABASE",
                 "INCORRECT_DATA",
                 "SYNTAX_ERROR",
                 "VALUE_IS_OUT_OF_RANGE",
@@ -296,18 +316,10 @@ pub(super) fn is_table_level_clickhouse_error(err: &ClickHouseError) -> bool {
     {
         return true;
     }
-    if extract_http_status_code(msg) == Some(404) {
-        return true;
-    }
     let upper = msg.to_ascii_uppercase();
-    [
-        "UNKNOWN_TABLE",
-        "UNKNOWN_DATABASE",
-        "NO_SUCH_COLUMN",
-        "SYNTAX_ERROR",
-    ]
-    .iter()
-    .any(|needle| upper.contains(needle))
+    ["NO_SUCH_COLUMN", "SYNTAX_ERROR"]
+        .iter()
+        .any(|needle| upper.contains(needle))
 }
 
 /// `payload` in two halves of its rows, or `None` when it holds no more than one.
@@ -345,6 +357,33 @@ pub(super) enum RecordDelivery {
         flushed_chunks: usize,
         dead_lettered: usize,
     },
+}
+
+/// Per-table backoff state tracked across WAL drains so a table ClickHouse
+/// transiently refuses does not hold up inserts into healthy tables (#21747).
+#[derive(Debug, Clone)]
+pub struct WalTableHold {
+    pub consecutive_failures: u32,
+    pub retry_after: Instant,
+    pub last_error: String,
+}
+
+/// Outcome of a WAL flush pass that continues draining healthy tables in later
+/// segments even when one table is transiently held (#21747).
+#[derive(Debug)]
+pub struct WalFlushOutcome {
+    pub report: WalFlushReport,
+    pub held_tables: Vec<String>,
+    pub first_held_error: Option<ClickHouseError>,
+}
+
+fn table_hold_backoff(base: Duration, max: Duration, failures: u32) -> Duration {
+    if base.is_zero() || max.is_zero() {
+        return Duration::ZERO;
+    }
+    let shift = failures.saturating_sub(1).min(16);
+    let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+    base.saturating_mul(factor).min(max)
 }
 
 impl ClickHouseClient {
@@ -538,16 +577,49 @@ impl ClickHouseClient {
 
     /// Like [`Self::flush_wal_detailed`], invoking `on_flushed(table, ndjson_chunk)` right
     /// after each NDJSON chunk is accepted by ClickHouse (never for dead-lettered or failed
-    /// chunks).
+    /// chunks). Continues draining healthy tables in later segments when another table hits a
+    /// transient ClickHouse refusal, returning the first transient error after the pass.
     pub async fn flush_wal_with_observer(
         &self,
         wal: &LocalDiskWal,
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<WalFlushReport, ClickHouseError> {
+        let mut no_holds = HashMap::new();
+        let outcome = self
+            .flush_wal_with_holds(
+                wal,
+                &mut no_holds,
+                Duration::ZERO,
+                Duration::ZERO,
+                on_flushed,
+            )
+            .await?;
+        if let Some(err) = outcome.first_held_error {
+            return Err(err);
+        }
+        Ok(outcome.report)
+    }
+
+    /// Flushes all sealed WAL segments while isolating per-table transient failures.
+    /// Tables present in `holds` whose `retry_after` has not yet elapsed, or tables
+    /// that fail transiently in an earlier segment of this pass, keep their records
+    /// in place while healthy tables across all remaining segments drain and compact.
+    pub async fn flush_wal_with_holds(
+        &self,
+        wal: &LocalDiskWal,
+        holds: &mut HashMap<String, WalTableHold>,
+        base_backoff: Duration,
+        max_backoff: Duration,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+    ) -> Result<WalFlushOutcome, ClickHouseError> {
         let _flush_guard = wal.lock_flush().await;
         let segments = wal.sealed_segments().await?;
         if segments.is_empty() {
-            return Ok(WalFlushReport::default());
+            return Ok(WalFlushOutcome {
+                report: WalFlushReport::default(),
+                held_tables: Vec::new(),
+                first_held_error: None,
+            });
         }
 
         let max_concurrent = self.config.insert_settings.max_concurrent_inserts.max(1);
@@ -556,6 +628,12 @@ impl ClickHouseClient {
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
 
         let mut report = WalFlushReport::default();
+        let mut held_in_pass: HashSet<String> = HashSet::new();
+        let mut skipped_by_backoff: HashSet<String> = HashSet::new();
+        let mut attempted_tables: HashSet<String> = HashSet::new();
+        let mut failed_tables: HashMap<String, String> = HashMap::new();
+        let mut first_held_error: Option<ClickHouseError> = None;
+
         for seg_id in segments {
             let records = wal.read_sealed_segment(seg_id).await?;
             if records.is_empty() {
@@ -573,15 +651,41 @@ impl ClickHouseClient {
                 }
                 continue;
             }
-            let batches = per_table.iter().flat_map(|(_, batches)| batches);
-            let held: usize = batches.map(|batch| batch.payload.len()).sum();
+            let held: usize = per_table
+                .iter()
+                .flat_map(|(_, batches)| batches)
+                .map(|batch| batch.payload.len())
+                .sum();
 
-            type TableFlushResult = (usize, usize, usize, Vec<WalRecord>, Option<ClickHouseError>);
+            type TableFlushResult = (
+                String,
+                usize,
+                usize,
+                usize,
+                Vec<WalRecord>,
+                Option<ClickHouseError>,
+            );
             type TableFlushFuture<'a> = Pin<Box<dyn Future<Output = TableFlushResult> + Send + 'a>>;
 
+            let now = Instant::now();
+            let mut remaining = Vec::new();
             let mut futures: Vec<TableFlushFuture<'_>> = Vec::with_capacity(per_table.len());
 
-            for (_table, batches) in per_table {
+            for (table, batches) in per_table {
+                let backed_off = holds.get(&table).is_some_and(|hold| now < hold.retry_after);
+                if held_in_pass.contains(&table) || backed_off {
+                    if backed_off {
+                        skipped_by_backoff.insert(table);
+                    }
+                    for batch in batches {
+                        remaining.push(WalRecord {
+                            table: batch.table,
+                            payload: batch.payload,
+                        });
+                    }
+                    continue;
+                }
+                attempted_tables.insert(table.clone());
                 let sem = Arc::clone(&semaphore);
                 futures.push(Box::pin(async move {
                     let mut flushed_recs = 0usize;
@@ -645,23 +749,34 @@ impl ClickHouseClient {
                         }
                     }
 
-                    (flushed_recs, inserts_done, dlq_recs, unsent, first_err)
+                    (
+                        table,
+                        flushed_recs,
+                        inserts_done,
+                        dlq_recs,
+                        unsent,
+                        first_err,
+                    )
                 }));
             }
 
             let outcomes = join_all_futures(futures).await;
-            let mut remaining = Vec::new();
-            let mut transient_err: Option<ClickHouseError> = None;
             let mut segment_dead_lettered = 0usize;
-            for (flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
+            for (table, flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
                 report.flushed_records = report.flushed_records.saturating_add(flushed_recs);
                 report.merged_inserts = report.merged_inserts.saturating_add(inserts_done);
                 report.dead_lettered_records =
                     report.dead_lettered_records.saturating_add(dlq_recs);
                 segment_dead_lettered = segment_dead_lettered.saturating_add(dlq_recs);
                 remaining.extend(unsent);
-                if transient_err.is_none() {
-                    transient_err = err;
+                if let Some(err) = err {
+                    held_in_pass.insert(table.clone());
+                    failed_tables
+                        .entry(table)
+                        .or_insert_with(|| err.to_string());
+                    if first_held_error.is_none() {
+                        first_held_error = Some(err);
+                    }
                 }
             }
             // What was dead-lettered of the segment was received from about when it was begun.
@@ -677,23 +792,48 @@ impl ClickHouseClient {
                 );
             }
 
-            if let Some(err) = transient_err {
-                // Keep only unsent records in this sealed segment so already-delivered
-                // tables/records are never re-sent on the next retry. While ClickHouse is away
-                // that is all of them, and the segment holds those already (#18363).
+            if remaining.is_empty() {
+                if wal.compact_sealed_segment(seg_id).await? {
+                    report.compacted_segments += 1;
+                }
+            } else {
+                // Keep only unsent/held records in this sealed segment so already-delivered
+                // tables/records are never re-sent on the next retry. While every table in the
+                // segment is held, skip rewriting so no redundant fsync occurs (#18363).
                 let left: usize = remaining.iter().map(|record| record.payload.len()).sum();
                 if left < held {
                     wal.rewrite_sealed_segment(seg_id, remaining).await?;
                 }
-                return Err(err);
-            }
-
-            if wal.compact_sealed_segment(seg_id).await? {
-                report.compacted_segments += 1;
             }
         }
 
-        Ok(report)
+        for table in &attempted_tables {
+            if !failed_tables.contains_key(table) {
+                holds.remove(table);
+            }
+        }
+        let now = Instant::now();
+        for (table, last_error) in failed_tables {
+            let entry = holds.entry(table).or_insert(WalTableHold {
+                consecutive_failures: 0,
+                retry_after: now,
+                last_error: String::new(),
+            });
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            let delay = table_hold_backoff(base_backoff, max_backoff, entry.consecutive_failures);
+            entry.retry_after = now + delay;
+            entry.last_error = last_error;
+        }
+
+        let mut held_tables: Vec<String> =
+            held_in_pass.union(&skipped_by_backoff).cloned().collect();
+        held_tables.sort();
+
+        Ok(WalFlushOutcome {
+            report,
+            held_tables,
+            first_held_error,
+        })
     }
 
     /// Flushes all pending WAL segments to ClickHouse and compacts acknowledged segments.
