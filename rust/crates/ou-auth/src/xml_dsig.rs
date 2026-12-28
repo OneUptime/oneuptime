@@ -19,8 +19,8 @@ use aws_lc_rs::signature::{
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use quick_xml::escape::unescape;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::escape::{resolve_xml_entity, unescape};
+use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::Reader;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -285,21 +285,15 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 attach_element(&mut stack, &mut root, elem);
             }
             Ok(Event::Text(t)) => {
-                let unescaped = t
-                    .unescape()
-                    .map_err(|e| AuthError::BadData(format!("Invalid XML text/entity: {e}")))?
-                    .into_owned();
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(XmlNode::Text(unescaped));
-                } else if !unescaped.trim().is_empty() {
-                    return Err(AuthError::BadData(
-                        "Unexpected text outside root XML element.".to_string(),
-                    ));
-                }
+                let text = t.xml10_content();
+                push_xml_text(&mut stack, &text)?;
+            }
+            Ok(Event::GeneralRef(r)) => {
+                let resolved = resolve_xml_ref(&r)?;
+                push_xml_text(&mut stack, &resolved)?;
             }
             Ok(Event::CData(c)) => {
-                // Read from a `str`, so always UTF-8.
-                let text = String::from_utf8_lossy(&c.into_inner()).into_owned();
+                let text = c.into_inner().into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::CData(text));
                 } else {
@@ -309,8 +303,7 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 }
             }
             Ok(Event::Comment(c)) => {
-                // Read from a `str`, so always UTF-8.
-                let text = String::from_utf8_lossy(&c.into_inner()).into_owned();
+                let text = c.into_inner().into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::Comment(text));
                 }
@@ -328,6 +321,42 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
     root.ok_or_else(|| AuthError::BadData("XML document has no root element.".to_string()))
 }
 
+/// Appends character data to the open element, coalescing consecutive text/reference chunks
+/// without merging across comments or CDATA nodes.
+fn push_xml_text(stack: &mut [XmlElement], text: &str) -> Result<(), AuthError> {
+    if let Some(parent) = stack.last_mut() {
+        if let Some(XmlNode::Text(existing)) = parent.children.last_mut() {
+            existing.push_str(text);
+        } else {
+            parent.children.push(XmlNode::Text(text.to_string()));
+        }
+        Ok(())
+    } else if !text.trim().is_empty() {
+        Err(AuthError::BadData(
+            "Unexpected text outside root XML element.".to_string(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Resolves an XML character reference (`&#...;`) or predefined XML entity (`&amp;`, `&lt;`,
+/// `&gt;`, `&quot;`, `&apos;`), rejecting unknown or invalid references.
+fn resolve_xml_ref(reference: &BytesRef<'_>) -> Result<String, AuthError> {
+    if let Some(ch) = reference
+        .resolve_char_ref()
+        .map_err(|e| AuthError::BadData(format!("Invalid XML text/entity: {e}")))?
+    {
+        return Ok(ch.to_string());
+    }
+    let name = reference.xml10_content();
+    resolve_xml_entity(&name)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AuthError::BadData(format!("Invalid XML text/entity: unknown entity &{name};"))
+        })
+}
+
 /// Puts a finished element under the element still open around it, or makes
 /// it the document's root when none is.
 fn attach_element(stack: &mut [XmlElement], root: &mut Option<XmlElement>, elem: XmlElement) {
@@ -342,8 +371,7 @@ fn build_element(
     parent_ns: Option<&BTreeMap<String, String>>,
     node_id: usize,
 ) -> Result<XmlElement, AuthError> {
-    // Names are read from a `str`, so always UTF-8.
-    let qname = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+    let qname = start.name().into_inner().to_string();
 
     let mut in_scope_ns = parent_ns.cloned().unwrap_or_default();
     let mut raw_attrs: Vec<(String, String)> = Vec::new();
@@ -352,10 +380,10 @@ fn build_element(
     for attr_res in start.attributes().with_checks(true) {
         let attr =
             attr_res.map_err(|e| AuthError::BadData(format!("Malformed XML attribute: {e}")))?;
-        let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
+        let key = attr.key.into_inner().to_string();
         // A tab or a line end in a value is a space, unless it is written as a reference
         // (XML 1.0, 3.3.3).
-        let raw = String::from_utf8_lossy(&attr.value).replace(['\t', '\n'], " ");
+        let raw = attr.value.replace(['\t', '\n'], " ");
         let val = unescape(&raw)
             .map_err(|e| AuthError::BadData(format!("Invalid XML attribute value: {e}")))?
             .into_owned();
@@ -1817,6 +1845,29 @@ mod tests {
         let xml = r#"<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"><ds:Other/><ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="a  b"/></ds:Transform>"#;
         let transform = parse_xml_strict(xml)?;
         assert_eq!(extract_inclusive_prefixes(&transform), vec!["a", "b"]);
+        Ok(())
+    }
+
+    /// Predefined XML entities and numeric character references coalesce into a single text node
+    /// without merging across comments, while unknown entities are rejected.
+    #[test]
+    fn xml_entity_references_coalesce_and_reject_unknown_entities(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = parse_xml_strict("<NameID>a&amp;b&#x2B;c&lt;d</NameID>")?;
+        assert_eq!(parsed.children, vec![XmlNode::Text("a&b+c<d".to_string())]);
+
+        let split = parse_xml_strict("<NameID>admin<!--x-->&amp;@evil.com</NameID>")?;
+        assert_eq!(
+            split.children,
+            vec![
+                XmlNode::Text("admin".to_string()),
+                XmlNode::Comment("x".to_string()),
+                XmlNode::Text("&@evil.com".to_string()),
+            ]
+        );
+
+        let err = parse_xml_strict("<NameID>hello &unknown; world</NameID>");
+        assert!(err.is_err(), "unknown entity must be refused");
         Ok(())
     }
 }

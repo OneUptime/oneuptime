@@ -1145,6 +1145,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "crc-fast"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
+dependencies = [
+ "digest 0.10.7",
+ "spin 0.10.1",
+]
+
+[[package]]
 name = "crc16"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1352,9 +1362,9 @@ dependencies = [
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot_core",
+ "parking_lot_core 0.9.12",
 ]
 
 [[package]]
@@ -1802,7 +1812,7 @@ checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
 dependencies = [
  "futures-core",
  "futures-sink",
- "spin",
+ "spin 0.9.9",
 ]
 
 [[package]]
@@ -1856,7 +1866,7 @@ dependencies = [
  "futures",
  "log",
  "native-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "redis-protocol",
  "semver",
@@ -1941,8 +1951,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d930c203dd0b6ff06e0201a4a2fe9149b43c684fd4420555b26d21b1a02956f"
 dependencies = [
  "futures-core",
- "lock_api",
- "parking_lot",
+ "lock_api 0.4.14",
+ "parking_lot 0.12.5",
 ]
 
 [[package]]
@@ -2240,7 +2250,7 @@ dependencies = [
  "moka",
  "ndk-context",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.10.5",
  "resolv-conf",
  "smallvec",
@@ -2323,12 +2333,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2372,7 +2376,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -2737,6 +2740,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2992,6 +3004,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3233,7 +3254,7 @@ dependencies = [
  "equivalent",
  "event-listener",
  "futures-util",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "smallvec",
  "tagptr",
@@ -3362,6 +3383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3458,34 +3491,44 @@ dependencies = [
 
 [[package]]
 name = "object_store"
-version = "0.11.2"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cfccb68961a56facde1163f9319e0d15743352344e7808a11795fb99698dcaf"
+checksum = "051c2a7c924939feca727590c50b06d1dbe6cd3842f017c5229980cfabbf9c89"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
  "chrono",
- "futures",
+ "crc-fast",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-core",
+ "futures-util",
+ "http",
+ "http-body-util",
  "httparse",
- "humantime",
  "hyper",
- "itertools 0.13.0",
- "md-5 0.10.6",
- "parking_lot",
+ "itertools 0.15.0",
+ "md-5 0.11.0",
+ "nix 0.32.0",
+ "parking_lot 0.13.0",
  "percent-encoding",
  "quick-xml",
- "rand 0.8.8",
- "reqwest",
- "ring",
- "rustls-pemfile",
+ "rand 0.10.5",
+ "reqwest 0.13.5",
+ "rustls-pki-types",
  "serde",
  "serde_json",
- "snafu",
+ "serde_urlencoded",
+ "thiserror",
  "tokio",
  "tracing",
  "url",
  "walkdir",
+ "wasm-bindgen-futures",
+ "web-time",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3671,7 +3714,7 @@ dependencies = [
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "regex-automata",
  "rustls-pki-types",
@@ -3729,10 +3772,10 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -3775,7 +3818,7 @@ dependencies = [
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "regex-automata",
  "regex-syntax",
  "serde",
@@ -3837,9 +3880,9 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3877,7 +3920,7 @@ dependencies = [
  "ou-sqlx",
  "ou-testkit",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "quick-xml",
  "rand 0.8.8",
@@ -3917,7 +3960,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -3965,7 +4008,7 @@ dependencies = [
  "ou-runtime",
  "ou-testkit",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "serde",
@@ -3993,7 +4036,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-wire",
  "percent-encoding",
- "reqwest",
+ "reqwest 0.12.28",
  "serde_json",
  "tokio",
  "tracing",
@@ -4102,7 +4145,7 @@ dependencies = [
  "ou-sandbox",
  "ou-security-connectors",
  "percent-encoding",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4162,10 +4205,10 @@ dependencies = [
  "ou-tls",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rcgen",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls",
  "ruzstd",
  "serde",
@@ -4199,7 +4242,7 @@ dependencies = [
  "ou-tls",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "regex-automata",
  "serde",
@@ -4270,11 +4313,11 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "ou-workers",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4319,10 +4362,10 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4392,11 +4435,11 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -4431,7 +4474,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-workers",
- "reqwest",
+ "reqwest 0.12.28",
  "serde_json",
  "tracing",
  "uuid",
@@ -4494,11 +4537,11 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "rcgen",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls",
  "serde",
  "serde_json",
@@ -4548,12 +4591,12 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "pulldown-cmark",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -4585,11 +4628,11 @@ dependencies = [
  "ou-markdown",
  "ou-runtime",
  "ou-security",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "pulldown-cmark",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4622,9 +4665,9 @@ dependencies = [
  "ou-runtime",
  "ou-rustls",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rcgen",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
  "serde_json",
@@ -4690,7 +4733,7 @@ dependencies = [
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "serde",
@@ -4743,7 +4786,7 @@ dependencies = [
 name = "ou-js-engine"
 version = "18.8.0"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "rayon",
  "thiserror",
@@ -4756,7 +4799,7 @@ version = "18.8.0"
 dependencies = [
  "icu_properties",
  "ou-js-values",
- "parking_lot",
+ "parking_lot 0.12.5",
  "regex-automata",
  "regex-syntax",
  "thiserror",
@@ -4767,7 +4810,7 @@ name = "ou-js-step-sandbox"
 version = "18.8.0"
 dependencies = [
  "libc",
- "nix",
+ "nix 0.31.4",
  "rustix",
  "seccompiler",
 ]
@@ -4856,7 +4899,7 @@ dependencies = [
  "ou-sqlx",
  "ou-telemetry",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "serde",
@@ -4930,7 +4973,7 @@ dependencies = [
  "axum",
  "mongodb",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "thiserror",
  "tokio",
 ]
@@ -4969,7 +5012,7 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "ou-workflow",
- "parking_lot",
+ "parking_lot 0.12.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5040,11 +5083,11 @@ dependencies = [
  "ou-sqlx",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "resvg",
  "rustix",
  "rustls-pki-types",
@@ -5101,7 +5144,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-sqlx",
  "rand 0.8.8",
- "reqwest",
+ "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
  "serde",
@@ -5122,7 +5165,7 @@ dependencies = [
  "ou-database-agent",
  "ou-http-kit",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "rustix",
  "serde",
@@ -5182,11 +5225,11 @@ dependencies = [
  "ou-security-connectors",
  "ou-sqlx",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "quick-xml",
  "rand 0.8.8",
- "reqwest",
+ "reqwest 0.12.28",
  "russh",
  "rustix",
  "rustls",
@@ -5227,7 +5270,7 @@ dependencies = [
  "ou-runtime",
  "ou-schema-ir",
  "ou-sqlx",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -5283,10 +5326,10 @@ dependencies = [
  "ou-telemetry",
  "ou-wire",
  "ou-workers",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "russh",
  "rustix",
  "serde",
@@ -5310,7 +5353,7 @@ dependencies = [
  "ou-config",
  "ou-log-redaction",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rustix",
  "rustls",
  "serde",
@@ -5360,7 +5403,7 @@ dependencies = [
  "ou-js-engine",
  "ou-js-regexp",
  "ou-js-values",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -5406,10 +5449,10 @@ dependencies = [
  "ou-http-kit",
  "ou-network-events",
  "ou-runtime",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "regex-automata",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5434,7 +5477,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-security",
  "ou-tls",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -5452,7 +5495,7 @@ dependencies = [
  "ou-jobs",
  "ou-security",
  "ou-sqlx",
- "parking_lot",
+ "parking_lot 0.12.5",
  "serde",
  "serde_json",
  "tracing",
@@ -5490,7 +5533,7 @@ version = "18.8.0"
 dependencies = [
  "futures",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "sqlx",
  "sqlx-core",
  "tokio",
@@ -5535,7 +5578,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-tz",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
  "regex-automata",
  "ruzstd",
@@ -5589,7 +5632,7 @@ dependencies = [
  "base64 0.22.1",
  "log",
  "ou-sqlx",
- "reqwest",
+ "reqwest 0.12.28",
  "rustix",
  "serde_json",
  "thiserror",
@@ -5606,7 +5649,7 @@ version = "18.8.0"
 dependencies = [
  "openssl",
  "ou-connect",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rustls-native-certs",
  "thiserror",
  "tokio",
@@ -5675,9 +5718,9 @@ dependencies = [
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.8.8",
- "reqwest",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5721,7 +5764,7 @@ dependencies = [
  "ou-sqlx",
  "ou-wire",
  "ou-workers",
- "parking_lot",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "regex-automata",
  "serde",
@@ -5809,8 +5852,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -5821,7 +5874,19 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall",
+ "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -6185,9 +6250,9 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quick-xml"
-version = "0.37.5"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
  "serde",
@@ -6219,6 +6284,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.4",
  "lru-slab",
@@ -6419,6 +6485,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
+dependencies = [
+ "bitflags",
+]
+
+[[package]]
 name = "regalloc2"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6487,7 +6562,6 @@ dependencies = [
  "pin-project-lite",
  "quinn",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -6503,9 +6577,48 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm-streams",
+ "wasm-streams 0.4.2",
  "web-sys",
  "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "reqwest"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "h2",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "js-sys",
+ "log",
+ "percent-encoding",
+ "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "sync_wrapper",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tower-service",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-streams 0.5.0",
+ "web-sys",
 ]
 
 [[package]]
@@ -6672,7 +6785,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5f36f9894959e0e6a49b09c20acbb77edcf651d34640925c934bd21ff1b13d6"
 dependencies = [
  "log",
- "nix",
+ "nix 0.31.4",
  "ssh-encoding",
  "windows-sys 0.61.2",
 ]
@@ -6771,15 +6884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustls-pemfile"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6788,6 +6892,33 @@ dependencies = [
  "web-time",
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "jni",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -6809,9 +6940,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruzstd"
-version = "0.8.3"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 dependencies = [
  "twox-hash",
 ]
@@ -7227,27 +7358,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "snafu"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e84b3f4eacbf3a1ce05eac6763b4d629d60cbc94d632e4092c54ade71f1e1a2"
-dependencies = [
- "snafu-derive",
-]
-
-[[package]]
-name = "snafu-derive"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "socket2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7273,8 +7383,14 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
+
+[[package]]
+name = "spin"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "spki"
@@ -7880,7 +7996,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2 0.6.7",
@@ -8423,6 +8539,19 @@ name = "wasm-streams"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
 dependencies = [
  "futures-util",
  "js-sys",

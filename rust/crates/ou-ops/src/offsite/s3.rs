@@ -38,6 +38,8 @@ fn build_amazon_s3(dest: &OffsiteDestination) -> Result<(Arc<AmazonS3>, String),
     if std::env::var_os("AWS_TIMEOUT").is_none() {
         client_options = client_options.with_timeout_disabled();
     }
+    // `object_store` 0.14 routes single-object `delete` through `DeleteObjects` (`POST /?delete`)
+    // unless disabled, which some S3-compatible providers do not implement.
     let mut builder = AmazonS3Builder::from_env()
         .with_client_options(client_options)
         .with_retry(RetryConfig {
@@ -45,7 +47,8 @@ fn build_amazon_s3(dest: &OffsiteDestination) -> Result<(Arc<AmazonS3>, String),
             ..RetryConfig::default()
         })
         .with_bucket_name(bucket)
-        .with_region(region);
+        .with_region(region)
+        .with_disable_bulk_delete(true);
     if let Some(ep) = endpoint {
         builder = builder
             .with_endpoint(ep)
@@ -234,7 +237,7 @@ pub(super) async fn copy_to_s3(job: &OffsiteCopyJob<'_>, console: &mut Console<'
         }
     };
     match store.head(&obj_path).await {
-        Ok(meta) if meta.size as u64 == expected_size => {}
+        Ok(meta) if meta.size == expected_size => {}
         Ok(meta) => {
             console.say(&format!(
                 "Copying the backup off this server failed: {} is {} bytes, and the backup {expected_size}. The backup is still in {}.",
@@ -374,7 +377,7 @@ async fn copy_clickhouse_s3(
         }
         uploaded.push(obj_path.clone());
         match store.head(&obj_path).await {
-            Ok(meta) if meta.size as u64 == *expected_size => {
+            Ok(meta) if meta.size == *expected_size => {
                 total = total.saturating_add(*expected_size);
             }
             Ok(meta) => {
