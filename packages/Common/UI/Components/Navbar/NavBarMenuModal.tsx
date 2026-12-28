@@ -311,12 +311,15 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
     Map<string, HTMLDivElement>
   >(new Map());
   /*
-   * The group (by key) of a category just opened, to scroll into view once
-   * its products are drawn.
+   * The group (by key and category) of a category just opened, to scroll into
+   * view once its products are drawn.
    */
-  const groupToReveal: React.MutableRefObject<string | undefined> = useRef<
-    string | undefined
-  >(undefined);
+  const groupToReveal: React.MutableRefObject<
+    { key: string; category: string } | undefined
+  > = useRef<{ key: string; category: string } | undefined>(undefined);
+  const revealFrameRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
 
   const translator: Translator = useTranslator();
   const hiddenTitle: string =
@@ -614,6 +617,13 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
       if (pinFeedbackTimerRef.current) {
         clearTimeout(pinFeedbackTimerRef.current);
       }
+      if (
+        revealFrameRef.current !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(revealFrameRef.current);
+        revealFrameRef.current = null;
+      }
     };
   }, []);
 
@@ -625,16 +635,70 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   /*
    * A category opened at the bottom of the list would grow below the fold,
    * and look as if nothing happened: bring its products into view.
+   *
+   * Wait until the category is actually open in this render before consuming
+   * groupToReveal (an unrelated intervening render must not consume it while
+   * the group is still collapsed). Also fall back to adjusting the listbox's
+   * scrollTop directly (and once more on the next animation frame after any
+   * late layout/style settles), clamping so a tall group's heading aligns to
+   * the top of the listbox rather than scrolling past it.
    */
   useEffect(() => {
-    const groupKey: string | undefined = groupToReveal.current;
-    if (groupKey === undefined) {
+    const pending: { key: string; category: string } | undefined =
+      groupToReveal.current;
+    if (pending === undefined || !folds.isOpen(pending.category)) {
       return;
     }
     groupToReveal.current = undefined;
-    const group: HTMLDivElement | undefined = groupRefs.current.get(groupKey);
-    if (group && typeof group.scrollIntoView === "function") {
+    const group: HTMLDivElement | undefined = groupRefs.current.get(
+      pending.key,
+    );
+    if (!group) {
+      return;
+    }
+
+    const revealInListbox: (target: HTMLDivElement) => void = (
+      target: HTMLDivElement,
+    ): void => {
+      const listbox: HTMLDivElement | null = listboxRef.current;
+      if (!listbox) {
+        return;
+      }
+      const groupRect: DOMRect = target.getBoundingClientRect();
+      const listboxRect: DOMRect = listbox.getBoundingClientRect();
+      if (groupRect.height === 0 || listboxRect.height === 0) {
+        return;
+      }
+      const delta: number = Math.min(
+        groupRect.bottom - listboxRect.bottom,
+        groupRect.top - listboxRect.top,
+      );
+      if (delta > 0) {
+        listbox.scrollTop += delta;
+      }
+    };
+
+    if (typeof group.scrollIntoView === "function") {
       group.scrollIntoView({ block: "nearest" });
+    }
+    revealInListbox(group);
+
+    if (typeof requestAnimationFrame === "function") {
+      if (
+        revealFrameRef.current !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(revealFrameRef.current);
+      }
+      revealFrameRef.current = requestAnimationFrame(() => {
+        revealFrameRef.current = null;
+        const currentGroup: HTMLDivElement | undefined = groupRefs.current.get(
+          pending.key,
+        );
+        if (currentGroup) {
+          revealInListbox(currentGroup);
+        }
+      });
     }
   });
 
@@ -661,9 +725,18 @@ const NavBarMenuModal: FunctionComponent<ComponentProps> = (
   const toggleCategory: (entry: CategoryEntry) => void = (
     entry: CategoryEntry,
   ): void => {
+    if (
+      revealFrameRef.current !== null &&
+      typeof cancelAnimationFrame === "function"
+    ) {
+      cancelAnimationFrame(revealFrameRef.current);
+      revealFrameRef.current = null;
+    }
     if (!folds.isOpen(entry.category)) {
       // A category's heading row and its group share the key.
-      groupToReveal.current = entry.key;
+      groupToReveal.current = { key: entry.key, category: entry.category };
+    } else {
+      groupToReveal.current = undefined;
     }
     folds.toggle(entry.category);
     setActiveKey(entry.key);

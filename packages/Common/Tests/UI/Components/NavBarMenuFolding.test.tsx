@@ -408,6 +408,60 @@ describe("opening and folding a category", () => {
     }
   });
 
+  test("opening a tall or clipped category advances the listbox scrollTop when scrollIntoView leaves it below the fold", () => {
+    renderMenu();
+    const listbox: HTMLElement = screen.getByRole("listbox", {
+      name: "Products",
+    });
+    const infraGroup: HTMLElement = screen.getByRole("group", {
+      name: "Infrastructure",
+    });
+    const rect: (top: number, height: number) => DOMRect = (
+      top: number,
+      height: number,
+    ): DOMRect => {
+      return {
+        x: 0,
+        y: top,
+        width: 360,
+        height,
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 360,
+        toJSON: (): Record<string, unknown> => {
+          return {};
+        },
+      } as DOMRect;
+    };
+
+    // Tall group (1122px) opened halfway down a 488px listbox: aligns group top to listbox top (+219px).
+    listbox.scrollTop = 747;
+    jest
+      .spyOn(listbox, "getBoundingClientRect")
+      .mockReturnValue(rect(154, 488));
+    jest
+      .spyOn(infraGroup, "getBoundingClientRect")
+      .mockReturnValue(rect(373, 1122));
+
+    fireEvent.click(heading("Infrastructure"));
+
+    expect(listbox.scrollTop).toBe(747 + (373 - 154));
+
+    // Short group (200px) clipped at the bottom of the listbox: scrolls down only by the 70px overhang.
+    const settingsGroup: HTMLElement = screen.getByRole("group", {
+      name: "Settings",
+    });
+    listbox.scrollTop = 500;
+    jest
+      .spyOn(settingsGroup, "getBoundingClientRect")
+      .mockReturnValue(rect(512, 200));
+
+    fireEvent.click(heading("Settings"));
+
+    expect(listbox.scrollTop).toBe(500 + (512 + 200 - (154 + 488)));
+  });
+
   test("every category is reachable: opening each folded line shows all of its products", () => {
     renderMenu();
 
