@@ -613,6 +613,12 @@ fn the_agents_namespaces_are_those_of_its_workloads_but_kube_benchs_own_cron_job
             Some(agent_labels("metrics-collector")),
         ),
         object_row(
+            "Deployment",
+            Some("evil-tenant"),
+            "spoofed-agent",
+            Some(agent_labels("metrics-collector")),
+        ),
+        object_row(
             "CronJob",
             Some("tenant"),
             "fake",
@@ -624,6 +630,45 @@ fn the_agents_namespaces_are_those_of_its_workloads_but_kube_benchs_own_cron_job
         namespaces.into_iter().collect::<Vec<_>>(),
         ["oneuptime-agent"]
     );
+
+    // When cluster RBAC is present, only namespaces bound by a cluster-scoped agent
+    // ClusterRoleBinding are trusted (arbitrary self-labeled tenant workloads are ignored).
+    let crb = KubernetesComplianceBinding {
+        name: "oneuptime-agent".to_string(),
+        labels: Some(read_labels(Some(&agent_labels("metrics-collector")))),
+        kind: "ClusterRoleBinding".to_string(),
+        namespace: String::new(),
+        spec: KubernetesRoleBindingSpec {
+            role_ref: crate::policy_objects::KubernetesRoleRef {
+                kind: "ClusterRole".to_string(),
+                name: "oneuptime-agent".to_string(),
+            },
+            subjects: vec![crate::policy_objects::KubernetesSubject {
+                kind: "ServiceAccount".to_string(),
+                name: "oneuptime-agent".to_string(),
+                namespace: Some("custom-ops".to_string()),
+            }],
+            truncated: None,
+        },
+    };
+    let workloads = [
+        object_row(
+            "Deployment",
+            Some("evil-tenant"),
+            "spoofed-agent",
+            Some(agent_labels("metrics-collector")),
+        ),
+        object_row(
+            "Deployment",
+            Some("custom-ops"),
+            "real-agent",
+            Some(agent_labels("metrics-collector")),
+        ),
+    ];
+    let trusted = get_trusted_one_uptime_agent_namespaces(&workloads, &[crb], true);
+    assert_eq!(trusted.into_iter().collect::<Vec<_>>(), ["custom-ops"]);
+    // If RBAC is collected but no agent ClusterRoleBinding exists, fail closed (empty).
+    assert!(get_trusted_one_uptime_agent_namespaces(&workloads, &[], true).is_empty());
 }
 
 #[test]

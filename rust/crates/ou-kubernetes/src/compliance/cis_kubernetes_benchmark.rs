@@ -38,7 +38,7 @@ use crate::compliance::pod_security_standards::{
 use crate::compliance::rbac::{
     binds_service_account, describe_role_ref, describe_subject, find_bound_role,
     get_granted_requests, get_nodes_proxy_reasons, get_one_uptime_agent_install,
-    get_wildcard_fields, is_built_in_rbac_object, is_one_uptime_agent_object,
+    get_wildcard_fields, is_built_in_binding, is_built_in_role, is_one_uptime_agent_object,
     KubernetesComplianceBinding, KubernetesComplianceRole, KubernetesRbacRequest,
 };
 use crate::compliance::snapshot::{
@@ -149,7 +149,14 @@ fn host_namespace_details(field: &str, value: Option<bool>) -> Vec<KubernetesCom
     }
 }
 
-/// 5.2.8: a container that keeps NET_RAW (drops neither it nor ALL) or adds it.
+/// Normalizes a Linux capability name as container runtimes accept it: trims whitespace,
+/// uppercases, and strips an optional leading `CAP_` prefix.
+fn normalize_capability(capability: &str) -> String {
+    let upper = capability.trim().to_ascii_uppercase();
+    upper.strip_prefix("CAP_").unwrap_or(&upper).to_string()
+}
+
+/// 5.2.8: a container that keeps NET_RAW (drops neither it nor ALL) or adds NET_RAW / ALL.
 fn net_raw_details(pod: &PodSecurity) -> Vec<KubernetesComplianceDetail> {
     if pod.os_name.as_deref() == Some("windows") {
         return Vec::new();
@@ -157,17 +164,24 @@ fn net_raw_details(pod: &PodSecurity) -> Vec<KubernetesComplianceDetail> {
     let mut details = Vec::new();
     for container in &pod.containers {
         let dropped: &[String] = container.capabilities_drop.as_deref().unwrap_or(&[]);
-        let drops = |capability: &str| dropped.iter().any(|each| each == capability);
-        if container
+        let drops = |target: &str| {
+            dropped
+                .iter()
+                .any(|each| normalize_capability(each) == target)
+        };
+        let added = container
             .capabilities_add
             .iter()
             .flatten()
-            .any(|capability| capability == "NET_RAW")
-        {
+            .find(|capability| {
+                let normalized = normalize_capability(capability);
+                normalized == "NET_RAW" || normalized == "ALL"
+            });
+        if let Some(added) = added {
             details.push(KubernetesComplianceDetail {
                 container: Some(container.name.clone()),
                 field: "securityContext.capabilities.add".to_string(),
-                value: Some("NET_RAW".to_string()),
+                value: Some(normalize_capability(added)),
                 ..KubernetesComplianceDetail::default()
             });
         } else if !drops("ALL") && !drops("NET_RAW") {
@@ -412,13 +426,22 @@ pub fn own_bindings(snapshot: &KubernetesComplianceSnapshot) -> Vec<&KubernetesC
     snapshot
         .bindings
         .iter()
-        .filter(|binding| {
-            !is_built_in_rbac_object(binding.meta()) && !binding.spec.subjects.is_empty()
-        })
+        .filter(|binding| !is_built_in_binding(binding) && !binding.spec.subjects.is_empty())
         .collect()
 }
 
-/// 5.1.1: a binding of cluster-admin the cluster's owner made.
+/// Whether `role` is a custom ClusterRole granting full `*/*/*` cluster-admin-equivalent access.
+fn is_full_wildcard_cluster_role(role: &KubernetesComplianceRole) -> bool {
+    role.kind == "ClusterRole"
+        && role.spec.rules.iter().any(|rule| {
+            rule.resource_names.as_ref().is_none_or(Vec::is_empty)
+                && rule.api_groups.iter().any(|group| group == "*")
+                && rule.resources.iter().any(|resource| resource == "*")
+                && rule.verbs.iter().any(|verb| verb == "*")
+        })
+}
+
+/// 5.1.1: a binding of cluster-admin (or a full-wildcard ClusterRole) the cluster's owner made.
 fn cluster_admin_findings(
     snapshot: &KubernetesComplianceSnapshot,
 ) -> Vec<KubernetesComplianceFinding> {
@@ -426,9 +449,21 @@ fn cluster_admin_findings(
         .into_iter()
         .filter(|binding| {
             binding.spec.role_ref.kind == "ClusterRole"
-                && binding.spec.role_ref.name == "cluster-admin"
+                && (binding.spec.role_ref.name == "cluster-admin"
+                    || find_bound_role(binding, &snapshot.roles)
+                        .is_some_and(is_full_wildcard_cluster_role))
         })
-        .map(|binding| binding_finding(binding, Vec::new()))
+        .map(|binding| {
+            let mut extra = Vec::new();
+            if binding.spec.truncated == Some(true) {
+                extra.push(KubernetesComplianceDetail {
+                    field: "subjects.truncated".to_string(),
+                    value: Some("true".to_string()),
+                    ..KubernetesComplianceDetail::default()
+                });
+            }
+            binding_finding(binding, extra)
+        })
         .collect()
 }
 
@@ -444,7 +479,8 @@ fn describe_request(request: &KubernetesRbacRequest) -> String {
     }
 }
 
-/// 5.1.2, 5.1.4, 5.1.8-5.1.13: a binding whose role grants the control's rights.
+/// 5.1.2, 5.1.4, 5.1.8-5.1.13: a binding whose role grants the control's rights (or whose
+/// stored rules/subjects were truncated past the parser cap, failing closed).
 fn access_findings(
     snapshot: &KubernetesComplianceSnapshot,
     wanted: &[KubernetesRbacRequest],
@@ -456,7 +492,9 @@ fn access_findings(
             continue;
         };
         let granted = get_granted_requests(&role.spec, wanted);
-        if granted.is_empty() {
+        let role_truncated = role.spec.truncated == Some(true);
+        let binding_truncated = binding.spec.truncated == Some(true);
+        if granted.is_empty() && !role_truncated && !binding_truncated {
             continue;
         }
         // `Array.from(new Set(...))`: each once, in the order first granted.
@@ -466,14 +504,29 @@ fn access_findings(
             .map(describe_request)
             .filter(|verb| seen.insert(verb.clone()))
             .collect();
-        let mut finding = binding_finding(
-            binding,
-            vec![KubernetesComplianceDetail {
+        let mut extra = Vec::new();
+        if !verbs.is_empty() {
+            extra.push(KubernetesComplianceDetail {
                 field: "verbs".to_string(),
                 value: Some(verbs.join(", ")),
                 ..KubernetesComplianceDetail::default()
-            }],
-        );
+            });
+        }
+        if role_truncated {
+            extra.push(KubernetesComplianceDetail {
+                field: "rules.truncated".to_string(),
+                value: Some("true".to_string()),
+                ..KubernetesComplianceDetail::default()
+            });
+        }
+        if binding_truncated {
+            extra.push(KubernetesComplianceDetail {
+                field: "subjects.truncated".to_string(),
+                value: Some("true".to_string()),
+                ..KubernetesComplianceDetail::default()
+            });
+        }
+        let mut finding = binding_finding(binding, extra);
 
         // The OneUptime agent's own binding: the page says so, and why its role grants
         // nodes/proxy, as the role's label says (#9878), with the value that drops it as
@@ -494,28 +547,41 @@ fn agent_binding(role: &KubernetesComplianceRole) -> KubernetesComplianceAgentOb
     }
 }
 
-/// 5.1.3: a Role or ClusterRole the cluster's owner made that uses a wildcard.
+/// 5.1.3: a Role or ClusterRole the cluster's owner made that uses a wildcard (or whose
+/// rules were truncated past the parser cap, failing closed).
 fn wildcard_findings(snapshot: &KubernetesComplianceSnapshot) -> Vec<KubernetesComplianceFinding> {
     snapshot
         .roles
         .iter()
-        .filter(|role| !is_built_in_rbac_object(role.meta()))
+        .filter(|role| !is_built_in_role(role))
         .filter_map(|role| {
             let fields = get_wildcard_fields(&role.spec);
-            (!fields.is_empty()).then(|| KubernetesComplianceFinding {
+            let is_truncated = role.spec.truncated == Some(true);
+            if fields.is_empty() && !is_truncated {
+                return None;
+            }
+            let mut details: Vec<KubernetesComplianceDetail> = fields
+                .into_iter()
+                .map(|field| KubernetesComplianceDetail {
+                    field,
+                    value: Some("*".to_string()),
+                    ..KubernetesComplianceDetail::default()
+                })
+                .collect();
+            if is_truncated {
+                details.push(KubernetesComplianceDetail {
+                    field: "rules.truncated".to_string(),
+                    value: Some("true".to_string()),
+                    ..KubernetesComplianceDetail::default()
+                });
+            }
+            Some(KubernetesComplianceFinding {
                 object: KubernetesComplianceObject {
                     kind: role.kind.clone(),
                     namespace: role.namespace.clone(),
                     name: role.name.clone(),
                 },
-                details: fields
-                    .into_iter()
-                    .map(|field| KubernetesComplianceDetail {
-                        field,
-                        value: Some("*".to_string()),
-                        ..KubernetesComplianceDetail::default()
-                    })
-                    .collect(),
+                details,
                 ..KubernetesComplianceFinding::default()
             })
         })
@@ -627,20 +693,50 @@ pub fn get_image_name(image: &str) -> String {
     name.split(':').next().unwrap_or("").to_lowercase()
 }
 
-/// `findPolicyEngine`: the policy engine a cluster runs, by its pods' images: "Kyverno",
-/// or `None`. Only the snapshot's pods are read.
+/// Well-known administrative namespaces where cluster-wide admission policy engines run.
+/// Pods with matching image names in arbitrary tenant namespaces are never trusted.
+pub const TRUSTED_POLICY_ENGINE_NAMESPACES: [&str; 8] = [
+    "kyverno",
+    "gatekeeper-system",
+    "kubewarden",
+    "kube-system",
+    "opa",
+    "opa-system",
+    "policy",
+    "policy-system",
+];
+
+/// `findPolicyEngine`: the policy engine a cluster runs, by its pods' images in a trusted
+/// policy-engine namespace (never an arbitrary tenant namespace or `default` ServiceAccount,
+/// and backed by a cluster-scoped ClusterRoleBinding when cluster RBAC is present).
 pub fn find_policy_engine(snapshot: &KubernetesComplianceSnapshot) -> Option<&'static str> {
-    snapshot
-        .pods
-        .iter()
-        .flat_map(|pod| pod.images.iter())
-        .find_map(|image| {
+    snapshot.pods.iter().find_map(|pod| {
+        if !TRUSTED_POLICY_ENGINE_NAMESPACES.contains(&pod.namespace.as_str()) {
+            return None;
+        }
+        if pod.service_account_name == "default" {
+            return None;
+        }
+        if snapshot.has_policy_objects
+            && !snapshot.bindings.is_empty()
+            && !pod.service_account_name.is_empty()
+        {
+            let has_cluster_binding = snapshot.bindings.iter().any(|binding| {
+                binding.kind == "ClusterRoleBinding"
+                    && binds_service_account(binding, &pod.namespace, &pod.service_account_name)
+            });
+            if !has_cluster_binding {
+                return None;
+            }
+        }
+        pod.images.iter().find_map(|image| {
             let name = get_image_name(image);
             POLICY_ENGINES
                 .iter()
                 .find(|engine| engine.image_names.contains(&name.as_str()))
                 .map(|engine| engine.name)
         })
+    })
 }
 
 fn namespace_finding(

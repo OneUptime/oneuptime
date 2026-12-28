@@ -69,6 +69,7 @@ fn cluster_role(
         spec: KubernetesRoleSpec {
             rules,
             is_aggregated: None,
+            truncated: None,
         },
     }
 }
@@ -87,6 +88,7 @@ fn namespaced_role(
         spec: KubernetesRoleSpec {
             rules,
             is_aggregated: None,
+            truncated: None,
         },
     }
 }
@@ -118,6 +120,7 @@ fn cluster_role_binding(
                 name: role.to_string(),
             },
             subjects,
+            truncated: None,
         },
     }
 }
@@ -140,6 +143,7 @@ fn role_binding(
                 name: role_ref.1.to_string(),
             },
             subjects,
+            truncated: None,
         },
     }
 }
@@ -312,6 +316,7 @@ fn meta<'a>(name: &'a str, labels: Option<&'a KubernetesLabels>) -> KubernetesRb
 
 mod rbac_as_the_authorizer_reads_it {
     use super::*;
+    use crate::compliance::rbac::is_built_in_rbac_object;
 
     #[test]
     fn a_wildcard_matches_every_group_resource_and_verb() -> Result<(), String> {
@@ -1285,19 +1290,43 @@ mod a_policy_control_mechanism_in_place_5_2_1 {
     fn passes_when_a_policy_engine_runs_or_on_open_shift_whose_security_context_constraints_always_do(
     ) -> Result<(), String> {
         let mut with_kyverno = pods()?;
-        with_kyverno.push(pod(
+        let mut kyverno_pod = pod(
             "kyverno",
             "kyverno-admission-controller",
             Some(&["reg.kyverno.io/kyverno/kyverno:v1.13.2"]),
             None,
-        )?);
+        )?;
+        kyverno_pod.service_account_name = "kyverno-admission-controller".to_string();
+        with_kyverno.push(kyverno_pod);
 
+        // Without a ClusterRoleBinding when RBAC is collected, the pod is not trusted.
+        assert!(!evaluate_cis_cluster_control(
+            "5.2.1",
+            &KubernetesComplianceSnapshot {
+                namespaces: namespaces(),
+                pods: with_kyverno.clone(),
+                ..snapshot()
+            },
+        )
+        .is_empty());
+
+        let bindings = with_built_in_bindings(vec![cluster_role_binding(
+            "kyverno:admission-controller",
+            "kyverno:admission-controller",
+            vec![subject(
+                "ServiceAccount",
+                "kyverno-admission-controller",
+                Some("kyverno"),
+            )],
+            None,
+        )]);
         assert_eq!(
             evaluate_cis_cluster_control(
                 "5.2.1",
                 &KubernetesComplianceSnapshot {
                     namespaces: namespaces(),
                     pods: with_kyverno,
+                    bindings,
                     ..snapshot()
                 },
             ),
@@ -1320,44 +1349,75 @@ mod a_policy_control_mechanism_in_place_5_2_1 {
 
     #[test]
     fn tells_a_policy_engines_pods_by_their_images() -> Result<(), String> {
-        let engine_of = |image: &str| -> Result<Option<&'static str>, String> {
+        let engine_of = |namespace: &str, image: &str| -> Result<Option<&'static str>, String> {
+            let mut p = pod(namespace, "y", Some(&[image]), None)?;
+            p.service_account_name = "policy-controller".to_string();
             Ok(find_policy_engine(&KubernetesComplianceSnapshot {
-                pods: vec![pod("x", "y", Some(&[image]), None)?],
+                pods: vec![p],
                 ..KubernetesComplianceSnapshot::default()
             }))
         };
 
         assert_eq!(
-            engine_of("ghcr.io/kyverno/kyverno:v1.12.5")?,
+            engine_of("kyverno", "ghcr.io/kyverno/kyverno:v1.12.5")?,
             Some("Kyverno")
+        );
+        // Even in a trusted namespace, a pod running as the `default` ServiceAccount is rejected.
+        assert_eq!(
+            find_policy_engine(&KubernetesComplianceSnapshot {
+                pods: vec![pod(
+                    "kyverno",
+                    "spoof",
+                    Some(&["ghcr.io/kyverno/kyverno:v1.12.5"]),
+                    None
+                )?],
+                ..KubernetesComplianceSnapshot::default()
+            }),
+            None
         );
         assert_eq!(
             engine_of(
+                "kyverno",
                 "reg.kyverno.io/kyverno/kyverno@sha256:2c5e4f7b0c1d3a9e8f6b5a4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e"
             )?,
             Some("Kyverno")
         );
         assert_eq!(
-            engine_of("openpolicyagent/gatekeeper:v3.17.1")?,
+            engine_of("gatekeeper-system", "openpolicyagent/gatekeeper:v3.17.1")?,
             Some("Gatekeeper")
         );
         assert_eq!(
-            engine_of("ghcr.io/kubewarden/kubewarden-controller:v1.17.0")?,
+            engine_of(
+                "kubewarden",
+                "ghcr.io/kubewarden/kubewarden-controller:v1.17.0"
+            )?,
             Some("Kubewarden")
         );
         // Mirrored into a registry of the cluster's own, with a port.
         assert_eq!(
-            engine_of("registry.example.com:5000/mirror/gatekeeper:v3")?,
+            engine_of(
+                "gatekeeper-system",
+                "registry.example.com:5000/mirror/gatekeeper:v3"
+            )?,
             Some("Gatekeeper")
+        );
+        // Arbitrary tenant namespaces cannot spoof policy-engine enforcement.
+        assert_eq!(engine_of("tenant-a", "example.com/kyverno:fake")?, None);
+        assert_eq!(
+            engine_of("default", "openpolicyagent/gatekeeper:v3.17.1")?,
+            None
         );
         // Kyverno's background controller does not admit pods; its admission controller
         // does.
         assert_eq!(
-            engine_of("ghcr.io/kyverno/background-controller:v1.12.5")?,
+            engine_of("kyverno", "ghcr.io/kyverno/background-controller:v1.12.5")?,
             None
         );
-        assert_eq!(engine_of("ghcr.io/acme/kyverno-dashboard:1")?, None);
-        assert_eq!(engine_of("nginx:1.27")?, None);
+        assert_eq!(
+            engine_of("kyverno", "ghcr.io/acme/kyverno-dashboard:1")?,
+            None
+        );
+        assert_eq!(engine_of("kyverno", "nginx:1.27")?, None);
         Ok(())
     }
 }
@@ -1650,6 +1710,161 @@ mod the_pod_controls {
     #[test]
     fn a_control_that_reads_the_cluster_finds_nothing_on_a_pod() -> Result<(), String> {
         assert_eq!(of("5.1.1", &privileged_agent())?, json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn cis_5_2_8_flags_cap_net_raw_lowercase_and_all_even_when_dropping_all() -> Result<(), String>
+    {
+        for added in ["CAP_NET_RAW", "net_raw", "cap_net_raw", "ALL", "all"] {
+            let spec = json!({
+                "containers": [{
+                    "name": "app",
+                    "securityContext": {
+                        "capabilities": { "drop": ["ALL"], "add": [added] }
+                    }
+                }]
+            });
+            let findings = of("5.2.8", &spec)?;
+            assert!(
+                !findings.as_array().is_none_or(Vec::is_empty),
+                "expected 5.2.8 finding for add=[{added}]"
+            );
+        }
+        // Dropping cap_net_raw (lowercase/prefixed) satisfies 5.2.8 when nothing dangerous is added.
+        let ok_spec = json!({
+            "containers": [{
+                "name": "app",
+                "securityContext": {
+                    "capabilities": { "drop": ["cap_net_raw"] }
+                }
+            }]
+        });
+        assert_eq!(of("5.2.8", &ok_spec)?, json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn rbac_audit_catches_spoofed_exemptions_scoped_escalation_subresource_wildcards_and_custom_cluster_admin(
+    ) -> Result<(), String> {
+        // 1. Namespaced Role/RoleBinding with rbac-defaults label or system: prefix is NOT exempt.
+        let mut fake_ns_role = namespaced_role(
+            "payments",
+            "system:backdoor",
+            vec![rule(&["*"], &["*"], &["*"], None)],
+        );
+        fake_ns_role.labels = Some(rbac_defaults());
+        let mut fake_ns_binding = role_binding(
+            "payments",
+            "system:backdoor-binding",
+            ("Role", "system:backdoor"),
+            vec![subject("User", "attacker@example.com", None)],
+        );
+        fake_ns_binding.labels = Some(rbac_defaults());
+        // 2. ClusterRoleBinding with system: prefix granting to non-system User is NOT exempt.
+        let fake_crb = cluster_role_binding(
+            "system:hidden-admin",
+            "cluster-admin",
+            vec![subject("User", "attacker@example.com", None)],
+            Some(rbac_defaults()),
+        );
+        // 3. Custom full-wildcard ClusterRole bound to a user fails CIS 5.1.1.
+        let custom_admin =
+            cluster_role("super-ops", vec![rule(&["*"], &["*"], &["*"], None)], None);
+        let custom_admin_binding = cluster_role_binding(
+            "ops-super-binding",
+            "super-ops",
+            vec![subject("User", "ops@example.com", None)],
+            None,
+        );
+        // 4. Scoped impersonate/bind/nodes-proxy/serviceaccounts-token rules are still flagged.
+        let scoped_role = cluster_role(
+            "scoped-escalator",
+            vec![
+                rule(
+                    &[""],
+                    &["groups"],
+                    &["impersonate"],
+                    Some(&["system:masters"]),
+                ),
+                rule(
+                    &[""],
+                    &["nodes/proxy"],
+                    &["get"],
+                    Some(&["control-plane-1"]),
+                ),
+                rule(
+                    &[""],
+                    &["serviceaccounts/token"],
+                    &["create"],
+                    Some(&["admin-sa"]),
+                ),
+            ],
+            None,
+        );
+        let scoped_binding = cluster_role_binding(
+            "scoped-escalator-binding",
+            "scoped-escalator",
+            vec![subject("ServiceAccount", "ci", Some("payments"))],
+            None,
+        );
+        // 5. Subresource wildcard (*/proxy) and nonResourceURLs wildcard (/api/*) fail 5.1.3.
+        let mut sub_wild_rule = rule(&[""], &["*/proxy"], &["get"], None);
+        sub_wild_rule.non_resource_urls = Some(vec!["/api/*".to_string()]);
+        let sub_wild_role = cluster_role("sub-wild", vec![sub_wild_rule], None);
+
+        let snap = KubernetesComplianceSnapshot {
+            roles: with_built_in_roles(vec![
+                fake_ns_role,
+                custom_admin,
+                scoped_role,
+                sub_wild_role,
+            ]),
+            bindings: with_built_in_bindings(vec![
+                fake_ns_binding,
+                fake_crb,
+                custom_admin_binding,
+                scoped_binding,
+            ]),
+            ..snapshot()
+        };
+
+        let admin_names: Vec<String> = evaluate_cis_cluster_control("5.1.1", &snap)
+            .into_iter()
+            .map(|f| f.object.name)
+            .collect();
+        assert!(
+            admin_names.contains(&"system:hidden-admin".to_string()),
+            "{admin_names:?}"
+        );
+        assert!(
+            admin_names.contains(&"ops-super-binding".to_string()),
+            "{admin_names:?}"
+        );
+
+        let wild_names: Vec<String> = evaluate_cis_cluster_control("5.1.3", &snap)
+            .into_iter()
+            .map(|f| f.object.name)
+            .collect();
+        assert!(
+            wild_names.contains(&"system:backdoor".to_string()),
+            "{wild_names:?}"
+        );
+        assert!(
+            wild_names.contains(&"sub-wild".to_string()),
+            "{wild_names:?}"
+        );
+
+        for control in ["5.1.8", "5.1.10", "5.1.13"] {
+            let found: Vec<String> = evaluate_cis_cluster_control(control, &snap)
+                .into_iter()
+                .map(|f| f.object.name)
+                .collect();
+            assert!(
+                found.contains(&"scoped-escalator-binding".to_string()),
+                "{control}: {found:?}"
+            );
+        }
         Ok(())
     }
 }

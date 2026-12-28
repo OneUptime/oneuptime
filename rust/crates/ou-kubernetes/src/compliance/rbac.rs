@@ -117,6 +117,13 @@ pub const BOOTSTRAPPING_VALUE: &str = "rbac-defaults";
 /// give the RBAC objects they keep up.
 pub const BUILT_IN_RBAC_NAME_PREFIXES: [&str; 4] = ["system:", "kubeadm:", "eks:", "gce:"];
 
+/// Known Kubernetes bootstrapped default ClusterRole names created with
+/// `kubernetes.io/bootstrapping: rbac-defaults`.
+const BUILT_IN_BOOTSTRAPPED_CLUSTER_ROLES: [&str; 4] = ["cluster-admin", "admin", "edit", "view"];
+
+/// System namespaces whose ServiceAccounts may be bound by a built-in ClusterRoleBinding.
+const BUILT_IN_SYSTEM_NAMESPACES: [&str; 3] = ["kube-system", "kube-public", "kube-node-lease"];
+
 /// A label's value, as `(labels || {})[name]` reads it.
 fn label<'a>(labels: Option<&'a KubernetesLabels>, name: &str) -> Option<&'a str> {
     labels
@@ -131,6 +138,101 @@ pub fn is_built_in_rbac_object(object: KubernetesRbacObjectMeta<'_>) -> bool {
         || BUILT_IN_RBAC_NAME_PREFIXES
             .iter()
             .any(|prefix| object.name.starts_with(prefix))
+}
+
+fn has_built_in_prefix(name: &str) -> bool {
+    BUILT_IN_RBAC_NAME_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Known Kubernetes bootstrapped discovery ClusterRoleBindings that legitimately bind
+/// `system:authenticated` / `system:unauthenticated` to their own read-only discovery ClusterRole.
+const BUILT_IN_DISCOVERY_BINDINGS: [&str; 3] = [
+    "system:public-info-viewer",
+    "system:discovery",
+    "system:basic-user",
+];
+
+/// Whether `subject` is a Kubernetes control-plane/system identity (never a user,
+/// custom group, tenant ServiceAccount, or global `system:authenticated`/`system:unauthenticated`).
+fn is_built_in_system_subject(subject: &KubernetesSubject) -> bool {
+    match subject.kind.as_str() {
+        "ServiceAccount" => subject
+            .namespace
+            .as_deref()
+            .is_some_and(|ns| BUILT_IN_SYSTEM_NAMESPACES.contains(&ns)),
+        "User" => {
+            has_built_in_prefix(&subject.name)
+                || subject.name.starts_with("kube-apiserver-")
+                || subject.name.starts_with("gke:")
+        }
+        "Group" => {
+            !matches!(
+                subject.name.as_str(),
+                "system:authenticated" | "system:unauthenticated"
+            ) && (has_built_in_prefix(&subject.name) || subject.name.starts_with("gke:"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `subject` is allowed in one of Kubernetes's exact bootstrapped discovery bindings.
+fn is_built_in_discovery_subject(subject: &KubernetesSubject) -> bool {
+    is_built_in_system_subject(subject)
+        || (subject.kind == "Group"
+            && matches!(
+                subject.name.as_str(),
+                "system:authenticated" | "system:unauthenticated"
+            ))
+}
+
+/// Whether `role` is a built-in cluster-scoped ClusterRole managed by Kubernetes or a
+/// managed platform. Namespaced `Role` objects and arbitrary user-labeled ClusterRoles
+/// are never exempted.
+pub fn is_built_in_role(role: &KubernetesComplianceRole) -> bool {
+    if role.kind != "ClusterRole" || !role.namespace.is_empty() {
+        return false;
+    }
+    if has_built_in_prefix(&role.name) {
+        return true;
+    }
+    label(role.labels.as_ref(), BOOTSTRAPPING_LABEL) == Some(BOOTSTRAPPING_VALUE)
+        && BUILT_IN_BOOTSTRAPPED_CLUSTER_ROLES.contains(&role.name.as_str())
+}
+
+/// Whether `binding` is a built-in cluster-scoped ClusterRoleBinding granting only to
+/// Kubernetes system subjects (or one of Kubernetes's exact bootstrapped read-only
+/// discovery bindings). Namespaced `RoleBinding` objects and any binding granting
+/// to non-system subjects are never exempted.
+pub fn is_built_in_binding(binding: &KubernetesComplianceBinding) -> bool {
+    if binding.kind != "ClusterRoleBinding"
+        || !binding.namespace.is_empty()
+        || binding.spec.subjects.is_empty()
+    {
+        return false;
+    }
+    let has_bootstrapping_label =
+        label(binding.labels.as_ref(), BOOTSTRAPPING_LABEL) == Some(BOOTSTRAPPING_VALUE);
+    if has_bootstrapping_label
+        && BUILT_IN_DISCOVERY_BINDINGS.contains(&binding.name.as_str())
+        && binding.spec.role_ref.kind == "ClusterRole"
+        && binding.spec.role_ref.name == binding.name
+        && binding
+            .spec
+            .subjects
+            .iter()
+            .all(is_built_in_discovery_subject)
+    {
+        return true;
+    }
+    if !binding.spec.subjects.iter().all(is_built_in_system_subject) {
+        return false;
+    }
+    if has_built_in_prefix(&binding.name) {
+        return true;
+    }
+    has_bootstrapping_label && binding.name == "cluster-admin"
 }
 
 /// `HELM_CHART_LABEL`.
@@ -264,10 +366,22 @@ fn matches_verb(rule: &KubernetesPolicyRule, verb: &str) -> bool {
         .any(|rule_verb| rule_verb == WILDCARD || rule_verb == verb)
 }
 
+/// Whether a request represents a high-risk privilege escalation primitive that remains
+/// critical even when scoped to specific `resourceNames`.
+fn is_high_risk_escalation_request(request: &KubernetesRbacRequest) -> bool {
+    matches!(request.verb.as_str(), "impersonate" | "bind" | "escalate")
+        || (request.resource == "nodes" && request.subresource.as_deref() == Some("proxy"))
+        || (request.resource == "serviceaccounts"
+            && request.subresource.as_deref() == Some("token"))
+}
+
 /// `ruleGrants`: whether a rule grants the request to every object of its kind; a rule
-/// limited to named objects does not.
+/// limited to named objects does not, except for high-risk privilege-escalation requests
+/// (`impersonate`, `bind`, `escalate`, `nodes/proxy`, `serviceaccounts/token`).
 pub fn rule_grants(rule: &KubernetesPolicyRule, request: &KubernetesRbacRequest) -> bool {
-    rule.resource_names.as_ref().is_none_or(Vec::is_empty)
+    let scope_allowed = rule.resource_names.as_ref().is_none_or(Vec::is_empty)
+        || is_high_risk_escalation_request(request);
+    scope_allowed
         && matches_group(rule, &request.group)
         && matches_resource(rule, &request.resource, request.subresource.as_deref())
         && matches_verb(rule, &request.verb)
@@ -318,18 +432,32 @@ pub fn describe_role_ref(binding: &KubernetesComplianceBinding) -> String {
     )
 }
 
-/// `getWildcardFields`: where a rule uses a wildcard, as "rules[<n>].<field>".
+/// `getWildcardFields`: where a rule uses a wildcard (including subresource wildcards
+/// like `*/proxy`, `*/exec`, `*/token`, `nodes/*` and `nonResourceURLs` wildcards), as
+/// `"rules[<n>].<field>"`.
 pub fn get_wildcard_fields(role: &KubernetesRoleSpec) -> Vec<String> {
     let mut fields = Vec::new();
     for (index, rule) in role.rules.iter().enumerate() {
-        for (field, values) in [
-            ("apiGroups", &rule.api_groups),
-            ("resources", &rule.resources),
-            ("verbs", &rule.verbs),
-        ] {
-            if values.iter().any(|value| value == WILDCARD) {
-                fields.push(format!("rules[{index}].{field}"));
-            }
+        if rule.api_groups.iter().any(|value| value == WILDCARD) {
+            fields.push(format!("rules[{index}].apiGroups"));
+        }
+        if rule
+            .resources
+            .iter()
+            .any(|value| value == WILDCARD || value.starts_with("*/") || value.ends_with("/*"))
+        {
+            fields.push(format!("rules[{index}].resources"));
+        }
+        if rule.verbs.iter().any(|value| value == WILDCARD) {
+            fields.push(format!("rules[{index}].verbs"));
+        }
+        if rule
+            .non_resource_urls
+            .iter()
+            .flatten()
+            .any(|value| value.contains(WILDCARD))
+        {
+            fields.push(format!("rules[{index}].nonResourceURLs"));
         }
     }
     fields

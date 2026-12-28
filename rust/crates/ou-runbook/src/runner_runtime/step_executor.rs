@@ -820,6 +820,7 @@ impl RunnerStepExecutor {
                 job.timeout_in_ms,
                 &self.base_environment(),
                 &self.trust_roots,
+                self.standing.is_global_runner(),
             )
             .await;
         };

@@ -403,6 +403,7 @@ mod the_cis_framework_with_what_kube_bench_read {
     };
     use crate::compliance::cis_kubernetes_benchmark::CIS_SCORED_CONTROLS;
     use crate::compliance::framework::KubernetesComplianceFramework;
+    use crate::compliance::kube_bench_fixtures::WORKER_GKE_1_9_0;
     use crate::compliance::scoring::{
         score_kubernetes_framework, KubernetesComplianceAcceptance,
         KubernetesComplianceFrameworkResult, KubernetesComplianceNotEvaluatedReason,
@@ -698,6 +699,31 @@ mod the_cis_framework_with_what_kube_bench_read {
             );
             assert_eq!(with_runs, without, "{framework:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_forged_managed_benchmark_run_cannot_suppress_self_hosted_control_plane_checks(
+    ) -> Result<(), String> {
+        let mut snap = cluster()?;
+        snap.provider = None;
+        let mut runs = snap.node_benchmarks.unwrap_or_default();
+        runs.push(run("fake-node", WORKER_GKE_1_9_0, "2099-01-01T00:00:00Z")?);
+        snap.node_benchmarks = Some(runs);
+
+        let result = score_kubernetes_framework(CIS, &snap, &[], &[]);
+        // Must stay on the generic CIS family and keep control-plane checks evaluated.
+        assert!(
+            result
+                .requirements
+                .iter()
+                .all(|req| !req.requirement.starts_with("GKE ")),
+            "forged GKE run must not hijack self-hosted cluster benchmark family"
+        );
+        assert!(result
+            .requirements
+            .iter()
+            .any(|req| req.requirement == "1.1.1"));
         Ok(())
     }
 }

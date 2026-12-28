@@ -34,8 +34,8 @@ pub(super) const OPENCOST: &str = "OpenCost (chart opencost 2.5.37)";
 #[derive(Default)]
 pub(super) struct Cluster {
     /// The port that every program answers at.
-    port: u16,
-    services: Vec<Value>,
+    pub(super) port: u16,
+    pub(super) services: Vec<Value>,
     pub(super) pods: Vec<Value>,
     pub(super) config_maps: Vec<Value>,
     pub(super) is_api_down: bool,

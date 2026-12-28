@@ -126,6 +126,124 @@ fn with_template_security(spec: &mut Value, security: Option<Value>) {
     }
 }
 
+const REDACTED_SECRET_VALUE: &str = "[REDACTED]";
+
+const SENSITIVE_ENV_SUBSTRINGS: [&str; 22] = [
+    "PASSWORD",
+    "PASSWD",
+    "SECRET",
+    "TOKEN",
+    "API_KEY",
+    "APIKEY",
+    "PRIVATE_KEY",
+    "PRIVATEKEY",
+    "ACCESS_KEY",
+    "CREDENTIAL",
+    "AUTH",
+    "DATABASE_URL",
+    "DB_URL",
+    "CONNECTION_STRING",
+    "DSN",
+    "SIGNING_KEY",
+    "ENCRYPTION_KEY",
+    "BEARER",
+    "COOKIE",
+    "SESSION_KEY",
+    "JWT",
+    "WEBHOOK_URL",
+];
+
+const SENSITIVE_ARG_FLAGS: [&str; 12] = [
+    "--password",
+    "--passwd",
+    "--secret",
+    "--token",
+    "--api-key",
+    "--apikey",
+    "--client-secret",
+    "--access-key",
+    "--private-key",
+    "--auth",
+    "--dsn",
+    "--database-url",
+];
+
+fn is_sensitive_env_name(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    SENSITIVE_ENV_SUBSTRINGS
+        .iter()
+        .any(|needle| upper.contains(needle))
+}
+
+fn looks_like_secret_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("bearer ")
+        || lower.starts_with("basic ")
+        || trimmed.starts_with("ghp_")
+        || trimmed.starts_with("gho_")
+        || trimmed.starts_with("github_pat_")
+        || trimmed.starts_with("sk-")
+        || trimmed.starts_with("AKIA")
+        || trimmed.starts_with("ASIA")
+        || trimmed.starts_with("xoxb-")
+        || trimmed.starts_with("xoxp-")
+        || trimmed.starts_with("-----BEGIN ")
+    {
+        return true;
+    }
+    // URL containing embedded credentials (`scheme://user:pass@host`)
+    if let Some(after_scheme) = trimmed.split_once("://").map(|(_, rest)| rest) {
+        let authority = after_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if let Some((userinfo, _)) = authority.split_once('@') {
+            if userinfo.contains(':') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn redact_container_args(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+    for arg in args {
+        if redact_next {
+            out.push(REDACTED_SECRET_VALUE.to_string());
+            redact_next = false;
+            continue;
+        }
+        let lower = arg.to_ascii_lowercase();
+        if SENSITIVE_ARG_FLAGS.contains(&lower.as_str()) {
+            out.push(arg);
+            redact_next = true;
+            continue;
+        }
+        if let Some((flag, val)) = arg.split_once('=') {
+            let flag_lower = flag.to_ascii_lowercase();
+            if SENSITIVE_ARG_FLAGS.contains(&flag_lower.as_str())
+                || is_sensitive_env_name(flag.trim_start_matches('-'))
+                || looks_like_secret_value(val)
+            {
+                out.push(format!("{flag}={REDACTED_SECRET_VALUE}"));
+                continue;
+            }
+        }
+        if looks_like_secret_value(&arg) {
+            out.push(REDACTED_SECRET_VALUE.to_string());
+        } else {
+            out.push(arg);
+        }
+    }
+    out
+}
+
 fn parse_container_env(env: Option<&Value>) -> Vec<Value> {
     let Some(env) = env else {
         return Vec::new();
@@ -136,7 +254,11 @@ fn parse_container_env(env: Option<&Value>) -> Vec<Value> {
             let name = kv_string(Some(variable), "name");
             let direct = kv_string(Some(variable), "value");
             let value = if !direct.is_empty() {
-                direct
+                if is_sensitive_env_name(&name) || looks_like_secret_value(&direct) {
+                    REDACTED_SECRET_VALUE.to_string()
+                } else {
+                    direct
+                }
             } else if let Some(value_from) = kv_node(Some(variable), "valueFrom") {
                 if let Some(secret) = kv_node(Some(value_from), "secretKeyRef") {
                     format!(
@@ -207,7 +329,7 @@ pub fn parse_container_spec(container: &Value) -> Value {
         "name": kv_string(kv, "name"),
         "image": kv_string(kv, "image"),
         "command": array_strings(kv_node(kv, "command")),
-        "args": array_strings(kv_node(kv, "args")),
+        "args": redact_container_args(array_strings(kv_node(kv, "args"))),
         "env": env,
         "ports": ports,
         "resources": { "requests": requests, "limits": limits },
@@ -1715,5 +1837,58 @@ mod tests {
         assert!(extract_object_record_from_log_body(&snake_pull.to_string()).is_some());
         let empty_kv = json!({"kvlist_value": kv(vec![])});
         assert!(extract_object_record_from_log_body(&empty_kv.to_string()).is_none());
+    }
+
+    #[test]
+    fn container_env_and_args_redact_secrets_while_keeping_benign_values() {
+        let container = kv(vec![
+            ("name", s("app")),
+            ("image", s("app:1")),
+            (
+                "args",
+                arr(vec![
+                    s("--port=8080"),
+                    s("--password=supersecret"),
+                    s("--token"),
+                    s("ghp_1234567890abcdef"),
+                    s("postgres://admin:p4ssw0rd@db.internal:5432/app"),
+                ]),
+            ),
+            (
+                "env",
+                arr(vec![
+                    kvl(vec![("name", s("NODE_ENV")), ("value", s("production"))]),
+                    kvl(vec![("name", s("DB_PASSWORD")), ("value", s("hunter2"))]),
+                    kvl(vec![
+                        ("name", s("AWS_SECRET_ACCESS_KEY")),
+                        ("value", s("wJalrXUtnFEMI")),
+                    ]),
+                    kvl(vec![
+                        ("name", s("CUSTOM_HEADER")),
+                        ("value", s("Bearer eyJhbGciOi...")),
+                    ]),
+                ]),
+            ),
+        ]);
+        let parsed = parse_container_spec(&container);
+        assert_eq!(
+            parsed["env"],
+            json!([
+                { "name": "NODE_ENV", "value": "production" },
+                { "name": "DB_PASSWORD", "value": "[REDACTED]" },
+                { "name": "AWS_SECRET_ACCESS_KEY", "value": "[REDACTED]" },
+                { "name": "CUSTOM_HEADER", "value": "[REDACTED]" },
+            ])
+        );
+        assert_eq!(
+            parsed["args"],
+            json!([
+                "--port=8080",
+                "--password=[REDACTED]",
+                "--token",
+                "[REDACTED]",
+                "[REDACTED]",
+            ])
+        );
     }
 }

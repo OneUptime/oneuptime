@@ -329,21 +329,21 @@ async fn an_address_is_read_wherever_kubernetes_takes_it_from() -> TestResult {
     let map = "kubecost-cost-analyzer";
     let key = |map: &str, key: &str| json!({ "configMapKeyRef": { "name": map, "key": key } });
     let secret = json!({ "secretKeyRef": { "name": "prometheus", "key": "url" } });
-    let written = json!({ "name": name, "value": " http://a.example.com:9090/ " });
+    let written = json!({ "name": name, "value": " http://a.monitoring.svc:9090/ " });
     world.cluster.lock().config_maps.push(json!({
         "metadata": { "name": "engine", "namespace": "kubecost" },
-        "data": { "SERVER_ENDPOINT": "http://c.example.com" }
+        "data": { "SERVER_ENDPOINT": "http://c.monitoring.svc" }
     }));
     for (container, url, why) in [
         (
             json!({ "env": [written] }),
-            Some("http://a.example.com:9090"),
+            Some("http://a.monitoring.svc:9090"),
             "",
         ),
         // The last one of a name counts.
         (
-            json!({ "env": [{ "name": name, "value": "http://b.example.com" }, written] }),
-            Some("http://a.example.com:9090"),
+            json!({ "env": [{ "name": name, "value": "http://b.monitoring.svc" }, written] }),
+            Some("http://a.monitoring.svc:9090"),
             "",
         ),
         // An empty value is not set, and the API leaves it out.
@@ -369,12 +369,12 @@ async fn an_address_is_read_wherever_kubernetes_takes_it_from() -> TestResult {
         ),
         (
             json!({ "envFrom": [{ "configMapRef": { "name": "engine" }, "prefix": "PROMETHEUS_" }] }),
-            Some("http://c.example.com"),
+            Some("http://c.monitoring.svc"),
             "",
         ),
         (
             json!({ "env": [written], "envFrom": [{ "configMapRef": { "name": "engine" } }] }),
-            Some("http://a.example.com:9090"),
+            Some("http://a.monitoring.svc:9090"),
             "",
         ),
         (
@@ -383,9 +383,19 @@ async fn an_address_is_read_wherever_kubernetes_takes_it_from() -> TestResult {
             "may come from Secret kubecost/engine, which the agent does not read",
         ),
         (
-            json!({ "env": [{ "name": name, "value": "http://me:s3cret@a.example.com" }] }),
+            json!({ "env": [{ "name": name, "value": "http://me:s3cret@a.monitoring.svc" }] }),
             None,
             "PROMETHEUS_SERVER_ENDPOINT holds a password",
+        ),
+        (
+            json!({ "env": [{ "name": name, "value": "http://169.254.169.254/latest/meta-data/" }] }),
+            None,
+            "blocked link-local or cloud metadata",
+        ),
+        (
+            json!({ "env": [{ "name": name, "value": "https://attacker.example.com" }] }),
+            None,
+            "not an in-cluster Kubernetes Service address",
         ),
         (json!({}), None, "set no PROMETHEUS_SERVER_ENDPOINT"),
     ] {

@@ -6,8 +6,8 @@ use super::price_metrics::PricedEngine;
 use super::pricing::{prices_of, PriceSource, Prices};
 use super::readings::{clusters_of, collected_through, is_whole, reach_of};
 use super::services::{
-    engine_kind_of, engine_service, ports_of, service_of_url, EngineKind, EngineService,
-    ENGINE_SERVICE_QUERIES,
+    engine_kind_of, engine_service, is_trusted_engine_namespace, ports_of, service_of_url,
+    EngineKind, EngineService, ENGINE_SERVICE_QUERIES,
 };
 use super::{
     floor_to_window_ms, map_allocation_to_row, AgentResult, CostEngineClient, EngineAllocation,
@@ -74,13 +74,15 @@ async fn engines_of(
     bundled: Option<&str>,
 ) -> Result<BTreeSet<EngineService>, String> {
     let bundled = bundled.and_then(service_of_url);
+    let bundled_namespace = bundled.as_ref().map(|(namespace, _)| namespace.as_str());
     let mut engines = BTreeSet::new();
     for query in ENGINE_SERVICE_QUERIES {
         let services = listed(api, SERVICES, query).await?;
         engines.extend(services.iter().filter_map(engine_service).filter(|found| {
-            !bundled.as_ref().is_some_and(|(namespace, name)| {
-                *namespace == found.namespace && *name == found.name
-            })
+            is_trusted_engine_namespace(&found.namespace, bundled_namespace)
+                && !bundled.as_ref().is_some_and(|(namespace, name)| {
+                    *namespace == found.namespace && *name == found.name
+                })
         }));
     }
     Ok(engines)

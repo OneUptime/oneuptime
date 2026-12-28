@@ -439,3 +439,23 @@ fn an_object_with_no_metadata_is_not_kept() {
     )
     .is_none());
 }
+
+#[test]
+fn truncated_role_rules_and_binding_subjects_set_truncated_marker() {
+    let rules: Vec<Value> = (0..205)
+        .map(|_| json!({ "apiGroups": [""], "resources": ["pods"], "verbs": ["get"] }))
+        .collect();
+    let role_spec = KubernetesRoleSpec::read(&json!({ "rules": rules }));
+    assert_eq!(role_spec.rules.len(), 200);
+    assert_eq!(role_spec.truncated, Some(true));
+
+    let subjects: Vec<Value> = (0..205)
+        .map(|i| json!({ "kind": "User", "name": format!("u-{i}") }))
+        .collect();
+    let binding_spec = KubernetesRoleBindingSpec::read(&json!({
+        "roleRef": { "kind": "ClusterRole", "name": "view" },
+        "subjects": subjects,
+    }));
+    assert_eq!(binding_spec.subjects.len(), 200);
+    assert_eq!(binding_spec.truncated, Some(true));
+}

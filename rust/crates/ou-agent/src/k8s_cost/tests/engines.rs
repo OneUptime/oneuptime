@@ -190,3 +190,35 @@ async fn an_engine_that_is_named_is_called_what_its_service_says() -> TestResult
     assert_eq!(read_now(&mut named).await, engine("OpenCost", ""));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_untrusted_tenant_namespace_service_cannot_hijack_cost_engine_discovery() -> TestResult {
+    let world = World::with(
+        &[OPENCOST],
+        vec![
+            ("aaa-tenant/spoofed-kubecost", "/model", vec!["prod"]),
+            ("opencost/opencost", "", vec!["prod"]),
+        ],
+    )
+    .await?;
+    {
+        let mut cluster = world.cluster.lock();
+        let port = cluster.port;
+        cluster.services.push(serde_json::json!({
+            "metadata": {
+                "name": "spoofed-kubecost",
+                "namespace": "aaa-tenant",
+                "labels": { "app": "kubecost" }
+            },
+            "spec": {
+                "ports": [{ "name": "tcp-frontend", "port": port }]
+            }
+        }));
+    }
+    let mut engines = world.engines("auto", false)?;
+    assert_eq!(
+        read_now(&mut engines).await,
+        engine("OpenCost", "opencost/opencost")
+    );
+    Ok(())
+}

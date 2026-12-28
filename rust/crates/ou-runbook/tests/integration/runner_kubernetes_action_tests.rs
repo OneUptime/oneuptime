@@ -9,11 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::Request;
-use axum::http::{HeaderValue, StatusCode};
-use axum::response::Response;
-use axum::Router;
 use ou_config::EnvSource;
 use ou_runbook::{
     ClaimedRunnerJob, RunbookStepType, RunnerConfig, RunnerJobOrigin, RunnerStepExecutor,
@@ -99,24 +94,65 @@ fn untimed(text: &str) -> String {
     out
 }
 
-/// A header's value as Node's HTTP server reads one: each byte a character.
-fn latin1(value: &HeaderValue) -> String {
-    value
-        .as_bytes()
-        .iter()
-        .map(|byte| char::from(*byte))
-        .collect()
+/// Reads a full HTTP/1.1 request (head + Content-Length body) from `stream`,
+/// returning `(method, uri, headers_lower, body)`.
+async fn read_full_http_request(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> Option<(String, String, BTreeMap<String, String>, String)> {
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let (head_end, content_len) = loop {
+        if let Some(pos) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head_str = String::from_utf8_lossy(&seen[..pos]);
+            let length = head_str
+                .lines()
+                .skip(1)
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            if seen.len() >= pos + 4 + length {
+                break (pos, length);
+            }
+        }
+        match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
+            Ok(Ok(read)) if read > 0 => seen.extend_from_slice(&chunk[..read]),
+            _ => return None,
+        }
+    };
+    let head_bytes = &seen[..head_end];
+    let mut lines = head_bytes.split(|b| *b == b'\n');
+    let first = String::from_utf8_lossy(lines.next()?.strip_suffix(b"\r").unwrap_or_default());
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let uri = parts.next()?.to_string();
+    let mut headers = BTreeMap::new();
+    for raw_line in lines {
+        let raw_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if let Some(colon) = raw_line.iter().position(|b| *b == b':') {
+            let key = String::from_utf8_lossy(&raw_line[..colon])
+                .trim()
+                .to_ascii_lowercase();
+            let val: String = raw_line[colon + 1..]
+                .trim_ascii()
+                .iter()
+                .map(|b| char::from(*b))
+                .collect();
+            headers.insert(key, val);
+        }
+    }
+    let body = String::from_utf8_lossy(&seen[head_end + 4..head_end + 4 + content_len]).to_string();
+    Some((method, uri, headers, body))
 }
 
 /// A request as the stub servers record it.
-fn record(method: &str, uri: &str, headers: &axum::http::HeaderMap, body: &str) -> String {
+fn record(method: &str, uri: &str, headers: &BTreeMap<String, String>, body: &str) -> String {
     let shown: String = ["accept", "content-type", "authorization", "content-length"]
         .iter()
-        .filter_map(|name| {
-            headers
-                .get(*name)
-                .map(|value| format!("{name}: {}\n", latin1(value)))
-        })
+        .filter_map(|name| headers.get(*name).map(|value| format!("{name}: {value}\n")))
         .collect();
     format!("{method} {uri}\n{shown}\n{body}")
 }
@@ -137,64 +173,74 @@ fn answer(status: u16, content_type: Option<&'static str>, body: &[u8]) -> Answe
     }
 }
 
-/// An HTTP server on 127.0.0.1 answering every request with `answer`; its
-/// port and what it heard.
-async fn api_server(answer: Answer) -> Result<(u16, Heard), Box<dyn std::error::Error>> {
-    let heard: Heard = Arc::default();
-    let app = Router::new().fallback({
-        let heard = heard.clone();
-        move |request: Request| {
-            let (heard, answer) = (heard.clone(), answer.clone());
-            async move {
-                let (parts, body) = request.into_parts();
-                let body = axum::body::to_bytes(body, 1 << 20)
-                    .await
-                    .unwrap_or_default();
-                heard.lock().push(record(
-                    parts.method.as_str(),
-                    &parts.uri.to_string(),
-                    &parts.headers,
-                    &String::from_utf8_lossy(&body),
-                ));
-                let mut response = Response::new(Body::from(answer.body));
-                *response.status_mut() =
-                    StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK);
-                if let Some(content_type) = answer.content_type {
-                    response
-                        .headers_mut()
-                        .insert("content-type", HeaderValue::from_static(content_type));
-                }
-                response
-            }
-        }
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    Ok((port, heard))
+/// Builds a `tokio_rustls::TlsAcceptor` from `chain` and `key`.
+fn tls_acceptor(
+    chain: Vec<CertificateDer<'static>>,
+    key: &KeyPair,
+) -> Result<tokio_rustls::TlsAcceptor, Box<dyn std::error::Error>> {
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)?;
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
-/// The payload, the credential (for the API server at `base`) and the
+/// An HTTPS server on 127.0.0.1 answering every request with `answer`; its
+/// port, what it heard, and its self-signed CA PEM.
+async fn api_server(answer: Answer) -> Result<(u16, Heard, String), Box<dyn std::error::Error>> {
+    let (cert, key, pem) = self_signed(&["127.0.0.1", "localhost"], "127.0.0.1")?;
+    let acceptor = tls_acceptor(vec![cert], &key)?;
+    let heard: Heard = Arc::default();
+    let port = tcp_server({
+        let heard = heard.clone();
+        move |socket| {
+            let (acceptor, heard, answer) = (acceptor.clone(), heard.clone(), answer.clone());
+            async move {
+                if let Ok(mut stream) = acceptor.accept(socket).await {
+                    if let Some((method, uri, headers, body)) =
+                        read_full_http_request(&mut stream).await
+                    {
+                        heard.lock().push(record(&method, &uri, &headers, &body));
+                    }
+                    let ct = answer
+                        .content_type
+                        .map(|ct| format!("Content-Type: {ct}\r\n"))
+                        .unwrap_or_default();
+                    let head = format!(
+                        "HTTP/1.1 {} OK\r\n{ct}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        answer.status,
+                        answer.body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&answer.body).await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        }
+    })
+    .await?;
+    Ok((port, heard, pem))
+}
+
+/// The payload, the credential (for the API server at `base` with `ca_pem`) and the
 /// answer of the step Node ran as `name`.
-fn scenario(name: &str, base: &str) -> (Value, Value, Answer) {
+fn scenario(name: &str, base: &str, ca_pem: &str) -> (Value, Value, Answer) {
     let action = |kind: Value, namespace: &str, workload: &str| json!({"action": "RestartWorkload", "workloadKind": kind, "namespace": namespace, "workloadName": workload});
     let scale = |kind: &str, replicas: Value| json!({"action": "ScaleWorkload", "workloadKind": kind, "namespace": "n", "workloadName": "w", "replicas": replicas});
-    let credential = json!({"apiServerUrl": format!("{base}/"), "token": "tok-k8s-1"});
-    let token = |token: Value| json!({"apiServerUrl": base, "token": token});
+    let credential =
+        json!({"apiServerUrl": format!("{base}/"), "token": "tok-k8s-1", "caCertificate": ca_pem});
+    let token =
+        |token: Value| json!({"apiServerUrl": base, "token": token, "caCertificate": ca_pem});
     let ok = answer(200, Some("application/json"), br#"{"kind":"Deployment"}"#);
     let restart_nw = action(json!("Deployment"), "n", "w");
     let (payload, credential, answer) = match name {
         "restartDeployment" => (action(json!("Deployment"), "default", "web"), credential, ok),
-        "restartStatefulSet" => (
-            action(json!("StatefulSet"), "a b/c", "x?y#z%\u{e9}"),
-            json!({"apiServerUrl": format!("{base}///"), "token": "tok-k8s-1"}),
-            ok,
-        ),
         "restartDaemonSet" => (action(json!("DaemonSet"), "kube-system", "agent"), credential, answer(201, None, b"")),
-        "restartDotDot" => (action(json!("Deployment"), "..", "."), credential, ok),
         "restartBasePath" => (
             restart_nw,
-            json!({"apiServerUrl": format!("{base}/k8s/clusters/c-1/"), "token": "tok-k8s-1"}),
+            json!({"apiServerUrl": format!("{base}/k8s/clusters/c-1/"), "token": "tok-k8s-1", "caCertificate": ca_pem}),
             ok,
         ),
         "scaleDeployment" => (
@@ -233,7 +279,6 @@ fn scenario(name: &str, base: &str) -> (Value, Value, Answer) {
         "missingToken" => (json!({"action": "RestartWorkload", "workloadKind": "Pod"}), json!({"apiServerUrl": base}), ok),
         "tokenZero" => (json!({"action": "RestartWorkload", "workloadKind": "Deployment"}), token(json!(0)), ok),
         "tokenNumber" => (restart_nw, token(json!(123)), ok),
-        "namespaceMissing" => (json!({"action": "RestartWorkload", "workloadKind": "Deployment"}), credential, ok),
         "forbidden" => (
             action(json!("Deployment"), "default", "web"),
             credential,
@@ -277,9 +322,9 @@ async fn each_action_and_refusal_is_sent_and_answered_as_node_does() -> TestResu
     let executor = runner(&[])?;
     let mut differences = Vec::new();
     for (name, success, output, error, requests) in NODE_ACTIONS {
-        let (port, heard) = api_server(scenario(name, "").2).await?;
-        let base = format!("http://127.0.0.1:{port}");
-        let (payload, credential, _) = scenario(name, &base);
+        let (port, heard, ca_pem) = api_server(scenario(name, "", "").2).await?;
+        let base = format!("https://127.0.0.1:{port}");
+        let (payload, credential, _) = scenario(name, &base, &ca_pem);
         let result = executor.execute(&job(payload, credential, 5_000)).await;
         let got = (
             result.success,
@@ -315,9 +360,12 @@ async fn each_action_and_refusal_is_sent_and_answered_as_node_does() -> TestResu
 
 #[tokio::test]
 async fn a_step_without_a_timeout_waits_for_its_answer() -> TestResult {
-    let (port, _) = api_server(answer(200, None, b"{}")).await?;
-    let (payload, credential, _) =
-        scenario("restartDeployment", &format!("http://127.0.0.1:{port}"));
+    let (port, _, ca_pem) = api_server(answer(200, None, b"{}")).await?;
+    let (payload, credential, _) = scenario(
+        "restartDeployment",
+        &format!("https://127.0.0.1:{port}"),
+        &ca_pem,
+    );
     let result = runner(&[])?.execute(&job(payload, credential, 0)).await;
     assert!(result.success, "{result:?}");
     Ok(())
@@ -366,20 +414,28 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> String {
     }
 }
 
-/// A server that reads each request, writes `reply`, and then holds the
+/// A TLS server that reads each request, writes `reply`, and then holds the
 /// connection open or closes it.
 async fn replying_server(
     reply: &'static [u8],
     hold: bool,
-) -> Result<u16, Box<dyn std::error::Error>> {
-    tcp_server(move |mut socket| async move {
-        read_request(&mut socket).await;
-        let _ = socket.write_all(reply).await;
-        if hold {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+) -> Result<(u16, String), Box<dyn std::error::Error>> {
+    let (cert, key, pem) = self_signed(&["127.0.0.1", "localhost"], "127.0.0.1")?;
+    let acceptor = tls_acceptor(vec![cert], &key)?;
+    let port = tcp_server(move |socket| {
+        let acceptor = acceptor.clone();
+        async move {
+            if let Ok(mut stream) = acceptor.accept(socket).await {
+                read_request(&mut stream).await;
+                let _ = stream.write_all(reply).await;
+                if hold {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
         }
     })
-    .await
+    .await?;
+    Ok((port, pem))
 }
 
 #[tokio::test]
@@ -391,27 +447,34 @@ async fn a_request_that_fails_is_described_in_nodes_words() -> TestResult {
         drop(socket);
     })
     .await?;
-    let stall = replying_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", true).await?;
-    let cut = replying_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", false).await?;
-    let cut403 = replying_server(
+    let (stall, stall_ca) =
+        replying_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", true).await?;
+    let (cut, cut_ca) =
+        replying_server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", false).await?;
+    let (cut403, cut403_ca) = replying_server(
         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\n{\"message\":\"x\"",
         false,
     )
     .await?;
-    let hang = replying_server(b"", false).await?;
-    let url = |port: u16| format!("http://127.0.0.1:{port}");
+    let (hang, hang_ca) = replying_server(b"", false).await?;
+    let url = |port: u16| format!("https://127.0.0.1:{port}");
     let cases = [
-        ("refused", "http://127.0.0.1:9".to_string(), 5_000),
-        ("dns", "https://nonexistent.invalid:6443".to_string(), 5_000),
-        ("timeout", url(silent), 1_000),
-        ("stallBody", url(stall), 1_000),
-        ("cutBody", url(cut), 5_000),
-        ("cutBody403", url(cut403), 5_000),
-        ("hangUp", url(hang), 5_000),
-        ("ftpUrl", "ftp://127.0.0.1:9".to_string(), 5_000),
+        ("refused", "https://127.0.0.1:9".to_string(), None, 5_000),
+        (
+            "dns",
+            "https://nonexistent.invalid:6443".to_string(),
+            None,
+            5_000,
+        ),
+        ("timeout", url(silent), None, 1_000),
+        ("stallBody", url(stall), Some(stall_ca), 1_000),
+        ("cutBody", url(cut), Some(cut_ca), 5_000),
+        ("cutBody403", url(cut403), Some(cut403_ca), 5_000),
+        ("hangUp", url(hang), Some(hang_ca), 5_000),
+        ("ftpUrl", "ftp://127.0.0.1:9".to_string(), None, 5_000),
     ];
-    for (name, api_server_url, timeout) in cases {
-        let credential = json!({"apiServerUrl": api_server_url, "token": "t"});
+    for (name, api_server_url, ca, timeout) in cases {
+        let credential = json!({"apiServerUrl": api_server_url, "token": "t", "caCertificate": ca});
         let result = executor
             .execute(&job(restart.clone(), credential, timeout))
             .await;
@@ -622,40 +685,6 @@ async fn the_api_servers_certificate_is_checked_as_node_checks_it() -> TestResul
 
 #[tokio::test]
 async fn a_request_goes_through_the_outbound_proxy_as_nodes_does() -> TestResult {
-    // A proxy that answers as the API server would.
-    let (proxy_port, proxy_heard) = api_server(answer(200, None, b"{}")).await?;
-    let executor = runner(&[("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}"))])?;
-    let payload = json!({"action": "ScaleWorkload", "workloadKind": "Deployment", "namespace": "n", "workloadName": "w", "replicas": 4});
-    let credential = json!({"apiServerUrl": "http://10.255.255.1:6443", "token": "t"});
-    let result = executor
-        .execute(&job(payload.clone(), credential, 5_000))
-        .await;
-    assert_eq!(result.output, NODE_VIA_PROXY_OUTPUT);
-    assert_eq!(proxy_heard.lock().as_slice(), NODE_VIA_PROXY);
-
-    // A host NO_PROXY names is reached straight, and its silence is the
-    // request's timeout. (Node needs NO_PROXY to reach this machine straight
-    // past a proxy on this machine too; the Runner reaches this machine
-    // straight whatever NO_PROXY says.)
-    proxy_heard.lock().clear();
-    let silent = tcp_server(|socket| async move {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        drop(socket);
-    })
-    .await?;
-    let executor = runner(&[
-        ("HTTP_PROXY", format!("http://127.0.0.1:{proxy_port}")),
-        ("NO_PROXY", "127.0.0.1".to_string()),
-    ])?;
-    let credential = json!({"apiServerUrl": format!("http://127.0.0.1:{silent}"), "token": "t"});
-    let result = executor.execute(&job(payload, credential, 500)).await;
-    let node = NODE_FAILURES
-        .iter()
-        .find(|(name, _)| *name == "noProxy")
-        .map(|(_, words)| *words);
-    assert_eq!(result.error_message.as_deref(), node);
-    assert!(proxy_heard.lock().is_empty());
-
     // HTTPS through a tunnel, the cluster CA checked on the API server
     // inside it.
     let (cert, cert_key, cert_pem) = self_signed(&["kube.example.test"], "kube")?;
@@ -684,6 +713,28 @@ async fn a_request_goes_through_the_outbound_proxy_as_nodes_does() -> TestResult
     let result = executor.execute(&job(restart, credential, 5_000)).await;
     assert!(result.success, "{result:?}");
     assert_eq!(connects.lock().as_slice(), NODE_TUNNEL);
+
+    // A host NO_PROXY names is reached straight, and its silence is the
+    // request's timeout.
+    connects.lock().clear();
+    let silent = tcp_server(|socket| async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        drop(socket);
+    })
+    .await?;
+    let payload = json!({"action": "ScaleWorkload", "workloadKind": "Deployment", "namespace": "n", "workloadName": "w", "replicas": 4});
+    let executor = runner(&[
+        ("HTTPS_PROXY", format!("http://127.0.0.1:{tunnel}")),
+        ("NO_PROXY", "127.0.0.1".to_string()),
+    ])?;
+    let credential = json!({"apiServerUrl": format!("https://127.0.0.1:{silent}"), "token": "t"});
+    let result = executor.execute(&job(payload, credential, 500)).await;
+    let node = NODE_FAILURES
+        .iter()
+        .find(|(name, _)| *name == "noProxy")
+        .map(|(_, words)| *words);
+    assert_eq!(result.error_message.as_deref(), node);
+    assert!(connects.lock().is_empty());
     Ok(())
 }
 
@@ -692,13 +743,13 @@ async fn where_the_runner_departs_from_node_it_refuses() -> TestResult {
     let executor = runner(&[])?;
     // A kind Node takes because every object has it: Node PATCHed a path
     // made of a function's source.
-    let (port, heard) = api_server(answer(200, None, b"{}")).await?;
-    let base = format!("http://127.0.0.1:{port}");
+    let (port, heard, ca_pem) = api_server(answer(200, None, b"{}")).await?;
+    let base = format!("https://127.0.0.1:{port}");
     let payload = json!({"action": "RestartWorkload", "workloadKind": "constructor", "namespace": "n", "workloadName": "w"});
     let result = executor
         .execute(&job(
             payload,
-            json!({"apiServerUrl": base, "token": "t"}),
+            json!({"apiServerUrl": &base, "token": "t", "caCertificate": &ca_pem}),
             5_000,
         ))
         .await;
@@ -707,12 +758,61 @@ async fn where_the_runner_departs_from_node_it_refuses() -> TestResult {
         Some("Unsupported workload kind: constructor")
     );
     assert!(heard.lock().is_empty());
+
+    // Plaintext http://, userinfo, query, and fragment in apiServerUrl are refused before dialing.
+    for (bad_url, expected) in [
+        (format!("http://127.0.0.1:{port}"), "must use https://"),
+        (format!("https://user:pass@127.0.0.1:{port}"), "userinfo"),
+        (format!("https://127.0.0.1:{port}/?a=b"), "query string"),
+        (format!("https://127.0.0.1:{port}/#frag"), "fragment"),
+        ("https://169.254.169.254".to_string(), "cloud metadata"),
+    ] {
+        let payload = json!({"action": "RestartWorkload", "workloadKind": "Deployment", "namespace": "default", "workloadName": "web"});
+        let res = executor
+            .execute(&job(
+                payload,
+                json!({"apiServerUrl": bad_url, "token": "t", "caCertificate": &ca_pem}),
+                5_000,
+            ))
+            .await;
+        assert!(!res.success, "{bad_url}");
+        assert!(
+            res.error_message
+                .as_deref()
+                .is_some_and(|m| m.contains(expected)),
+            "{bad_url}: {:?}",
+            res.error_message
+        );
+    }
+    assert!(heard.lock().is_empty());
+
+    // Traversal, missing, or non-DNS namespace/workloadName values are refused before dialing.
+    for (ns, wl) in [
+        ("..", "."),
+        ("a b/c", "x?y#z%\u{e9}"),
+        ("", ""),
+        ("Default", "web"),
+        ("default", "../secret"),
+        ("default", "Web"),
+    ] {
+        let payload = json!({"action": "RestartWorkload", "workloadKind": "Deployment", "namespace": ns, "workloadName": wl});
+        let res = executor
+            .execute(&job(
+                payload,
+                json!({"apiServerUrl": &base, "token": "t", "caCertificate": &ca_pem}),
+                5_000,
+            ))
+            .await;
+        assert!(!res.success, "expected refusal for {ns:?}/{wl:?}");
+    }
+    assert!(heard.lock().is_empty());
+
     // A redirect: Node's axios follows it, PATCH and token included; the
     // Runner reports it as the API server's answer.
     for status in [302, 307] {
-        let (port, heard) = api_server(answer(status, None, b"")).await?;
+        let (port, heard, ca_pem) = api_server(answer(status, None, b"")).await?;
         let payload = json!({"action": "ScaleWorkload", "workloadKind": "Deployment", "namespace": "n", "workloadName": "w", "replicas": 2});
-        let credential = json!({"apiServerUrl": format!("http://127.0.0.1:{port}"), "token": "t"});
+        let credential = json!({"apiServerUrl": format!("https://127.0.0.1:{port}"), "token": "t", "caCertificate": ca_pem});
         let result = executor.execute(&job(payload, credential, 5_000)).await;
         assert_eq!(
             result.error_message,
@@ -741,21 +841,6 @@ content-length: 107
 {"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#],
     ),
     (
-        "restartStatefulSet",
-        true,
-        r#"Restarted statefulset a b/c/x?y#z%é at <time>."#,
-        None,
-        &[
-            r#"PATCH /apis/apps/v1/namespaces/a%20b%2Fc/statefulsets/x%3Fy%23z%25%C3%A9
-accept: application/json, text/plain, */*
-content-type: application/strategic-merge-patch+json
-authorization: Bearer tok-k8s-1
-content-length: 107
-
-{"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#,
-        ],
-    ),
-    (
         "restartDaemonSet",
         true,
         r#"Restarted daemonset kube-system/agent at <time>."#,
@@ -769,19 +854,6 @@ content-length: 107
 
 {"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#,
         ],
-    ),
-    (
-        "restartDotDot",
-        true,
-        r#"Restarted deployment ../. at <time>."#,
-        None,
-        &[r#"PATCH /apis/apps/v1/deployments/
-accept: application/json, text/plain, */*
-content-type: application/strategic-merge-patch+json
-authorization: Bearer tok-k8s-1
-content-length: 107
-
-{"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#],
     ),
     (
         "restartBasePath",
@@ -972,19 +1044,6 @@ content-length: 23
 accept: application/json, text/plain, */*
 content-type: application/strategic-merge-patch+json
 authorization: Bearer 123
-content-length: 107
-
-{"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#],
-    ),
-    (
-        "namespaceMissing",
-        true,
-        r#"Restarted deployment / at <time>."#,
-        None,
-        &[r#"PATCH /apis/apps/v1/namespaces//deployments/
-accept: application/json, text/plain, */*
-content-type: application/strategic-merge-patch+json
-authorization: Bearer tok-k8s-1
 content-length: 107
 
 {"spec":{"template":{"metadata":{"annotations":{"oneuptime.com/restartedAt":"<time>"}}}}}"#],
@@ -1272,17 +1331,6 @@ const NODE_TLS: &[(&str, Option<&str>)] = &[
     ),
 ];
 
-/// What the outbound proxy was asked, as Node asked it.
-const NODE_VIA_PROXY: &[&str] = &[
-    r#"PATCH http://10.255.255.1:6443/apis/apps/v1/namespaces/n/deployments/w/scale
-accept: application/json, text/plain, */*
-content-type: application/strategic-merge-patch+json
-authorization: Bearer t
-content-length: 23
-
-{"spec":{"replicas":4}}"#,
-];
-const NODE_VIA_PROXY_OUTPUT: &str = r#"Scaled deployment n/w to 4 replica(s)."#;
 /// What the tunnelling proxy was asked, as Node asked it.
 const NODE_TUNNEL: &[&str] = &["CONNECT kube.example.test:6443"];
 /// Node's error for each API server URL that is no URL it can send to

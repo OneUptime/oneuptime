@@ -12,14 +12,14 @@
 //! one, PATCH and token included).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
 use ou_http_kit::{
     certificate_name_mismatch, connecting_within, node_dial_order, node_tls_config_trusting,
     node_tls_config_with, pinned_client_direct, unanswered_reason, CertificateCheck, ProxyConfig,
-    TrustRoots,
+    SsrfPolicy, TrustRoots,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
@@ -42,12 +42,21 @@ pub(crate) async fn execute(
     timeout_ms: u64,
     base_env: &BTreeMap<String, String>,
     trust_roots: &TrustRoots,
+    is_global_runner: bool,
 ) -> RunnerJobResult {
-    let (success, output, error_message) =
-        match act(payload, credential, timeout_ms, base_env, trust_roots).await {
-            Ok(output) => (true, output, None),
-            Err(message) => (false, String::new(), Some(message)),
-        };
+    let (success, output, error_message) = match act(
+        payload,
+        credential,
+        timeout_ms,
+        base_env,
+        trust_roots,
+        is_global_runner,
+    )
+    .await
+    {
+        Ok(output) => (true, output, None),
+        Err(message) => (false, String::new(), Some(message)),
+    };
     RunnerJobResult {
         success,
         output,
@@ -70,6 +79,88 @@ fn plural(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Kubernetes RFC 1123 DNS label (`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, 1..=63).
+fn is_k8s_dns_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Kubernetes RFC 1123 DNS subdomain (1..=253 chars, dot-separated DNS labels).
+fn is_k8s_dns_subdomain(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 253 && value.split('.').all(is_k8s_dns_label)
+}
+
+/// Cloud metadata hostnames refused on every Runner (global or self-hosted).
+fn is_cloud_metadata_host(host: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata.tencentyun.com"
+            | "instance-data"
+    )
+}
+
+/// Cloud metadata, link-local, or unspecified IP addresses refused on every Runner.
+fn is_cloud_metadata_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_v4_metadata(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_v4_metadata(mapped);
+            }
+            let segs = v6.segments();
+            v6.is_unspecified()
+                // fe80::/10 link-local
+                || (segs[0] & 0xffc0) == 0xfe80
+                // AWS EC2 IPv6 IMDS (fd00:ec2::254)
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+        }
+    }
+}
+
+fn is_forbidden_v4_metadata(v4: Ipv4Addr) -> bool {
+    let [a, b, c, d] = v4.octets();
+    a == 0
+        || (a == 169 && b == 254)
+        || (a == 100 && b == 100 && c == 100 && d == 200)
+        || (a == 168 && b == 63 && c == 129 && d == 16)
+        || (a == 192 && b == 0 && c == 0 && d == 192)
+}
+
+/// Validates the credential's `apiServerUrl` before building any workload path.
+fn validate_api_server_url(raw: &str) -> Result<url::Url, String> {
+    let url = url::Url::parse(raw).map_err(|_| "Invalid URL".to_string())?;
+    match url.scheme() {
+        "https" => {}
+        "http" => {
+            return Err("Kubernetes API server URL must use https://.".to_string());
+        }
+        other => {
+            return Err(format!("Unsupported protocol {other}:"));
+        }
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("Invalid URL".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Kubernetes API server URL must not include userinfo.".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(
+            "Kubernetes API server URL must not include a query string or fragment.".to_string(),
+        );
+    }
+    Ok(url)
+}
+
 /// The API server, the credential and the workload a step acts on.
 struct Workload<'a> {
     api_server_url: String,
@@ -82,6 +173,7 @@ struct Workload<'a> {
     timeout_ms: u64,
     base_env: &'a BTreeMap<String, String>,
     trust_roots: &'a TrustRoots,
+    is_global_runner: bool,
 }
 
 /// What the step did, or why it did not, in Node's words.
@@ -91,6 +183,7 @@ async fn act(
     timeout_ms: u64,
     base_env: &BTreeMap<String, String>,
     trust_roots: &TrustRoots,
+    is_global_runner: bool,
 ) -> Result<String, String> {
     let text = |value: &Value, name: &str| js_text_or_empty(value.get(name));
     let api_server_url = text(credential, "apiServerUrl");
@@ -103,17 +196,20 @@ async fn act(
     let Some(plural) = plural(&kind) else {
         return Err(format!("Unsupported workload kind: {kind}"));
     };
+    let namespace = text(payload, "namespace");
+    let name = text(payload, "workloadName");
     let workload = Workload {
         api_server_url,
         token,
         ca_certificate: Some(text(credential, "caCertificate")).filter(|ca| !ca.is_empty()),
         kind,
         plural,
-        namespace: text(payload, "namespace"),
-        name: text(payload, "workloadName"),
+        namespace,
+        name,
         timeout_ms,
         base_env,
         trust_roots,
+        is_global_runner,
     };
     match action.as_str() {
         "RestartWorkload" => restart(&workload).await,
@@ -129,14 +225,26 @@ async fn act(
     }
 }
 
+/// Validates namespace and workload name right before sending a PATCH.
+fn validate_workload_names(workload: &Workload<'_>) -> Result<(), String> {
+    if !is_k8s_dns_label(&workload.namespace) {
+        return Err("Kubernetes namespace must be a valid DNS label.".to_string());
+    }
+    if !is_k8s_dns_subdomain(&workload.name) {
+        return Err("Kubernetes workload name must be a valid DNS subdomain.".to_string());
+    }
+    Ok(())
+}
+
 /// A rolling restart: the pod template's annotation changed, as `kubectl
 /// rollout restart` changes it.
 async fn restart(workload: &Workload<'_>) -> Result<String, String> {
+    validate_workload_names(workload)?;
     let restarted_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let body = serde_json::json!({
         "spec": {"template": {"metadata": {"annotations": {"oneuptime.com/restartedAt": restarted_at}}}}
     });
-    patch(workload, &resource_url(workload, ""), body.to_string()).await?;
+    patch(workload, &resource_url(workload, "")?, body.to_string()).await?;
     Ok(format!(
         "Restarted {} {}/{} at {restarted_at}.",
         workload.kind.to_lowercase(),
@@ -154,9 +262,10 @@ async fn scale(workload: &Workload<'_>, replicas: f64) -> Result<String, String>
                 .to_string(),
         );
     }
+    validate_workload_names(workload)?;
     let replicas = js_number_text(replicas);
     let body = format!("{{\"spec\":{{\"replicas\":{replicas}}}}}");
-    patch(workload, &resource_url(workload, "/scale"), body).await?;
+    patch(workload, &resource_url(workload, "/scale")?, body).await?;
     Ok(format!(
         "Scaled {} {}/{} to {replicas} replica(s).",
         workload.kind.to_lowercase(),
@@ -166,36 +275,87 @@ async fn scale(workload: &Workload<'_>, replicas: f64) -> Result<String, String>
 }
 
 /// The workload's resource under the API server's URL, as Node's
-/// `resourceUrl` makes it.
-fn resource_url(workload: &Workload<'_>, subresource: &str) -> String {
-    format!(
+/// `resourceUrl` makes it, after validating the base URL and names.
+fn resource_url(workload: &Workload<'_>, subresource: &str) -> Result<url::Url, String> {
+    let base = validate_api_server_url(&workload.api_server_url)?;
+    let raw = format!(
         "{}/apis/apps/v1/namespaces/{}/{}/{}{subresource}",
-        workload.api_server_url.trim_end_matches('/'),
+        base.as_str().trim_end_matches('/'),
         encode_uri_component(&workload.namespace),
         workload.plural,
         encode_uri_component(&workload.name)
-    )
+    );
+    url::Url::parse(&raw).map_err(|_| "Invalid URL".to_string())
+}
+
+/// Verifies target host and resolved IPs against SSRF / cloud-metadata rules.
+fn check_target_egress(
+    host: &str,
+    addresses: &[IpAddr],
+    is_global_runner: bool,
+) -> Result<(), String> {
+    if is_cloud_metadata_host(host)
+        || addresses
+            .iter()
+            .copied()
+            .any(is_cloud_metadata_or_link_local)
+    {
+        return Err(
+            "Kubernetes API server address points to a blocked link-local or cloud metadata endpoint."
+                .to_string(),
+        );
+    }
+    if is_global_runner {
+        let policy = SsrfPolicy {
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        policy
+            .validate_host_and_ips(host, addresses)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 /// One PATCH of `body` to `url`, as Node's `patchApiServer` sends it; a
 /// failure in axios's words, or the API server's answer if it is no 2xx
 /// (`describeFailure`).
-async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), String> {
-    let url = url::Url::parse(url).map_err(|_| "Invalid URL".to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!("Unsupported protocol {}:", url.scheme()));
+async fn patch(workload: &Workload<'_>, url: &url::Url, body: String) -> Result<(), String> {
+    let target_host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let target_port = url.port_or_known_default().unwrap_or(443);
+    if is_cloud_metadata_host(target_host) {
+        return Err(
+            "Kubernetes API server address points to a blocked link-local or cloud metadata endpoint."
+                .to_string(),
+        );
     }
+    if let Ok(ip) = target_host.parse::<IpAddr>() {
+        check_target_egress(target_host, &[ip], workload.is_global_runner)?;
+    } else if workload.is_global_runner {
+        let policy = SsrfPolicy {
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        policy
+            .validate_hostname(target_host)
+            .map_err(|err| err.to_string())?;
+    }
+
     let check = CertificateCheck::of_process();
     let tls = match &workload.ca_certificate {
         Some(ca) => node_tls_config_trusting(check, ca)?,
         None => node_tls_config_with(check, workload.trust_roots)?,
     };
     // Through the proxy, the proxy is what is dialled, and it looks the API
-    // server up itself.
+    // server up itself. On a global runner, still check the target host's IPs.
     let proxy = ProxyConfig::from_map(workload.base_env)
-        .proxy_for(&url)
+        .proxy_for(url)
         .map_err(|problem| problem.to_string())?;
-    let dialled_url = proxy.as_ref().unwrap_or(&url);
+    if proxy.is_some() && workload.is_global_runner && target_host.parse::<IpAddr>().is_err() {
+        let target_ips = look_up(target_host, target_port).await?;
+        check_target_egress(target_host, &target_ips, true)?;
+    }
+    let dialled_url = proxy.as_ref().unwrap_or(url);
     let host = dialled_url
         .host_str()
         .unwrap_or_default()
@@ -205,6 +365,9 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
         Ok(address) => vec![address],
         Err(_) => look_up(host, port).await?,
     };
+    if proxy.is_none() {
+        check_target_egress(host, &addresses, workload.is_global_runner)?;
+    }
     let dialled = node_dial_order(&addresses, port);
     let builder = tls
         .onto(reqwest::Client::builder())
@@ -222,7 +385,7 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
     let failed = |error: reqwest::Error| request_failure(&error, &dialled, workload.timeout_ms);
     let client = builder.build().map_err(failed)?;
     let mut response = client
-        .patch(url)
+        .patch(url.clone())
         .header(ACCEPT, "application/json, text/plain, */*")
         .header(CONTENT_TYPE, "application/strategic-merge-patch+json")
         .header(
@@ -305,5 +468,110 @@ fn describe_failure(status: u16, body: &[u8]) -> String {
     match message {
         Some(message) => format!("Kubernetes API {status}: {message}"),
         None => format!("Kubernetes API returned {status}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dns_label_and_subdomain_validation_rejects_traversal_and_delimiters() {
+        assert!(is_k8s_dns_label("default"));
+        assert!(is_k8s_dns_label("kube-system"));
+        assert!(is_k8s_dns_label("n"));
+        for bad in [
+            "", ".", "..", "a/b", "a b", "Default", "-bad", "bad-", "a.b",
+        ] {
+            assert!(!is_k8s_dns_label(bad), "namespace should reject {bad:?}");
+        }
+
+        assert!(is_k8s_dns_subdomain("web"));
+        assert!(is_k8s_dns_subdomain("app.v1.prod"));
+        for bad in [
+            "", ".", "..", ".a", "a.", "a..b", "a/b", "x?y#z", "Web", "-bad", "bad-",
+        ] {
+            assert!(
+                !is_k8s_dns_subdomain(bad),
+                "workloadName should reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn api_server_url_validation_requires_https_without_userinfo_query_or_fragment() {
+        assert!(validate_api_server_url("https://k8s.example.com:6443").is_ok());
+        assert!(validate_api_server_url("https://10.96.0.1:443/k8s/c-1/").is_ok());
+
+        for (raw, expected_sub) in [
+            ("http://127.0.0.1:6443", "must use https://"),
+            ("ftp://127.0.0.1:9", "Unsupported protocol ftp:"),
+            ("https://user:pass@k8s.example.com:6443", "userinfo"),
+            ("https://k8s.example.com:6443/?foo=bar", "query string"),
+            ("https://k8s.example.com:6443/#frag", "fragment"),
+            ("not a url", "Invalid URL"),
+        ] {
+            let err = validate_api_server_url(raw).err().unwrap_or_default();
+            assert!(
+                err.contains(expected_sub),
+                "{raw}: expected {expected_sub:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn global_runner_blocks_private_loopback_and_metadata_api_servers() {
+        let payload = json!({
+            "action": "RestartWorkload",
+            "workloadKind": "Deployment",
+            "namespace": "default",
+            "workloadName": "web",
+        });
+        let env = BTreeMap::new();
+        let roots = TrustRoots::web_pki();
+        for url in [
+            "https://127.0.0.1:6443",
+            "https://[::1]:6443",
+            "https://10.0.0.1:6443",
+            "https://192.168.1.10:6443",
+            "https://169.254.169.254",
+            "https://[fd00:ec2::254]",
+            "https://metadata.google.internal",
+        ] {
+            let cred = json!({ "apiServerUrl": url, "token": "tok" });
+            let res = execute(&payload, &cred, 5_000, &env, &roots, true).await;
+            assert!(!res.success, "global runner must block {url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn self_hosted_runner_still_blocks_cloud_metadata_and_link_local() {
+        let payload = json!({
+            "action": "RestartWorkload",
+            "workloadKind": "Deployment",
+            "namespace": "default",
+            "workloadName": "web",
+        });
+        let env = BTreeMap::new();
+        let roots = TrustRoots::web_pki();
+        for url in [
+            "https://169.254.169.254",
+            "https://[fe80::1]:6443",
+            "https://[fd00:ec2::254]",
+            "https://metadata.google.internal",
+            "https://100.100.100.200",
+        ] {
+            let cred = json!({ "apiServerUrl": url, "token": "tok" });
+            let res = execute(&payload, &cred, 5_000, &env, &roots, false).await;
+            assert!(!res.success, "self-hosted runner must block {url}");
+            assert!(
+                res.error_message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("cloud metadata")),
+                "{url}: {:?}",
+                res.error_message
+            );
+        }
     }
 }
