@@ -1248,3 +1248,344 @@ async fn live_audit_log_read_access_holds_entries_columns_privacy_filters_and_re
 
     Ok(())
 }
+
+#[tokio::test]
+async fn private_table_views_are_hidden_in_audit_log_for_non_owner_readers() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+
+    let project = TEST_TENANT_ID;
+    let user_a = "22222222-2222-4000-8000-000000000001";
+    let user_b = "22222222-2222-4000-8000-000000000002";
+    let owner_id = "22222222-2222-4000-8000-000000000003";
+    let view_a_private = "33333333-0000-4000-8000-000000000001";
+    let view_b_private = "33333333-0000-4000-8000-000000000002";
+    let view_shared = "33333333-0000-4000-8000-000000000003";
+    let view_a_deleted = "33333333-0000-4000-8000-000000000004";
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "TableView" (_id, version, "projectId", "createdByUserId", name, "tableId", query, sort, facets) VALUES
+           ($1::uuid, 1, $4::uuid, $5::uuid, 'Secret Private View', 'incidents-table', '{"name":"secret plan"}'::jsonb, '{}'::jsonb, '{}'::jsonb),
+           ($2::uuid, 1, $4::uuid, $6::uuid, 'My Own Private View', 'incidents-table', '{"name":"my filter"}'::jsonb, '{}'::jsonb, '{}'::jsonb),
+           ($3::uuid, 1, $4::uuid, $5::uuid, 'Shared Team View', 'incidents-table', '{"name":"shared filter"}'::jsonb, '{}'::jsonb, '{"_isSharedWithProject":true}'::jsonb)"#,
+    )
+    .bind(view_a_private)
+    .bind(view_b_private)
+    .bind(view_shared)
+    .bind(project)
+    .bind(user_a)
+    .bind(user_b)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let au_a_private = "88888888-0000-4000-8000-000000000001";
+    let au_b_private = "88888888-0000-4000-8000-000000000002";
+    let au_shared = "88888888-0000-4000-8000-000000000003";
+    let au_a_deleted = "88888888-0000-4000-8000-000000000004";
+
+    let audit_rows = [
+        json!({
+            "_id": au_a_private,
+            "projectId": project,
+            "resourceType": "Table View",
+            "resourceId": view_a_private,
+            "resourceName": "Secret Private View",
+            "action": "Update",
+            "changes": json!([
+                { "field": "name", "oldValue": "Draft", "newValue": "Secret Private View" },
+                { "field": "query", "oldValue": {}, "newValue": { "name": "secret plan" } },
+                { "field": "columns", "oldValue": [], "newValue": ["customerEmail"] }
+            ]).to_string(),
+            "createdAt": "2026-05-14 10:00:01",
+            "retentionDate": "2099-01-01 00:00:00"
+        }),
+        json!({
+            "_id": au_b_private,
+            "projectId": project,
+            "resourceType": "Table View",
+            "resourceId": view_b_private,
+            "resourceName": "My Own Private View",
+            "action": "Update",
+            "changes": json!([
+                { "field": "query", "oldValue": {}, "newValue": { "name": "my filter" } }
+            ]).to_string(),
+            "createdAt": "2026-05-14 10:00:02",
+            "retentionDate": "2099-01-01 00:00:00"
+        }),
+        json!({
+            "_id": au_shared,
+            "projectId": project,
+            "resourceType": "Table View",
+            "resourceId": view_shared,
+            "resourceName": "Shared Team View",
+            "action": "Update",
+            "changes": json!([
+                { "field": "query", "oldValue": {}, "newValue": { "name": "shared filter" } }
+            ]).to_string(),
+            "createdAt": "2026-05-14 10:00:03",
+            "retentionDate": "2099-01-01 00:00:00"
+        }),
+        json!({
+            "_id": au_a_deleted,
+            "projectId": project,
+            "resourceType": "Table View",
+            "resourceId": view_a_deleted,
+            "resourceName": "Deleted Private View",
+            "action": "Delete",
+            "changes": json!([
+                { "field": "query", "oldValue": { "name": "deleted secret" }, "newValue": null }
+            ]).to_string(),
+            "createdAt": "2026-05-14 10:00:04",
+            "retentionDate": "2099-01-01 00:00:00"
+        }),
+    ];
+    let payload: String = audit_rows.iter().map(|row| format!("{row}\n")).collect();
+    ch_client
+        .insert_json_each_row_bytes("AuditLogV2", payload.as_bytes())
+        .await?;
+
+    let resolver = self::resolver();
+    let sign_as =
+        |uid: &str, perms: Vec<UserPermission>| -> Result<String, Box<dyn std::error::Error>> {
+            resolver.set_user_global_permissions(
+                uid,
+                UserGlobalAccessPermission {
+                    project_ids: vec![project.to_string()],
+                    global_permissions: Vec::new(),
+                },
+            );
+            resolver.set_user_tenant_permissions(
+                uid,
+                project,
+                UserTenantAccessPermission {
+                    permissions: perms,
+                    is_sso_sign_in_awaited: false,
+                },
+                Vec::new(),
+            );
+            let token = resolver.sign_user_jwt(&UserSessionClaims {
+                user_id: uid.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: None,
+            })?;
+            Ok(format!("Bearer {token}"))
+        };
+
+    let member_b_bearer = sign_as(
+        user_b,
+        vec![grant("ProjectMember", &[]), grant("ReadAuditLog", &[])],
+    )?;
+    let owner_bearer = sign_as(
+        owner_id,
+        vec![grant("ProjectOwner", &[]), grant("ReadAuditLog", &[])],
+    )?;
+
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let base = audit_log_path()?;
+    let member_b_hdrs = [
+        ("authorization", member_b_bearer.as_str()),
+        ("tenantid", project),
+    ];
+
+    // Person B (ProjectMember + ReadAuditLog) sees their own view and shared view,
+    // while Person A's private view and deleted private view are hidden.
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("{base}/get-list?limit=50"),
+        &member_b_hdrs,
+        Some(json!({ "query": { "resourceType": "Table View" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(!body.contains("Secret Private View"), "{body}");
+    assert!(!body.contains("secret plan"), "{body}");
+    assert!(!body.contains("customerEmail"), "{body}");
+    assert!(!body.contains("Deleted Private View"), "{body}");
+    assert!(!body.contains("deleted secret"), "{body}");
+
+    let rows = serde_json::from_str::<Value>(&body)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("expected audit log data array")?;
+    let a_priv = row_by_id(&rows, au_a_private)?;
+    assert_eq!(a_priv["resourceName"], AUDIT_LOG_HIDDEN_VALUE);
+    let a_changes = a_priv["changes"]
+        .as_array()
+        .ok_or("expected changes array")?;
+    assert_eq!(a_changes.len(), 3);
+    for ch in a_changes {
+        assert_eq!(ch["oldValue"], AUDIT_LOG_HIDDEN_VALUE);
+        assert_eq!(ch["newValue"], AUDIT_LOG_HIDDEN_VALUE);
+    }
+    assert_eq!(
+        row_by_id(&rows, au_a_deleted)?["resourceName"],
+        AUDIT_LOG_HIDDEN_VALUE
+    );
+    assert_eq!(
+        row_by_id(&rows, au_b_private)?["resourceName"],
+        "My Own Private View"
+    );
+    assert_eq!(
+        row_by_id(&rows, au_shared)?["resourceName"],
+        "Shared Team View"
+    );
+
+    // Person B cannot match Person A's private view by searching its name or changes.
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("{base}/get-list?limit=50"),
+        &member_b_hdrs,
+        Some(json!({
+            "query": {
+                "resourceType": "Table View",
+                "changes": { "_type": "Search", "value": "secret plan" }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["data"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "non-owner must not match another user's private view by change search: {body}"
+    );
+
+    // ProjectOwner still sees all Table View entries.
+    let owner_hdrs = [
+        ("authorization", owner_bearer.as_str()),
+        ("tenantid", project),
+    ];
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("{base}/get-list?limit=50"),
+        &owner_hdrs,
+        Some(json!({ "query": { "resourceType": "Table View" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let owner_rows = serde_json::from_str::<Value>(&body)?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("expected owner data array")?;
+    assert_eq!(
+        row_by_id(&owner_rows, au_a_private)?["resourceName"],
+        "Secret Private View"
+    );
+    assert_eq!(
+        row_by_id(&owner_rows, au_a_deleted)?["resourceName"],
+        "Deleted Private View"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_invitee_lookup_failure_hides_people_in_audit_log_related_names() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let project = TEST_TENANT_ID;
+    let pending_user = "44444444-4444-4000-8000-000000000001";
+    let team_member_id = "44444444-4444-4000-8000-000000000002";
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug) VALUES
+           ($1::uuid, 1, 'Own Profile Name', 'own-profile@example.com', 'own-profile')"#,
+    )
+    .bind(pending_user)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation", "inviteeName", "inviteeEmail") VALUES
+           ($1::uuid, 1, $2::uuid, $3::uuid, false, 'Name typed by the inviter', 'invited@example.com')"#,
+    )
+    .bind(team_member_id)
+    .bind(project)
+    .bind(pending_user)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let entry = json!({
+        "projectId": project,
+        "resourceType": "Team Member",
+        "changes": [
+            { "field": "userId", "oldValue": null, "newValue": pending_user }
+        ]
+    });
+    let mut owner_props = InteractionProps {
+        tenant_id: Some(project.to_string()),
+        user_id: Some(Uuid::new_v4().to_string()),
+        user_type: UserType::User,
+        ..InteractionProps::default()
+    };
+    owner_props.user_tenant_access_permission.insert(
+        project.to_lowercase(),
+        UserTenantAccessPermission {
+            permissions: vec![grant("ProjectOwner", &[])],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    // Baseline: healthy database shows the inviter-typed name, never Own Profile Name.
+    let ok_rel = read_related_record_names_for_held_entry(&entry, &owner_props, Some(&pool)).await;
+    assert_eq!(
+        ok_rel["fields"]["userId"][pending_user],
+        json!({ "state": "Named", "name": "Name typed by the inviter" })
+    );
+    assert!(!ok_rel.to_string().contains("Own Profile Name"), "{ok_rel}");
+
+    // Break ONLY the pending-invitee TeamMember query (User query still succeeds):
+    // must fail closed to Hidden rather than falling back to the user's own account name.
+    sqlx::query(r#"ALTER TABLE "TeamMember" RENAME COLUMN "inviteeName" TO "inviteeNameBroken""#)
+        .execute(&pool)
+        .await?;
+    let broken_rel =
+        read_related_record_names_for_held_entry(&entry, &owner_props, Some(&pool)).await;
+    sqlx::query(r#"ALTER TABLE "TeamMember" RENAME COLUMN "inviteeNameBroken" TO "inviteeName""#)
+        .execute(&pool)
+        .await?;
+
+    assert_eq!(
+        broken_rel["fields"]["userId"][pending_user],
+        json!({ "state": "Hidden" })
+    );
+    assert!(
+        !broken_rel.to_string().contains("Own Profile Name"),
+        "pending-invitee query error leaked own account name: {broken_rel}"
+    );
+    assert!(
+        !broken_rel.to_string().contains("own-profile@example.com"),
+        "pending-invitee query error leaked own account email: {broken_rel}"
+    );
+
+    // Restored: returns inviter-typed name again.
+    let restored_rel =
+        read_related_record_names_for_held_entry(&entry, &owner_props, Some(&pool)).await;
+    assert_eq!(
+        restored_rel["fields"]["userId"][pending_user],
+        json!({ "state": "Named", "name": "Name typed by the inviter" })
+    );
+
+    Ok(())
+}

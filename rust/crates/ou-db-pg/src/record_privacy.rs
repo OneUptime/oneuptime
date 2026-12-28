@@ -804,15 +804,37 @@ pub enum ServiceRequest {
     Delete,
 }
 
+/// Facet flag marking a saved `TableView` as shared with the whole project.
+const TABLE_VIEW_SHARED_FACET: &str = "_isSharedWithProject";
+
 /// What Node's service of `table` holds `request` by `props` to (its privacy filters): every
 /// read and count of a table it filters, and an update or a delete where it narrows those
 /// too. Nothing for a caller who sees every private record, nor - but on a count - with
-/// `ignore_hooks`, which runs none of a service's hooks.
+/// `ignore_hooks`, which runs none of a service's hooks. Also includes `TableView`'s personal
+/// view visibility filter (`TableViewService`: shared with project or created by caller) so
+/// every read path — including hookless `PgService` lookups such as the audit log — enforces it.
 pub fn service_narrowing(
     table: &str,
     props: &InteractionProps,
     request: ServiceRequest,
 ) -> Vec<ScopePredicate> {
+    if table == "TableView" {
+        let narrows = match request {
+            ServiceRequest::Count => true,
+            ServiceRequest::Find => !props.ignore_hooks,
+            ServiceRequest::Update | ServiceRequest::Delete => false,
+        };
+        if narrows && !props.is_root && !props.is_master_admin {
+            if let Some(person) = props.user_id.as_deref() {
+                return vec![ScopePredicate::MadeByOrShared {
+                    person: Uuid::parse_str(person).unwrap_or_default(),
+                    said_in: "facets".to_string(),
+                    shared: TABLE_VIEW_SHARED_FACET.to_string(),
+                }];
+            }
+        }
+        return Vec::new();
+    }
     let Some(service) = SERVICE_FILTERS
         .iter()
         .find(|service| service.table == table)
@@ -1496,6 +1518,28 @@ mod tests {
         );
         let admin = member(vec![UserPermission::allow("ProjectAdmin")]);
         assert!(service_narrowing("Incident", &admin, ServiceRequest::Find).is_empty());
+
+        // TableView personal visibility narrows Find and Count for signed-in non-admin users,
+        // even for hookless PgService readers like the audit log.
+        assert_eq!(
+            service_narrowing("TableView", &reader, ServiceRequest::Find).len(),
+            1
+        );
+        assert_eq!(
+            service_narrowing("TableView", &reader, ServiceRequest::Count).len(),
+            1
+        );
+        assert!(service_narrowing("TableView", &reader, ServiceRequest::Update).is_empty());
+        assert!(service_narrowing("TableView", &reader, ServiceRequest::Delete).is_empty());
+        assert!(service_narrowing("TableView", &unhooked, ServiceRequest::Find).is_empty());
+        assert_eq!(
+            service_narrowing("TableView", &unhooked, ServiceRequest::Count).len(),
+            1
+        );
+        assert!(
+            service_narrowing("TableView", &InteractionProps::root(), ServiceRequest::Find)
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1202,8 +1202,10 @@ pub(super) async fn read_people(
     };
 
     // Pending invitees in `pid` who have not accepted any invitation in `pid`
-    // (`PendingInviteeProfiles.readWithheldProfilesInProject`).
-    let pending_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+    // (`PendingInviteeProfiles.readWithheldProfilesInProject`). If this lookup fails,
+    // fail closed and hide every requested person so an unaccepted invitee's own account
+    // name or email is never disclosed.
+    let pending_rows: Vec<(String, Option<String>, Option<String>)> = match sqlx::query_as(
         r#"SELECT tm."userId"::text, tm."inviteeName", tm."inviteeEmail"
            FROM "TeamMember" tm
            WHERE tm."projectId" = $1::uuid
@@ -1223,7 +1225,19 @@ pub(super) async fn read_people(
     .bind(ids)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            debug!(
+                error = %err,
+                "audit log related-names read_people pending-invitee lookup failed; hiding requested people"
+            );
+            for id in ids {
+                records.insert(id.clone(), RelatedRecordEntry::hidden());
+            }
+            return records;
+        }
+    };
 
     let mut withheld: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
     for (uid, inv_name, inv_email) in pending_rows {
