@@ -1370,7 +1370,7 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
     .await?;
 
     let proj_str = ids.known_project(&proj_id.to_string());
-    let member_hdr = ids.member(proj_str, &["ReadTeam", "ReadTeamComplianceSetting"])?;
+    let member_hdr = ids.member(proj_str, &["ReadProjectTeam"])?;
     let tc = build_pg_team_compliance_router(Arc::clone(&state), ids.auth());
     let (st, comp) = send(
         &tc,

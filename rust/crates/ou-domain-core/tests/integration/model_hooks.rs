@@ -20,17 +20,17 @@ use ou_billing::{
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
-    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
-    InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CreateBy, DbError, HookRegistryError,
+    InteractionProps, PermissionRefreshRelay, PermissionScope, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
     register_model_hooks, register_model_hooks_with_billing, register_model_hooks_with_deps,
     register_model_hooks_with_relays, CoreHookDeps, ProjectBillingConfig, ProjectHooks,
-    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, VIEW_DELETE_REFUSED_MESSAGE,
-    VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
+    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, TEAM_MEMBER_ALREADY_INVITED_MESSAGE,
+    VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
@@ -4726,6 +4726,317 @@ async fn project_hooks_unblock_and_reactivate_resume_set_aside_probe_work() -> T
             .await?;
     assert!(resumed_again <= Utc::now() + ChronoDuration::seconds(5));
     assert!(cache.get(&pending_key).await?.is_some());
+
+    Ok(())
+}
+
+/// A caller whose `InviteProjectTeamMembers` grant is scoped to `Owned` may update `inviteeName`
+/// only for memberships of teams they or their owned-grant teams own, never for other teams.
+#[tokio::test]
+async fn owned_inviter_cannot_rename_invitee_of_unowned_team() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let svc = service(&pool)?;
+    let pm0 = Uuid::new_v4().to_string();
+    let t0 = Uuid::new_v4().to_string();
+    let t1 = Uuid::new_v4().to_string();
+    let t2 = Uuid::new_v4().to_string();
+    let t3 = Uuid::new_v4().to_string();
+    let tm_t1 = Uuid::new_v4().to_string();
+    let tm_t2 = Uuid::new_v4().to_string();
+    let tm_t3 = Uuid::new_v4().to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1::uuid, 1, 'pm0@example.com', 'pm0')"#,
+    )
+    .bind(&pm0)
+    .execute(&pool)
+    .await?;
+    for (tid, name, slug) in [
+        (&t0, "Leads", "leads"),
+        (&t1, "Owned By User", "owned-by-user"),
+        (&t2, "Other Team", "other-team"),
+        (&t3, "Owned By Team", "owned-by-team"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1::uuid, 1, $2::uuid, $3, $4)"#,
+        )
+        .bind(tid)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "TeamOwnerUser" (_id, version, "projectId", "ownedTeamId", "userId") VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(&t1)
+    .bind(&pm0)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamOwnerTeam" (_id, version, "projectId", "ownedTeamId", "teamId") VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(&t3)
+    .bind(&t0)
+    .execute(&pool)
+    .await?;
+    for (tmid, tid) in [(&tm_t1, &t1), (&tm_t2, &t2), (&tm_t3, &t3)] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, false, 'Original Name')"#,
+        )
+        .bind(tmid)
+        .bind(PROJECT)
+        .bind(tid)
+        .bind(BO)
+        .execute(&pool)
+        .await?;
+    }
+
+    let mut owned_inviter = owner(&pm0);
+    let mut invite_owned =
+        UserPermission::allow("InviteProjectTeamMembers").with_scope(PermissionScope::Owned);
+    invite_owned.team_id = Some(t0.clone());
+    owned_inviter.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![invite_owned, UserPermission::allow("ReadProjectTeam")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    // Renaming on T1 (owned by pm0) succeeds and trims/normalizes inviteeName.
+    let ok_t1 = update(
+        &svc,
+        "TeamMember",
+        &tm_t1,
+        json!({ "inviteeName": "  Renamed T1  " }),
+        &owned_inviter,
+    )
+    .await?;
+    assert_eq!(ok_t1, Ok(1));
+    let name_t1: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE _id = $1::uuid"#)
+            .bind(&tm_t1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(name_t1.as_deref(), Some("Renamed T1"));
+
+    // Blank inviteeName clears the column to NULL on an owned team.
+    let clear_t1 = update(
+        &svc,
+        "TeamMember",
+        &tm_t1,
+        json!({ "inviteeName": "   " }),
+        &owned_inviter,
+    )
+    .await?;
+    assert_eq!(clear_t1, Ok(1));
+    let cleared_t1: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE _id = $1::uuid"#)
+            .bind(&tm_t1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cleared_t1, None);
+
+    // Renaming on T3 (owned by pm0's owned-grant team T0) succeeds.
+    let ok_t3 = update(
+        &svc,
+        "TeamMember",
+        &tm_t3,
+        json!({ "inviteeName": "Renamed T3" }),
+        &owned_inviter,
+    )
+    .await?;
+    assert_eq!(ok_t3, Ok(1));
+
+    // Renaming on T2 (unowned team) is refused with 422 NotAuthorized and leaves inviteeName intact.
+    let denied_t2 = update(
+        &svc,
+        "TeamMember",
+        &tm_t2,
+        json!({ "inviteeName": "Hijacked Name" }),
+        &owned_inviter,
+    )
+    .await?;
+    assert_eq!(
+        denied_t2,
+        Err(DbError::NotAuthorized(
+            "You do not have permission to update this team member.".to_string()
+        ))
+    );
+    let name_t2: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE _id = $1::uuid"#)
+            .bind(&tm_t2)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(name_t2.as_deref(), Some("Original Name"));
+
+    // Project-wide InviteProjectTeamMembers (not Owned) can still rename T2.
+    let wide_inviter = person(&pm0, &["InviteProjectTeamMembers", "ReadProjectTeam"]);
+    let ok_t2_wide = update(
+        &svc,
+        "TeamMember",
+        &tm_t2,
+        json!({ "inviteeName": "Wide Renamed T2" }),
+        &wide_inviter,
+    )
+    .await?;
+    assert_eq!(ok_t2_wide, Ok(1));
+    Ok(())
+}
+
+/// Concurrent invitations for the same person and team must create at most one `TeamMember` row,
+/// and removing one membership row must remove any duplicate rows of that person in that team.
+#[tokio::test]
+async fn concurrent_team_member_invites_create_one_row_and_delete_removes_all_duplicates(
+) -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let svc = Arc::new(service(&pool)?);
+    let team_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1::uuid, 1, $2::uuid, 'Platform', 'platform')"#,
+    )
+    .bind(&team_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let tm_table = ou_schema_ir::find_pg_table("TeamMember").ok_or("TeamMember table missing")?;
+    let props = owner(ADA);
+
+    // 1. 8 concurrent invites for an existing user (BO) into the same team -> exactly 1 row.
+    let existing_futs = (0..8).map(|_| {
+        let svc = Arc::clone(&svc);
+        let team_id = team_id.clone();
+        let props = props.clone();
+        async move {
+            let mut create_by = CreateBy::new(
+                object(json!({
+                    "projectId": PROJECT,
+                    "teamId": team_id,
+                    "userId": BO,
+                })),
+                props,
+            );
+            create_by
+                .misc_data_props
+                .insert("email".to_string(), json!("bo@example.com"));
+            svc.create_with(tm_table, create_by).await
+        }
+    });
+    let existing_results = futures::future::join_all(existing_futs).await;
+    let existing_ok = existing_results.iter().filter(|r| r.is_ok()).count();
+    let existing_dup = existing_results
+        .iter()
+        .filter(|r| {
+            matches!(
+                r,
+                Err(DbError::BadData(msg)) if msg == TEAM_MEMBER_ALREADY_INVITED_MESSAGE
+            )
+        })
+        .count();
+    assert_eq!(
+        existing_ok, 1,
+        "expected 1 insert, got {existing_results:?}"
+    );
+    assert_eq!(
+        existing_dup, 7,
+        "expected 7 duplicate refusals, got {existing_results:?}"
+    );
+
+    let bo_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&team_id)
+    .bind(BO)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(bo_count, 1);
+
+    // 2. 8 concurrent invites for a brand-new email address -> exactly 1 User & 1 TeamMember.
+    let new_email = "raced-new@example.com";
+    let new_futs = (0..8).map(|_| {
+        let svc = Arc::clone(&svc);
+        let team_id = team_id.clone();
+        let props = props.clone();
+        async move {
+            let mut create_by = CreateBy::new(
+                object(json!({
+                    "projectId": PROJECT,
+                    "teamId": team_id,
+                })),
+                props,
+            );
+            create_by
+                .misc_data_props
+                .insert("email".to_string(), json!(new_email));
+            svc.create_with(tm_table, create_by).await
+        }
+    });
+    let new_results = futures::future::join_all(new_futs).await;
+    let new_ok = new_results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(
+        new_ok, 1,
+        "expected 1 new-email insert, got {new_results:?}"
+    );
+    let new_user_id: Uuid =
+        sqlx::query_scalar(r#"SELECT _id FROM "User" WHERE email = $1 AND "deletedAt" IS NULL"#)
+            .bind(new_email)
+            .fetch_one(&pool)
+            .await?;
+    let new_tm_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(&team_id)
+    .bind(new_user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(new_tm_count, 1);
+
+    // 3. If legacy duplicate memberships already exist for (BO, team_id), deleting one row
+    //    removes every membership of BO in that team.
+    let legacy_dup_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, true)"#,
+    )
+    .bind(legacy_dup_id)
+    .bind(PROJECT)
+    .bind(&team_id)
+    .bind(BO)
+    .execute(&pool)
+    .await?;
+    let before_del: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&team_id)
+    .bind(BO)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(before_del, 2);
+
+    let deleted = svc
+        .delete_one_by_id(tm_table, legacy_dup_id, false, &props)
+        .await?;
+    assert_eq!(deleted, 2);
+    let after_del: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&team_id)
+    .bind(BO)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after_del, 0);
 
     Ok(())
 }
