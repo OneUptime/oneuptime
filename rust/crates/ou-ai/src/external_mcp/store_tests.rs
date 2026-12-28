@@ -149,5 +149,123 @@ async fn pg_external_mcp_server_store_covers_decryption_marks_runners_and_proxy_
     assert_eq!(timed_out.status, "TimedOut");
     assert_eq!(timed_out.error_message.as_deref(), Some("Runner offline"));
 
+    // Key rotation and undecryptable ciphertext regression (#21464): values encrypted with the
+    // previous secret decrypt cleanly, while undecryptable `enc:v1:...` ciphertexts never pass
+    // through as raw bearer tokens, OAuth secrets, or header values.
+    let previous_secret = "mcp-store-previous-secret";
+    let wrong_secret = "mcp-store-wrong-secret";
+    let rotated_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            previous_encryption_secret: Some(previous_secret.to_string()),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let rotated_store = PgExternalMcpServerStore::new(
+        pool.clone(),
+        Arc::clone(&rotated_service),
+        secret,
+        Some(previous_secret.to_string()),
+    );
+
+    let rotated_server_id = Uuid::new_v4();
+    let bad_server_id = Uuid::new_v4();
+    let enc_prev_bearer = encrypt("prev-bearer-plain", previous_secret);
+    let enc_prev_hdr = encrypt("prev-hdr-plain", previous_secret);
+    let enc_wrong_bearer = encrypt("unreadable-bearer", wrong_secret);
+    let enc_wrong_oauth = encrypt("unreadable-oauth", wrong_secret);
+    let enc_wrong_hdr = encrypt("unreadable-hdr", wrong_secret);
+
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" (
+               "_id", "version", "projectId", "name", "url",
+               "authType", "bearerToken", "headers", "isEnabled"
+           ) VALUES ($1, 1, $2, 'Rotated MCP', 'https://rot.example.com/mcp',
+                     'BearerToken', $3, $4, TRUE)"#,
+    )
+    .bind(rotated_server_id)
+    .bind(project_id)
+    .bind(&enc_prev_bearer)
+    .bind(json!({"X-Rotated": enc_prev_hdr}))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" (
+               "_id", "version", "projectId", "name", "url",
+               "authType", "bearerToken", "oauthClientSecret", "headers", "isEnabled"
+           ) VALUES ($1, 1, $2, 'Bad Key MCP', 'https://bad.example.com/mcp',
+                     'BearerToken', $3, $4, $5, TRUE)"#,
+    )
+    .bind(bad_server_id)
+    .bind(project_id)
+    .bind(&enc_wrong_bearer)
+    .bind(&enc_wrong_oauth)
+    .bind(json!({"X-Bad": &enc_wrong_hdr, "X-Plain": "ok"}))
+    .execute(&pool)
+    .await?;
+
+    let rotated_test = rotated_store
+        .server_to_test(rotated_server_id, &InteractionProps::root())
+        .await?
+        .ok_or("expected rotated server")?;
+    assert_eq!(
+        rotated_test.bearer_token.as_deref(),
+        Some("prev-bearer-plain")
+    );
+    assert_eq!(
+        rotated_test
+            .headers
+            .as_ref()
+            .and_then(|h| h.get("X-Rotated"))
+            .and_then(Value::as_str),
+        Some("prev-hdr-plain")
+    );
+
+    let bad_test = rotated_store
+        .server_to_test(bad_server_id, &InteractionProps::root())
+        .await?
+        .ok_or("expected bad-key server")?;
+    assert_eq!(bad_test.bearer_token, None);
+    assert_eq!(bad_test.oauth_client_secret, None);
+    assert_eq!(
+        bad_test
+            .headers
+            .as_ref()
+            .and_then(|h| h.get("X-Bad"))
+            .and_then(Value::as_str),
+        Some("")
+    );
+    assert_eq!(
+        bad_test
+            .headers
+            .as_ref()
+            .and_then(|h| h.get("X-Plain"))
+            .and_then(Value::as_str),
+        Some("ok")
+    );
+
+    let all_for_run = rotated_store.servers_for_run(project_id).await?;
+    let bad_run = all_for_run
+        .iter()
+        .find(|(s, _)| s.id == bad_server_id)
+        .map(|(s, _)| s)
+        .ok_or("bad-key server missing from servers_for_run")?;
+    assert_eq!(bad_run.bearer_token, None);
+    assert_eq!(bad_run.oauth_client_secret, None);
+    assert_eq!(
+        bad_run
+            .headers
+            .as_ref()
+            .and_then(|h| h.get("X-Bad"))
+            .and_then(Value::as_str),
+        Some("")
+    );
+    assert_eq!(
+        rotated_store.decrypted_headers(Some(Value::String(enc_wrong_hdr))),
+        None
+    );
+
     Ok(())
 }
