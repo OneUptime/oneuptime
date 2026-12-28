@@ -42,7 +42,9 @@ use ou_data_source_reader::dataverse::{
 use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_data_source_reader::skipped_tables::{read_skipped_tables, SkippedTables};
 use ou_data_source_reader::snowflake::{get_snowflake_host, read_snowflake_connection};
+use ou_data_source_reader::spend::CollectedJobSpend;
 use ou_data_source_reader::sql_server::SqlServerTarget;
+use ou_data_source_reader::warehouse::ColumnMappingWire;
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
     ViewLineage,
@@ -629,6 +631,9 @@ pub struct CollectedLineageEdge {
     pub seconds_since_seen: Option<u64>,
     /// User/account that ran the query (`None` for views).
     pub seen_by: Option<String>,
+    /// Column-to-column lineage mappings when the engine reports them (e.g. Snowflake).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_mappings: Vec<ColumnMappingWire>,
 }
 
 impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
@@ -642,6 +647,7 @@ impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
             downstream_table: edge.downstream_table,
             seconds_since_seen: edge.seconds_since_seen,
             seen_by: edge.seen_by,
+            column_mappings: Vec::new(),
         }
     }
 }
@@ -684,6 +690,9 @@ pub struct TableHealthSnapshot {
     /// Whether every view definition was read without hitting limits or errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_view_lineage_complete: Option<bool>,
+    /// Warehouse job spend over the last day (Snowflake, BigQuery).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spend: Option<Vec<CollectedJobSpend>>,
     /// The tables the database refuses, which come back with the next work: `null` when it refuses
     /// none any more, left out for an engine that remembers none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1209,12 +1218,22 @@ impl LineageRead {
     }
 }
 
+#[derive(Default)]
+struct SpendRead {
+    jobs: Vec<CollectedJobSpend>,
+    warnings: Vec<String>,
+    is_read: bool,
+}
+
 struct SnapshotInputs<'a> {
     engine: &'a str,
     connection_string: &'a str,
     collected_at: DateTime<Utc>,
     catalog: CatalogRead,
     lineage: Option<LineageRead>,
+    spend: Option<SpendRead>,
+    columns_unknown: HashSet<String>,
+    is_table_list_partial: bool,
     check_results: Option<Vec<DataCheckRunResult>>,
     freshness_ages: &'a HashMap<String, Option<u64>>,
     extra_warnings: Vec<String>,
@@ -1229,25 +1248,29 @@ fn finalize_snapshot(inputs: SnapshotInputs<'_>) -> TableHealthSnapshot {
         collected_at,
         catalog,
         lineage,
+        spend,
+        columns_unknown,
+        is_table_list_partial,
         check_results,
         freshness_ages,
         extra_warnings,
         work,
         secrets,
     } = inputs;
-    let columns_not_read: HashSet<String> = catalog
+    let mut unknown_columns: HashSet<String> = catalog
         .tables
         .iter()
         .filter(|table| table.columns_not_read == Some(true))
         .map(|table| catalog_key(&table.schema, &table.name))
         .collect();
+    unknown_columns.extend(columns_unknown);
     let assembled = assemble_tables(
         catalog.tables,
         catalog.columns,
         work.max_tables,
         work.max_columns,
         &work.exclusions,
-        &columns_not_read,
+        &unknown_columns,
     );
 
     let tables = assembled
@@ -1268,6 +1291,13 @@ fn finalize_snapshot(inputs: SnapshotInputs<'_>) -> TableHealthSnapshot {
     if let Some(ref lin) = lineage {
         warnings.extend(lin.warnings.iter().cloned());
     }
+    let reported_spend = match spend {
+        Some(spend_read) => {
+            warnings.extend(spend_read.warnings);
+            spend_read.is_read.then_some(spend_read.jobs)
+        }
+        None => None,
+    };
     warnings.extend(extra_warnings);
     warnings.extend(assembled.warnings);
     let warnings: Vec<String> = warnings
@@ -1301,13 +1331,14 @@ fn finalize_snapshot(inputs: SnapshotInputs<'_>) -> TableHealthSnapshot {
         engine: engine.to_string(),
         collected_at: collected_at.to_rfc3339_opts(SecondsFormat::Millis, true),
         tables,
-        is_complete: assembled.is_complete,
+        is_complete: assembled.is_complete && !is_table_list_partial,
         warnings,
         target: read_connection_target(engine, connection_string),
         seconds_since_stats_reset: catalog.seconds_since_stats_reset,
         check_results,
         lineage: filtered_lineage,
         is_view_lineage_complete,
+        spend: reported_spend,
         skipped_tables: None,
         unwatched_tables: None,
     }
@@ -1479,6 +1510,9 @@ async fn collect_postgres_or_mysql(
         collected_at,
         catalog,
         lineage,
+        spend: None,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: false,
         check_results: reported_checks,
         freshness_ages: &freshness_ages,
         extra_warnings,
@@ -1543,6 +1577,7 @@ fn read_lineage_rows(rows: &[Row], source: &str) -> Vec<CollectedLineageEdge> {
                             .filter(|s| !s.is_empty())
                     })
                     .flatten(),
+                column_mappings: Vec::new(),
             })
         })
         .collect()

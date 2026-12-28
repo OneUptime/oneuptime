@@ -14,49 +14,20 @@ use crate::data_observability::database_agents::read_number;
 use crate::data_observability::js::{clamp_utf16, decimal_column_text, js_trim};
 use crate::data_observability::read_scope::iso;
 use chrono::{DateTime, Duration, Utc};
+pub use ou_data_source_reader::spend::{
+    name_job, read_team_of_tag, CollectedJobSpend, WrittenTableRef, MAX_SPEND_JOBS,
+    MAX_WRITTEN_TABLES_PER_JOB, SPEND_WINDOW_IN_HOURS,
+};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// The most jobs one collection keeps, the costliest first.
-pub const MAX_SPEND_JOBS: usize = 500;
-/// The most tables one job is said to write.
-pub const MAX_WRITTEN_TABLES_PER_JOB: usize = 20;
-/// The window spend is read over, in hours.
-pub const SPEND_WINDOW_IN_HOURS: i64 = 24;
 /// Longest job/team/warehouse name kept.
 const MAX_NAME_LENGTH: usize = 240;
 /// The longest key of a job kept.
 const MAX_JOB_KEY_LENGTH: usize = 200;
-
-/// A table a warehouse job wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WrittenTableRef {
-    pub schema: String,
-    pub table: String,
-}
-
-/// One warehouse job's spend over the last day (`CollectedJobSpend`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct CollectedJobSpend {
-    /// The warehouse's own key for the query, its values left out.
-    pub job_key: String,
-    pub name: String,
-    pub user: Option<String>,
-    pub warehouse: Option<String>,
-    pub team: Option<String>,
-    pub runs: u64,
-    pub failed_runs: u64,
-    /// Snowflake's compute credits; `None` where the warehouse bills otherwise.
-    pub credits: Option<f64>,
-    /// BigQuery's bytes billed; `None` where the warehouse bills otherwise.
-    pub bytes_billed: Option<u64>,
-    /// The tables of the store it writes.
-    pub written_tables: Vec<WrittenTableRef>,
-    pub seconds_since_last_run: Option<u64>,
-}
 
 /// A name of a job a probe sent: trimmed, and held to `max` (`readText`).
 fn read_text(value: Option<&Value>, max: usize) -> String {
@@ -105,81 +76,6 @@ pub fn read_collected_job_spend(value: &Value) -> Option<CollectedJobSpend> {
             .collect(),
         seconds_since_last_run: whole("secondsSinceLastRun"),
     })
-}
-
-/// The team a query tag names (`readTeamOfTag`): JSON `{ "team": "..." }` or `team:finance` /
-/// `team=finance`.
-pub fn read_team_of_tag(tag: Option<&str>) -> Option<String> {
-    let text = clamp_utf16(js_trim(tag?), 2_000);
-    if text.is_empty() {
-        return None;
-    }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
-        if let Some(team) = map
-            .get("team")
-            .and_then(Value::as_str)
-            .map(js_trim)
-            .filter(|t| !t.is_empty())
-        {
-            return Some(clamp_utf16(team, MAX_NAME_LENGTH).into_owned());
-        }
-        return None;
-    }
-    // `\bteam[:=]\s*([\w.-]+)` case-insensitive.
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 5 <= bytes.len() {
-        let is_word_before =
-            i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        if !is_word_before
-            && bytes[i..i + 4].eq_ignore_ascii_case(b"team")
-            && matches!(bytes[i + 4], b':' | b'=')
-        {
-            let mut j = i + 5;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            let start = j;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'.' | b'-'))
-            {
-                j += 1;
-            }
-            if j > start {
-                let matched = &text[start..j];
-                return Some(clamp_utf16(matched, MAX_NAME_LENGTH).into_owned());
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// A job's name, never its query's text (`nameJob`).
-pub fn name_job(
-    tag: Option<&str>,
-    query_type: Option<&str>,
-    written_table: Option<&str>,
-    user: Option<&str>,
-) -> String {
-    let tag_text = tag
-        .map(|t| clamp_utf16(js_trim(t), MAX_NAME_LENGTH).into_owned())
-        .unwrap_or_default();
-    if !tag_text.is_empty() && !tag_text.starts_with('{') {
-        return tag_text;
-    }
-    let qtype = query_type
-        .map(|q| clamp_utf16(js_trim(q), MAX_NAME_LENGTH).to_uppercase())
-        .filter(|q| !q.is_empty())
-        .unwrap_or_else(|| "QUERY".to_string());
-    if let Some(table) = written_table.filter(|t| !t.is_empty()) {
-        return clamp_utf16(&format!("{qtype} {table}"), MAX_NAME_LENGTH).into_owned();
-    }
-    let named = match user.filter(|u| !u.is_empty()) {
-        Some(user) => format!("{qtype} by {user}"),
-        None => qtype,
-    };
-    clamp_utf16(&named, MAX_NAME_LENGTH).into_owned()
 }
 
 /// One planned job row.

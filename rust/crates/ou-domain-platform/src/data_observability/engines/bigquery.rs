@@ -17,9 +17,7 @@ use crate::data_observability::engines::{
     MAX_IDENTIFIER_LENGTH,
 };
 use crate::data_observability::js::clamp_utf16;
-use crate::data_observability::spend_ingest::{
-    WrittenTableRef, MAX_SPEND_JOBS, SPEND_WINDOW_IN_HOURS,
-};
+use crate::data_observability::spend_ingest::WrittenTableRef;
 use crate::data_observability::table_health::{
     CollectedLineageEdge, TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
@@ -27,6 +25,10 @@ use crate::data_security::cloud::is_valid_gcp_project_id;
 use async_trait::async_trait;
 use chrono::Utc;
 use http::Method;
+use ou_data_source_reader::warehouse::{
+    build_bigquery_lineage_query as shared_bq_lineage_query,
+    build_bigquery_spend_query as shared_bq_spend_query,
+};
 use ou_database_agent::rows::Row;
 use ou_security_connectors::google::{describe_sign_in_failure, ServiceAccount};
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
@@ -42,7 +44,6 @@ const PROVIDER_TITLE: &str = "Google BigQuery";
 const QUERY_WAIT_MS: u64 = 30_000;
 const QUERY_MAX_ROWS: usize = 10_000;
 const MAX_CALLS: usize = 30;
-const BIGQUERY_LONGEST_JOB_IN_SECONDS: u64 = 6 * 60 * 60;
 
 pub use crate::data_observability::engines::http::BIGQUERY_BUSY_JOB_REASONS;
 
@@ -71,13 +72,6 @@ fn is_valid_dataset(dataset: &str) -> bool {
         && dataset
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-fn is_valid_location(location: &str) -> bool {
-    (2..=40).contains(&location.len())
-        && location
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Parses a BigQuery JSON connection (`readBigQueryConnection`).
@@ -527,48 +521,11 @@ pub fn read_bigquery_view_lineage(
 pub fn build_bigquery_spend_query(
     connection: &BigQueryConnection,
 ) -> Option<(String, Vec<String>)> {
-    let location = connection
-        .location
-        .as_deref()
-        .unwrap_or("US")
-        .to_ascii_lowercase();
-    if !is_valid_location(&location) {
-        return None;
-    }
-    let statement = format!(
-        "SELECT COALESCE(j.query_info.query_hashes.normalized_literals, j.job_id) AS job_key,
-        ANY_VALUE((SELECT l.value FROM UNNEST(j.labels) AS l WHERE l.key = 'team' LIMIT 1)) AS team,
-        ANY_VALUE((SELECT l.value FROM UNNEST(j.labels) AS l WHERE l.key = 'job' LIMIT 1)) AS tag,
-        ANY_VALUE(j.statement_type) AS query_type,
-        ANY_VALUE(j.user_email) AS user_name,
-        ANY_VALUE(j.reservation_id) AS warehouse_name,
-        COUNT(*) AS runs,
-        COUNTIF(j.error_result IS NOT NULL) AS failed_runs,
-        SUM(j.total_bytes_billed) AS bytes_billed,
-        ANY_VALUE(IF(j.destination_table.dataset_id = ?, j.destination_table.table_id, NULL)) AS written_table,
-        TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), MAX(j.end_time), SECOND) AS seconds_since_last_run
-      FROM `{}`.`region-{location}`.INFORMATION_SCHEMA.JOBS AS j
-      WHERE j.creation_time > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {} HOUR)
-        AND j.end_time > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {SPEND_WINDOW_IN_HOURS} HOUR)
-        AND j.job_type = 'QUERY'
-        AND j.statement_type != 'SCRIPT'
-        AND (j.destination_table.dataset_id = ?
-          OR EXISTS(SELECT 1 FROM UNNEST(j.referenced_tables) AS r WHERE r.project_id = ? AND r.dataset_id = ?))
-      GROUP BY 1
-      ORDER BY bytes_billed DESC
-      LIMIT {MAX_SPEND_JOBS}",
-        connection.project_id,
-        SPEND_WINDOW_IN_HOURS + 6
-    );
-    Some((
-        statement,
-        vec![
-            connection.dataset.clone(),
-            connection.dataset.clone(),
-            connection.project_id.clone(),
-            connection.dataset.clone(),
-        ],
-    ))
+    shared_bq_spend_query(
+        &connection.project_id,
+        &connection.dataset,
+        connection.location.as_deref(),
+    )
 }
 
 /// Builds BigQuery `INFORMATION_SCHEMA.JOBS` lineage query (`buildBigQueryLineageQuery`).
@@ -576,44 +533,13 @@ pub fn build_bigquery_lineage_query(
     connection: &BigQueryConnection,
     lookback_in_seconds: u64,
 ) -> Option<(String, Vec<String>)> {
-    let location = connection
-        .location
-        .as_deref()
-        .unwrap_or("US")
-        .to_ascii_lowercase();
-    if lookback_in_seconds == 0 || !is_valid_location(&location) {
-        return None;
-    }
-    let statement = format!(
-        "SELECT ref.project_id AS upstream_database, ref.dataset_id AS upstream_schema,
-            ref.table_id AS upstream_table,
-            j.destination_table.dataset_id AS downstream_schema,
-            j.destination_table.table_id AS downstream_table,
-            TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), MAX(j.end_time), SECOND) AS seconds_since_seen,
-            ARRAY_AGG(j.user_email IGNORE NULLS ORDER BY j.end_time DESC LIMIT 1)[SAFE_OFFSET(0)] AS seen_by
-          FROM `{}`.`region-{location}`.INFORMATION_SCHEMA.JOBS AS j,
-            UNNEST(j.referenced_tables) AS ref
-          WHERE j.creation_time > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {} SECOND)
-            AND j.end_time > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {lookback_in_seconds} SECOND)
-            AND j.job_type = 'QUERY'
-            AND j.state = 'DONE'
-            AND j.error_result IS NULL
-            AND j.destination_table.project_id = ?
-            AND j.destination_table.dataset_id = ?
-            AND NOT STARTS_WITH(ref.dataset_id, '_')
-            AND NOT (ref.project_id = j.destination_table.project_id
-              AND ref.dataset_id = j.destination_table.dataset_id
-              AND ref.table_id = j.destination_table.table_id)
-          GROUP BY 1, 2, 3, 4, 5
-          ORDER BY seconds_since_seen
-          LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}",
-        connection.project_id,
-        lookback_in_seconds + BIGQUERY_LONGEST_JOB_IN_SECONDS
-    );
-    Some((
-        statement,
-        vec![connection.project_id.clone(), connection.dataset.clone()],
-    ))
+    shared_bq_lineage_query(
+        &connection.project_id,
+        &connection.dataset,
+        connection.location.as_deref(),
+        lookback_in_seconds,
+        MAX_LINEAGE_EDGES_PER_COLLECTION,
+    )
 }
 
 /// BigQuery catalog session (`BigQueryCatalog`).

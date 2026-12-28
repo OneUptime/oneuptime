@@ -904,21 +904,9 @@ pub fn read_databricks_lineage_rows(
 
 /// Builds `system.access.table_lineage` query (`buildDatabricksLineageQuery`).
 pub fn build_databricks_lineage_query(lookback_in_seconds: u64) -> String {
-    let days = lookback_in_seconds.div_ceil(86_400) + 1;
-    format!(
-        "SELECT source_table_catalog AS source_catalog, source_table_schema AS source_schema,
-      source_table_name AS source_table, target_table_catalog AS target_catalog,
-      target_table_schema AS target_schema, target_table_name AS target_table,
-      CAST(unix_timestamp(current_timestamp()) - unix_timestamp(MAX(event_time)) AS BIGINT) AS seconds_since_seen,
-      MAX_BY(created_by, event_time) AS seen_by
-    FROM system.access.table_lineage
-    WHERE event_date >= DATE_SUB(CURRENT_DATE(), {days})
-      AND event_time > TIMESTAMPADD(SECOND, -{lookback_in_seconds}, CURRENT_TIMESTAMP())
-      AND (source_table_catalog = :catalog OR target_table_catalog = :catalog)
-      AND created_by <> current_user()
-    GROUP BY 1, 2, 3, 4, 5, 6
-    ORDER BY seconds_since_seen
-    LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
+    ou_data_source_reader::warehouse::build_databricks_lineage_query(
+        lookback_in_seconds,
+        MAX_LINEAGE_EDGES_PER_COLLECTION,
     )
 }
 

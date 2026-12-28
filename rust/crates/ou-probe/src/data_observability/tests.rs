@@ -2080,3 +2080,730 @@ async fn oracle_mongodb_and_all_engines_enforce_ssrf_ip_pinning_forbidden_stages
     tls_srv.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn snowflake_probe_reads_formatted_types_excludes_external_tables_and_collects_lineage_and_spend(
+) -> TestResult {
+    let pem = generate_test_rsa_pkcs8_pem()?;
+    let conn_json = json!({
+        "account": "acme-prod.us-east-1",
+        "user": "OU_READER",
+        "privateKey": pem,
+        "database": "ANALYTICS",
+        "warehouse": "COMPUTE_WH",
+        "role": "READER_ROLE"
+    })
+    .to_string();
+
+    let app = Router::new().route(
+        "/api/v2/statements",
+        post(|Json(body): Json<Value>| async move {
+            let stmt = body
+                .get("statement")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if stmt.starts_with("SHOW TABLES") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "schema_name" },
+                            { "name": "name" },
+                            { "name": "kind" },
+                            { "name": "is_external" },
+                            { "name": "rows" },
+                            { "name": "bytes" }
+                        ]
+                    },
+                    "data": [
+                        ["PUBLIC", "ORDERS", "TABLE", "N", "1250", "65536"],
+                        ["PUBLIC", "EXT_FEED", "TABLE", "Y", "50", "1024"]
+                    ]
+                }));
+            }
+            if stmt.starts_with("SHOW VIEWS") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "schema_name" },
+                            { "name": "name" },
+                            { "name": "is_materialized" }
+                        ]
+                    },
+                    "data": [["PUBLIC", "ACTIVE_ORDERS", "false"]]
+                }));
+            }
+            if stmt.starts_with("SHOW COLUMNS") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "table_name" },
+                            { "name": "column_name" },
+                            { "name": "data_type" }
+                        ]
+                    },
+                    "data": [
+                        ["ORDERS", "ID", "{\"type\":\"FIXED\",\"precision\":38,\"scale\":0,\"nullable\":false}"],
+                        ["ORDERS", "AMOUNT", "{\"type\":\"FIXED\",\"precision\":10,\"scale\":2,\"nullable\":true}"],
+                        ["ORDERS", "EMAIL", "{\"type\":\"TEXT\",\"length\":255,\"nullable\":true}"],
+                        ["ORDERS", "SCORE", "{\"type\":\"REAL\",\"nullable\":true}"]
+                    ]
+                }));
+            }
+            if stmt.contains("OBJECT_DEPENDENCIES") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "upstream_database" },
+                            { "name": "upstream_schema" },
+                            { "name": "upstream_table" },
+                            { "name": "downstream_schema" },
+                            { "name": "downstream_table" }
+                        ]
+                    },
+                    "data": [["ANALYTICS", "PUBLIC", "ORDERS", "PUBLIC", "ACTIVE_ORDERS"]]
+                }));
+            }
+            if stmt.contains("ACCESS_HISTORY") && stmt.contains("columnName") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "upstream_object" },
+                            { "name": "upstream_column" },
+                            { "name": "downstream_object" },
+                            { "name": "downstream_column" }
+                        ]
+                    },
+                    "data": [["ANALYTICS.RAW.EVENTS", "EVENT_ID", "ANALYTICS.PUBLIC.ORDERS", "ID"]]
+                }));
+            }
+            if stmt.contains("ACCESS_HISTORY") && stmt.contains("QUERY_HISTORY") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "job_key" },
+                            { "name": "object_name" }
+                        ]
+                    },
+                    "data": [["job-sf-1", "ANALYTICS.PUBLIC.ORDERS"]]
+                }));
+            }
+            if stmt.contains("ACCESS_HISTORY") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "upstream_object" },
+                            { "name": "downstream_object" },
+                            { "name": "seconds_since_seen" },
+                            { "name": "seen_by" }
+                        ]
+                    },
+                    "data": [["ANALYTICS.RAW.EVENTS", "ANALYTICS.PUBLIC.ORDERS", "120", "ETL_USER"]]
+                }));
+            }
+            if stmt.contains("QUERY_ATTRIBUTION_HISTORY") {
+                return Json(json!({
+                    "resultSetMetaData": {
+                        "rowType": [
+                            { "name": "job_key" },
+                            { "name": "query_tag" },
+                            { "name": "user_name" },
+                            { "name": "warehouse_name" },
+                            { "name": "runs" },
+                            { "name": "failed_runs" },
+                            { "name": "credits" },
+                            { "name": "seconds_since_last_run" }
+                        ]
+                    },
+                    "data": [["job-sf-1", "{\"team\":\"analytics\"}", "DBT_BOT", "TRANSFORM_WH", "4", "1", "2.5", "300"]]
+                }));
+            }
+            Json(json!({
+                "resultSetMetaData": { "rowType": [{ "name": "value" }] },
+                "data": [["1250"]]
+            }))
+        }),
+    );
+
+    let addr = serve(app).await?;
+    let work =
+        work_with_row_count_check("snowflake", "SELECT COUNT(*) AS value FROM PUBLIC.ORDERS");
+    let snap = collect_snowflake_with_base_url(
+        &conn_json,
+        &format!("http://{addr}"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert!(
+        !snap.tables.iter().any(|t| t.name == "EXT_FEED"),
+        "Snowflake external tables must be excluded on the probe too"
+    );
+    let orders = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "ORDERS")
+        .ok_or("ORDERS missing")?;
+    let cols = orders.columns.as_ref().ok_or("columns missing")?;
+    let col_types: Vec<(&str, &str)> = cols
+        .iter()
+        .map(|c| (c.name.as_str(), c.data_type.as_str()))
+        .collect();
+    assert_eq!(
+        col_types,
+        vec![
+            ("ID", "NUMBER(38,0)"),
+            ("AMOUNT", "NUMBER(10,2)"),
+            ("EMAIL", "VARCHAR(255)"),
+            ("SCORE", "FLOAT"),
+        ]
+    );
+
+    let edges = snap.lineage.as_ref().ok_or("lineage missing")?;
+    assert!(edges
+        .iter()
+        .any(|e| e.source == "View Definition" && e.downstream_table == "ACTIVE_ORDERS"));
+    let q_edge = edges
+        .iter()
+        .find(|e| e.source == "Query History" && e.downstream_table == "ORDERS")
+        .ok_or("missing Snowflake query history edge")?;
+    assert_eq!(q_edge.upstream_schema, "RAW");
+    assert_eq!(q_edge.upstream_table, "EVENTS");
+    assert_eq!(q_edge.seen_by.as_deref(), Some("ETL_USER"));
+    assert_eq!(q_edge.column_mappings.len(), 1);
+    assert_eq!(q_edge.column_mappings[0].upstream_column, "EVENT_ID");
+    assert_eq!(q_edge.column_mappings[0].downstream_column, "ID");
+
+    let spend = snap.spend.as_ref().ok_or("spend missing")?;
+    assert_eq!(spend.len(), 1);
+    assert_eq!(spend[0].job_key, "job-sf-1");
+    assert_eq!(spend[0].credits, Some(2.5));
+    assert_eq!(spend[0].team.as_deref(), Some("analytics"));
+    assert_eq!(spend[0].written_tables.len(), 1);
+    assert_eq!(spend[0].written_tables[0].table, "ORDERS");
+    Ok(())
+}
+
+#[tokio::test]
+async fn bigquery_probe_collects_view_lineage_query_lineage_and_spend() -> TestResult {
+    let pem = generate_test_rsa_pkcs8_pem()?;
+    let sa_json = json!({
+        "client_email": "ou-reader@my-gcp-project.iam.gserviceaccount.com",
+        "private_key": pem
+    })
+    .to_string();
+    let conn_json = json!({
+        "projectId": "my-gcp-project",
+        "dataset": "warehouse",
+        "location": "US",
+        "serviceAccountJson": sa_json
+    })
+    .to_string();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/bigquery/v2/projects/{project}/queries",
+            post(|Json(body): Json<Value>| async move {
+                let q = body
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if q.contains("__TABLES__") {
+                    return Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "table_id" },
+                                { "name": "type" },
+                                { "name": "row_count" },
+                                { "name": "size_bytes" },
+                                { "name": "seconds_since_change" }
+                            ]
+                        },
+                        "rows": [
+                            { "f": [{ "v": "orders" }, { "v": "1" }, { "v": "100" }, { "v": "2048" }, { "v": "60" }] },
+                            { "f": [{ "v": "orders_view" }, { "v": "2" }, { "v": null }, { "v": null }, { "v": null }] }
+                        ]
+                    }));
+                }
+                if q.contains("INFORMATION_SCHEMA.COLUMNS") {
+                    return Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "table_name" },
+                                { "name": "column_name" },
+                                { "name": "data_type" },
+                                { "name": "is_nullable" },
+                                { "name": "ordinal_position" }
+                            ]
+                        },
+                        "rows": [{ "f": [{ "v": "orders" }, { "v": "id" }, { "v": "INT64" }, { "v": "NO" }, { "v": "1" }] }]
+                    }));
+                }
+                if q.contains("INFORMATION_SCHEMA.VIEWS") {
+                    return Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "table_name" },
+                                { "name": "view_definition" }
+                            ]
+                        },
+                        "rows": [{
+                            "f": [
+                                { "v": "orders_view" },
+                                { "v": "SELECT * FROM lab-main-1.warehouse.orders # ignore fake.ghost" }
+                            ]
+                        }]
+                    }));
+                }
+                if q.contains("INFORMATION_SCHEMA.JOBS") && q.contains("total_bytes_billed") {
+                    return Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "job_key" },
+                                { "name": "user_name" },
+                                { "name": "team" },
+                                { "name": "runs" },
+                                { "name": "failed_runs" },
+                                { "name": "bytes_billed" },
+                                { "name": "written_table" },
+                                { "name": "seconds_since_last_run" }
+                            ]
+                        },
+                        "rows": [{
+                            "f": [
+                                { "v": "bq-job-1" },
+                                { "v": "etl@gcp.iam" },
+                                { "v": "growth" },
+                                { "v": "3" },
+                                { "v": "0" },
+                                { "v": "104857600" },
+                                { "v": "orders" },
+                                { "v": "180" }
+                            ]
+                        }]
+                    }));
+                }
+                if q.contains("INFORMATION_SCHEMA.JOBS") && q.contains("referenced_tables") {
+                    return Json(json!({
+                        "jobComplete": true,
+                        "schema": {
+                            "fields": [
+                                { "name": "upstream_database" },
+                                { "name": "upstream_schema" },
+                                { "name": "upstream_table" },
+                                { "name": "downstream_schema" },
+                                { "name": "downstream_table" },
+                                { "name": "seconds_since_seen" },
+                                { "name": "seen_by" }
+                            ]
+                        },
+                        "rows": [{
+                            "f": [
+                                { "v": "my-gcp-project" },
+                                { "v": "raw" },
+                                { "v": "raw_events" },
+                                { "v": "warehouse" },
+                                { "v": "orders" },
+                                { "v": "90" },
+                                { "v": "etl@gcp.iam" }
+                            ]
+                        }]
+                    }));
+                }
+                Json(json!({
+                    "jobComplete": true,
+                    "schema": { "fields": [{ "name": "value" }] },
+                    "rows": [{ "f": [{ "v": "100" }] }]
+                }))
+            }),
+        );
+
+    let addr = serve(app).await?;
+    let work = work_with_row_count_check(
+        "bigquery",
+        "SELECT COUNT(*) AS value FROM `my-gcp-project.warehouse.orders`",
+    );
+    let snap = collect_bigquery_with_endpoints(
+        &conn_json,
+        &format!("http://{addr}"),
+        &format!("http://{addr}/token"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    let edges = snap.lineage.as_ref().ok_or("lineage missing")?;
+    assert!(edges.iter().any(|e| {
+        e.source == "View Definition"
+            && e.upstream_database.as_deref() == Some("lab-main-1")
+            && e.upstream_table == "orders"
+            && e.downstream_table == "orders_view"
+    }));
+    assert!(
+        !edges.iter().any(|e| e.upstream_table == "ghost"),
+        "BigQuery comment table must not appear in lineage"
+    );
+    assert!(edges.iter().any(|e| {
+        e.source == "Query History"
+            && e.upstream_schema == "raw"
+            && e.upstream_table == "raw_events"
+            && e.downstream_table == "orders"
+    }));
+
+    let spend = snap.spend.as_ref().ok_or("spend missing")?;
+    assert_eq!(spend.len(), 1);
+    assert_eq!(spend[0].job_key, "bq-job-1");
+    assert_eq!(spend[0].bytes_billed, Some(104_857_600));
+    assert_eq!(spend[0].written_tables.len(), 1);
+    assert_eq!(spend[0].written_tables[0].table, "orders");
+    Ok(())
+}
+
+#[tokio::test]
+async fn databricks_probe_collects_query_lineage_last_reads_and_marks_partial_schema_errors(
+) -> TestResult {
+    let conn_json = json!({
+        "host": "adb-123456.7.azuredatabricks.net",
+        "token": "dapi-test-token",
+        "catalog": "prod_cat",
+        "warehouseId": "abc123456789"
+    })
+    .to_string();
+
+    let app = Router::new()
+        .route(
+            "/api/2.1/unity-catalog/schemas",
+            get(|| async {
+                Json(json!({ "schemas": [{ "name": "sales" }, { "name": "restricted" }] }))
+            }),
+        )
+        .route(
+            "/api/2.1/unity-catalog/tables",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q.get("schema_name").map(String::as_str) == Some("restricted") {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "message": "Permission denied on restricted" })),
+                    )
+                        .into_response();
+                }
+                Json(json!({
+                    "tables": [
+                        {
+                            "schema_name": "sales",
+                            "name": "orders",
+                            "table_type": "MANAGED",
+                            "properties": { "spark.sql.statistics.numRows": "300" },
+                            "columns": [{ "name": "id", "type_text": "BIGINT", "nullable": false, "position": 0 }]
+                        },
+                        {
+                            "schema_name": "sales",
+                            "name": "orders_view",
+                            "table_type": "VIEW",
+                            "view_dependencies": {
+                                "dependencies": [{ "table": { "table_full_name": "prod_cat.sales.orders" } }]
+                            },
+                            "columns": []
+                        }
+                    ]
+                }))
+                .into_response()
+            }),
+        )
+        .route(
+            "/api/2.0/sql/statements",
+            post(|Json(body): Json<Value>| async move {
+                let sql = body
+                    .get("statement")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if sql.contains("system.access.table_lineage") {
+                    return Json(json!({
+                        "statement_id": "stmt-lineage",
+                        "status": { "state": "SUCCEEDED" },
+                        "manifest": {
+                            "schema": {
+                                "columns": [
+                                    { "name": "source_catalog" },
+                                    { "name": "source_schema" },
+                                    { "name": "source_table" },
+                                    { "name": "target_catalog" },
+                                    { "name": "target_schema" },
+                                    { "name": "target_table" },
+                                    { "name": "seconds_since_seen" },
+                                    { "name": "seen_by" }
+                                ]
+                            }
+                        },
+                        "result": {
+                            "data_array": [
+                                [
+                                    "prod_cat",
+                                    "raw",
+                                    "raw_orders",
+                                    "prod_cat",
+                                    "sales",
+                                    "orders",
+                                    "45",
+                                    "spark_job"
+                                ],
+                                [
+                                    "prod_cat",
+                                    "sales",
+                                    "orders",
+                                    "prod_cat",
+                                    "mart",
+                                    "orders_daily",
+                                    "30",
+                                    "bi_job"
+                                ]
+                            ]
+                        }
+                    }));
+                }
+                Json(json!({
+                    "statement_id": "stmt-check",
+                    "status": { "state": "SUCCEEDED" },
+                    "manifest": { "schema": { "columns": [{ "name": "value" }] } },
+                    "result": { "data_array": [["300"]] }
+                }))
+            }),
+        );
+
+    let addr = serve(app).await?;
+    let work =
+        work_with_row_count_check("databricks", "SELECT COUNT(*) AS value FROM sales.orders");
+    let snap = collect_databricks_with_base_url(
+        &conn_json,
+        &format!("http://{addr}"),
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    assert!(
+        !snap.is_complete,
+        "schema 403 error must mark Databricks snapshot partial"
+    );
+    assert!(snap.warnings.iter().any(|w| w.contains("restricted")));
+    let orders = snap
+        .tables
+        .iter()
+        .find(|t| t.name == "orders")
+        .ok_or("orders missing")?;
+    assert_eq!(orders.seconds_since_read, Some(30));
+    assert_eq!(orders.seconds_since_change, Some(45));
+    let edges = snap.lineage.as_ref().ok_or("lineage missing")?;
+    assert!(edges
+        .iter()
+        .any(|e| e.source == "View Definition" && e.downstream_table == "orders_view"));
+    assert!(edges.iter().any(|e| {
+        e.source == "Query History"
+            && e.upstream_schema == "raw"
+            && e.upstream_table == "raw_orders"
+            && e.downstream_table == "orders"
+            && e.seen_by.as_deref() == Some("spark_job")
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn athena_probe_collects_glue_view_lineage() -> TestResult {
+    let conn_json = json!({
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "database": "lakehouse",
+        "workgroup": "primary",
+        "outputLocation": "s3://results-bucket/athena/"
+    })
+    .to_string();
+
+    let presto_payload = B64_STANDARD.encode(
+        json!({
+            "originalSql": "SELECT c.id FROM clicks c JOIN other_db.customers u ON c.uid = u.id"
+        })
+        .to_string(),
+    );
+    let view_original_text = format!("/* Presto View: {presto_payload} */");
+
+    let app = Router::new().route(
+        "/",
+        post(move |headers: HeaderMap| {
+            let view_text = view_original_text.clone();
+            async move {
+                let target = headers
+                    .get("x-amz-target")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default();
+                match target {
+                    "AWSGlue.GetDatabase" => Json(json!({ "Database": { "Name": "lakehouse" } })),
+                    "AWSGlue.GetTables" => Json(json!({
+                        "TableList": [
+                            {
+                                "Name": "clicks",
+                                "DatabaseName": "lakehouse",
+                                "TableType": "EXTERNAL_TABLE",
+                                "StorageDescriptor": { "Columns": [{ "Name": "id", "Type": "string" }] }
+                            },
+                            {
+                                "Name": "clicks_summary",
+                                "DatabaseName": "lakehouse",
+                                "TableType": "VIRTUAL_VIEW",
+                                "ViewOriginalText": view_text
+                            }
+                        ]
+                    })),
+                    "AmazonAthena.StartQueryExecution" => {
+                        Json(json!({ "QueryExecutionId": "qe-1" }))
+                    }
+                    "AmazonAthena.GetQueryExecution" => Json(json!({
+                        "QueryExecution": { "Status": { "State": "SUCCEEDED" } }
+                    })),
+                    "AmazonAthena.GetQueryResults" => Json(json!({
+                        "ResultSet": {
+                            "ResultSetMetadata": { "ColumnInfo": [{ "Name": "value" }] },
+                            "Rows": [
+                                { "Data": [{ "VarCharValue": "value" }] },
+                                { "Data": [{ "VarCharValue": "10" }] }
+                            ]
+                        }
+                    })),
+                    _ => Json(json!({})),
+                }
+            }
+        }),
+    );
+
+    let addr = serve(app).await?;
+    let endpoint = format!("http://{addr}/");
+    let work =
+        work_with_row_count_check("athena", "SELECT COUNT(*) AS value FROM lakehouse.clicks");
+    let snap = collect_athena_with_endpoints(
+        &conn_json,
+        &endpoint,
+        &endpoint,
+        &work,
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    let edges = snap.lineage.as_ref().ok_or("lineage missing")?;
+    assert!(edges.iter().any(|e| {
+        e.source == "View Definition"
+            && e.upstream_schema == "lakehouse"
+            && e.upstream_table == "clicks"
+            && e.downstream_table == "clicks_summary"
+    }));
+    assert!(edges.iter().any(|e| {
+        e.source == "View Definition"
+            && e.upstream_database.as_deref() == Some("other_db")
+            && e.upstream_schema == "other_db"
+            && e.upstream_table == "customers"
+            && e.downstream_table == "clicks_summary"
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn clickhouse_probe_collects_regular_view_mv_target_and_query_log_lineage() -> TestResult {
+    let app = Router::new().route(
+        "/",
+        post(|body: String| async move {
+            if body.contains("SELECT 1 AS reachable") {
+                return Json(json!({ "data": [{ "reachable": 1 }] }));
+            }
+            if body.contains("FROM system.tables AS t") {
+                return Json(json!({
+                    "data": [
+                        { "table_schema": "analytics", "table_name": "orders", "engine": "MergeTree", "total_rows": "50", "total_bytes": "2048", "parts_table": "orders", "write_count": "2" },
+                        { "table_schema": "analytics", "table_name": "orders_mv", "engine": "MaterializedView", "total_rows": null, "total_bytes": null },
+                        { "table_schema": "analytics", "table_name": "mv_dest", "engine": "MergeTree", "total_rows": "50", "total_bytes": "1024", "parts_table": "mv_dest", "write_count": "2" },
+                        { "table_schema": "analytics", "table_name": "orders_summary", "engine": "View", "total_rows": null, "total_bytes": null }
+                    ]
+                }));
+            }
+            if body.contains("FROM system.part_log") || body.contains("FROM system.columns") {
+                return Json(json!({ "data": [] }));
+            }
+            if body.contains("dependencies_table") {
+                return Json(json!({ "data": [] }));
+            }
+            if body.contains("engine = 'MaterializedView'") {
+                return Json(json!({
+                    "data": [{
+                        "database": "analytics",
+                        "name": "orders_mv",
+                        "definition": "CREATE MATERIALIZED VIEW analytics.orders_mv TO analytics.mv_dest AS SELECT * FROM analytics.orders"
+                    }]
+                }));
+            }
+            if body.contains("as_select") {
+                return Json(json!({
+                    "data": [{
+                        "database": "analytics",
+                        "name": "orders_summary",
+                        "definition": "SELECT '-- not a comment', * FROM analytics.orders",
+                        "is_truncated": 0
+                    }]
+                }));
+            }
+            if body.contains("FROM system.query_log") && body.contains("query_tables") {
+                return Json(json!({
+                    "data": [{
+                        "query_text": "INSERT INTO analytics.orders SELECT * FROM analytics.raw_events",
+                        "current_database": "analytics",
+                        "query_tables": ["analytics.raw_events", "analytics.orders"],
+                        "seconds_since_seen": 75,
+                        "seen_by": "ingest_bot"
+                    }]
+                }));
+            }
+            Json(json!({ "data": [] }))
+        }),
+    );
+
+    let addr = serve(app).await?;
+    let conn_url = format!("http://reader:chpass@{addr}/analytics");
+    let mut work = work_with_row_count_check("clickhouse", "SELECT 1 AS value");
+    work.checks.clear();
+    let snap = super::clickhouse::collect_clickhouse(
+        &conn_url,
+        &work,
+        &[],
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await?;
+
+    let edges = snap.lineage.as_ref().ok_or("lineage missing")?;
+    assert!(edges.iter().any(|e| {
+        e.source == "View Definition"
+            && e.upstream_table == "orders"
+            && e.downstream_table == "orders_summary"
+    }));
+    assert!(edges.iter().any(|e| {
+        e.source == "View Definition"
+            && e.upstream_table == "orders_mv"
+            && e.downstream_table == "mv_dest"
+    }));
+    assert!(edges.iter().any(|e| {
+        e.source == "Query History"
+            && e.upstream_table == "raw_events"
+            && e.downstream_table == "orders"
+            && e.seen_by.as_deref() == Some("ingest_bot")
+    }));
+    Ok(())
+}

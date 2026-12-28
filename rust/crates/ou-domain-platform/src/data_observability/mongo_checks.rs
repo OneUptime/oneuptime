@@ -390,6 +390,7 @@ mod tests {
     use crate::data_observability::engines::http::EngineError;
     use crate::data_observability::engines::mongodb::read_mongo_check_statement;
     use mongodb::bson;
+    use ou_data_source_reader::warehouse::contains_forbidden_mongo_probe_key;
     use ou_database_agent::check_types::{ALL_DATA_CHECK_TYPES, DBT_TEST};
 
     fn base_target(check_type: &str) -> DataCheckTarget {
@@ -735,5 +736,52 @@ mod tests {
             build_data_check_statement("mongodb", &deep_target),
             Err(MONGO_WRITES.to_string())
         );
+    }
+
+    #[test]
+    fn every_built_in_mongo_check_passes_probe_pipeline_guard() -> Result<(), String> {
+        for check_type in ALL_DATA_CHECK_TYPES {
+            if check_type == DBT_TEST {
+                continue;
+            }
+            for segment in [None, Some("region".to_string())] {
+                for sample_percent in [None, Some(25.0)] {
+                    let mut target = base_target(check_type);
+                    target.segment_column = segment.clone();
+                    target.sample_percent = sample_percent;
+                    let stmt = build_data_check_statement("mongodb", &target)?;
+                    let envelope: Value =
+                        serde_json::from_str(&stmt.sql).map_err(|e| e.to_string())?;
+                    let pipeline = envelope
+                        .get("pipeline")
+                        .ok_or_else(|| format!("{check_type}: missing pipeline"))?;
+                    assert!(
+                        !contains_forbidden_mongo_probe_key(pipeline, 0),
+                        "probe guard rejected built-in MongoDB check {check_type} (segment={segment:?}, sample={sample_percent:?}): {pipeline}"
+                    );
+                }
+            }
+        }
+        let freshness = build_freshness_statement("mongodb", "shop", "orders", "updatedAt")?;
+        let freshness_env: Value = serde_json::from_str(&freshness).map_err(|e| e.to_string())?;
+        assert!(!contains_forbidden_mongo_probe_key(
+            freshness_env
+                .get("pipeline")
+                .ok_or("missing freshness pipeline")?,
+            0
+        ));
+        for forbidden in [
+            json!([{ "$out": "evil" }]),
+            json!([{ "$merge": { "into": "evil" } }]),
+            json!([{ "$match": { "$where": "1==1" } }]),
+            json!([{ "$collStats": {} }]),
+            json!([{ "$currentOp": {} }]),
+        ] {
+            assert!(
+                contains_forbidden_mongo_probe_key(&forbidden, 0),
+                "probe guard must still reject {forbidden}"
+            );
+        }
+        Ok(())
     }
 }

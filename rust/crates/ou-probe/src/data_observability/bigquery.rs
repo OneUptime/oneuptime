@@ -15,6 +15,11 @@ use ou_data_source_reader::http::{
     busy_of_exchange, classify_bigquery_answer, read_error_code, read_google_error,
     DataCheckRestarts, DataSourceBusy, DataSourceHttpRetry, EngineError, BIGQUERY_BUSY_JOB_REASONS,
 };
+use ou_data_source_reader::spend::{read_spend_row, WrittenTableRef};
+use ou_data_source_reader::sql_tables::{
+    read_sql_tables_for_dialect, BiTableDefaults, SqlTableDialect,
+};
+use ou_data_source_reader::warehouse::{build_bigquery_lineage_query, build_bigquery_spend_query};
 use ou_http_kit::SsrfPolicy;
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use rustls_pki_types::pem::PemObject;
@@ -616,8 +621,9 @@ async fn collect_bigquery_at(
         trusted_cas,
         policy,
     } = *ctx;
-    let ds_ref = format!("`{}.{}`", connection.project_id, connection.dataset);
+    let ds_ref = format!("`{}`.`{}`", connection.project_id, connection.dataset);
     let dataset = connection.dataset.clone();
+    let conn_copy = connection.clone();
     let mut api = BigQueryApiClient::new(connection, api_origin, token_url, trusted_cas, policy)?;
     #[cfg(test)]
     {
@@ -666,6 +672,7 @@ async fn collect_bigquery_at(
             read_count: None,
             seconds_since_read: None,
             columns: None,
+            columns_are_inferred: None,
             is_change_time_from_data: None,
             columns_not_read: None,
             entity_set_name: None,
@@ -702,6 +709,22 @@ async fn collect_bigquery_at(
         )),
     }
 
+    let has_views = tables.iter().any(|t| t.kind == asset_kind::VIEW);
+    let (lineage, spend) = if work.query_history_lookback_in_seconds > 0 {
+        let lineage = read_bigquery_lineage(
+            &mut api,
+            &conn_copy,
+            &ds_ref,
+            has_views,
+            work.query_history_lookback_in_seconds,
+        )
+        .await;
+        let spend = read_bigquery_spend(&mut api, &conn_copy).await;
+        (Some(lineage), Some(spend))
+    } else {
+        (None, None)
+    };
+
     #[cfg(test)]
     let restarts = DataCheckRestarts::new().without_sleep();
     #[cfg(not(test))]
@@ -721,13 +744,213 @@ async fn collect_bigquery_at(
         connection_string,
         collected_at,
         catalog,
-        lineage: None,
+        lineage,
+        spend,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: false,
         check_results,
         freshness_ages: &freshness_ages,
         extra_warnings,
         work,
         secrets,
     }))
+}
+
+fn read_bigquery_view_lineage(
+    rows: &[Map<String, Value>],
+    connection: &BigQueryConnection,
+) -> Vec<CollectedLineageEdge> {
+    let mut edges = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for row in rows {
+        let view_name = stringify_json(row.get("table_name"), MAX_IDENTIFIER_LENGTH)
+            .trim()
+            .to_string();
+        let definition = stringify_json(row.get("view_definition"), 200_000);
+        if view_name.is_empty() || definition.is_empty() {
+            continue;
+        }
+        for table_ref in read_sql_tables_for_dialect(
+            &definition,
+            &BiTableDefaults::default(),
+            SqlTableDialect::BigQuery,
+        ) {
+            let up_project = table_ref
+                .database
+                .unwrap_or_else(|| connection.project_id.clone());
+            let up_dataset = table_ref
+                .schema
+                .unwrap_or_else(|| connection.dataset.clone());
+            let up_table = table_ref.table;
+            let is_same_dataset = up_project.eq_ignore_ascii_case(&connection.project_id)
+                && up_dataset.eq_ignore_ascii_case(&connection.dataset);
+            if is_same_dataset && up_table.eq_ignore_ascii_case(&view_name) {
+                continue;
+            }
+            let dedup = format!(
+                "{up_project}\0{up_dataset}\0{up_table}\0{}\0{view_name}",
+                connection.dataset
+            )
+            .to_lowercase();
+            if !seen.insert(dedup) {
+                continue;
+            }
+            let mut m = Map::new();
+            if !is_same_dataset {
+                m.insert("upstream_database".to_string(), Value::String(up_project));
+            }
+            m.insert("upstream_schema".to_string(), Value::String(up_dataset));
+            m.insert("upstream_table".to_string(), Value::String(up_table));
+            m.insert(
+                "downstream_schema".to_string(),
+                Value::String(connection.dataset.clone()),
+            );
+            m.insert(
+                "downstream_table".to_string(),
+                Value::String(view_name.clone()),
+            );
+            if let Some(edge) = read_lineage_rows(&[json_map_to_row(&m)], VIEW_DEFINITION_SOURCE)
+                .into_iter()
+                .next()
+            {
+                edges.push(edge);
+            }
+        }
+    }
+    edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+    edges
+}
+
+async fn read_bigquery_lineage(
+    api: &mut BigQueryApiClient,
+    connection: &BigQueryConnection,
+    ds_ref: &str,
+    has_views: bool,
+    lookback: u64,
+) -> LineageRead {
+    let mut edges = Vec::new();
+    let mut warnings = Vec::new();
+    let mut is_view_lineage_complete = false;
+
+    if !has_views {
+        is_view_lineage_complete = true;
+    } else {
+        match api
+            .query(
+                &format!(
+                    "SELECT table_name, view_definition
+                     FROM {ds_ref}.INFORMATION_SCHEMA.VIEWS
+                     ORDER BY table_name
+                     LIMIT {MAX_LINEAGE_EDGES_PER_COLLECTION}"
+                ),
+                &[],
+                None,
+                "reading view lineage (INFORMATION_SCHEMA.VIEWS)",
+            )
+            .await
+        {
+            Ok(view_rows) => {
+                let count = view_rows.len();
+                edges.extend(read_bigquery_view_lineage(&view_rows, connection));
+                is_view_lineage_complete = count < MAX_LINEAGE_EDGES_PER_COLLECTION;
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "The lineage of views was left out (INFORMATION_SCHEMA.VIEWS could not be read): {}",
+                    utf16_prefix(&error.message, 200)
+                ));
+            }
+        }
+    }
+
+    if let Some((stmt, params)) = build_bigquery_lineage_query(
+        &connection.project_id,
+        &connection.dataset,
+        connection.location.as_deref(),
+        lookback,
+        MAX_LINEAGE_EDGES_PER_COLLECTION,
+    ) {
+        match api
+            .query(
+                &stmt,
+                &params,
+                None,
+                "reading lineage (INFORMATION_SCHEMA.JOBS)",
+            )
+            .await
+        {
+            Ok(rows) => {
+                let agent_rows: Vec<Row> = rows.iter().map(json_map_to_row).collect();
+                edges.extend(read_lineage_rows(&agent_rows, QUERY_HISTORY_SOURCE));
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "Lineage from query history was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): {}",
+                    utf16_prefix(&error.message, 200)
+                ));
+            }
+        }
+    }
+
+    edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+    LineageRead {
+        edges,
+        is_view_lineage_complete,
+        warnings,
+    }
+}
+
+async fn read_bigquery_spend(
+    api: &mut BigQueryApiClient,
+    connection: &BigQueryConnection,
+) -> SpendRead {
+    let Some((stmt, params)) = build_bigquery_spend_query(
+        &connection.project_id,
+        &connection.dataset,
+        connection.location.as_deref(),
+    ) else {
+        return SpendRead::default();
+    };
+    match api
+        .query(
+            &stmt,
+            &params,
+            None,
+            "reading warehouse spend (INFORMATION_SCHEMA.JOBS)",
+        )
+        .await
+    {
+        Ok(rows) => {
+            let jobs = rows
+                .iter()
+                .filter_map(|row_map| {
+                    let table = stringify_json(row_map.get("written_table"), MAX_IDENTIFIER_LENGTH);
+                    let written = if table.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![WrittenTableRef {
+                            schema: connection.dataset.clone(),
+                            table,
+                        }]
+                    };
+                    read_spend_row(row_map, written)
+                })
+                .collect();
+            SpendRead {
+                jobs,
+                warnings: Vec::new(),
+                is_read: true,
+            }
+        }
+        Err(error) => SpendRead {
+            jobs: Vec::new(),
+            warnings: vec![format!(
+                "Warehouse spend was left out (INFORMATION_SCHEMA.JOBS needs the BigQuery Resource Viewer role): {}",
+                utf16_prefix(&error.message, 200)
+            )],
+            is_read: false,
+        },
+    }
 }
 
 #[cfg(test)]

@@ -15,9 +15,8 @@ use crate::data_observability::engines::http::{
     AwsCredentials, DataSourceBusy, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
 use crate::data_observability::engines::{
-    extract_sql_tables, read_count_json, read_lineage_row, read_text_json, CatalogRead,
-    CatalogSession, LineageRead, RawColumn, RawTable, MAX_COLUMN_NAME_LENGTH,
-    MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH,
+    read_count_json, read_lineage_row, read_text_json, CatalogRead, CatalogSession, LineageRead,
+    RawColumn, RawTable, MAX_COLUMN_NAME_LENGTH, MAX_COLUMN_TYPE_LENGTH, MAX_IDENTIFIER_LENGTH,
 };
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::lineage::VIEW_DEFINITION_SOURCE;
@@ -26,13 +25,10 @@ use crate::data_observability::table_health::{
 };
 use crate::data_security::cloud::is_aws_region;
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_database_agent::rows::{Cell, Row};
 use ou_security_connectors::transport::ConnectorTransport;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -595,123 +591,12 @@ impl AthenaApi {
 
 /// Maps a Glue `TableType` to a Data Asset kind (`readGlueKind`).
 pub fn read_glue_kind(table_type: Option<&Value>) -> &'static str {
-    let text = table_type
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_uppercase();
-    if text == "VIRTUAL_VIEW" {
-        asset_kind::VIEW
-    } else {
-        asset_kind::TABLE
-    }
-}
-
-/// Extracts the `/* Presto View: <base64> */` payload when present.
-fn extract_presto_view_base64(text: &str) -> Option<&str> {
-    let lower = text.to_ascii_lowercase();
-    let start_idx = lower.find("/*")?;
-    let after_open = &text[start_idx + 2..];
-    let close_rel = after_open.find("*/")?;
-    let inside = after_open[..close_rel].trim();
-    let inside_lower = inside.to_ascii_lowercase();
-    let after_presto = inside_lower.strip_prefix("presto")?;
-    let ws_len = after_presto.len() - after_presto.trim_start().len();
-    if ws_len == 0 {
-        return None;
-    }
-    let after_view = after_presto[ws_len..].strip_prefix("view:")?;
-    let offset = inside.len() - after_view.len();
-    let payload = inside[offset..].trim();
-    (!payload.is_empty()).then_some(payload)
+    ou_data_source_reader::warehouse::read_glue_kind(table_type)
 }
 
 /// Extracts upstream tables referenced by a Glue `VIRTUAL_VIEW` (`readGlueViewSources`).
 pub fn read_glue_view_sources(info: &Value, default_database: &str) -> Vec<(String, String)> {
-    if read_glue_kind(info.get("TableType")) != asset_kind::VIEW {
-        return Vec::new();
-    }
-    let view_name = read_text_json(info.get("Name"), MAX_IDENTIFIER_LENGTH);
-    let view_database = {
-        let db = read_text_json(info.get("DatabaseName"), MAX_IDENTIFIER_LENGTH);
-        if db.is_empty() {
-            default_database.to_string()
-        } else {
-            db
-        }
-    };
-    let original_text = info
-        .get("ViewOriginalText")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let expanded_text = info
-        .get("ViewExpandedText")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-
-    let mut sql = String::new();
-    let mut default_schema = view_database.clone();
-
-    let presto_b64 = extract_presto_view_base64(original_text);
-    if let Some(b64) = presto_b64 {
-        let compact: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-        if let Ok(bytes) = BASE64_STANDARD.decode(compact.as_bytes()) {
-            if let Ok(decoded) = String::from_utf8(bytes) {
-                if let Ok(Value::Object(record)) = serde_json::from_str::<Value>(&decoded) {
-                    if let Some(orig_sql) = record.get("originalSql").and_then(Value::as_str) {
-                        sql = orig_sql.to_string();
-                    }
-                    if let Some(schema) = record
-                        .get("schema")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        default_schema = schema.to_string();
-                    }
-                }
-            }
-        }
-    }
-
-    if sql.is_empty() {
-        sql = if presto_b64.is_some() {
-            expanded_text.to_string()
-        } else if !original_text.is_empty() {
-            original_text.to_string()
-        } else {
-            expanded_text.to_string()
-        };
-    }
-
-    if sql.is_empty() {
-        return Vec::new();
-    }
-
-    let mut sources = Vec::new();
-    let mut seen = HashSet::new();
-    for table_ref in extract_sql_tables(&sql) {
-        let schema_raw = table_ref
-            .schema
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&default_schema);
-        let schema = clamp_utf16(schema_raw, MAX_IDENTIFIER_LENGTH).into_owned();
-        let table = clamp_utf16(&table_ref.table, MAX_IDENTIFIER_LENGTH).into_owned();
-        if schema.is_empty()
-            || table.is_empty()
-            || (schema.eq_ignore_ascii_case(&view_database)
-                && table.eq_ignore_ascii_case(&view_name))
-        {
-            continue;
-        }
-        let key = format!("{schema}\0{table}").to_lowercase();
-        if seen.insert(key) {
-            sources.push((schema, table));
-        }
-    }
-    sources
+    ou_data_source_reader::warehouse::read_glue_view_sources(info, default_database)
 }
 
 /// Converts a Glue table object into a [`RawTable`] and its [`RawColumn`]s (`readGlueTable`).
@@ -970,6 +855,8 @@ impl std::fmt::Debug for AthenaCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine as _;
     use ou_security_connectors::testing::{answer, FakeApi};
 
     #[test]

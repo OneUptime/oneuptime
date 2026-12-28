@@ -12,6 +12,7 @@ use ou_data_source_reader::http::{
     aws_error_code_of, busy_of_exchange, classify_aws_answer, read_error_code, DataCheckRestarts,
     DataSourceBusy, DataSourceHttpRetry, EngineError, ATHENA_TIMED_OUT_ERROR_TYPES,
 };
+use ou_data_source_reader::warehouse::{read_glue_kind, read_glue_view_sources};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::{sign_aws_request, AwsSignInput, SsrfPolicy};
 use ou_security_connectors::transport::{HttpBody, HttpRequest};
@@ -175,17 +176,6 @@ fn interpolate_athena_params(sql: &str, params: &[String]) -> String {
         }
     }
     out
-}
-
-fn read_glue_kind(table_type: Option<&Value>) -> &'static str {
-    if table_type
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.eq_ignore_ascii_case("VIRTUAL_VIEW"))
-    {
-        asset_kind::VIEW
-    } else {
-        asset_kind::TABLE
-    }
 }
 
 fn read_athena_rows(result_set: &Value, skip_header: bool) -> Vec<Row> {
@@ -656,6 +646,7 @@ async fn collect_athena_at(
         trusted_cas,
         policy,
     } = *ctx;
+    let default_db = connection.database.clone();
     let mut api = AthenaApiClient::new(
         connection,
         glue_endpoint,
@@ -671,8 +662,10 @@ async fn collect_athena_at(
     api.get_database().await?;
     let collected_at = Utc::now();
     let glue_tables = api.get_tables(work.max_tables).await?;
+    let is_catalog_complete = glue_tables.len() < work.max_tables;
     let mut tables = Vec::new();
     let mut columns: Vec<ColumnRow> = Vec::new();
+    let mut view_edges: Vec<CollectedLineageEdge> = Vec::new();
 
     for info in &glue_tables {
         let name = stringify_json(info.get("Name"), MAX_IDENTIFIER_LENGTH);
@@ -728,6 +721,7 @@ async fn collect_athena_at(
             read_count: None,
             seconds_since_read: None,
             columns: None,
+            columns_are_inferred: None,
             is_change_time_from_data: None,
             columns_not_read: None,
             entity_set_name: None,
@@ -765,7 +759,34 @@ async fn collect_athena_at(
                 },
             });
         }
+
+        for (src_schema, src_table) in read_glue_view_sources(info, &default_db) {
+            let is_cross_database = !src_schema.eq_ignore_ascii_case(&schema);
+            if src_schema.eq_ignore_ascii_case(&schema) && src_table.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            view_edges.push(CollectedLineageEdge {
+                source: VIEW_DEFINITION_SOURCE.to_string(),
+                upstream_database: is_cross_database.then(|| src_schema.clone()),
+                upstream_schema: src_schema,
+                upstream_table: src_table,
+                downstream_schema: schema.clone(),
+                downstream_table: name.clone(),
+                seconds_since_seen: None,
+                seen_by: None,
+                column_mappings: Vec::new(),
+            });
+        }
     }
+
+    let lineage = (work.query_history_lookback_in_seconds > 0).then(|| {
+        view_edges.truncate(MAX_LINEAGE_EDGES_PER_COLLECTION);
+        LineageRead {
+            edges: view_edges,
+            is_view_lineage_complete: is_catalog_complete,
+            warnings: Vec::new(),
+        }
+    });
 
     let restarts = if poll_wait.is_zero() {
         DataCheckRestarts::new().without_sleep()
@@ -787,7 +808,10 @@ async fn collect_athena_at(
         connection_string,
         collected_at,
         catalog,
-        lineage: None,
+        lineage,
+        spend: None,
+        columns_unknown: HashSet::new(),
+        is_table_list_partial: false,
         check_results,
         freshness_ages: &freshness_ages,
         extra_warnings,
