@@ -511,10 +511,11 @@ pub(super) async fn answer_chunk(
     };
 
     // Enforce 20k chunks/min rate limit (429) and project daily / app monthly byte budgets (204 stop).
+    // Charge full staged wire bytes (envelope line + newline + payload), matching Node's `stagedBody.length`.
     let staged_chunk_count = i64::try_from(staged.len()).unwrap_or(0);
-    let staged_payload_bytes: i64 = staged
+    let staged_wire_bytes: i64 = staged
         .iter()
-        .map(|f| i64::try_from(f.envelope.payload_bytes).unwrap_or(0))
+        .map(|f| i64::try_from(f.wire_bytes).unwrap_or(0))
         .fold(0i64, i64::saturating_add);
     if staged_chunk_count > 0 {
         if let Err(limit_decision) = state
@@ -525,7 +526,7 @@ pub(super) async fn answer_chunk(
                     project_id: &key_policy.project_id,
                     policy: &accepted,
                     chunk_count: staged_chunk_count,
-                    bytes: staged_payload_bytes,
+                    bytes: staged_wire_bytes,
                     max_daily_bytes: state.settings.max_bytes_per_project_per_day,
                     now: Utc::now(),
                 },

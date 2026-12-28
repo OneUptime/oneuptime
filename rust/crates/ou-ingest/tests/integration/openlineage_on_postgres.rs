@@ -5,7 +5,7 @@ use crate::production_stores::{insert_project, insert_watched_store, own_cache};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::testing::ToldWorkflows;
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, InMemoryTelemetryKeyStore, MemoryIngestBuffer, SheddingController,
@@ -306,5 +306,72 @@ async fn the_first_events_of_a_job_that_come_at_once_are_all_recorded() -> TestR
         assert_eq!(answer?, (StatusCode::OK, json!({ "accepted": 1 })));
     }
     assert_eq!(runs(&pool, project).await?, [("new_job".to_string(), 5)]);
+    Ok(())
+}
+
+/// Regression for #21762: OpenLineage START/COMPLETE events whose `eventTime` and
+/// `nominalStartTime` omit a timezone (e.g. Python naive `isoformat()`) are parsed as UTC so
+/// the run retains its start time, duration, and scheduled time instead of collapsing to arrival.
+#[tokio::test]
+async fn openlineage_run_without_timezone_keeps_event_time_duration_and_schedule() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = insert_project(&pool, false).await?;
+    let (app, _) = server(&pool, project);
+
+    let now = Utc::now();
+    let started_expected = now - ChronoDuration::hours(5);
+    let completed_expected = started_expected + ChronoDuration::minutes(42);
+    let scheduled_expected = started_expected - ChronoDuration::minutes(5);
+    let fmt_naive = |dt: DateTime<Utc>| dt.format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
+
+    let run_id = Uuid::new_v4();
+    let payload = json!([
+        {
+            "eventType": "START",
+            "eventTime": fmt_naive(started_expected),
+            "run": {
+                "runId": run_id.to_string(),
+                "facets": {
+                    "nominalTime": {
+                        "nominalStartTime": fmt_naive(scheduled_expected),
+                    }
+                }
+            },
+            "job": { "namespace": "airflow://prod", "name": "naive_tz_job" }
+        },
+        {
+            "eventType": "COMPLETE",
+            "eventTime": fmt_naive(completed_expected),
+            "run": { "runId": run_id.to_string() },
+            "job": { "namespace": "airflow://prod", "name": "naive_tz_job" }
+        }
+    ]);
+    let (status, answer) = send(&app, &payload).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({ "accepted": 2 })));
+
+    type PipelineRunTimes = (
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<i32>,
+        Option<DateTime<Utc>>,
+    );
+    let row: PipelineRunTimes = sqlx::query_as(
+        r#"SELECT "startedAt", "endedAt", "durationInSeconds", "scheduledAt"
+           FROM "DataPipelineRun"
+           WHERE "projectId" = $1 AND "runId" = $2"#,
+    )
+    .bind(project)
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await?;
+
+    let (started, completed, duration_secs, scheduled) = row;
+    let started = started.ok_or("startedAt missing")?;
+    let completed = completed.ok_or("completedAt missing")?;
+    let scheduled = scheduled.ok_or("scheduledAt missing for naive nominalStartTime")?;
+    assert!((started - started_expected).num_seconds().abs() <= 1);
+    assert!((completed - completed_expected).num_seconds().abs() <= 1);
+    assert!((scheduled - scheduled_expected).num_seconds().abs() <= 1);
+    assert_eq!(duration_secs, Some(42 * 60));
     Ok(())
 }

@@ -379,6 +379,8 @@ pub struct ParsedSessionReplayFrame {
     /// Already-decompressed payload bytes populated during `SessionReplayEnvelopeParser::parse`
     /// for gzipped frames so downstream storage never decompresses the same frame twice.
     pub decompressed_payload: Option<Vec<u8>>,
+    /// Exact uploaded wire length of this frame (envelope JSON line + newline + payload bytes).
+    pub wire_bytes: usize,
 }
 
 /// Frame excluded due to out-of-bounds chunk offsets while sibling frames survive.
@@ -602,6 +604,7 @@ impl SessionReplayEnvelopeParser {
                 envelope,
                 payload: payload_slice.to_vec(),
                 decompressed_payload,
+                wire_bytes: payload_end.saturating_sub(offset),
             });
             total_payload_bytes = total_payload_bytes.saturating_add(declared_bytes);
             offset = payload_end;

@@ -315,16 +315,8 @@ fn read_number(value: Option<&Value>) -> Option<f64> {
 
 /// `readDate`: a moment `Date.parse` reads, to the millisecond as a `Date` holds it.
 fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = value.and_then(Value::as_str)?.trim();
-    let at = DateTime::parse_from_rfc3339(text)
-        .map(|date| date.with_timezone(&Utc))
-        .ok()
-        .or_else(|| {
-            // dbt writes `2026-12-16T10:00:00.123456Z`; an older one leaves the zone out.
-            chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-                .ok()
-                .map(|naive| naive.and_utc())
-        })?;
+    let text = value.and_then(Value::as_str)?;
+    let at = crate::secondary_stores::parse_external_timestamp(text)?;
     DateTime::from_timestamp_millis(at.timestamp_millis())
 }
 

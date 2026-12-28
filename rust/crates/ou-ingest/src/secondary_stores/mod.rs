@@ -480,13 +480,62 @@ fn is_circuit_breaker_stop_ended_by(
     stopped_at.is_some_and(|stopped| run_started_at.timestamp_millis() > stopped.timestamp_millis())
 }
 
+/// Parses an external data-pipeline timestamp matching Node's `Date.parse` in UTC:
+/// RFC 3339, RFC 2822, offset date-times with space separator or optional seconds, and
+/// naive ISO date-times (`YYYY-MM-DD[T| ]HH:MM[:SS[.fff]]` or `YYYY-MM-DD`) treated as UTC.
+pub fn parse_external_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    // Normalize lowercase `t` separator in ISO strings (e.g. `2026-12-28t07:25:57.55`).
+    let normalized: std::borrow::Cow<'_, str> =
+        if trimmed.len() > 10 && trimmed.as_bytes()[10] == b't' {
+            let mut s = trimmed.to_string();
+            s.replace_range(10..11, "T");
+            std::borrow::Cow::Owned(s)
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        };
+    let text = normalized.as_ref();
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%dT%H:%M:%S%.f%#z",
+        "%Y-%m-%d %H:%M%#z",
+        "%Y-%m-%dT%H:%M%#z",
+    ] {
+        if let Ok(dt) = DateTime::parse_from_str(text, fmt) {
+            return Some(dt.with_timezone(&Utc));
+        }
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(text, fmt) {
+            return Some(naive.and_utc());
+        }
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return date.and_hms_opt(0, 0, 0).map(|naive| naive.and_utc());
+    }
+    None
+}
+
 /// Clamps an external producer timestamp to `[now - 30d, now + 5m]`, falling back to `now`
 /// when absent, unparseable, or far off (`OpenLineageEvent.ts` & `SyncWebhooks.ts`).
 fn clamp_event_time(raw: Option<&Value>, now: DateTime<Utc>) -> DateTime<Utc> {
     let parsed = raw
         .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+        .and_then(parse_external_timestamp);
     let now_ms = now.timestamp_millis();
     parsed
         .filter(|dt| {
@@ -533,9 +582,7 @@ fn read_openlineage_scheduled_at(
         .and_then(Value::as_object)?
         .get("nominalStartTime")
         .and_then(Value::as_str)?;
-    let dt = DateTime::parse_from_rfc3339(raw.trim())
-        .ok()?
-        .with_timezone(&Utc);
+    let dt = parse_external_timestamp(raw)?;
     (dt.timestamp_millis() <= event_time.timestamp_millis() + MAX_FUTURE_EVENT_SKEW_MS)
         .then_some(dt)
 }
@@ -714,3 +761,69 @@ mod pg_pipelines;
 
 use openlineage::{is_refused_for_good, OpenLineageFeed};
 use pg_pipelines::*;
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    #[test]
+    fn parse_external_timestamp_accepts_node_date_parse_formats() {
+        let expected_sec = Utc.with_ymd_and_hms(2026, 12, 28, 7, 25, 57).single();
+        let expected_min = Utc.with_ymd_and_hms(2026, 12, 28, 7, 25, 0).single();
+        let expected_day = Utc.with_ymd_and_hms(2026, 12, 28, 0, 0, 0).single();
+
+        // RFC 3339 with Z and numeric offset
+        assert_eq!(
+            parse_external_timestamp("2026-12-28T07:25:57Z"),
+            expected_sec
+        );
+        assert_eq!(
+            parse_external_timestamp("2026-12-28T09:25:57+02:00"),
+            expected_sec
+        );
+        // Naive ISO without timezone (Python datetime.isoformat(), treated as UTC)
+        let frac = parse_external_timestamp("2026-12-28T07:25:57.55");
+        assert_eq!(
+            frac.map(|dt| dt.timestamp_millis()),
+            expected_sec.map(|dt| dt.timestamp_millis() + 550)
+        );
+        assert_eq!(
+            parse_external_timestamp("2026-12-28t07:25:57"),
+            expected_sec
+        );
+        // Space separator and minutes-only
+        assert_eq!(
+            parse_external_timestamp("2026-12-28 07:25:57"),
+            expected_sec
+        );
+        assert_eq!(parse_external_timestamp("2026-12-28T07:25"), expected_min);
+        assert_eq!(parse_external_timestamp("2026-12-28 07:25"), expected_min);
+        // Date only
+        assert_eq!(parse_external_timestamp("2026-12-28"), expected_day);
+        // RFC 2822
+        assert_eq!(
+            parse_external_timestamp("Mon, 28 Dec 2026 07:25:57 +0000"),
+            expected_sec
+        );
+        // Blank / unreadable
+        assert_eq!(parse_external_timestamp(""), None);
+        assert_eq!(parse_external_timestamp("not-a-date"), None);
+
+        // clamp_event_time and read_openlineage_scheduled_at accept naive ISO timestamps
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 12, 0, 0).single();
+        if let (Some(now), Some(expected)) = (now, expected_sec) {
+            let clamped = clamp_event_time(Some(&json!("2026-12-28T07:25:57")), now);
+            assert_eq!(clamped, expected);
+            let facets = json!({
+                "nominalTime": { "nominalStartTime": "2026-12-28 07:20:57" }
+            });
+            let scheduled = read_openlineage_scheduled_at(facets.as_object(), expected);
+            assert_eq!(
+                scheduled,
+                Utc.with_ymd_and_hms(2026, 12, 28, 7, 20, 57).single()
+            );
+        }
+    }
+}

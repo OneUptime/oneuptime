@@ -864,21 +864,50 @@ fn normalize_static_case(path: &str) -> Option<String> {
     None
 }
 
-/// `path` as its route is looked for: without its trailing slashes, as Express finds a route
-/// whether its address ends in a slash or not. A folder of the docs' own files (`/docs/static/`)
-/// keeps its slash: asked for without one, it is answered with a redirect to its address with one,
-/// as `serve-static` answers it, so taking that slash off again would send a browser round in
-/// circles.
-pub(crate) fn without_trailing_slashes(path: &str) -> &str {
-    let is_docs_folder = path
+/// Collapses consecutive `/` characters in a request path into a single `/`,
+/// matching Express router mount normalization (`//otlp/v1/logs` -> `/otlp/v1/logs`,
+/// `/api//monitor/get-list` -> `/api/monitor/get-list`).
+fn collapse_slashes(path: &str) -> Cow<'_, str> {
+    if !path.contains("//") {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// `path` as its route is looked for: with runs of slashes collapsed and without its trailing
+/// slashes, as Express finds a route whether its address ends in a slash or doubles one. A folder
+/// of the docs' own files (`/docs/static/`) keeps its trailing slash: asked for without one, it
+/// is answered with a redirect to its address with one, as `serve-static` answers it, so taking
+/// that slash off again would send a browser round in circles.
+pub(crate) fn without_trailing_slashes(path: &str) -> Cow<'_, str> {
+    let collapsed = collapse_slashes(path);
+    let is_docs_folder = collapsed
         .strip_prefix("/docs/static/")
         .is_some_and(|folder| !folder.trim_matches('/').is_empty());
-    if path.len() <= 1 || is_docs_folder {
-        return path;
+    if collapsed.len() <= 1 || is_docs_folder {
+        return collapsed;
     }
-    match path.trim_end_matches('/') {
+    let stripped = match collapsed.trim_end_matches('/') {
         "" => "/",
         stripped => stripped,
+    };
+    if stripped == path {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(stripped.to_string())
     }
 }
 
@@ -903,7 +932,7 @@ fn under_its_new_name(path: &str) -> Option<String> {
 
 /// Normalizes a request path before Axum routing (Express default parity:
 /// neither `strict` nor `caseSensitive`):
-/// - Strips trailing slashes (`without_trailing_slashes`).
+/// - Collapses runs of `/` and strips trailing slashes (`without_trailing_slashes`).
 /// - Canonicalizes known static route segments case-insensitively while
 ///   preserving path parameters (secret keys, UUIDs, base64 tokens, slugs,
 ///   and asset filenames) in their exact original case.
@@ -913,11 +942,11 @@ pub fn normalize_path(path: &str) -> Cow<'_, str> {
     let trimmed = without_trailing_slashes(path);
     let has_case_to_settle = trimmed.bytes().any(|b| b.is_ascii_uppercase())
         || trimmed.contains("pusherservice")
-        || names_a_model_with_capitals(trimmed);
+        || names_a_model_with_capitals(&trimmed);
     let settled = if has_case_to_settle {
-        normalize_static_case(trimmed).map_or(Cow::Borrowed(trimmed), Cow::Owned)
+        normalize_static_case(&trimmed).map_or(trimmed, Cow::Owned)
     } else {
-        Cow::Borrowed(trimmed)
+        trimmed
     };
     under_its_new_name(&settled).map_or(settled, Cow::Owned)
 }
@@ -1314,11 +1343,12 @@ mod tests {
                 );
             }
         }
-        // As every other address: in capitals too, and with a slash at its end.
+        // As every other address: in capitals, with doubled slashes, and with a slash at its end.
         assert_eq!(
             normalize_path("/API/Runbook-Agent/AbC-1/Get-Item/"),
             "/api/runner/AbC-1/get-item"
         );
+        assert_eq!(normalize_path("/api//runbook-agent"), "/api/runner");
         // Another name that begins or ends alike, and the name in another place, stay.
         for other in [
             "/api/runbook-agents",
@@ -1328,7 +1358,6 @@ mod tests {
             "/api/runbook-agent-ingest/heartbeat",
             "/api/my-runbook-agent",
             "/api/monitor/runbook-agent",
-            "/api//runbook-agent",
             "/runbook-agent/get-list",
             "/runbook-agent-ingest/heartbeat",
         ] {
@@ -1925,6 +1954,71 @@ mod tests {
         assert_eq!(index_resp.status(), StatusCode::OK);
         let html = String::from_utf8(read_body(index_resp).await?)?;
         assert!(html.contains("Guide Index"), "{html}");
+        Ok(())
+    }
+
+    /// Regression for #21764: requests with doubled slashes (e.g. `https://host/` + `/otlp/v1/logs`)
+    /// reach the same route as single-slash requests without redirecting POST bodies.
+    #[tokio::test]
+    async fn doubled_slashes_reach_the_same_route_without_redirect() -> TestResult {
+        for (asked, expected) in [
+            ("//otlp/v1/logs", "/otlp/v1/logs"),
+            ("//syslog/v1/logs", "/syslog/v1/logs"),
+            ("/api//monitor/get-list", "/api/monitor/get-list"),
+            ("/probe-ingest//register", "/probe-ingest/register"),
+            (
+                "/workflow//trigger/Secret_Key",
+                "/workflow/trigger/Secret_Key",
+            ),
+            ("///API///Monitor///Get-List///", "/api/monitor/get-list"),
+            ("/docs/static/guide//", "/docs/static/guide/"),
+            ("///", "/"),
+        ] {
+            assert_eq!(normalize_path(asked), expected, "{asked}");
+        }
+
+        async fn echo(request: HttpRequest<Body>) -> Result<Json<Value>, StatusCode> {
+            let (parts, body) = request.into_parts();
+            let bytes = body.collect().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            Ok(Json(json!({
+                "uri": parts.uri.to_string(),
+                "body": String::from_utf8_lossy(&bytes.to_bytes()),
+            })))
+        }
+
+        let routes = Router::new()
+            .route("/otlp/v1/logs", post(echo))
+            .route("/syslog/v1/logs", post(echo))
+            .route("/api/monitor/get-list", post(echo))
+            .route("/probe-ingest/register", post(echo))
+            .route("/workflow/trigger/{key}", post(echo));
+        let app = wrap(routes, &default_settings());
+
+        for (sent_uri, expected_uri) in [
+            ("//otlp/v1/logs", "/otlp/v1/logs"),
+            (
+                "//otlp/v1/logs?src=https://a/b",
+                "/otlp/v1/logs?src=https://a/b",
+            ),
+            ("//syslog/v1/logs", "/syslog/v1/logs"),
+            ("/api//monitor/get-list", "/api/monitor/get-list"),
+            ("/probe-ingest//register", "/probe-ingest/register"),
+            ("/workflow//trigger/Key_AbC", "/workflow/trigger/Key_AbC"),
+        ] {
+            let req = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(sent_uri)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"ping":1}"#))?;
+            let resp = app.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::OK, "{sent_uri}");
+            let body: Value = serde_json::from_slice(&read_body(resp).await?)?;
+            assert_eq!(
+                body,
+                json!({ "uri": expected_uri, "body": r#"{"ping":1}"# }),
+                "{sent_uri}"
+            );
+        }
         Ok(())
     }
 }

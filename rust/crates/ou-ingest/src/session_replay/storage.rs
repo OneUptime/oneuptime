@@ -1391,6 +1391,7 @@ mod tests {
                     signals: SessionReplaySignalCounts::default(),
                     meta: None,
                 },
+                wire_bytes: payload.len(),
                 payload,
                 decompressed_payload: None,
             }
@@ -1509,6 +1510,7 @@ mod tests {
                     signals: SessionReplaySignalCounts::default(),
                     meta: None,
                 },
+                wire_bytes: payload.len(),
                 payload,
                 decompressed_payload: None,
             };
