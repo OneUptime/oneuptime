@@ -14,7 +14,7 @@
 
 use ou_db_pg::testing::store_record;
 use ou_db_pg::{
-    DbError, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
+    DbError, DeleteBy, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -884,5 +884,88 @@ async fn an_order_through_two_relations_is_for_who_reads_every_record() -> TestR
             .map_err(|words| DbError::NotAuthorized(words.to_string()));
         assert_eq!(found, expected, "{name} by {order} for {permissions:?}");
     }
+    Ok(())
+}
+
+/// Filtering a delete by a column the caller reads only on labelled records must narrow the delete
+/// to records carrying those labels, even when the caller holds project-wide Delete permission.
+#[tokio::test]
+async fn delete_filtered_by_label_restricted_column_only_deletes_matching_label_rows() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+
+    let labelled = object(json!({
+        "_id": INCIDENT_OF_PAYMENTS,
+        "version": 1,
+        "projectId": PROJECT,
+        "name": "Payments Monitor",
+        "slug": "payments-monitor",
+        "monitorType": "Manual",
+        "currentMonitorStatusId": STATE,
+        "incomingEmailCustomLocalPart": "secret-payments",
+    }));
+    let unlabelled = object(json!({
+        "_id": INCIDENT_OF_SECRET,
+        "version": 1,
+        "projectId": PROJECT,
+        "name": "Other Monitor",
+        "slug": "other-monitor",
+        "monitorType": "Manual",
+        "currentMonitorStatusId": STATE,
+        "incomingEmailCustomLocalPart": "secret-other",
+    }));
+    store_record(&pool, "Monitor", &labelled).await?;
+    store_record(&pool, "Monitor", &unlabelled).await?;
+    run(
+        &pool,
+        vec![format!(
+            "INSERT INTO \"MonitorLabel\" (\"monitorId\", \"labelId\") VALUES ('{INCIDENT_OF_PAYMENTS}', '{PAYMENTS}')"
+        )],
+    )
+    .await?;
+
+    let writer = caller(vec![
+        UserPermission::allow("Viewer"),
+        UserPermission::allow("DeleteProjectMonitor"),
+        UserPermission::allow("EditProjectMonitor").with_labels([PAYMENTS]),
+    ]);
+    let monitor_table = table("Monitor")?;
+
+    // Filtering by the unlabelled monitor's restricted column value must not match or delete it.
+    let missed = service
+        .delete_by(
+            monitor_table,
+            DeleteBy::new(
+                object(json!({ "incomingEmailCustomLocalPart": "secret-other" })),
+                writer.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(missed, 0);
+
+    // Prefix filter matching both rows must only delete the labelled row the caller may read
+    // `incomingEmailCustomLocalPart` on.
+    let matched = service
+        .delete_by(
+            monitor_table,
+            DeleteBy::new(
+                object(json!({
+                    "incomingEmailCustomLocalPart": { "_type": "Search", "value": "secret-" }
+                })),
+                writer,
+            ),
+        )
+        .await?;
+    assert_eq!(matched, 1);
+
+    let remaining = rows(
+        &service,
+        "Monitor",
+        (json!({}), json!({ "_id": true })),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(remaining, json!([{ "_id": INCIDENT_OF_SECRET }]));
     Ok(())
 }

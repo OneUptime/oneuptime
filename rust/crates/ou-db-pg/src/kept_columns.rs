@@ -405,11 +405,33 @@ fn columns_compared(query: &Map<String, Value>, named: &mut Vec<String>) {
     }
 }
 
-/// What a read of `table` filtered by `query` is narrowed to beside its own grants: for each column
-/// the query compares that the caller reads on fewer records than the read reaches, the records
-/// they read it on - the ones they or that column's teams own, or the ones carrying one of its
-/// labels (and those its owned grants reach beside them). A match on such a column says what it
-/// holds on the records it is left out of (Node's `BasePermission.addRecordScopeToQuery`, by
+fn label_grant_predicate(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+    owned_by: &impl Fn(BTreeSet<Uuid>) -> ScopePredicate,
+) -> Option<ScopePredicate> {
+    let grant = kept_to_labels(table, column, props, held)?;
+    let (join_table, source_fk, target_fk) = label_join_of(table)?;
+    let carrying = ScopePredicate::HasAnyLabel {
+        join_table,
+        source_fk,
+        target_fk,
+        label_ids: grant.label_ids.into_iter().collect(),
+    };
+    Some(match grant.owned_team_ids {
+        None => carrying,
+        Some(teams) => ScopePredicate::Or(vec![carrying, owned_by(teams)]),
+    })
+}
+
+/// What a query on `table` filtered by `query` is narrowed to beside its own grants: for each
+/// column the query compares that the caller reads on fewer records than their read reaches, the
+/// records they read it on - for a read, those they or that column's teams own, and for a read,
+/// update, or delete, those carrying one of its labels (and those its owned grants reach beside
+/// them). A match on such a column says what it holds on the records it is left out of (Node's
+/// `BasePermission.addRecordScopeToQuery`, by
 /// `OwnedScopePermission.getTeamListsOfColumnsKeptToOwnersNamed`, and `AccessControlPermission
 /// .getLabelGrantsForQuery`).
 pub(crate) fn query_narrowing(
@@ -417,8 +439,15 @@ pub(crate) fn query_narrowing(
     query: &Map<String, Value>,
     props: &InteractionProps,
     held: &HeldPermissions,
+    op: DatabaseRequestType,
 ) -> Vec<ScopePredicate> {
     if props.is_root || props.is_master_admin {
+        return Vec::new();
+    }
+    if !matches!(
+        op,
+        DatabaseRequestType::Read | DatabaseRequestType::Update | DatabaseRequestType::Delete
+    ) {
         return Vec::new();
     }
     let mut compared = Vec::new();
@@ -432,27 +461,19 @@ pub(crate) fn query_narrowing(
     };
     let mut predicates = Vec::new();
     for column in compared.iter().filter_map(|name| find_column(table, name)) {
-        let predicate = if let Some(teams) = kept_to_owners(table, column, props, held) {
-            owned_by(teams)
-        } else if let Some(grant) = kept_to_labels(table, column, props, held) {
-            let Some((join_table, source_fk, target_fk)) = label_join_of(table) else {
-                continue;
-            };
-            let carrying = ScopePredicate::HasAnyLabel {
-                join_table,
-                source_fk,
-                target_fk,
-                label_ids: grant.label_ids.into_iter().collect(),
-            };
-            match grant.owned_team_ids {
-                None => carrying,
-                Some(teams) => ScopePredicate::Or(vec![carrying, owned_by(teams)]),
+        let predicate = if op == DatabaseRequestType::Read {
+            if let Some(teams) = kept_to_owners(table, column, props, held) {
+                Some(owned_by(teams))
+            } else {
+                label_grant_predicate(table, column, props, held, &owned_by)
             }
         } else {
-            continue;
+            label_grant_predicate(table, column, props, held, &owned_by)
         };
-        if !predicates.contains(&predicate) {
-            predicates.push(predicate);
+        if let Some(predicate) = predicate {
+            if !predicates.contains(&predicate) {
+                predicates.push(predicate);
+            }
         }
     }
     predicates
@@ -748,7 +769,110 @@ mod tests {
     fn narrowing_of(rows: Vec<UserPermission>, query: Value) -> TestResult<Vec<ScopePredicate>> {
         let props = caller(rows);
         let query = query.as_object().cloned().unwrap_or_default();
-        Ok(query_narrowing(monitor()?, &query, &props, &held(&props)))
+        Ok(query_narrowing(
+            monitor()?,
+            &query,
+            &props,
+            &held(&props),
+            DatabaseRequestType::Read,
+        ))
+    }
+
+    #[test]
+    fn label_restricted_column_filter_narrows_update_and_delete() -> TestResult {
+        let engine = RbacEngine::default();
+        let table = monitor()?;
+        let by_address = json!({ ADDRESS: "desk" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let by_name = json!({ "name": "api" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+
+        // Caller reads and deletes every monitor in the project, but only reads `ADDRESS` on
+        // monitors carrying `PAYMENTS` (via label-scoped EditProjectMonitor).
+        let delete_caller = caller(vec![
+            UserPermission::allow("Viewer"),
+            UserPermission::allow("DeleteProjectMonitor"),
+            on_label("EditProjectMonitor", PAYMENTS),
+        ]);
+        let delete_checked = engine.check_query_permissions(
+            table,
+            &by_address,
+            None,
+            None,
+            &delete_caller,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        assert!(
+            delete_checked.branches.iter().all(|branch| {
+                branch.scope_predicates.iter().any(|pred| {
+                    matches!(pred, ScopePredicate::HasAnyLabel { label_ids, .. }
+                        if label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [PAYMENTS])
+                })
+            }),
+            "delete filtered by label-restricted column must narrow to PAYMENTS: {:?}",
+            delete_checked.branches
+        );
+
+        // Filtering a delete by a column readable across the whole project adds no label narrowing.
+        let delete_by_name = engine.check_query_permissions(
+            table,
+            &by_name,
+            None,
+            None,
+            &delete_caller,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        assert!(
+            delete_by_name
+                .branches
+                .iter()
+                .all(|branch| branch.scope_predicates.is_empty()),
+            "delete filtered by project-wide readable column should not narrow by label: {:?}",
+            delete_by_name.branches
+        );
+
+        // Label-restricted column filter narrows Update queries too.
+        let update_narrowing = query_narrowing(
+            table,
+            &by_address,
+            &delete_caller,
+            &held(&delete_caller),
+            DatabaseRequestType::Update,
+        );
+        assert!(
+            matches!(update_narrowing.as_slice(), [ScopePredicate::HasAnyLabel { label_ids, .. }]
+                if label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [PAYMENTS]),
+            "update filtered by label-restricted column must narrow to PAYMENTS: {update_narrowing:?}"
+        );
+
+        // Full check_update_permission carries the same label predicate through into branches.
+        let update_caller = caller(vec![
+            UserPermission::allow("Viewer"),
+            on_label("EditProjectMonitor", PAYMENTS),
+        ]);
+        let patch = json!({ "name": "renamed" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let update_checked =
+            engine.check_update_permission(table, &by_address, &patch, &update_caller)?;
+        assert!(
+            update_checked.branches.iter().all(|branch| {
+                branch.scope_predicates.iter().any(|pred| {
+                    matches!(pred, ScopePredicate::HasAnyLabel { label_ids, .. }
+                        if label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [PAYMENTS])
+                })
+            }),
+            "{:?}",
+            update_checked.branches
+        );
+        Ok(())
     }
 
     #[test]

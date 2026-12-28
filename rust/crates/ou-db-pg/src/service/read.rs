@@ -1400,6 +1400,7 @@ pub(super) fn apply_kept_columns_to_count_by_group_branches(
             pseudo_select,
             &branch_props,
             &branch_held,
+            DatabaseRequestType::Read,
         ));
         for pred in branch_narrow {
             if !branch.scope_predicates.contains(&pred) {
