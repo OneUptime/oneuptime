@@ -334,9 +334,11 @@ impl ModelHooks for RunnerHooks {
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let is_k8s_agent = is_kubernetes_agent_name(name);
+        let is_k8s_agent_name = is_kubernetes_agent_name(name);
+        let is_k8s_agent_row =
+            is_kubernetes_agent_runner_row(Some(name), create_by.data.get("hostInfo"));
 
-        if !create_by.props.is_root && is_k8s_agent {
+        if !create_by.props.is_root && is_k8s_agent_name {
             return Err(DbError::BadData(
                 "Runner names starting with 'kubernetes-agent/' are reserved for Kubernetes AI agents."
                     .to_string(),
@@ -413,7 +415,7 @@ impl ModelHooks for RunnerHooks {
             .unwrap_or(true);
 
         if is_project_default {
-            if is_k8s_agent {
+            if is_k8s_agent_row {
                 return Err(DbError::BadData(
                     "Kubernetes AI agent runners cannot be set as the project default runner."
                         .to_string(),
@@ -537,6 +539,7 @@ impl ModelHooks for RunnerHooks {
             ("_id".to_string(), Value::Bool(true)),
             ("projectId".to_string(), Value::Bool(true)),
             ("name".to_string(), Value::Bool(true)),
+            ("hostInfo".to_string(), Value::Bool(true)),
             ("isGlobalRunner".to_string(), Value::Bool(true)),
             ("isProjectDefault".to_string(), Value::Bool(true)),
             ("canRunRunbooks".to_string(), Value::Bool(true)),
@@ -547,7 +550,9 @@ impl ModelHooks for RunnerHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
 
+        let is_name_written = update_by.data.contains_key("name");
         let new_name = update_by.data.get("name").and_then(Value::as_str);
+        let new_host_info = update_by.data.get("hostInfo");
         let new_default = update_by
             .data
             .get("isProjectDefault")
@@ -568,7 +573,8 @@ impl ModelHooks for RunnerHooks {
                 continue;
             };
             let existing_name = row.get("name").and_then(Value::as_str).unwrap_or("");
-            let existing_is_k8s = is_kubernetes_agent_name(existing_name);
+            let existing_host_info = row.get("hostInfo");
+            let existing_is_k8s_name = is_kubernetes_agent_name(existing_name);
             let existing_global = row
                 .get("isGlobalRunner")
                 .and_then(Value::as_bool)
@@ -587,25 +593,31 @@ impl ModelHooks for RunnerHooks {
                 .unwrap_or(false);
 
             let effective_name = new_name.unwrap_or(existing_name);
-            let effective_is_k8s = is_kubernetes_agent_name(effective_name);
+            let renames = is_name_written && new_name != Some(existing_name);
+            let effective_is_k8s_name = is_kubernetes_agent_name(effective_name);
+            let is_k8s_agent_row =
+                is_kubernetes_agent_runner_row(Some(existing_name), existing_host_info)
+                    || is_kubernetes_agent_runner_row(
+                        Some(effective_name),
+                        new_host_info.or(existing_host_info),
+                    );
             let effective_default = new_default.unwrap_or(existing_default);
             let effective_runbooks = new_can_run_runbooks.unwrap_or(existing_runbooks);
             let effective_ai = new_can_run_ai.unwrap_or(existing_ai);
 
             if !update_by.props.is_root {
-                if !existing_is_k8s && effective_is_k8s {
+                if renames && existing_is_k8s_name {
+                    return Err(DbError::BadData(format!(
+                        "Runner \"{existing_name}\" is the in-cluster Runner the Kubernetes agent chart registered, and its name is how OneUptime recognises it, so it cannot be renamed. Use its description instead."
+                    )));
+                }
+                if renames && effective_is_k8s_name {
                     return Err(DbError::BadData(
                         "Runner names starting with 'kubernetes-agent/' are reserved for Kubernetes AI agents."
                             .to_string(),
                     ));
                 }
-                if existing_is_k8s && !effective_is_k8s {
-                    return Err(DbError::BadData(
-                        "Kubernetes AI agent runners cannot be renamed outside the 'kubernetes-agent/' prefix."
-                            .to_string(),
-                    ));
-                }
-                if effective_is_k8s && new_can_run_runbooks == Some(true) {
+                if is_k8s_agent_row && new_can_run_runbooks == Some(true) {
                     return Err(DbError::BadData(
                         "Kubernetes AI agent runners cannot have canRunRunbooks enabled."
                             .to_string(),
@@ -625,7 +637,7 @@ impl ModelHooks for RunnerHooks {
                         "Global runners cannot be set as the project default runner.".to_string(),
                     ));
                 }
-                if effective_is_k8s {
+                if is_k8s_agent_row {
                     return Err(DbError::BadData(
                         "Kubernetes AI agent runners cannot be set as the project default runner."
                             .to_string(),

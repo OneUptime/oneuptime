@@ -886,6 +886,158 @@ async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> 
     Ok(())
 }
 
+/// Regression test for #21716: any rename of a Kubernetes agent runner (`kubernetes-agent/<cluster>`)
+/// is refused (even within the `kubernetes-agent/` prefix or with extra whitespace), while posting
+/// the unchanged name still succeeds; and a runner identified as in-cluster via `hostInfo.kubernetes`
+/// cannot have `canRunRunbooks` or `isProjectDefault` enabled.
+#[tokio::test]
+async fn kubernetes_agent_runner_cannot_be_renamed_and_posture_guards_capabilities() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("Runner")?;
+    let owner = owner_props(&h);
+    let root = InteractionProps::root();
+
+    // 1. In-cluster runner registered by the kubernetes-agent chart (root create).
+    let k8s_runner = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "kubernetes-agent/auto-c1",
+                "canRunRunbooks": false,
+                "canRunAiCommands": true,
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let k8s_id = Uuid::parse_str(
+        k8s_runner
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing k8s runner _id")?,
+    )?;
+
+    // Every rename is refused: within prefix, to another cluster, outside prefix, or padded.
+    for new_name in [
+        "kubernetes-agent/auto-c1 (Europe)",
+        "kubernetes-agent/other",
+        "plain-runner",
+        " kubernetes-agent/auto-c1 ",
+    ] {
+        let renamed = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(k8s_id, row(json!({ "name": new_name })), owner.clone()),
+            )
+            .await;
+        assert!(
+            matches!(renamed, Err(DbError::BadData(ref msg)) if msg.contains("cannot be renamed")),
+            "expected rename refusal for {new_name:?}, got: {renamed:?}"
+        );
+    }
+
+    // Re-posting the exact stored name while updating description still saves.
+    assert_eq!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    k8s_id,
+                    row(json!({
+                        "name": "kubernetes-agent/auto-c1",
+                        "description": "Europe cluster"
+                    })),
+                    owner.clone(),
+                ),
+            )
+            .await?,
+        1
+    );
+
+    // 2. Runner with plain name but in-cluster `hostInfo.kubernetes` posture.
+    let posture_runner = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "cluster-agent-plain",
+                "canRunRunbooks": false,
+                "canRunAiCommands": true,
+                "hostInfo": {
+                    "kubernetes": {
+                        "inCluster": true,
+                        "clusterIdentifier": "cc"
+                    }
+                }
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let posture_id = Uuid::parse_str(
+        posture_runner
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing posture runner _id")?,
+    )?;
+
+    let enable_runbooks = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                posture_id,
+                row(json!({ "canRunRunbooks": true })),
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(enable_runbooks, Err(DbError::BadData(ref msg)) if msg.contains("canRunRunbooks")),
+        "expected canRunRunbooks refusal for in-cluster posture runner, got: {enable_runbooks:?}"
+    );
+
+    let set_default = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                posture_id,
+                row(json!({ "isProjectDefault": true })),
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(set_default, Err(DbError::BadData(ref msg)) if msg.contains("project default")),
+        "expected isProjectDefault refusal for in-cluster posture runner, got: {set_default:?}"
+    );
+
+    // Updating description on a posture-identified runner still succeeds.
+    assert_eq!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    posture_id,
+                    row(json!({ "description": "In-cluster kubectl runner" })),
+                    owner,
+                ),
+            )
+            .await?,
+        1
+    );
+
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 4. Workflow
 // ---------------------------------------------------------------------------
