@@ -19,7 +19,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{
@@ -3569,5 +3569,341 @@ async fn count_recent_metric_events_counts_counter_increases_and_service_version
     )
     .await?;
     assert_eq!((v2_good, v2_total), (20, 20));
+    Ok(())
+}
+
+/// Regression for #21733: on a Calendar Month Monitor Uptime SLO in Monitor Seconds Average mode,
+/// the error budget denominator scales with the number of measured monitors (matching rolling
+/// windows and the monthly report) instead of using one monitor's month seconds.
+#[tokio::test]
+async fn calendar_month_monitor_seconds_average_scales_budget_with_measured_monitors() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+
+    // December 2026 has 31 days (2,678,400 s). Evaluate on Dec 28 (27d elapsed, 4d left).
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-28T00:00:00Z")?.with_timezone(&Utc);
+    let oct_start =
+        chrono::DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")?.with_timezone(&Utc);
+    let outage_start =
+        chrono::DateTime::parse_from_rfc3339("2026-12-14T12:00:00Z")?.with_timezone(&Utc);
+    let outage_end = outage_start + chrono::Duration::minutes(5);
+
+    let project_id = seed_project(&pool).await?;
+    let (up_id, down_id) = seed_monitor_statuses(&pool, project_id).await?;
+
+    // Ten monitors, each down for 5 minutes (300 s) on Dec 14 at non-overlapping times.
+    let mut monitor_ids = Vec::with_capacity(10);
+    for idx in 0..10_i64 {
+        let mon_id = Uuid::new_v4();
+        let slug = format!("msa-mon-{idx}-{}", mon_id.simple());
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+                                      "currentMonitorStatusId", "disableActiveMonitoring", "isArchived",
+                                      "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'Manual', $5, false, false, $6, $6)"#,
+        )
+        .bind(mon_id)
+        .bind(project_id)
+        .bind(format!("Monitor {idx}"))
+        .bind(&slug)
+        .bind(up_id)
+        .bind(oct_start)
+        .execute(&pool)
+        .await?;
+
+        let shift = chrono::Duration::hours(idx);
+        for (status, starts, ends) in [
+            (up_id, oct_start, Some(outage_start + shift)),
+            (down_id, outage_start + shift, Some(outage_end + shift)),
+            (up_id, outage_end + shift, None),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorStatusTimeline"
+                     ("_id", "version", "projectId", "monitorId", "monitorStatusId",
+                      "startsAt", "endsAt", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $5, $5)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(mon_id)
+            .bind(status)
+            .bind(starts)
+            .bind(ends)
+            .execute(&pool)
+            .await?;
+        }
+        monitor_ids.push(mon_id);
+    }
+
+    let make_cal_slo = |name: &str, mode: &str| {
+        let pool = pool.clone();
+        let monitor_ids = monitor_ids.clone();
+        let name = name.to_string();
+        let mode = mode.to_string();
+        async move {
+            let slo_id = seed_slo(&pool, project_id, &name, "Monitor Uptime").await?;
+            sqlx::query(
+                r#"UPDATE "ServiceLevelObjective"
+                   SET "windowType" = 'Calendar Month',
+                       "multiMonitorMode" = $2,
+                       "targetPercentage" = 99.9,
+                       "timezone" = 'UTC'
+                   WHERE "_id" = $1"#,
+            )
+            .bind(slo_id)
+            .bind(&mode)
+            .execute(&pool)
+            .await?;
+            for &mon_id in &monitor_ids {
+                sqlx::query(
+                    r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+                       VALUES ($1, $2)"#,
+                )
+                .bind(slo_id)
+                .bind(mon_id)
+                .execute(&pool)
+                .await?;
+            }
+            Ok::<Uuid, Box<dyn std::error::Error + Send + Sync>>(slo_id)
+        }
+    };
+
+    let msa_slo = make_cal_slo("Fleet Calendar MSA", "Monitor Seconds Average").await?;
+    let any_slo = make_cal_slo("Fleet Calendar AnyDown", "Any Monitor Down").await?;
+
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, msa_slo, now)
+        .await
+        .map_err(|e| format!("evaluate MSA slo: {e}"))?;
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, any_slo, now)
+        .await
+        .map_err(|e| format!("evaluate AnyDown slo: {e}"))?;
+
+    let (msa_status, msa_total, msa_rem_pct): (String, f64, f64) = sqlx::query_as(
+        r#"SELECT "sloStatus", "errorBudgetTotalSeconds"::float8, "errorBudgetRemainingPercentage"::float8
+           FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+    )
+    .bind(msa_slo)
+    .fetch_one(&pool)
+    .await?;
+
+    let expected_msa_budget = 10.0 * 31.0 * 86_400.0 * 0.001; // 26,784 s
+    let expected_used_pct = (3_000.0 / expected_msa_budget) * 100.0; // ~11.20%
+    assert_eq!(msa_status, "Healthy");
+    assert!(
+        (msa_total - expected_msa_budget).abs() < 1.0,
+        "expected MSA budget {expected_msa_budget}s, got {msa_total}s"
+    );
+    assert!(
+        (msa_rem_pct - (100.0 - expected_used_pct)).abs() < 0.1,
+        "expected ~{:.2}% remaining, got {msa_rem_pct:.2}%",
+        100.0 - expected_used_pct
+    );
+
+    // Any Monitor Down still gets one monitor's month budget (2,678.4 s) and exhausts on 3,000 s.
+    let (any_status, any_total): (String, f64) = sqlx::query_as(
+        r#"SELECT "sloStatus", "errorBudgetTotalSeconds"::float8
+           FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+    )
+    .bind(any_slo)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(any_status, "Budget Exhausted");
+    assert!((any_total - (31.0 * 86_400.0 * 0.001)).abs() < 1.0);
+
+    // Monthly report agrees with the overview (~11.20% used, OnTrack) for Monitor Seconds Average.
+    let config = ou_domain_platform::state::PlatformConfig::default();
+    config.set_now(Some(now));
+    let store = ou_domain_platform::pg_store::PgPlatformStore::new(pool.clone(), &config)
+        .with_clickhouse(ch.clone());
+    let state = ou_domain_platform::state::PlatformDomainState::with_components(
+        config,
+        Arc::new(store) as Arc<dyn ou_domain_platform::state::PlatformStore>,
+        Arc::new(ou_domain_platform::state::InMemoryDataSourceExecutor::default()),
+        Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
+    );
+    let app = crate::common::router(Arc::new(state));
+    let project_str = project_id.to_string();
+    let headers = crate::common::user_headers("ada", &project_str);
+    let resp = crate::common::send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/service-level-objective/{msa_slo}/monthly-report?months=1"),
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(resp.status, axum::http::StatusCode::OK);
+    let body = resp.json()?;
+    let month0 = &body["months"][0];
+    assert_eq!(month0["verdict"], "OnTrack");
+    let reported_used = month0["errorBudgetUsedPercentage"]
+        .as_f64()
+        .ok_or("missing errorBudgetUsedPercentage")?;
+    assert!(
+        (reported_used - expected_used_pct).abs() < 0.1,
+        "monthly report should match overview (~{expected_used_pct:.2}% used), got {reported_used:.2}%"
+    );
+    let total_used = body["total"]["errorBudgetUsedPercentage"]
+        .as_f64()
+        .ok_or("missing total errorBudgetUsedPercentage")?;
+    assert!(
+        (total_used - expected_used_pct).abs() < 0.1,
+        "monthly report total should match (~{expected_used_pct:.2}% used), got {total_used:.2}%"
+    );
+    Ok(())
+}
+
+/// Regression for #21734: at 00:03 on the 1st of a calendar month, the newest settled 5-minute
+/// step still belongs to the closing month, so an event SLO must keep measuring the closing month
+/// instead of flipping to Misconfigured and auto-resolving open burn rate alerts.
+#[tokio::test]
+async fn calendar_month_event_slo_keeps_status_and_burn_rate_alerts_at_start_of_month() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+
+    let project_id = seed_project(&pool).await?;
+    let _alert_state = seed_alert_states(&pool, project_id).await?;
+    let service_id = seed_service(&pool, project_id, "Checkout API").await?;
+    let slo_id = seed_slo(&pool, project_id, "Monthly Request SLO", "Request Success").await?;
+    measure_service(&pool, slo_id, service_id).await?;
+
+    sqlx::query(
+        r#"UPDATE "ServiceLevelObjective"
+           SET "windowType" = 'Calendar Month',
+               "targetPercentage" = 99.0,
+               "timezone" = 'UTC'
+           WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .execute(&pool)
+    .await?;
+
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule"
+             ("_id", "version", "projectId", "serviceLevelObjectiveId", "name", "burnRateThreshold",
+              "longWindowInMinutes", "shortWindowInMinutes", "isEnabled",
+              "shouldCreateAlert", "shouldCreateIncident", "autoResolveAlert", "autoResolveIncident",
+              "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Fast Burn', 2.0, 60, 5, true, true, false, true, false, NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .execute(&pool)
+    .await?;
+
+    // Anchor at the 1st of the current UTC month (00:00:00Z) so spans sit well inside ClickHouse TTL.
+    let today = Utc::now().date_naive();
+    let first_of_month = chrono::NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .ok_or("valid month start")?
+        .and_hms_opt(0, 0, 0)
+        .ok_or("valid midnight")?
+        .and_utc();
+
+    // Seed failing traffic (30% errors -> burn rate ~30x > 2x) across the last 20 minutes of the
+    // closing month so evaluation right before midnight exhausts the budget and opens an alert.
+    for offset_min in [20_i64, 15, 10, 5, 2] {
+        seed_spans_at(
+            &ch,
+            (project_id, service_id),
+            first_of_month - chrono::Duration::minutes(offset_min),
+            "POST /checkout",
+            20,
+            Some(3),
+        )
+        .await?;
+    }
+
+    // 1. Evaluate at 23:55:30 on the last day of the previous month: Budget Exhausted, alert opens.
+    let before_midnight =
+        first_of_month - chrono::Duration::minutes(4) - chrono::Duration::seconds(30);
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(
+        &deps,
+        project_id,
+        slo_id,
+        before_midnight,
+    )
+    .await
+    .map_err(|e| format!("eval before midnight: {e}"))?;
+
+    let status_before: String =
+        sqlx::query_scalar(r#"SELECT "sloStatus" FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
+            .bind(slo_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status_before, "Budget Exhausted");
+
+    let fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+    let open_alert_id = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT a."_id" FROM "Alert" a
+               JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
+               WHERE a."projectId" = $1 AND a."seriesFingerprint" = $2 AND s."isResolvedState" = false
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&fingerprint)
+        .fetch_optional(&pool)
+        .await
+    };
+    let opened_alert_id = open_alert_id()
+        .await?
+        .ok_or("burn rate alert should be open before midnight")?;
+
+    // 2. Evaluate at 00:03:00 on the 1st of the new month (counted_until = 00:00:00):
+    // Must stay Budget Exhausted (NOT Misconfigured) and keep the open burn-rate alert open!
+    let at_0003 = first_of_month + chrono::Duration::minutes(3);
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, slo_id, at_0003)
+        .await
+        .map_err(|e| format!("eval at 00:03: {e}"))?;
+
+    let status_at_0003: String =
+        sqlx::query_scalar(r#"SELECT "sloStatus" FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
+            .bind(slo_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        status_at_0003, "Budget Exhausted",
+        "SLO must not flip to Misconfigured at 00:03 on the 1st of a month"
+    );
+
+    let active_alert_at_0003 = open_alert_id().await?;
+    assert_eq!(
+        active_alert_at_0003,
+        Some(opened_alert_id),
+        "open burn rate alert must remain open at 00:03 on the 1st of a month"
+    );
+
+    // 3. Seed healthy spans in [00:00, 00:05) and evaluate at 00:07:30 (counted_until = 00:05:00):
+    // Now the first 5-minute step of the new month is settled, so the SLO rolls over cleanly.
+    seed_spans_at(
+        &ch,
+        (project_id, service_id),
+        first_of_month + chrono::Duration::minutes(2),
+        "POST /checkout",
+        25,
+        None,
+    )
+    .await?;
+    let at_0007 = first_of_month + chrono::Duration::minutes(7) + chrono::Duration::seconds(30);
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, slo_id, at_0007)
+        .await
+        .map_err(|e| format!("eval at 00:07: {e}"))?;
+
+    let (good_new_month, total_new_month, status_new_month, _): (
+        Option<i64>,
+        Option<i64>,
+        String,
+        Option<String>,
+    ) = request_counts(&pool, slo_id).await?;
+    assert_eq!(total_new_month, Some(25));
+    assert_eq!(good_new_month, Some(25));
+    assert_eq!(status_new_month, "Healthy");
+
     Ok(())
 }

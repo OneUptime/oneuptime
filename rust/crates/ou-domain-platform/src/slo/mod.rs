@@ -95,6 +95,9 @@ pub struct TimeSliResult {
     pub total_seconds: f64,
     /// Unrounded SLI percentage (`0..=100`, `100.0` when `total_seconds == 0.0`).
     pub sli_percentage: f64,
+    /// Number of attached monitors that contributed positive monitored time in the window.
+    #[serde(default)]
+    pub measured_monitors: usize,
 }
 
 /// Unrounded event-based SLI result (Request Success, Request Latency, or Metric).
@@ -367,6 +370,7 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
             bad_seconds: 0.0,
             total_seconds: 0.0,
             sli_percentage: 100.0,
+            measured_monitors: 0,
         };
     }
 
@@ -377,10 +381,14 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
             let mut all_monitored = Vec::new();
             let mut all_downtime = Vec::new();
             let mut earliest: Option<DateTime<Utc>> = None;
+            let mut measured_monitors: usize = 0;
 
             for mid in monitor_ids {
                 let (mon, down, e) =
                     extract_monitor_intervals(mid, timelines, &dt_set, window_start, clipped_end);
+                if sum_interval_seconds(&mon) > 0.0 {
+                    measured_monitors += 1;
+                }
                 all_monitored.extend(mon);
                 all_downtime.extend(down);
                 if let Some(ev) = e {
@@ -398,6 +406,7 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
                     bad_seconds: 0.0,
                     total_seconds: 0.0,
                     sli_percentage: 100.0,
+                    measured_monitors: 0,
                 };
             }
             let merged_downtime = merge_intervals(&all_downtime);
@@ -407,11 +416,13 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
                 bad_seconds,
                 total_seconds,
                 sli_percentage,
+                measured_monitors,
             }
         }
         SloMultiMonitorMode::MonitorSecondsAverage => {
             let mut bad_seconds = 0.0;
             let mut total_seconds = 0.0;
+            let mut measured_monitors: usize = 0;
 
             for mid in monitor_ids {
                 let (mon, down, _) =
@@ -420,6 +431,7 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
                 if mon_sec <= 0.0 {
                     continue;
                 }
+                measured_monitors += 1;
                 let down_sec = sum_interval_seconds(&down).min(mon_sec);
                 total_seconds += mon_sec;
                 bad_seconds += down_sec;
@@ -430,12 +442,14 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
                     bad_seconds: 0.0,
                     total_seconds: 0.0,
                     sli_percentage: 100.0,
+                    measured_monitors: 0,
                 };
             }
             TimeSliResult {
                 bad_seconds,
                 total_seconds,
                 sli_percentage: (1.0 - bad_seconds / total_seconds) * 100.0,
+                measured_monitors,
             }
         }
     }

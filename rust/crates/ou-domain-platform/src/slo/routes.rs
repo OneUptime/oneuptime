@@ -340,6 +340,7 @@ struct MonthlyFigures {
     total: f64,
     bad: f64,
     sli_percentage: Option<f64>,
+    measured_monitors: usize,
 }
 
 /// Judged monthly report figures matching Node's `SloJudgedFigures`.
@@ -358,6 +359,7 @@ impl From<EventSliResult> for MonthlyFigures {
             total: counted.total_count as f64,
             bad: counted.total_count.saturating_sub(counted.good_count) as f64,
             sli_percentage: counted.sli_percentage,
+            measured_monitors: 1,
         }
     }
 }
@@ -384,6 +386,7 @@ fn uptime_figures(
         total: measured.total_seconds,
         bad: measured.bad_seconds,
         sli_percentage: (measured.total_seconds > 0.0).then_some(measured.sli_percentage),
+        measured_monitors: measured.measured_monitors,
     }
 }
 
@@ -463,15 +466,20 @@ fn figures_to_json(figures: JudgedMonthlyFigures) -> Map<String, Value> {
 fn sum_monthly_figures(items: &[MonthlyFigures]) -> MonthlyFigures {
     let mut total = 0.0;
     let mut bad = 0.0;
+    let mut measured_monitors = 0usize;
     for item in items {
         total += item.total;
         bad += item.bad;
+        if item.measured_monitors > 0 {
+            measured_monitors = item.measured_monitors;
+        }
     }
     let sli_percentage = (total > 0.0).then_some(((total - bad) / total) * 100.0);
     MonthlyFigures {
         total,
         bad,
         sli_percentage,
+        measured_monitors,
     }
 }
 
@@ -647,12 +655,19 @@ pub(super) async fn monthly_report_handler(
             })
             .collect()
     };
+    let is_monitor_seconds_average = !slo.sli_type.is_event_sli()
+        && slo.multi_monitor_mode == SloMultiMonitorMode::MonitorSecondsAverage;
     let months_json: Vec<Value> = month_windows
         .iter()
         .zip(&aggregate_figures)
         .map(|(&(start_utc, end_utc, is_mtd, seconds_left), &figures)| {
+            let remaining = if is_monitor_seconds_average {
+                seconds_left * (figures.measured_monitors.max(1) as f64)
+            } else {
+                seconds_left
+            };
             let judged =
-                judge_monthly_figures(figures, slo.target_percentage, unit, is_mtd, seconds_left);
+                judge_monthly_figures(figures, slo.target_percentage, unit, is_mtd, remaining);
             let mut row = figures_to_json(judged);
             row.insert("monthStart".to_string(), json!(iso_utc(start_utc)));
             row.insert("monthEnd".to_string(), json!(iso_utc(end_utc)));
@@ -661,12 +676,25 @@ pub(super) async fn monthly_report_handler(
         })
         .collect();
 
+    let summed_figures = sum_monthly_figures(&aggregate_figures);
+    let mtd_measured_monitors = month_windows
+        .iter()
+        .zip(&aggregate_figures)
+        .find(|((_, _, is_mtd, _), _)| *is_mtd)
+        .map(|(_, figs)| figs.measured_monitors)
+        .filter(|&count| count > 0)
+        .unwrap_or(summed_figures.measured_monitors);
+    let total_remaining = if is_monitor_seconds_average {
+        seconds_left_in_period * (mtd_measured_monitors.max(1) as f64)
+    } else {
+        seconds_left_in_period
+    };
     let judged_total = judge_monthly_figures(
-        sum_monthly_figures(&aggregate_figures),
+        summed_figures,
         slo.target_percentage,
         unit,
         includes_mtd,
-        seconds_left_in_period,
+        total_remaining,
     );
     let mut total_obj = figures_to_json(judged_total);
     total_obj.insert("includesMonthToDate".to_string(), json!(includes_mtd));

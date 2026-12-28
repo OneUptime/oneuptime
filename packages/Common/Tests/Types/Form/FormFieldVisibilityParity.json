@@ -1,0 +1,203 @@
+[
+  {
+    "name": "equals matches exact lowercase text",
+    "operator": "equals",
+    "expected": "yes",
+    "answer": "yes",
+    "visible": true
+  },
+  {
+    "name": "equals is case-insensitive on text",
+    "operator": "equals",
+    "expected": "yes",
+    "answer": "Yes",
+    "visible": true
+  },
+  {
+    "name": "equals trims and lowercases both sides",
+    "operator": "equals",
+    "expected": "  YES  ",
+    "answer": "  yes ",
+    "visible": true
+  },
+  {
+    "name": "equals matches Unicode case-insensitively",
+    "operator": "equals",
+    "expected": "ÜBER",
+    "answer": "über",
+    "visible": true
+  },
+  {
+    "name": "equals mismatches different text",
+    "operator": "equals",
+    "expected": "yes",
+    "answer": "no",
+    "visible": false
+  },
+  {
+    "name": "not-equals is false when case differs on matching text",
+    "operator": "not-equals",
+    "expected": "yes",
+    "answer": "Yes",
+    "visible": false
+  },
+  {
+    "name": "not-equals is true for different text",
+    "operator": "not-equals",
+    "expected": "yes",
+    "answer": "no",
+    "visible": true
+  },
+  {
+    "name": "equals matches trimmed case-insensitive entry inside array",
+    "operator": "equals",
+    "expected": "PROD",
+    "answer": ["staging", " prod "],
+    "visible": true
+  },
+  {
+    "name": "not-equals is false when array contains case-insensitive match",
+    "operator": "not-equals",
+    "expected": "prod",
+    "answer": ["staging", "PROD"],
+    "visible": false
+  },
+  {
+    "name": "equals matches number inside array",
+    "operator": "equals",
+    "expected": "42",
+    "answer": [10, 42],
+    "visible": true
+  },
+  {
+    "name": "equals matches boolean inside array case-insensitively",
+    "operator": "equals",
+    "expected": "TRUE",
+    "answer": [false, true],
+    "visible": true
+  },
+  {
+    "name": "equals matches scalar boolean case-insensitively",
+    "operator": "equals",
+    "expected": "TRUE",
+    "answer": true,
+    "visible": true
+  },
+  {
+    "name": "equals matches scalar number",
+    "operator": "equals",
+    "expected": "7",
+    "answer": 7,
+    "visible": true
+  },
+  {
+    "name": "equals with empty expected matches missing answer",
+    "operator": "equals",
+    "expected": "",
+    "missing": true,
+    "visible": true
+  },
+  {
+    "name": "equals with empty expected matches null answer",
+    "operator": "equals",
+    "expected": "",
+    "answer": null,
+    "visible": true
+  },
+  {
+    "name": "equals with empty expected does not match file object",
+    "operator": "equals",
+    "expected": "",
+    "answer": {
+      "name": "error.png",
+      "fileType": "image/png",
+      "data": "aGVsbG8="
+    },
+    "visible": false
+  },
+  {
+    "name": "not-equals with empty expected is true for file object",
+    "operator": "not-equals",
+    "expected": "",
+    "answer": {
+      "name": "error.png",
+      "fileType": "image/png",
+      "data": "aGVsbG8="
+    },
+    "visible": true
+  },
+  {
+    "name": "is-not-empty is true for a single file object",
+    "operator": "is-not-empty",
+    "answer": {
+      "name": "error.png",
+      "fileType": "image/png",
+      "data": "aGVsbG8="
+    },
+    "visible": true
+  },
+  {
+    "name": "is-empty is false for a single file object",
+    "operator": "is-empty",
+    "answer": {
+      "name": "error.png",
+      "fileType": "image/png",
+      "data": "aGVsbG8="
+    },
+    "visible": false
+  },
+  {
+    "name": "is-not-empty is true for a non-empty file array",
+    "operator": "is-not-empty",
+    "answer": [
+      {
+        "name": "error.png",
+        "fileType": "image/png",
+        "data": "aGVsbG8="
+      }
+    ],
+    "visible": true
+  },
+  {
+    "name": "is-empty is true for an empty array",
+    "operator": "is-empty",
+    "answer": [],
+    "visible": true
+  },
+  {
+    "name": "is-empty is true for false boolean",
+    "operator": "is-empty",
+    "answer": false,
+    "visible": true
+  },
+  {
+    "name": "is-not-empty is false for false boolean",
+    "operator": "is-not-empty",
+    "answer": false,
+    "visible": false
+  },
+  {
+    "name": "is-not-empty is true for zero number",
+    "operator": "is-not-empty",
+    "answer": 0,
+    "visible": true
+  },
+  {
+    "name": "is-empty is true for whitespace-only text",
+    "operator": "is-empty",
+    "answer": "   \t\n ",
+    "visible": true
+  },
+  {
+    "name": "is-empty is true for missing answer",
+    "operator": "is-empty",
+    "missing": true,
+    "visible": true
+  },
+  {
+    "name": "is-empty is true for null answer",
+    "operator": "is-empty",
+    "answer": null,
+    "visible": true
+  }
+]
