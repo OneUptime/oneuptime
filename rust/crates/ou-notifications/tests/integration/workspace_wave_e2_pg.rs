@@ -1383,6 +1383,7 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    ou_notifications::router::finish_slack_background_actions().await;
     let moved: Vec<String> = sqlx::query_scalar(
         r#"SELECT s."name" FROM "ScheduledMaintenanceStateTimeline" t
            JOIN "ScheduledMaintenanceState" s ON s."_id" = t."scheduledMaintenanceStateId"
@@ -1457,6 +1458,7 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         )
         .await?;
         assert_eq!(reply.status, StatusCode::OK);
+        ou_notifications::router::finish_slack_background_actions().await;
         Ok(reply)
     };
     let sent = |method: &str| -> Vec<Value> {
@@ -1464,8 +1466,15 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         let of_method = calls.iter().filter(|(called, _)| called == method);
         of_method.map(|(_, body)| body.clone()).collect()
     };
-    let r = interact(press("ApprovePublicNote", &signed)).await?;
-    assert!(r.text().contains("You approved it."), "got {}", r.text());
+    interact(press("ApprovePublicNote", &signed)).await?;
+    let approved_ephemeral = sent("chat.postEphemeral");
+    assert!(
+        approved_ephemeral.iter().any(|call| call["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("You approved it.")),
+        "got {approved_ephemeral:?}"
+    );
 
     // Reject asks why in a form, and says what came of it where the button was pressed. Without
     // a reason the form stays open.
@@ -1491,14 +1500,23 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     assert!(r.text().contains("Say why the public note is rejected"));
     interact(give_reason(" Name no vendor. ")).await?;
     let told = sent("chat.postEphemeral");
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0]["channel"], "C_OPS");
-    assert_eq!(told[0]["user"], "U_A4_APPROVER");
-    assert_eq!(told[0]["text"], "You rejected it.");
+    let rejected = told
+        .iter()
+        .find(|call| call["text"] == "You rejected it.")
+        .ok_or_else(|| format!("expected rejection ephemeral, got {told:?}"))?;
+    assert_eq!(rejected["channel"], "C_OPS");
+    assert_eq!(rejected["user"], "U_A4_APPROVER");
 
     // A button somebody changed decides nothing.
-    let r = interact(press("ApprovePublicNote", &format!("{signed}x"))).await?;
-    assert!(r.text().contains(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE));
+    interact(press("ApprovePublicNote", &format!("{signed}x"))).await?;
+    let after_tampered = sent("chat.postEphemeral");
+    assert!(
+        after_tampered.iter().any(|call| call["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE)),
+        "got {after_tampered:?}"
+    );
     let pressed = [
         "Approve",
         "StartReject",
@@ -1569,10 +1587,10 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
 #[tokio::test]
 async fn a_press_on_a_public_note_of_a_product_that_is_switched_off_says_so() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    // Nobody listens there.
-    let nowhere = "http://127.0.0.1:1";
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
     let teams = ("TENANT_OFF", "AAD_ADA");
-    let seeded = seed_workspace_project(&pool, "T_OFF", "U_ADA", teams.0, teams.1, nowhere).await?;
+    let seeded =
+        seed_workspace_project(&pool, "T_OFF", "U_ADA", teams.0, teams.1, &slack.base_url).await?;
     let signing_key = "the-signing-key";
     let note_presses = Arc::new(RecordedNotePresses::default());
     let service = Arc::new(PgService::new(
@@ -1582,7 +1600,7 @@ async fn a_press_on_a_public_note_of_a_product_that_is_switched_off_says_so() ->
     let products = ServerProducts::new(Arc::clone(&service), "monitors", false);
     let state = NotificationRouterState {
         slack_signing_secret: Some(SLACK_SECRET.to_owned()),
-        slack_client: Some(Arc::new(SlackClient::new(nowhere, false))),
+        slack_client: Some(Arc::new(SlackClient::new(slack.base_url.clone(), false))),
         token_signing_key: Some(signing_key.to_owned()),
         public_note_approvals: Some(Arc::clone(&note_presses) as _),
         server_products: Some(products),
@@ -1603,17 +1621,24 @@ async fn a_press_on_a_public_note_of_a_product_that_is_switched_off_says_so() ->
     };
     let note = encode_public_note_approval_value(&note, signing_key);
     for (at, account) in [(1, "U_ADA"), (2, "U_NOBODY")] {
+        let before = slack.requests().len();
         let press = json!({
             "type": "block_actions",
             "team": { "id": "T_OFF" },
             "user": { "id": account },
             "channel": { "id": "C_OPS" },
+            "response_url": format!("{}/response-off", slack.base_url),
             "actions": [{ "action_id": "ApprovePublicNote", "value": note }]
         });
         let (path, sent) = ("/api/slack/actions", press.to_string());
         let told = signed_slack(&app, path, "application/json", &sent, at).await?;
         assert_eq!(told.status, StatusCode::OK);
-        let told = told.text();
+        ou_notifications::router::finish_slack_background_actions().await;
+        let requests = slack.requests();
+        let posted = requests
+            .get(before)
+            .ok_or_else(|| format!("{account}: expected response_url reply"))?;
+        let told = String::from_utf8_lossy(&posted.body);
         let off = "Incidents is switched off on this server. A server admin can switch";
         assert!(told.contains(off), "{account}: {told}");
     }

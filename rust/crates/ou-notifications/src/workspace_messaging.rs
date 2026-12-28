@@ -575,6 +575,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         self.records.post_message(message).await
     }
 
+    async fn post_message_soon(&self, message: &WorkspaceMessage) {
+        self.records.post_message_soon(message).await;
+    }
+
     async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
         self.post_waiting(WaitingPosts::OfNewRecord(record), false)
             .await

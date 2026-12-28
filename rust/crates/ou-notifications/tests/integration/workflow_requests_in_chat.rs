@@ -165,7 +165,7 @@ async fn a_request_is_decided_for_whoever_pressed_in_slack() -> TestResult {
             "This button no longer works. Open the record in OneUptime instead.",
         ),
     ] {
-        let answer = press(&app, person, action_id, &value).await?;
+        let answer = press(&app, &slack, person, action_id, &value).await?;
         assert_eq!(message(&answer), told, "{action_id}");
     }
     assert!(requests.pressed.lock().is_empty());
@@ -173,7 +173,7 @@ async fn a_request_is_decided_for_whoever_pressed_in_slack() -> TestResult {
     for (approves, decided, told) in outcomes(world.responder) {
         *requests.decides.lock() = Some(decided);
         let (action_id, value) = button(world.project, approves, KEY);
-        let answer = press(&app, RESPONDER, action_id, &value).await?;
+        let answer = press(&app, &slack, RESPONDER, action_id, &value).await?;
         assert_eq!(message(&answer), told.replace("**", ""));
     }
     let handed_over = handed_over(world.project, world.responder);
