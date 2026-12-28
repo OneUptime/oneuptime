@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{SecondsFormat, Utc};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_http_kit::ProxyConfig;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::client::{
@@ -141,18 +141,6 @@ pub struct ExternalMcpServerConnectionCheck {
     pub tools_left_out: usize,
     /// How long the test took.
     pub duration_in_ms: u64,
-}
-
-impl Serialize for FailureKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl Serialize for McpTransport {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
 }
 
 /// `ExternalMcpServerCheck.describeConnected`.

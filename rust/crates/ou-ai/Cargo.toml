@@ -23,7 +23,6 @@ fred.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
-hyper.workspace = true
 ou-base-api.workspace = true
 # The plan's active monitor limit, as a create of a monitor says it (`setup_actions::plan_limits`).
 ou-billing.workspace = true
@@ -49,6 +48,8 @@ ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 # What a resource AI agent will make of a command, judged before it is queued (Node's
 # chokepoint): the same pure policy the agent enforces.
 ou-resource-policy.workspace = true
+# Shared MCP HTTP+SSE client, egress guard, OAuth token acquisition, and proxy validation rules.
+ou-runbook.workspace = true
 ou-runtime.workspace = true
 # The JavaScript number and text rules the feature flag cohorts are read and written by
 # (`feature_flags`), as Node's were.
@@ -100,8 +101,6 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # The reads the tests ask as Ask AI and an investigation ask them (tests only).
 ou-mcp.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
-# Test connection through a Runner runs the Runner's ingress and executor (tests only).
-ou-runbook.workspace = true
 # Test connection of an AI provider account asks a fake provider (tests only).
 ou-security-connectors = { workspace = true, features = ["testing"] }
 # What a request is answered with, and what the log says of it.
