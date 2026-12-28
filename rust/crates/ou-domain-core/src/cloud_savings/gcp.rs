@@ -18,9 +18,10 @@
 //! nothing outside them.
 
 use super::cloud::{
-    answer_to, capitalized, final_snapshot_name, js_number, js_string, json_answer, kept_text,
-    number_json, raw_answer_to, scrub, split_list, text_at, Answer, CloudError, ConnectionSettings,
-    FailureKind, RawAnswer, StepOutcome, ACTION_TAG_KEY,
+    answer_to, capitalized, final_snapshot_name, format_http_error, js_number, js_string,
+    json_answer, kept_text, number_json, plain_http_error_detail, raw_answer_to, scrub, split_list,
+    text_at, Answer, CloudError, ConnectionSettings, FailureKind, RawAnswer, StepOutcome,
+    ACTION_TAG_KEY,
 };
 use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{DELETE_IMAGE, DELETE_VOLUME, RELEASE_ADDRESS, RESIZE_INSTANCE, STOP_INSTANCE};
@@ -356,10 +357,10 @@ pub async fn request_json(
                     .map(|m| m.trim().to_string())
             })
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| text.chars().take(500).collect());
+            .unwrap_or_else(|| plain_http_error_detail(&text));
         return Err(CloudError::from_status(
             scrub(
-                &format!("{provider_title} {step} failed with HTTP {status}: {detail}"),
+                &format_http_error(provider_title, step, status, &detail),
                 &secrets,
             ),
             status,
@@ -540,13 +541,13 @@ pub async fn send_gcp_http(
         let error = CloudError::from_status(String::new(), status, scrub(&text, &[token]));
         let message = google_message(&error);
         let detail = if message.is_empty() {
-            text.chars().take(500).collect()
+            plain_http_error_detail(&text)
         } else {
             message
         };
         let failed = CloudError {
             message: scrub(
-                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {detail}"),
+                &format_http_error(PROVIDER_TITLE, step, status, &detail),
                 &[token],
             ),
             ..error
@@ -761,9 +762,14 @@ async fn request(
             "quotaExceeded" => error.kind = FailureKind::Other,
             _ => {}
         }
+        let detail = if message.is_empty() {
+            plain_http_error_detail(&text)
+        } else {
+            message
+        };
         return Err(CloudError {
             message: scrub(
-                &format!("{PROVIDER_TITLE} {step} failed with HTTP {status}: {message}"),
+                &format_http_error(PROVIDER_TITLE, step, status, &detail),
                 &[&call.token],
             ),
             ..error

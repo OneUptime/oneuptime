@@ -700,9 +700,24 @@ pub(super) fn format_search_http_error(status: u16, body_text: &str) -> String {
             }
             _ => None,
         });
-    match reason {
+    let plain = || {
+        let trimmed = body_text.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+            None
+        } else {
+            Some(
+                trimmed
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(500)
+                    .collect::<String>(),
+            )
+        }
+    };
+    match reason.or_else(plain) {
         Some(r) => format!("HTTP {status}: {r}"),
-        None if !body_text.is_empty() => format!("HTTP {status}: {body_text}"),
         None => format!("HTTP {status}"),
     }
 }
@@ -1723,5 +1738,38 @@ async fn fetch_search_group_documents(
         error: read_error,
         truncated_by_budget,
         is_out_of_room,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_search_http_error_filters_html_and_raw_json() {
+        assert_eq!(
+            format_search_http_error(403, r#"{"error":"forbidden"}"#),
+            "HTTP 403: forbidden"
+        );
+        assert_eq!(
+            format_search_http_error(
+                400,
+                r#"{"error":{"type":"parsing_exception","reason":"bad query"}}"#
+            ),
+            "HTTP 400: parsing_exception: bad query"
+        );
+        assert_eq!(
+            format_search_http_error(500, "plain failure"),
+            "HTTP 500: plain failure"
+        );
+        assert_eq!(
+            format_search_http_error(502, "<!DOCTYPE html><html><body>502</body></html>"),
+            "HTTP 502"
+        );
+        assert_eq!(
+            format_search_http_error(500, r#"{"status":500}"#),
+            "HTTP 500"
+        );
+        assert_eq!(format_search_http_error(502, ""), "HTTP 502");
     }
 }

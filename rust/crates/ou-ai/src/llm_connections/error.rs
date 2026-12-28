@@ -128,6 +128,36 @@ pub fn redact(text: &str, secret_values: &[String]) -> String {
     format!("{}{TRUNCATION_MARKER}", &redacted[..end])
 }
 
+/// Extracts stated plain-text refusal words from an LLM provider's non-2xx HTTP body
+/// (JSON `error.message`, `error.error`, `message`, `error`, `detail`, or plain non-markup text),
+/// omitting raw HTML pages and unstructured JSON blobs.
+fn extract_http_error_words(body: &str) -> String {
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(body) {
+        let nested = map
+            .get("error")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|err| {
+                err.get("message")
+                    .or_else(|| err.get("error"))
+                    .and_then(serde_json::Value::as_str)
+            });
+        let direct = nested
+            .or_else(|| map.get("message").and_then(serde_json::Value::as_str))
+            .or_else(|| map.get("error").and_then(serde_json::Value::as_str))
+            .or_else(|| map.get("detail").and_then(serde_json::Value::as_str));
+        return direct
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl LlmProviderError {
     /// A failure of `kind`, its message redacted with `secret_values`.
     pub fn new(message: &str, kind: FailureKind, secret_values: &[String]) -> Self {
@@ -140,7 +170,8 @@ impl LlmProviderError {
     }
 
     /// A provider's non-2xx answer (`LlmProviderError.from` of a transport HTTP failure):
-    /// classified by its status, its body named in the message.
+    /// classified by its status, its stated refusal words named in the message (never raw HTML
+    /// or unstructured JSON), and the redacted raw body kept in `response_body`.
     pub fn from_http(
         provider_title: &str,
         step: &str,
@@ -148,11 +179,14 @@ impl LlmProviderError {
         body: &str,
         secret_values: &[String],
     ) -> Self {
+        let detail = extract_http_error_words(body);
+        let raw_message = if detail.is_empty() {
+            format!("{provider_title} {step} failed with HTTP {status}.")
+        } else {
+            format!("{provider_title} {step} failed with HTTP {status}: {detail}")
+        };
         Self {
-            message: redact(
-                &format!("{provider_title} {step} failed with HTTP {status}: {body}"),
-                secret_values,
-            ),
+            message: redact(&raw_message, secret_values),
             kind: FailureKind::from_status(status),
             status_code: Some(status),
             response_body: Some(redact(body, secret_values)),
@@ -214,5 +248,45 @@ mod tests {
         let held = redact(&long, &[]);
         assert_eq!(held.len(), MAX_LLM_PROVIDER_ERROR_LENGTH);
         assert!(held.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[test]
+    fn from_http_extracts_json_error_words_and_omits_raw_html_and_json() {
+        let json_err = LlmProviderError::from_http(
+            "OpenAI",
+            "costs request",
+            401,
+            r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error"}}"#,
+            &[],
+        );
+        assert_eq!(
+            json_err.message,
+            "OpenAI costs request failed with HTTP 401: Incorrect API key provided."
+        );
+        assert!(json_err.response_body.is_some());
+
+        let html_err = LlmProviderError::from_http(
+            "Anthropic",
+            "usage request",
+            502,
+            "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+            &[],
+        );
+        assert_eq!(
+            html_err.message,
+            "Anthropic usage request failed with HTTP 502."
+        );
+
+        let unstructured_err = LlmProviderError::from_http(
+            "Google",
+            "costs request",
+            500,
+            r#"{"code":500,"ok":false}"#,
+            &[],
+        );
+        assert_eq!(
+            unstructured_err.message,
+            "Google costs request failed with HTTP 500."
+        );
     }
 }

@@ -241,12 +241,14 @@ impl ServerAwsIdentityCheck {
                 (true, false) => message,
                 (false, false) => format!("{code}: {message}"),
                 (false, true) => code.clone(),
-                (true, true) => text.chars().take(500).collect(),
+                (true, true) => plain_sts_body(&text),
             };
-            return Err(failure(
-                code,
-                format!("AWS sign-in check failed with HTTP {status}: {detail}"),
-            ));
+            let problem = if detail.is_empty() {
+                format!("AWS sign-in check failed with HTTP {status}.")
+            } else {
+                format!("AWS sign-in check failed with HTTP {status}: {detail}")
+            };
+            return Err(failure(code, problem));
         }
         let account = read_xml_element(&text, "Account").unwrap_or_default();
         if account.is_empty() {
@@ -276,6 +278,22 @@ fn scrub(text: &str, secrets: &[&str]) -> String {
         .fold(text.to_string(), |text, secret| {
             text.replace(secret, "[redacted]")
         })
+}
+
+/// Extracts stated plain-text refusal words from an STS error body, omitting raw XML/HTML
+/// markup and raw JSON blobs, collapsing whitespace, and capping length at 500 characters.
+fn plain_sts_body(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
 }
 
 #[cfg(test)]
@@ -406,10 +424,15 @@ mod tests {
                             "<ErrorResponse><Error><Code>InvalidClientTokenId</Code></Error></ErrorResponse>",
                         ),
                         2 => (StatusCode::BAD_GATEWAY, "raw gateway error text"),
-                        _ => (
+                        3 => (
                             StatusCode::OK,
                             "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:root</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
                         ),
+                        4 => (
+                            StatusCode::BAD_GATEWAY,
+                            "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+                        ),
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":500}"#),
                     }
                 }
             }
@@ -451,6 +474,20 @@ mod tests {
                 "mode {m}: {:?}",
                 ans.problem
             );
+        }
+
+        // Raw HTML and unstructured JSON never leak into the user-facing problem text.
+        for (m, expected_suffix) in [
+            (4, "AWS sign-in check failed with HTTP 502."),
+            (5, "AWS sign-in check failed with HTTP 500."),
+        ] {
+            mode.store(m, Ordering::SeqCst);
+            let ans = check.check(Some("us-east-1")).await;
+            assert!(!ans.is_signed_in);
+            let problem = ans.problem.as_deref().unwrap_or_default();
+            assert!(problem.ends_with(expected_suffix), "mode {m}: {problem:?}");
+            assert!(!problem.contains("<html>"), "mode {m}: {problem:?}");
+            assert!(!problem.contains(r#"{"error""#), "mode {m}: {problem:?}");
         }
 
         // Connection failure against closed port

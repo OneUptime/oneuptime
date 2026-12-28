@@ -235,6 +235,42 @@ fn unreadable(error: reqwest::Error) -> String {
     format!("Slack's answer could not be read: {why}.")
 }
 
+/// Extracts stated plain-text refusal words from a Slack incoming webhook error body
+/// (such as `no_service` or `invalid_payload`, or JSON `error`/`message`), omitting raw HTML
+/// markup and raw JSON blobs, collapsing whitespace, and capping at 500 characters.
+fn slack_webhook_error_words(body: &str) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) {
+        for key in ["error", "message"] {
+            if let Some(text) = map
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(500)
+                    .collect();
+            }
+        }
+        return String::new();
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
+}
+
 impl SlackClient {
     /// Creates a Slack client (pass `enforce_slack_hosts = true` in production).
     pub fn new(api_base_url: impl Into<String>, enforce_slack_hosts: bool) -> Self {
@@ -796,7 +832,7 @@ impl SlackClient {
             let body = resp.text().await.unwrap_or_default();
             return Err(SlackError::Api {
                 code: format!("HTTP {code}"),
-                message: body,
+                message: slack_webhook_error_words(&body),
             });
         }
         Ok(())
@@ -1501,5 +1537,29 @@ mod slack_client_unit_tests {
 
         srv.abort();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod incoming_webhook_error_tests {
+    use super::slack_webhook_error_words;
+
+    #[test]
+    fn slack_webhook_error_words_keeps_tokens_and_filters_html_and_raw_json() {
+        assert_eq!(slack_webhook_error_words("no_service"), "no_service");
+        assert_eq!(
+            slack_webhook_error_words("  invalid_payload  "),
+            "invalid_payload"
+        );
+        assert_eq!(
+            slack_webhook_error_words(r#"{"error":"channel_not_found"}"#),
+            "channel_not_found"
+        );
+        assert_eq!(
+            slack_webhook_error_words("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"),
+            ""
+        );
+        assert_eq!(slack_webhook_error_words(r#"{"ok":false,"code":500}"#), "");
+        assert_eq!(slack_webhook_error_words(&"a".repeat(600)).len(), 500);
     }
 }
