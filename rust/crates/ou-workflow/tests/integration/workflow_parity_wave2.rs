@@ -124,6 +124,7 @@ fn exec_req(workflow_id: String) -> ExecuteWorkflowRequest {
         caller_run_as: None,
         timeout_ms: None,
         fail_on_unresolved_references: false,
+        record_trigger_chain: Vec::new(),
     }
 }
 

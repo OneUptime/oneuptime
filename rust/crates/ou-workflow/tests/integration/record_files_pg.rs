@@ -214,6 +214,7 @@ impl Server {
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         };
         Ok(self.engine.execute(request).await?)
     }

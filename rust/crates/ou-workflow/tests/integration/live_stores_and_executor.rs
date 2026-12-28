@@ -540,6 +540,7 @@ async fn workflow_job_executor_runs_pg_queued_workflow_end_to_end_on_worker_runt
         .add_workflow_to_queue(RunRequest {
             workflow_id: wf_id.to_string(),
             return_values: json_map(json!({ "note": "live-pg" })),
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     let workflow_log_id = match queued {

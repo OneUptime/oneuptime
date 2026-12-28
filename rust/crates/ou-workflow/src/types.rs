@@ -532,6 +532,9 @@ pub struct ResumeState {
     pub component_return_values: BTreeMap<String, JsValue>,
     /// Unhandled error-port failures recorded prior to suspension.
     pub unhandled_step_failures: Vec<UnhandledStepFailure>,
+    /// Record-trigger workflow chain carried across Sleep / RequestApproval suspensions (#21709).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_trigger_chain: Vec<String>,
 }
 
 impl From<ResumeState> for Value {
@@ -546,12 +549,21 @@ impl From<ResumeState> for Value {
             .into_iter()
             .map(|failure| json!({ "componentId": failure.node_id, "title": failure.title }))
             .collect();
-        json!({
+        let mut obj = json!({
             "pendingStack": state.pending_stack,
             "executedComponents": state.executed_components,
             "componentReturnValues": values,
             "unhandledStepFailures": failures,
-        })
+        });
+        if !state.record_trigger_chain.is_empty() {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert(
+                    "recordTriggerChain".to_string(),
+                    json!(state.record_trigger_chain),
+                );
+            }
+        }
+        obj
     }
 }
 
@@ -591,11 +603,14 @@ impl TryFrom<Value> for ResumeState {
                 })
             })
             .collect();
+        let record_trigger_chain =
+            part("recordTriggerChain").map_or_else(|| Ok(Vec::new()), serde_json::from_value)?;
         Ok(Self {
             pending_stack,
             executed_components,
             component_return_values,
             unhandled_step_failures,
+            record_trigger_chain,
         })
     }
 }
@@ -682,6 +697,9 @@ pub struct ExecuteWorkflowRequest {
     /// Sub-workflow call chain for cycle & depth-10 enforcement.
     #[serde(default)]
     pub call_chain: Vec<String>,
+    /// Record-trigger workflow chain (oldest first) for stopping recursive record-write loops (#21709).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record_trigger_chain: Vec<String>,
     /// Optional single-step editor test node ID.
     pub run_only_component_id: Option<String>,
     /// Optional pinned step return values for single-step testing.

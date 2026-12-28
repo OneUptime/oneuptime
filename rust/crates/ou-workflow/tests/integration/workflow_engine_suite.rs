@@ -102,6 +102,7 @@ pub(crate) fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
         caller_run_as: None,
         timeout_ms: None,
         fail_on_unresolved_references: false,
+        record_trigger_chain: Vec::new(),
     }
 }
 

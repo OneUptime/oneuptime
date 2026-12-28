@@ -125,6 +125,7 @@ fn started_by_hand() -> ExecuteWorkflowRequest {
         caller_run_as: None,
         timeout_ms: None,
         fail_on_unresolved_references: false,
+        record_trigger_chain: Vec::new(),
     }
 }
 

@@ -373,6 +373,10 @@ pub struct WorkflowTriggerEvent {
     /// `customFields` changed (`UPDATED_CUSTOM_FIELDS_KEY`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_custom_fields: Option<Vec<String>>,
+    /// Workflow IDs that led to this write through record triggers (oldest first, including the
+    /// workflow that made the write). Empty when the write did not come from a workflow run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_chain: Vec<String>,
 }
 
 impl WorkflowTriggerEvent {
@@ -394,7 +398,14 @@ impl WorkflowTriggerEvent {
             is_part_of_create: false,
             heard_only_where_watched: false,
             updated_custom_fields: None,
+            trigger_chain: Vec::new(),
         }
+    }
+
+    /// Attaches the workflow record-trigger chain that led to this write (#21709).
+    pub(super) fn with_trigger_chain(mut self, chain: Vec<String>) -> Self {
+        self.trigger_chain = chain;
+        self
     }
 }
 

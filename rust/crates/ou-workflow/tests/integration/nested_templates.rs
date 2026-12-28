@@ -133,6 +133,7 @@ fn run_handing_on(value: &str) -> Result<WorkflowLogRecord, Box<dyn std::error::
                 caller_run_as: None,
                 timeout_ms: None,
                 fail_on_unresolved_references: false,
+                record_trigger_chain: Vec::new(),
             })
             .await
             .map_err(|error| error.to_string())

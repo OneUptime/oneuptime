@@ -148,6 +148,19 @@ impl WorkflowJobExecutor {
             })
             .unwrap_or_default();
 
+        let record_trigger_chain: Vec<String> = inner
+            .get("recordTriggerChain")
+            .or_else(|| inner.get("record_trigger_chain"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let run_only_component_id = inner
             .get("runOnlyComponentId")
             .or_else(|| inner.get("run_only_component_id"))
@@ -212,6 +225,7 @@ impl WorkflowJobExecutor {
             is_dry_run,
             pinned_step_outputs: Default::default(),
             call_chain,
+            record_trigger_chain,
             caller_run_as,
             run_only_component_id,
             timeout_ms,
@@ -504,6 +518,7 @@ mod tests {
             timeout_ms: None,
             fail_on_unresolved_references: false,
             started_by_user_id: Some("22222222-2222-4222-8222-222222222222".to_owned()),
+            record_trigger_chain: Vec::new(),
         };
         let enq = PgWorkflowQueue::build_enqueue_job(&QueuedWorkflowJob {
             request: req.clone(),

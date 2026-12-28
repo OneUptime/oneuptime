@@ -1090,6 +1090,7 @@ async fn run_workflow_once(
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?)
 }
@@ -1626,6 +1627,7 @@ async fn base_model_triggers_and_find_load_relations_with_rbac() -> TestResult {
             caller_run_as: None,
             timeout_ms: None,
             fail_on_unresolved_references: false,
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);

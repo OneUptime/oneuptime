@@ -138,7 +138,8 @@ impl PgService {
             return;
         };
         let (create, row) = (DatabaseRequestType::Create, row.clone());
-        let event = WorkflowTriggerEvent::of_write(table, create, record_id, tenant_id, row);
+        let event = WorkflowTriggerEvent::of_write(table, create, record_id, tenant_id, row)
+            .with_trigger_chain(on_create.create_by.props.effective_workflow_trigger_chain());
         let change = WorkflowChange::new(event);
         let started = emitter.emit_change(&change).await;
         if started.is_err() {

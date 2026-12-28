@@ -424,6 +424,12 @@ pub struct InteractionProps {
     /// its credential, never read from its body or headers, so no request sets it.
     #[serde(default)]
     pub workflow_run_as_audit: Option<WorkflowRunAsAudit>,
+    /// Workflow IDs that led to this write through record triggers (oldest first, including the
+    /// currently running workflow). Used by [`crate::WorkflowTriggerEmitter`] to stop recursive
+    /// workflow-write-workflow loops (#21709). Set only by the workflow engine and preserved across
+    /// [`Self::on_behalf_of`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflow_trigger_chain: Vec<String>,
     /// Where the write came from, when it was not the person's own hand. The server sets it on the
     /// write it makes; no request does, so a hook can rely on it (a request's `miscDataProps`, which
     /// reach the hooks as they were sent, cannot say so).
@@ -483,6 +489,7 @@ impl InteractionProps {
             workflow_id: None,
             workflow_name: None,
             workflow_run_as_audit: None,
+            workflow_trigger_chain: Vec::new(),
             write_source: None,
             request_origin: None,
             request_id: None,
@@ -536,6 +543,7 @@ impl InteractionProps {
             workflow_id: None,
             workflow_name: None,
             workflow_run_as_audit: None,
+            workflow_trigger_chain: Vec::new(),
             write_source: None,
             request_origin: None,
             request_id: None,
@@ -691,9 +699,24 @@ impl InteractionProps {
             workflow_id: self.workflow_id.clone(),
             workflow_name: self.workflow_name.clone(),
             workflow_run_as_audit: self.workflow_run_as_audit.clone(),
+            workflow_trigger_chain: self.workflow_trigger_chain.clone(),
             write_source: self.write_source,
             ..Self::root()
         }
+    }
+
+    /// Workflow IDs that led to a write made with these props (oldest first), used to bound
+    /// recursive record-triggered workflow chains (#21709).
+    pub fn effective_workflow_trigger_chain(&self) -> Vec<String> {
+        if !self.workflow_trigger_chain.is_empty() {
+            return self.workflow_trigger_chain.clone();
+        }
+        self.workflow_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| vec![id.to_ascii_lowercase()])
+            .unwrap_or_default()
     }
 
     /// A write OneUptime makes for the person `user_id`, recorded as theirs, where nothing is known

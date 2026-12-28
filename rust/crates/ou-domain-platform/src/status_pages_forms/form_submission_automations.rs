@@ -182,6 +182,7 @@ async fn start_submission_workflow(
             let run = RunRequest {
                 workflow_id: workflow_id.to_string(),
                 return_values: submission,
+                record_trigger_chain: Vec::new(),
             };
             runs.add_workflow_to_queue(run)
                 .await

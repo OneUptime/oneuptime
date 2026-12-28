@@ -216,6 +216,7 @@ fn request(id: &str, chain: Vec<String>, caller: Option<WorkflowRunAs>) -> Execu
         caller_run_as: caller,
         timeout_ms: None,
         fail_on_unresolved_references: false,
+        record_trigger_chain: Vec::new(),
     }
 }
 

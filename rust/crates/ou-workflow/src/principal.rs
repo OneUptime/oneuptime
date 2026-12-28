@@ -245,6 +245,9 @@ pub struct RunPrincipal {
     pub plan: Option<PlanType>,
     /// Whether the project's subscription is unpaid.
     pub is_subscription_unpaid: bool,
+    /// Workflow IDs that led to this run's writes through record triggers (oldest first, including
+    /// this workflow), used to stop recursive record-write loops (#21709).
+    pub record_trigger_chain: Vec<String>,
 }
 
 impl RunPrincipal {
@@ -283,6 +286,16 @@ impl RunPrincipal {
             .map(|permission| project_wide(permission))
             .collect();
         permissions.extend(grant.rows());
+        let workflow_trigger_chain = if self.record_trigger_chain.is_empty() {
+            let id = self.workflow_id.trim();
+            if id.is_empty() {
+                Vec::new()
+            } else {
+                vec![id.to_ascii_lowercase()]
+            }
+        } else {
+            self.record_trigger_chain.clone()
+        };
         let mut props = InteractionProps {
             tenant_id: Some(project_id.clone()),
             user_type: UserType::Workflow,
@@ -293,6 +306,7 @@ impl RunPrincipal {
             workflow_id: Some(self.workflow_id.to_lowercase()),
             workflow_name: self.workflow_name.clone(),
             workflow_run_as_audit: Some(grant.audit().into()),
+            workflow_trigger_chain,
             current_plan: self.plan,
             is_subscription_unpaid: self.is_subscription_unpaid,
             ..InteractionProps::default()

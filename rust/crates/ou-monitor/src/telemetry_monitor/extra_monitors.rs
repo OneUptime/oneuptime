@@ -402,6 +402,7 @@ impl IncomingEmailIngestJob {
                 Value::Object(values) => values,
                 _ => Map::new(),
             },
+            record_trigger_chain: Vec::new(),
         };
         match runs.add_run_to_queue(&run_id, run).await {
             Ok(_) => Ok(()),

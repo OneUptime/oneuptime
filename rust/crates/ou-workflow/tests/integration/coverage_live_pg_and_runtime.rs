@@ -1439,6 +1439,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: Uuid::new_v4().to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await,
         Err(RunQueueError::NotFound)
@@ -1447,6 +1448,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: wf_archived.to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await,
         Err(RunQueueError::Archived)
@@ -1455,6 +1457,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: wf_disabled.to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await,
         Err(RunQueueError::TurnedOff)
@@ -1472,6 +1475,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: wf_enabled.to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await,
         Err(RunQueueError::ProjectBlocked)
@@ -1489,6 +1493,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: wf_enabled.to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await?,
         QueuedRun::RefusedByPlan { .. }
@@ -1506,6 +1511,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         rq.add_workflow_to_queue(RunRequest {
             workflow_id: wf_enabled.to_string(),
             return_values: Map::new(),
+            record_trigger_chain: Vec::new(),
         })
         .await?,
         QueuedRun::RefusedByPlan { .. }
@@ -1523,6 +1529,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         .add_workflow_to_queue(RunRequest {
             workflow_id: wf_enabled.to_string(),
             return_values: map_of(json!({ "source": "test" })),
+            record_trigger_chain: Vec::new(),
         })
         .await?;
     assert!(matches!(first_sched, QueuedRun::Scheduled { .. }));
@@ -1561,6 +1568,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
         timeout_ms: None,
         started_by_user_id: None,
         fail_on_unresolved_references: false,
+        record_trigger_chain: Vec::new(),
     };
     assert!(
         enqueue_workflow_run(&mem_store, &mem_queue, req.clone(), None)
