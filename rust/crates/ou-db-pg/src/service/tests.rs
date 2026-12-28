@@ -4527,6 +4527,108 @@ async fn a_condition_brings_every_kind_of_value_into_a_statement(
     Ok(())
 }
 
+#[tokio::test]
+async fn non_root_scrypt_prefix_password_is_hashed_and_salted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let config = PgServiceConfig::default();
+    let secret = config.encryption_secret.clone();
+    let svc = PgService::new(exec.clone(), config);
+
+    let status_pages = find_pg_table("StatusPage").ok_or("StatusPage")?;
+    let mut member = InteractionProps::for_user(U1, Some(P1));
+    member.user_tenant_access_permission.insert(
+        P1.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+    );
+
+    let spoofed = "scrypt$N=16384,r=8,p=1$deadbeef";
+    let created = svc
+        .create(
+            status_pages,
+            row_of(json!({
+                "projectId": P1,
+                "name": "Public Status",
+                "masterPassword": { "_type": "HashedString", "value": spoofed, "isHashed": true },
+            })),
+            &member,
+            Vec::new(),
+        )
+        .await?;
+    let stored = exec.all_rows("StatusPage");
+    let stored_hash = stored[0]["masterPassword"]
+        .as_str()
+        .ok_or("masterPassword")?;
+    let stored_salt = stored[0]["masterPasswordSalt"]
+        .as_str()
+        .ok_or("masterPasswordSalt")?;
+    assert_ne!(
+        stored_hash, spoofed,
+        "non-root scrypt$ value must never be stored verbatim"
+    );
+    assert!(stored_hash.starts_with("scrypt$"), "{stored_hash}");
+    assert!(!stored_salt.is_empty());
+    assert!(ou_crypto::verify_password(
+        spoofed,
+        stored_hash,
+        Some(stored_salt),
+        &secret
+    )?);
+
+    // Updating as a non-root caller with a different scrypt$-prefixed value must also re-hash
+    // with a fresh salt rather than storing verbatim or leaving the previous salt untouched.
+    let id = validate_uuid(created.record["_id"].as_str().ok_or("_id")?)?;
+    let spoofed_update = "scrypt$N=2,r=1,p=1$00";
+    svc.update_one_by_id(
+        status_pages,
+        id,
+        row_of(json!({ "masterPassword": spoofed_update })),
+        None,
+        &member,
+    )
+    .await?;
+    let updated = exec.all_rows("StatusPage");
+    let updated_hash = updated[0]["masterPassword"]
+        .as_str()
+        .ok_or("updated masterPassword")?;
+    let updated_salt = updated[0]["masterPasswordSalt"]
+        .as_str()
+        .ok_or("updated masterPasswordSalt")?;
+    assert_ne!(updated_hash, spoofed_update);
+    assert_ne!(updated_salt, stored_salt);
+    assert!(ou_crypto::verify_password(
+        spoofed_update,
+        updated_hash,
+        Some(updated_salt),
+        &secret
+    )?);
+
+    // Root writes of pre-hashed scrypt$ values continue to pass through unchanged.
+    let root = InteractionProps::root();
+    let prehashed = "scrypt$N=16384,r=8,p=1$cafebabe";
+    svc.update_one_by_id(
+        status_pages,
+        id,
+        row_of(json!({
+            "masterPassword": prehashed,
+            "masterPasswordSalt": "root-provided-salt",
+        })),
+        None,
+        &root,
+    )
+    .await?;
+    let root_stored = exec.all_rows("StatusPage");
+    assert_eq!(root_stored[0]["masterPassword"], json!(prehashed));
+    assert_eq!(
+        root_stored[0]["masterPasswordSalt"],
+        json!("root-provided-salt")
+    );
+    Ok(())
+}
+
 #[test]
 fn a_condition_keeps_its_parameters_in_a_statement_that_has_others() -> Result<(), DbError> {
     let mut statement: sqlx::QueryBuilder<sqlx::Postgres> =

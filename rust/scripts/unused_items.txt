@@ -27,3 +27,6 @@ rust/crates/ou-domain-incidents/src/readiness/removal.rs
 
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
+
+rust/crates/ou-model-hooks/src/resource_defaults/status_page_users.rs
+  validate_new_password - leftover

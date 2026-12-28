@@ -23,7 +23,7 @@
 
 use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
-use crate::resource_defaults::validate_new_password;
+use crate::resource_defaults::validate_new_password_for;
 use crate::user_totp_auth::{
     assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
     ReauthenticationPurpose,
@@ -552,7 +552,7 @@ impl ModelHooks for AccountWriteHooks {
             self.confirmed(props, ReauthenticationPurpose::AdminChange)
                 .await?;
         }
-        validate_new_password(create_by.data.get("password"))?;
+        validate_new_password_for(create_by.data.get("password"), create_by.props.is_root)?;
         // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
         // even for `is_root` writes because team invitations create invited users as root.
         if let Some(checker) = &self.seat_limit_checker {
@@ -624,7 +624,7 @@ impl ModelHooks for AccountWriteHooks {
         {
             assert_may_change_local_sign_in(ctx, caller).await?;
         }
-        validate_new_password(update_by.data.get("password"))?;
+        validate_new_password_for(update_by.data.get("password"), update_by.props.is_root)?;
         self.assert_sign_in_change_is_confirmed(
             &props,
             &rows,
@@ -904,8 +904,87 @@ impl ModelHooks for ConfirmedByMasterAdminHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resource_defaults::{PrivateUserHooks, PrivateUserTableKind};
     use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use ou_schema_ir::find_pg_table;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn account_and_private_user_hooks_reject_non_root_spoofed_hashed_passwords(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(exec, PgServiceConfig::default());
+        let user_table = find_pg_table("User").ok_or("User")?;
+        let sp_user_table =
+            find_pg_table("StatusPagePrivateUser").ok_or("StatusPagePrivateUser")?;
+
+        let account_hooks = AccountWriteHooks::new(None, AccessChangeRelay::default());
+        let sp_hooks = PrivateUserHooks::new(PrivateUserTableKind::StatusPage);
+
+        let non_root = InteractionProps::for_user(
+            "22222222-2222-4222-8222-222222222222",
+            Some("11111111-1111-4111-8111-111111111111"),
+        );
+        let spoofed_values = [
+            json!({ "_type": "HashedString", "value": "short", "isHashed": true }),
+            json!("scrypt$short"),
+            json!("0".repeat(64)),
+        ];
+
+        for bad_pw in &spoofed_values {
+            let mut user_data = PgRow::new();
+            user_data.insert("password".to_string(), bad_pw.clone());
+            let err = account_hooks
+                .on_before_create(
+                    HookContext {
+                        service: &service,
+                        table: user_table,
+                    },
+                    CreateBy::new(user_data, non_root.clone()),
+                )
+                .await;
+            assert!(
+                matches!(err, Err(DbError::BadData(_))),
+                "AccountWriteHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+            );
+
+            let mut sp_data = PgRow::new();
+            sp_data.insert("email".to_string(), json!("reader@example.com"));
+            sp_data.insert("password".to_string(), bad_pw.clone());
+            let err = sp_hooks
+                .on_before_create(
+                    HookContext {
+                        service: &service,
+                        table: sp_user_table,
+                    },
+                    CreateBy::new(sp_data, non_root.clone()),
+                )
+                .await;
+            assert!(
+                matches!(err, Err(DbError::BadData(_))),
+                "PrivateUserHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+            );
+        }
+
+        // Root writes carrying pre-hashed values remain accepted.
+        let mut root_user_data = PgRow::new();
+        root_user_data.insert(
+            "password".to_string(),
+            json!("scrypt$N=16384,r=8,p=1$deadbeef"),
+        );
+        account_hooks
+            .on_before_create(
+                HookContext {
+                    service: &service,
+                    table: user_table,
+                },
+                CreateBy::new(root_user_data, InteractionProps::root()),
+            )
+            .await?;
+
+        Ok(())
+    }
 
     #[tokio::test]
     async fn account_write_helpers_and_debug_paths_cover_edges() {

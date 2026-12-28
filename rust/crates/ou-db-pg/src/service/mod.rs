@@ -651,6 +651,7 @@ impl PgService {
         table: &PgTableDescriptor,
         row: &mut PgRow,
         is_update: bool,
+        is_root: bool,
     ) -> Result<(), DbError> {
         /// Keyed lookup-hash sibling columns maintained beside encrypted secret columns
         /// (Node's `DatabaseService.writeLookupHashes` / `KEYED_LOOKUP_HASH_COLUMNS`).
@@ -757,18 +758,23 @@ impl PgService {
             if col.encrypted && !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
                 let cipher = encrypt(raw_str, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), Value::String(cipher));
-            } else if col.hashed && !raw_str.starts_with("scrypt$") {
+            } else if col.hashed && !(is_root && raw_str.starts_with("scrypt$")) {
                 // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
                 // for every hashed column there is (`password` -> `passwordSalt`,
-                // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless the write names one.
+                // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless a root write
+                // names one. Non-root writes always hash with a fresh salt, even if the value
+                // begins with `scrypt$`.
                 let salt_column = format!("{}Salt", col.name);
                 let hashed = if find_column(table, &salt_column).is_some() {
-                    let salt = row
-                        .get(&salt_column)
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(generate_password_salt);
+                    let salt = if is_root {
+                        row.get(&salt_column)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(generate_password_salt)
+                    } else {
+                        generate_password_salt()
+                    };
                     row.insert(salt_column, Value::String(salt.clone()));
                     hash_password(raw_str, &salt, self.key_of(table, col.name)?)
                         .map_err(database_error)?

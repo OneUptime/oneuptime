@@ -583,7 +583,7 @@ impl PgService {
         let is_change_of_a_caller = stamp_last_change(table, &mut patch, props);
         let switch_stamps = self.stamp_switch_attribution(table, &mut patch, props);
         let mut stored_patch = patch.clone();
-        self.protect_write_columns(table, &mut stored_patch, true)?;
+        self.protect_write_columns(table, &mut stored_patch, true, props.is_root)?;
         normalize_bytea_for_wire(table, &mut stored_patch);
 
         let rows: Vec<(Uuid, Vec<ScopedQueryBranch>)> = match single_pk_lookup_id(branches) {
@@ -1834,7 +1834,7 @@ impl PgService {
                 .check_update_permission(table, &id_query(id), &data, &props)?;
         let mut patch = checked.data;
         cut_longer_texts(table, &mut patch);
-        self.protect_write_columns(table, &mut patch, true)?;
+        self.protect_write_columns(table, &mut patch, true, true)?;
         normalize_bytea_for_wire(table, &mut patch);
         let columns: Vec<String> = patch.keys().cloned().collect();
         let compiled = compile_update(table, &checked.branches, &patch, &props)?;
