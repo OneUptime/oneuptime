@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceType};
+use ou_db_pg::workspace_messaging::{WaitingPosts, WorkspaceMessaging, WorkspaceType};
 use ou_notifications::workspace_bot_posts::{BotPost, PostBlock};
 use uuid::Uuid;
 
@@ -156,14 +156,15 @@ async fn a_channel_that_was_deleted_is_looked_for_again_once() -> TestResult {
         Some("C_OPS_2")
     );
 
-    // Deleted for good: looked for once by each message, and said not to be there.
+    // Deleted for good: looked for once, then remembered as missing for MISSING_CHANNEL_TTL so
+    // follow-up messages do not rescan conversations.list (#21685), while still logging not found.
     world.workspaces.lock().deleted.push("C_OPS_2".to_string());
     world.slack_has([]);
     engine.post_message(&note(&incident)).await;
     assert_eq!((world.pages_listed(), world.posted_in()), (1, vec![]));
     assert_eq!(world.kept(project, "ops").await?, None);
     engine.post_message(&note(&incident)).await;
-    assert_eq!((world.pages_listed(), world.posted_in()), (1, vec![]));
+    assert_eq!((world.pages_listed(), world.posted_in()), (0, vec![]));
     let not_sent = |why: &str| ("Error".to_string(), why.to_string());
     assert_eq!(
         world.log(project).await?,
@@ -199,5 +200,145 @@ async fn a_message_slack_asks_to_send_later_is_sent_later() -> TestResult {
     assert!(waited >= Duration::from_secs(5), "{waited:?}");
     assert_eq!((world.pages_listed(), world.posted_in().len()), (4, 3));
     assert_eq!(world.log(project).await?, [sent_to("C_OPS")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_channel_is_negatively_cached_coalesced_and_invalidated() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project("Acme").await?;
+    world.connect(project, "Slack", "xoxb-acme").await?;
+    world.rule(project, "Slack", "deleted-channel").await?;
+    let others = (0..2_400).map(|n| (format!("C{n:04}"), format!("team-{n}")));
+    world.slack_has(others);
+    world.workspaces.lock().list_delay = Duration::from_millis(25);
+
+    let incident = world.incident(project).await?;
+    // 10 concurrent messages targeting the missing channel coalesce into one 3-page scan (#21685).
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let engine = world.engine();
+        let message = note(&incident);
+        set.spawn(async move {
+            engine.post_message(&message).await;
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res?;
+    }
+    assert_eq!(world.pages_listed(), 3);
+    assert!(world.posted_in().is_empty());
+
+    // 10 subsequent messages hit the 10-minute negative cache: zero conversations.list calls.
+    world.workspaces.lock().list_delay = Duration::ZERO;
+    let engine = world.engine();
+    for _ in 0..10 {
+        engine.post_message(&note(&incident)).await;
+    }
+    assert_eq!(world.pages_listed(), 0);
+
+    // Clearing the negative cache (e.g. on rule save or channel list refresh) lets a newly created
+    // channel be discovered right away.
+    world.slack_has([channel("C_NEW_DELETED", "deleted-channel")]);
+    ou_notifications::slack::clear_missing_slack_channels(&world.pool, project).await;
+    engine.post_message(&note(&incident)).await;
+    assert_eq!(world.pages_listed(), 1);
+    assert_eq!(world.posted_in(), ["C_NEW_DELETED"]);
+
+    // An expired negative cache entry (older than 10 minutes) is ignored and rescans.
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = "miscData"
+               #- ARRAY['channelCache', 'deleted-channel']
+               || jsonb_build_object(
+                    'missingChannelCache',
+                    jsonb_build_object('deleted-channel', '2020-01-01T00:00:00.000Z')
+                  )
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(project)
+    .execute(&world.pool)
+    .await?;
+    engine.post_message(&note(&incident)).await;
+    assert_eq!(world.pages_listed(), 1);
+    assert_eq!(world.posted_in(), ["C_NEW_DELETED"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn long_retry_after_posts_known_channels_immediately_and_defers_remaining() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project("Acme").await?;
+    world.connect(project, "Slack", "xoxb-acme").await?;
+    // Seed #ops in channelCache so it is already known while #new-room is uncached.
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = "miscData" || '{"channelCache": {"ops": {"id": "C_OPS", "name": "ops"}}}'::jsonb
+           WHERE "projectId" = $1 AND "workspaceType" = 'Slack'"#,
+    )
+    .bind(project)
+    .execute(&world.pool)
+    .await?;
+    world.rule(project, "Slack", "ops,new-room").await?;
+    world.slack_has([channel("C_OPS", "ops"), channel("C_NEW_ROOM", "new-room")]);
+    world.workspaces.lock().retry_after_secs = Some(45);
+    world
+        .workspaces
+        .lock()
+        .too_many
+        .insert("/api/conversations.list", 1);
+
+    let incident = world.incident(project).await?;
+    let started = Instant::now();
+    let engine = world.engine();
+    engine.post_message(&note(&incident)).await;
+    let elapsed = started.elapsed();
+
+    // Must not sleep for 45s inside the worker slot, and #ops must post immediately (#21685).
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "expected fast return on 45s Retry-After, took {elapsed:?}"
+    );
+    assert_eq!(world.posted_in(), ["C_OPS"]);
+
+    // Wait briefly for the async `leave_to_job` enqueue task to insert the delayed job.
+    let mut delayed_job: Option<(String, f64, serde_json::Value)> = None;
+    for _ in 0..40 {
+        delayed_job = sqlx::query_as(
+            r#"SELECT "idempotency_key",
+                      EXTRACT(EPOCH FROM ("available_at" - NOW()))::float8,
+                      "payload"
+               FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp'
+                 AND "idempotency_key" LIKE 'workspace-posts-retry:%'
+               LIMIT 1"#,
+        )
+        .fetch_optional(&world.pool)
+        .await?;
+        if delayed_job.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (line, delay_secs, payload) =
+        delayed_job.ok_or("expected delayed WorkspacePostsOwed job")?;
+    assert!(
+        delay_secs >= 35.0,
+        "expected delayed Retry-After job >= 35s out, got {delay_secs}s"
+    );
+    assert_eq!(
+        payload["held"][0]["retryAfter"]["skipChannelIds"],
+        serde_json::json!([["Slack", "C_OPS"]])
+    );
+
+    // Once the retry window elapses and the delayed job runs, #new-room posts without duplicating #ops.
+    engine
+        .post_waiting(WaitingPosts::Owed(&line), false)
+        .await?;
+    assert_eq!(world.posted_in(), ["C_NEW_ROOM"]);
     Ok(())
 }

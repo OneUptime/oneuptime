@@ -184,8 +184,21 @@ impl RecordChannels {
         author_user_id: Option<&str>,
         outcomes: &mut Vec<PostOutcome>,
     ) -> Vec<PostedThread> {
+        self.send_part_with_rate_limit(record, connection, post, author_user_id, outcomes)
+            .await
+            .0
+    }
+
+    async fn send_part_with_rate_limit(
+        &self,
+        record: &WorkspaceRecord,
+        connection: &Connection,
+        post: &BotPost<'_>,
+        author_user_id: Option<&str>,
+        outcomes: &mut Vec<PostOutcome>,
+    ) -> (Vec<PostedThread>, Option<std::time::Duration>) {
         let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let sent = self
             .posts
@@ -193,7 +206,7 @@ impl RecordChannels {
             .await;
         self.log_posts(record, post, author_user_id, &sent).await;
         outcomes.extend(sent.outcome.iter().cloned());
-        sent.threads
+        (sent.threads, sent.retry_after)
     }
 
     /// Writes how the posts of one message about `record` went (`WorkspaceBrokenState
@@ -355,8 +368,22 @@ impl RecordChannels {
         message: &WorkspaceMessage,
         shown_in: &[(WorkspaceType, String)],
     ) -> Result<Vec<WorkspacePostedMessage>, Unread> {
+        self.post_retry(message, shown_in, 0).await
+    }
+
+    /// Posts a message deferred after a workspace `429 Retry-After` window (#21685), skipping
+    /// channels already delivered (`shown_in`) and capping chained deferrals.
+    pub(super) async fn post_retry(
+        &self,
+        message: &WorkspaceMessage,
+        shown_in: &[(WorkspaceType, String)],
+        retries: u32,
+    ) -> Result<Vec<WorkspacePostedMessage>, Unread> {
         match self.read(&message.record).await? {
-            Some(reads) => Ok(self.post_read(&reads, message, shown_in).await),
+            Some(reads) => {
+                self.post_read_with_retries(&reads, message, shown_in, retries)
+                    .await
+            }
             None => Ok(Vec::new()),
         }
     }
@@ -368,12 +395,25 @@ impl RecordChannels {
         message: &WorkspaceMessage,
         shown_in: &[(WorkspaceType, String)],
     ) -> Vec<WorkspacePostedMessage> {
+        self.post_read_with_retries(reads, message, shown_in, 0)
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn post_read_with_retries(
+        &self,
+        reads: &Reads,
+        message: &WorkspaceMessage,
+        shown_in: &[(WorkspaceType, String)],
+        retries: u32,
+    ) -> Result<Vec<WorkspacePostedMessage>, Unread> {
+        const MAX_RATE_LIMIT_DEFERRALS: u32 = 6;
         let record = &message.record;
         let mut channels = reads.facts.channels().to_vec();
         channels.extend(self.open_for_rules_that_now_match(reads).await);
         let destinations = reads.destinations(message, &channels);
         if destinations.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let card = if message
             .blocks
@@ -409,6 +449,7 @@ impl RecordChannels {
         let mut posted = Vec::new();
         // How each post went, written down once the message's every post is made (#12939).
         let mut outcomes: Vec<PostOutcome> = Vec::new();
+        let mut deferred_wait: Option<std::time::Duration> = None;
         for connection in &reads.connections {
             let workspace = connection.workspace_type;
             let here: Vec<&Destination> = destinations
@@ -470,8 +511,8 @@ impl RecordChannels {
                     rules: &rules,
                     ..BotPost::new(workspace, &blocks)
                 };
-                let sent = self
-                    .send_part(
+                let (sent, retry_after) = self
+                    .send_part_with_rate_limit(
                         record,
                         connection,
                         &post,
@@ -479,6 +520,12 @@ impl RecordChannels {
                         &mut outcomes,
                     )
                     .await;
+                if let Some(wait) = retry_after {
+                    deferred_wait = Some(match deferred_wait {
+                        Some(existing) => existing.max(wait),
+                        None => wait,
+                    });
+                }
                 if place.in_thread {
                     self.keep_thread_roots(record, workspace, &threads, &sent)
                         .await;
@@ -512,7 +559,26 @@ impl RecordChannels {
             }
         }
         self.record_posts(record, &outcomes).await;
-        posted
+        if let Some(wait) = deferred_wait {
+            let why = Unread::of("Slack")("rate limited (Retry-After)");
+            if retries >= MAX_RATE_LIMIT_DEFERRALS {
+                return Err(why);
+            }
+            let mut skip_channel_ids: Vec<(WorkspaceType, String)> = shown_in.to_vec();
+            for done in &posted {
+                let entry = (done.workspace_type, done.channel_id.clone());
+                if !skip_channel_ids.contains(&entry) {
+                    skip_channel_ids.push(entry);
+                }
+            }
+            let retry_owed = Owed::RetryAfter {
+                message: Box::new(message.clone()),
+                skip_channel_ids,
+                retries: retries + 1,
+            };
+            self.owe_after(&retry_owed, wait, &why);
+        }
+        Ok(posted)
     }
 
     /// Posts a message wherever a record's rules send updates of `kinds`, and keeps each post to

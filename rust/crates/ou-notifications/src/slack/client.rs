@@ -556,6 +556,17 @@ impl SlackClient {
             .map_err(|err| not_reached("Slack", err))?;
         let status = resp.status();
         if !status.is_success() {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let wait = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| {
+                        ou_http_kit::parse_retry_after(s, Utc::now(), Duration::from_secs(300))
+                    })
+                    .unwrap_or_else(|| Duration::from_secs(30));
+                return Err(format!("HTTP 429; Retry-After: {}", wait.as_secs()));
+            }
             return Err(format!("HTTP {}", status.as_u16()));
         }
         let body: Value = resp.json().await.map_err(unreadable)?;
@@ -592,6 +603,20 @@ impl SlackClient {
         // A non-2xx answer is its HTTP status whatever its body (an HTML page
         // from a proxy included), as Node reads an `HTTPErrorResponse`.
         if !status.is_success() {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let wait = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| {
+                        ou_http_kit::parse_retry_after(s, Utc::now(), Duration::from_secs(300))
+                    })
+                    .unwrap_or_else(|| Duration::from_secs(30));
+                return Err(SlackError::Api {
+                    code: "HTTP 429".to_owned(),
+                    message: format!("Retry-After: {}", wait.as_secs()),
+                });
+            }
             return Err(SlackError::Api {
                 code: format!("HTTP {}", status.as_u16()),
                 message: resp.text().await.unwrap_or_default(),
@@ -1023,9 +1048,18 @@ impl SlackClient {
         let url = format!("{}/{method}", self.api_base_url.trim_end_matches('/'));
         self.post_form_api(&url, auth_token, form)
             .await
-            .map_err(|code| SlackError::Api {
-                code: code.clone(),
-                message: code,
+            .map_err(|code| {
+                if let Some(rest) = code.strip_prefix("HTTP 429; ") {
+                    SlackError::Api {
+                        code: "HTTP 429".to_owned(),
+                        message: rest.to_owned(),
+                    }
+                } else {
+                    SlackError::Api {
+                        code: code.clone(),
+                        message: code,
+                    }
+                }
             })
     }
 

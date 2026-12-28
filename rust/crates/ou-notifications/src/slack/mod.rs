@@ -35,7 +35,9 @@ mod client;
 pub(crate) mod message;
 pub(crate) mod typed_text;
 
-pub use channel_names::{NamedSlackChannel, SlackChannelNames};
+pub use channel_names::{
+    clear_missing_slack_channels, NamedSlackChannel, SlackChannelNames, MISSING_CHANNELS_FIELD,
+};
 pub use client::*;
 
 const UPLOAD_ALT_TEXT_MAX_LENGTH: usize = 1_000;
@@ -75,6 +77,25 @@ pub enum SlackError {
     /// Slack was not reached, or gave no answer: why.
     #[error("{0}")]
     Transport(String),
+}
+
+impl SlackError {
+    /// If this error represents an HTTP 429 rate limit from Slack, returns the `Retry-After`
+    /// wait duration (or a 30-second fallback when Slack omitted the header) (#21685).
+    pub fn rate_limit_retry_after(&self) -> Option<std::time::Duration> {
+        let Self::Api { code, message } = self else {
+            return None;
+        };
+        if code.trim() != "HTTP 429" {
+            return None;
+        }
+        let secs = message
+            .strip_prefix("Retry-After:")
+            .and_then(|rest| rest.trim().parse::<u64>().ok())
+            .unwrap_or(30)
+            .clamp(1, 300);
+        Some(std::time::Duration::from_secs(secs))
+    }
 }
 
 /// Why a Slack message failed, as OneUptime Health > Delivery counts it: Slack's own error
