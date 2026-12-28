@@ -23,7 +23,7 @@ use crate::compliance::framework::{
 };
 use crate::compliance::node_benchmark_catalog::get_node_benchmark_control_info;
 use crate::compliance::node_benchmark_scoring::{
-    get_node_benchmark_check_result, get_node_benchmark_scope, get_node_finding,
+    get_node_benchmark_check_result, get_node_benchmark_scope_for_provider, get_node_finding,
     is_managed_node_benchmark_family, NodeBenchmarkScope,
 };
 use crate::compliance::nsa_cisa_hardening::{find_nsa_cisa_control, NsaCisaControl, NsaCisaSource};
@@ -424,7 +424,14 @@ fn get_pod_control_findings(
         let Some(security) = &pod.security else {
             continue;
         };
-        let details = check(security, &pod.namespace);
+        let mut details = check(security, &pod.namespace);
+        if security.truncated == Some(true) {
+            details.push(KubernetesComplianceDetail {
+                field: "spec.truncated".to_string(),
+                value: Some("true".to_string()),
+                ..KubernetesComplianceDetail::default()
+            });
+        }
         if details.is_empty() {
             continue;
         }
@@ -480,6 +487,16 @@ fn get_pod_control_findings(
             if details.len() < MAX_DETAILS_PER_FINDING {
                 set_detail(&mut details, detail);
             }
+        }
+        if security.truncated == Some(true) && details.len() < MAX_DETAILS_PER_FINDING {
+            set_detail(
+                &mut details,
+                KubernetesComplianceDetail {
+                    field: "spec.truncated".to_string(),
+                    value: Some("true".to_string()),
+                    ..KubernetesComplianceDetail::default()
+                },
+            );
         }
         if !details.is_empty() {
             findings.push(with_agent_component(
@@ -993,7 +1010,10 @@ pub fn score_kubernetes_framework(
         templates,
         pod_counts,
         workload_counts,
-        node_scope: get_node_benchmark_scope(snapshot.node_benchmarks.as_deref()),
+        node_scope: get_node_benchmark_scope_for_provider(
+            snapshot.node_benchmarks.as_deref(),
+            snapshot.provider.as_deref(),
+        ),
     };
     let mut failing_workloads: HashSet<String> = HashSet::new();
     // `failingByNamespace`: each namespace, as it first held a failing object.

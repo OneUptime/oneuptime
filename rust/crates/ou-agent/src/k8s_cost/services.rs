@@ -104,6 +104,30 @@ pub(super) fn ports_of(service: &Value) -> Vec<(String, u16)> {
     ports.collect()
 }
 
+/// Well-known cluster/cost/monitoring namespaces allowed during automatic cost-engine
+/// discovery so an unprivileged tenant namespace cannot hijack cost-engine selection.
+pub(super) const TRUSTED_COST_ENGINE_NAMESPACES: [&str; 10] = [
+    "kubecost",
+    "opencost",
+    "kube-system",
+    "monitoring",
+    "observability",
+    "finops",
+    "cost",
+    "costs",
+    "oneuptime",
+    "oneuptime-agent",
+];
+
+/// Whether auto-discovery may trust a cost engine Service in `namespace`.
+pub(super) fn is_trusted_engine_namespace(
+    namespace: &str,
+    bundled_namespace: Option<&str>,
+) -> bool {
+    TRUSTED_COST_ENGINE_NAMESPACES.contains(&namespace)
+        || bundled_namespace.is_some_and(|bundled| bundled == namespace)
+}
+
 /// The namespace and the name of the Service that `url` leads to, if it names one.
 pub(super) fn service_of_url(url: &str) -> Option<(String, String)> {
     let url = Url::parse(url.trim()).ok()?;

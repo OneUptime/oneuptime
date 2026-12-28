@@ -15,6 +15,12 @@ pub const POD_SECURITY_BLOCK_VERSION: i64 = 1;
 /// The most entries of one list a block keeps.
 const MAX_LIST_LENGTH: usize = 100;
 
+/// Maximum UTF-8 byte length kept for an AppArmor annotation container name.
+const MAX_APPARMOR_KEY_BYTES: usize = 253;
+
+/// Maximum UTF-8 byte length kept for an AppArmor annotation profile value.
+const MAX_APPARMOR_VALUE_BYTES: usize = 512;
+
 /// The three lists a pod's containers are in, as Kubernetes names them.
 pub const POD_SECURITY_CONTAINER_LISTS: [&str; 3] =
     ["containers", "initContainers", "ephemeralContainers"];
@@ -274,41 +280,79 @@ fn read_volume(value: &Plain) -> Option<Value> {
     Some(Value::Object(block.0))
 }
 
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a character boundary.
+fn cap_utf8_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = 0;
+    for (idx, ch) in text.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    (text[..end].to_string(), true)
+}
+
 /// `readPodSecurity`: the block, from a pod's spec as a plain object and its annotations.
 pub fn read_pod_security(spec_value: &Plain, annotations: &Map<String, Value>) -> Value {
     let spec = as_object(spec_value);
     let context = as_object(spec.get("securityContext"));
+    let mut is_truncated = false;
     let mut containers = Vec::new();
     for list in POD_SECURITY_CONTAINER_LISTS {
         for value in spec.get(list).items() {
             if let Some(container) = read_container(value, list) {
                 if containers.len() < MAX_LIST_LENGTH {
                     containers.push(container);
+                } else {
+                    is_truncated = true;
                 }
             }
         }
     }
-    let volumes: Vec<Value> = spec
-        .get("volumes")
-        .items()
-        .iter()
-        .filter_map(read_volume)
-        .take(MAX_LIST_LENGTH)
-        .collect();
-    let sysctls: Vec<String> = context
-        .get("sysctls")
-        .items()
-        .iter()
-        .filter_map(|sysctl| read_text(as_object(sysctl).get("name")))
-        .filter(|name| !name.is_empty())
-        .take(MAX_LIST_LENGTH)
-        .collect();
+    let mut volumes = Vec::new();
+    for value in spec.get("volumes").items() {
+        if let Some(volume) = read_volume(value) {
+            if volumes.len() < MAX_LIST_LENGTH {
+                volumes.push(volume);
+            } else {
+                is_truncated = true;
+            }
+        }
+    }
+    let mut sysctls = Vec::new();
+    for sysctl in context.get("sysctls").items() {
+        if let Some(name) = read_text(as_object(sysctl).get("name")).filter(|name| !name.is_empty())
+        {
+            if sysctls.len() < MAX_LIST_LENGTH {
+                sysctls.push(name);
+            } else {
+                is_truncated = true;
+            }
+        }
+    }
     let mut app_armor = Map::new();
     for (key, value) in annotations {
         if let (Some(container), Some(profile)) =
             (key.strip_prefix(APPARMOR_ANNOTATION_PREFIX), value.as_str())
         {
-            app_armor.insert(container.to_string(), Value::String(profile.to_string()));
+            if app_armor.len() >= MAX_LIST_LENGTH {
+                is_truncated = true;
+                continue;
+            }
+            if container.len() > MAX_APPARMOR_KEY_BYTES {
+                is_truncated = true;
+                continue;
+            }
+            let (capped_profile, profile_truncated) =
+                cap_utf8_bytes(profile, MAX_APPARMOR_VALUE_BYTES);
+            if profile_truncated {
+                is_truncated = true;
+            }
+            app_armor.insert(container.to_string(), Value::String(capped_profile));
         }
     }
 
@@ -331,6 +375,7 @@ pub fn read_pod_security(spec_value: &Plain, annotations: &Map<String, Value>) -
         (!app_armor.is_empty()).then_some(Value::Object(app_armor)),
     );
     block.flag("resourcesRead", Some(true));
+    block.flag("truncated", is_truncated.then_some(true));
     block.value("containers", Some(Value::Array(containers)));
     block.value("volumes", Some(Value::Array(volumes)));
     Value::Object(block.0)
@@ -568,6 +613,9 @@ pub struct PodSecurity {
     /// `resourcesRead`: whether its containers' limits were read (#9875).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources_read: Option<bool>,
+    /// `truncated`: whether one of the pod's lists or AppArmor annotations exceeded caps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
     /// `containers`.
     pub containers: Vec<PodSecurityContainer>,
     /// `volumes`.
@@ -597,6 +645,7 @@ impl PodSecurity {
             windows_host_process: None,
             app_armor_annotations: None,
             resources_read: None,
+            truncated: None,
             containers,
             volumes,
         }
@@ -749,6 +798,7 @@ pub fn to_pod_security(value: &Value) -> Option<PodSecurity> {
         windows_host_process: read_boolean(block.get("windowsHostProcess")),
         app_armor_annotations: (!annotations.is_empty()).then_some(annotations),
         resources_read: (block.get("resourcesRead") == &Plain::Bool(true)).then_some(true),
+        truncated: (block.get("truncated") == &Plain::Bool(true)).then_some(true),
         containers,
         volumes,
     })
@@ -840,5 +890,38 @@ mod tests {
                 "volumes": [{"name": "root", "type": "hostPath", "hostPath": "/"}]
             })
         );
+    }
+
+    #[test]
+    fn caps_app_armor_annotations_and_marks_truncated_lists() {
+        let mut containers = Vec::new();
+        for i in 0..105 {
+            containers.push(json!({ "name": format!("c-{i}") }));
+        }
+        let spec = Plain::from_json(&json!({ "containers": containers }));
+        let mut annotations = Map::new();
+        for i in 0..110 {
+            annotations.insert(
+                format!("{APPARMOR_ANNOTATION_PREFIX}c-{i}"),
+                json!("a".repeat(900)),
+            );
+        }
+        let block = read_pod_security(&spec, &annotations);
+        assert_eq!(block["truncated"], json!(true));
+        assert_eq!(
+            block["containers"].as_array().map(Vec::len),
+            Some(MAX_LIST_LENGTH)
+        );
+        let armor = block["appArmorAnnotations"].as_object();
+        assert_eq!(armor.map(Map::len), Some(MAX_LIST_LENGTH));
+        if let Some(armor) = armor {
+            for val in armor.values() {
+                assert!(val
+                    .as_str()
+                    .is_some_and(|s| s.len() <= MAX_APPARMOR_VALUE_BYTES));
+            }
+        }
+        let parsed = to_pod_security(&block);
+        assert_eq!(parsed.and_then(|p| p.truncated), Some(true));
     }
 }

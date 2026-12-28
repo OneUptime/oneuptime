@@ -488,6 +488,7 @@ mod what_an_acceptance_names {
                         non_resource_urls: None,
                     }],
                     is_aggregated: None,
+                    truncated: None,
                 },
             }],
             bindings: vec![KubernetesComplianceBinding {
@@ -505,6 +506,7 @@ mod what_an_acceptance_names {
                         name: "oncall@example.com".to_string(),
                         namespace: None,
                     }],
+                    truncated: None,
                 },
             }],
             ..cluster()?

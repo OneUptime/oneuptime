@@ -29,14 +29,23 @@ fn as_object(value: &Plain) -> &Plain {
     }
 }
 
+fn read_texts_tracked(value: &Plain) -> (Vec<Value>, bool) {
+    let mut out = Vec::new();
+    let mut truncated = false;
+    for item in value.items() {
+        if let Some(text) = item.as_text() {
+            if out.len() < MAX_LIST_LENGTH {
+                out.push(Value::String(text.to_string()));
+            } else {
+                truncated = true;
+            }
+        }
+    }
+    (out, truncated)
+}
+
 fn read_texts(value: &Plain) -> Vec<Value> {
-    value
-        .items()
-        .iter()
-        .filter_map(Plain::as_text)
-        .take(MAX_LIST_LENGTH)
-        .map(|text| Value::String(text.to_string()))
-        .collect()
+    read_texts_tracked(value).0
 }
 
 fn read_text(value: &Plain) -> String {
@@ -54,42 +63,48 @@ fn read_boolean(value: &Plain) -> Option<bool> {
 
 /// `readPolicyRule`.
 pub fn read_policy_rule(value: &Plain) -> Value {
+    read_policy_rule_tracked(value).0
+}
+
+fn read_policy_rule_tracked(value: &Plain) -> (Value, bool) {
     let rule = as_object(value);
     let mut result = Map::new();
-    result.insert(
-        "apiGroups".into(),
-        Value::Array(read_texts(rule.get("apiGroups"))),
-    );
-    result.insert(
-        "resources".into(),
-        Value::Array(read_texts(rule.get("resources"))),
-    );
-    result.insert("verbs".into(), Value::Array(read_texts(rule.get("verbs"))));
-    let resource_names = read_texts(rule.get("resourceNames"));
+    let (api_groups, t1) = read_texts_tracked(rule.get("apiGroups"));
+    let (resources, t2) = read_texts_tracked(rule.get("resources"));
+    let (verbs, t3) = read_texts_tracked(rule.get("verbs"));
+    let (resource_names, t4) = read_texts_tracked(rule.get("resourceNames"));
+    let (non_resource_urls, t5) = read_texts_tracked(rule.get("nonResourceURLs"));
+    result.insert("apiGroups".into(), Value::Array(api_groups));
+    result.insert("resources".into(), Value::Array(resources));
+    result.insert("verbs".into(), Value::Array(verbs));
     if !resource_names.is_empty() {
         result.insert("resourceNames".into(), Value::Array(resource_names));
     }
-    let non_resource_urls = read_texts(rule.get("nonResourceURLs"));
     if !non_resource_urls.is_empty() {
         result.insert("nonResourceURLs".into(), Value::Array(non_resource_urls));
     }
-    Value::Object(result)
+    (Value::Object(result), t1 || t2 || t3 || t4 || t5)
 }
 
 /// `readRoleSpec`: a Role's or ClusterRole's rules, and whether it is aggregated.
 pub fn read_role_spec(value: &Plain) -> Value {
     let role = as_object(value);
-    let rules: Vec<Value> = role
-        .get("rules")
-        .items()
-        .iter()
-        .take(MAX_LIST_LENGTH)
-        .map(read_policy_rule)
-        .collect();
+    let raw_rules = role.get("rules").items();
+    let mut is_truncated =
+        raw_rules.len() > MAX_LIST_LENGTH || role.get("truncated") == &Plain::Bool(true);
+    let mut rules = Vec::with_capacity(raw_rules.len().min(MAX_LIST_LENGTH));
+    for item in raw_rules.iter().take(MAX_LIST_LENGTH) {
+        let (parsed, rule_truncated) = read_policy_rule_tracked(item);
+        is_truncated |= rule_truncated;
+        rules.push(parsed);
+    }
     let mut spec = Map::new();
     spec.insert("rules".into(), Value::Array(rules));
     if role.get("aggregationRule").is_truthy() || role.get("isAggregated") == &Plain::Bool(true) {
         spec.insert("isAggregated".into(), Value::Bool(true));
+    }
+    if is_truncated {
+        spec.insert("truncated".into(), Value::Bool(true));
     }
     Value::Object(spec)
 }
@@ -113,17 +128,28 @@ fn read_subject(value: &Plain) -> Option<Value> {
 pub fn read_role_binding_spec(value: &Plain) -> Value {
     let binding = as_object(value);
     let role_ref = as_object(binding.get("roleRef"));
-    let subjects: Vec<Value> = binding
-        .get("subjects")
-        .items()
-        .iter()
-        .take(MAX_LIST_LENGTH)
-        .filter_map(read_subject)
-        .collect();
-    json!({
-        "roleRef": {"kind": read_text(role_ref.get("kind")), "name": read_text(role_ref.get("name"))},
-        "subjects": subjects,
-    })
+    let raw_subjects = binding.get("subjects").items();
+    let mut subjects = Vec::new();
+    let mut is_truncated = binding.get("truncated") == &Plain::Bool(true);
+    for item in raw_subjects {
+        if let Some(subject) = read_subject(item) {
+            if subjects.len() < MAX_LIST_LENGTH {
+                subjects.push(subject);
+            } else {
+                is_truncated = true;
+            }
+        }
+    }
+    let mut spec = Map::new();
+    spec.insert(
+        "roleRef".into(),
+        json!({"kind": read_text(role_ref.get("kind")), "name": read_text(role_ref.get("name"))}),
+    );
+    spec.insert("subjects".into(), Value::Array(subjects));
+    if is_truncated {
+        spec.insert("truncated".into(), Value::Bool(true));
+    }
+    Value::Object(spec)
 }
 
 /// `readServiceAccountSpec`.
@@ -215,6 +241,9 @@ pub struct KubernetesRoleSpec {
     /// selects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_aggregated: Option<bool>,
+    /// `truncated`: whether the role's rules or rule arrays exceeded the parser cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 impl KubernetesRoleSpec {
@@ -255,6 +284,9 @@ pub struct KubernetesRoleBindingSpec {
     /// `subjects`.
     #[serde(default)]
     pub subjects: Vec<KubernetesSubject>,
+    /// `truncated`: whether the binding's subject list exceeded the parser cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
 }
 
 impl KubernetesRoleBindingSpec {

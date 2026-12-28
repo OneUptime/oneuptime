@@ -493,6 +493,7 @@ mod the_guides_own_checks {
                     name: subject.1.to_string(),
                     namespace: None,
                 }],
+                truncated: None,
             },
         };
         let findings = get_anonymous_binding_findings(&KubernetesComplianceSnapshot {

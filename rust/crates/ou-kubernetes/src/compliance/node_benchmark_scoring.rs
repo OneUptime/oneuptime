@@ -112,11 +112,42 @@ impl<'a> RunsByNode<'a> {
 pub fn get_node_benchmark_scope(
     runs: Option<&[KubernetesComplianceNodeBenchmarkRun]>,
 ) -> Option<NodeBenchmarkScope> {
+    get_node_benchmark_scope_with_provider(runs, None, false)
+}
+
+/// `getNodeBenchmarkScope` constrained by the cluster's detected `provider`: a run
+/// claiming a managed platform's benchmark family (`eks`, `gke`, `aks`) is ignored unless
+/// the cluster's detected `provider` matches that managed family, preventing forged
+/// managed-family runs from suppressing control-plane checks on self-hosted clusters.
+pub fn get_node_benchmark_scope_for_provider(
+    runs: Option<&[KubernetesComplianceNodeBenchmarkRun]>,
+    provider: Option<&str>,
+) -> Option<NodeBenchmarkScope> {
+    get_node_benchmark_scope_with_provider(runs, provider, true)
+}
+
+fn get_node_benchmark_scope_with_provider(
+    runs: Option<&[KubernetesComplianceNodeBenchmarkRun]>,
+    provider: Option<&str>,
+    enforce_provider_family: bool,
+) -> Option<NodeBenchmarkScope> {
+    let expected_managed_family = provider
+        .and_then(node_benchmark_for_provider)
+        .and_then(get_node_benchmark_family);
     let mut known: Vec<&KubernetesComplianceNodeBenchmarkRun> = runs
         .unwrap_or_default()
         .iter()
         .filter(|run| {
-            !run.node.is_empty() && get_node_benchmark_family(&run.result.benchmark).is_some()
+            if run.node.is_empty() {
+                return false;
+            }
+            let Some(family) = get_node_benchmark_family(&run.result.benchmark) else {
+                return false;
+            };
+            if enforce_provider_family && is_managed_node_benchmark_family(family) {
+                return expected_managed_family == Some(family);
+            }
+            true
         })
         .collect();
     known.sort_by(|a, b| compare_newest(a, b));

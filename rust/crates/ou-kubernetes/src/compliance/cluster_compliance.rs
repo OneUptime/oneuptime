@@ -26,10 +26,11 @@ use crate::compliance::framework::{
     is_kubernetes_compliance_object_kind, KubernetesComplianceFramework,
 };
 use crate::compliance::node_benchmark_scoring::{
-    get_node_benchmark_scope, summarize_node_benchmark,
+    get_node_benchmark_scope_for_provider, summarize_node_benchmark,
 };
 use crate::compliance::rbac::{
-    KubernetesComplianceBinding, KubernetesComplianceRole, KubernetesLabels,
+    is_one_uptime_agent_object, KubernetesComplianceBinding, KubernetesComplianceRole,
+    KubernetesLabels,
 };
 use crate::compliance::scoring::{
     score_kubernetes_frameworks, KubernetesComplianceAcceptance,
@@ -241,8 +242,19 @@ pub fn get_agent_components_by_workload(
     components
 }
 
+/// Well-known namespaces accepted as OneUptime agent namespaces when cluster RBAC
+/// (`ClusterRoleBinding`) is not collected in the inventory.
+const TRUSTED_AGENT_FALLBACK_NAMESPACES: [&str; 5] = [
+    "oneuptime",
+    "oneuptime-agent",
+    "kube-system",
+    "monitoring",
+    "observability",
+];
+
 /// `getOneUptimeAgentNamespaces`: the namespaces the OneUptime agent runs in - those of
-/// its workloads other than kube-bench's CronJobs. Only pods there are read for
+/// its workloads other than kube-bench's CronJobs, restricted to well-known agent/system
+/// namespaces when RBAC bindings are not consulted. Only pods there are read for
 /// kube-bench's results (#9873).
 pub fn get_one_uptime_agent_namespaces(rows: &[KubernetesComplianceObjectRow]) -> BTreeSet<String> {
     rows.iter()
@@ -251,11 +263,46 @@ pub fn get_one_uptime_agent_namespaces(rows: &[KubernetesComplianceObjectRow]) -
                 .namespace_key
                 .as_deref()
                 .filter(|namespace| !namespace.is_empty())?;
+            if !TRUSTED_AGENT_FALLBACK_NAMESPACES.contains(&namespace) {
+                return None;
+            }
             let component =
                 get_one_uptime_agent_component(&row.kind, Some(&read_labels(row.labels.as_ref())))?;
             (component != OneUptimeAgentComponent::NodeBenchmark).then(|| namespace.to_string())
         })
         .collect()
+}
+
+/// Resolves trusted OneUptime agent namespaces using cluster-scoped `ClusterRoleBinding`s
+/// when cluster RBAC is present (unprivileged tenants cannot forge `ClusterRoleBinding`s),
+/// falling back to [`get_one_uptime_agent_namespaces`] only when RBAC objects are absent.
+pub fn get_trusted_one_uptime_agent_namespaces(
+    workload_rows: &[KubernetesComplianceObjectRow],
+    bindings: &[KubernetesComplianceBinding],
+    has_policy_objects: bool,
+) -> BTreeSet<String> {
+    let rbac_namespaces: BTreeSet<String> = bindings
+        .iter()
+        .filter(|binding| {
+            binding.kind == "ClusterRoleBinding" && is_one_uptime_agent_object(binding.meta())
+        })
+        .flat_map(|binding| binding.spec.subjects.iter())
+        .filter(|subject| subject.kind == "ServiceAccount")
+        .filter_map(|subject| {
+            subject
+                .namespace
+                .as_deref()
+                .filter(|namespace| !namespace.is_empty())
+                .map(str::to_string)
+        })
+        .collect();
+    if !rbac_namespaces.is_empty() {
+        return rbac_namespaces;
+    }
+    if has_policy_objects {
+        return BTreeSet::new();
+    }
+    get_one_uptime_agent_namespaces(workload_rows)
 }
 
 /// `toNodeBenchmarkRuns`: kube-bench's runs (#9873), from the pods the chart's CronJobs
@@ -1058,6 +1105,11 @@ pub fn compliance_response(inputs: &KubernetesComplianceInputs) -> KubernetesCom
     let policies = to_policy_snapshot(&inputs.policy_rows);
     // Every cluster has ClusterRoles: none means the agent does not send them.
     let has_policy_objects = policies.roles.iter().any(|role| role.kind == "ClusterRole");
+    let trusted_agent_namespaces = get_trusted_one_uptime_agent_namespaces(
+        workload_rows,
+        &policies.bindings,
+        has_policy_objects,
+    );
     let snapshot = KubernetesComplianceSnapshot {
         version: get_pod_security_standard_version(cluster_version),
         provider: cluster.provider.clone(),
@@ -1077,7 +1129,7 @@ pub fn compliance_response(inputs: &KubernetesComplianceInputs) -> KubernetesCom
         has_policy_objects,
         node_benchmarks: Some(to_node_benchmark_runs(
             &node_benchmark_rows,
-            &get_one_uptime_agent_namespaces(workload_rows),
+            &trusted_agent_namespaces,
         )),
     };
     let settings = read_settings(&inputs.setting_rows);
@@ -1091,7 +1143,8 @@ pub fn compliance_response(inputs: &KubernetesComplianceInputs) -> KubernetesCom
             .chain(&node_rows),
     );
     let acceptances = read_acceptances(&inputs.turned_off_rows, inputs.now, &objects_on_cluster);
-    let node_scope = get_node_benchmark_scope(snapshot.node_benchmarks.as_deref());
+    let node_scope =
+        get_node_benchmark_scope_for_provider(snapshot.node_benchmarks.as_deref(), provider);
 
     KubernetesComplianceResponse {
         cluster_id: cluster.id.clone(),

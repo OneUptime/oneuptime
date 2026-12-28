@@ -1,10 +1,12 @@
 //! The Prometheus that a cost engine reads, as the engine's own pods are told in their environment.
 
 use super::engines::{addresses_in, listed, SERVICES};
+use super::services::TRUSTED_COST_ENGINE_NAMESPACES;
 use crate::k8s_logs::api::{answer_to, KubernetesApi};
 use reqwest::StatusCode;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::Url;
 
 /// Where OpenCost and Kubecost 2 read their Prometheus.
@@ -31,6 +33,77 @@ pub(super) struct Place {
     pub(super) cluster: Option<String>,
 }
 
+fn is_blocked_metadata_v4(v4: Ipv4Addr) -> bool {
+    let [a, b, c, d] = v4.octets();
+    a == 0
+        || (a == 169 && b == 254)
+        || (a == 100 && b == 100 && c == 100 && d == 200)
+        || (a == 168 && b == 63 && c == 129 && d == 16)
+        || (a == 192 && b == 0 && c == 0 && d == 192)
+}
+
+fn is_blocked_metadata_or_link_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_metadata_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_metadata_v4(mapped);
+            }
+            let segs = v6.segments();
+            v6.is_unspecified()
+                || (segs[0] & 0xffc0) == 0xfe80
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+        }
+    }
+}
+
+fn is_blocked_metadata_host(host: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "metadata.tencentyun.com"
+            | "instance-data"
+    )
+}
+
+fn is_valid_k8s_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Whether `host` is an in-cluster Kubernetes Service DNS name for a pod-discovered
+/// Prometheus endpoint: `<svc>.<ns>.svc` / `<svc>.<ns>.svc.cluster.local`, or short form
+/// `<svc>.<ns>` where `<ns>` is the engine's own namespace or a trusted monitoring namespace.
+fn is_in_cluster_prometheus_host(host: &str, engine_namespace: &str) -> bool {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    let parts: Vec<&str> = lower.split('.').collect();
+    match parts[..] {
+        [name, ns, "svc"] | [name, ns, "svc", "cluster", "local"] => {
+            is_valid_k8s_dns_label(name) && is_valid_k8s_dns_label(ns)
+        }
+        [name, ns] => {
+            is_valid_k8s_dns_label(name)
+                && is_valid_k8s_dns_label(ns)
+                && (ns == engine_namespace
+                    || TRUSTED_COST_ENGINE_NAMESPACES.contains(&ns)
+                    || ns == "prometheus"
+                    || ns == "prometheus-system")
+        }
+        _ => false,
+    }
+}
+
 /// The address of a Prometheus without a slash at its end, or why the agent cannot ask it. That
 /// never repeats the address, which may hold a password.
 pub(super) fn usable(address: &str) -> Result<String, &'static str> {
@@ -42,14 +115,44 @@ pub(super) fn usable(address: &str) -> Result<String, &'static str> {
         return Err("is not an address");
     };
     if !matches!(url.scheme(), "http" | "https") {
-        Err("is not an http:// or https:// address")
-    } else if !url.username().is_empty() || url.password().is_some() {
-        Err("holds a password, which the agent does not send; name an address without one in cost.engine.prometheusUrl")
-    } else if url.query().is_some() || url.fragment().is_some() {
-        Err("has a query or a fragment")
-    } else {
-        Ok(address.trim_end_matches('/').to_string())
+        return Err("is not an http:// or https:// address");
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("holds a password, which the agent does not send; name an address without one in cost.engine.prometheusUrl");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("has a query or a fragment");
+    }
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    if host.is_empty() {
+        return Err("is not an address");
+    }
+    if is_blocked_metadata_host(host)
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(is_blocked_metadata_or_link_local_ip)
+    {
+        return Err("points to a blocked link-local or cloud metadata address");
+    }
+    Ok(address.trim_end_matches('/').to_string())
+}
+
+/// Validates a `PROMETHEUS_SERVER_ENDPOINT` discovered from an in-cluster pod's environment:
+/// blocks cloud metadata, link-local, loopback, raw IPs, and external hosts, requiring an
+/// in-cluster Kubernetes Service DNS name.
+pub(super) fn usable_from_pod(
+    address: &str,
+    engine_namespace: &str,
+) -> Result<String, &'static str> {
+    let cleaned = usable(address)?;
+    let Ok(url) = Url::parse(&cleaned) else {
+        return Err("is not an address");
+    };
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    if !is_in_cluster_prometheus_host(host, engine_namespace) {
+        return Err("is not an in-cluster Kubernetes Service address; set cost.engine.prometheusUrl to use an external Prometheus");
+    }
+    Ok(cleaned)
 }
 
 /// `url` as it may be shown: without a user and a password.
@@ -242,7 +345,7 @@ pub(super) async fn named_by_pods(
                     continue;
                 }
             };
-            let url = match usable(&address) {
+            let url = match usable_from_pod(&address, namespace) {
                 Ok(url) => url,
                 Err(why) => {
                     reasons.push(format!("pod {pod_name}: {PROMETHEUS} {why}"));
@@ -336,5 +439,47 @@ mod tests {
         assert!(!is_label("1cluster"));
         assert!(!is_label("cluster-name"));
         assert!(!is_label("cluster.name"));
+    }
+
+    #[test]
+    fn pod_discovered_prometheus_blocks_imds_loopback_raw_ips_and_external_hosts() {
+        for allowed in [
+            "http://prometheus-server.prometheus-system.svc.cluster.local:80",
+            "http://prometheus.monitoring.svc:9090/",
+            "http://kubecost-prometheus-server.kubecost",
+        ] {
+            assert!(
+                usable_from_pod(allowed, "kubecost").is_ok(),
+                "expected allowed: {allowed}"
+            );
+        }
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]:9090",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://127.0.0.1:10250",
+            "http://[::1]:9090",
+            "http://localhost:9090",
+            "http://10.0.0.5:9090",
+            "https://attacker.example.com",
+            "http://attacker.com",
+        ] {
+            assert!(
+                usable_from_pod(blocked, "kubecost").is_err(),
+                "expected blocked: {blocked}"
+            );
+        }
+        // Even operator-configured `usable()` rejects cloud metadata / link-local.
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]",
+            "http://metadata.google.internal",
+        ] {
+            assert!(
+                usable(blocked).is_err(),
+                "expected usable() to block {blocked}"
+            );
+        }
     }
 }
