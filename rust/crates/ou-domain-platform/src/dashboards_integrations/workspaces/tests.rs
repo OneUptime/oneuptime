@@ -143,6 +143,22 @@ fn origin_decrypt_parse_and_mattermost_connection_helpers_work() {
     let enc = encrypt_secret("my-tok", &st.config.encryption_secret);
     assert_eq!(decrypt_platform_secret(&st, &enc), "my-tok");
     assert_eq!(decrypt_platform_secret(&st, "plain-tok"), "plain-tok");
+    // Key rotation and undecryptable ciphertext regression (#21465): ciphertext encrypted with
+    // `previous_encryption_secret` decrypts cleanly, while undecryptable `enc:v1:...` ciphertext
+    // returns empty instead of passing raw ciphertext outbound as a bearer token.
+    st.config.previous_encryption_secret = Some("prev-platform-secret".into());
+    let enc_prev = encrypt_secret("rotated-tok", "prev-platform-secret");
+    assert_eq!(decrypt_platform_secret(&st, &enc_prev), "rotated-tok");
+    let enc_wrong = encrypt_secret("unreachable-tok", "other-unrelated-secret");
+    assert_eq!(decrypt_platform_secret(&st, &enc_wrong), "");
+    assert_eq!(
+        parse_mattermost_connection(
+            &st,
+            &enc_wrong,
+            &json!({"serverUrl": "https://mm2.test/", "teamId": "t2", "botUserId": "b2"})
+        ),
+        None
+    );
     assert_eq!(parse_json_body(&Bytes::from_static(b"not-json")), json!({}));
 
     // Mattermost connection parsing: JSON secret, raw token + miscData, and empty fallback

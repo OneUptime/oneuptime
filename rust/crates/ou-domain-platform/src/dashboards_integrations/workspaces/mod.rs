@@ -35,7 +35,7 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::read_stored_value;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::smtp_egress::SystemResolver;
@@ -203,12 +203,12 @@ pub(crate) async fn product_name(state: &PlatformDomainState) -> String {
 }
 
 pub(crate) fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) -> String {
-    decrypt_with_rotation(
+    read_stored_value(
         raw.trim(),
         &state.config.encryption_secret,
         state.config.previous_encryption_secret.as_deref(),
     )
-    .unwrap_or_else(|_| raw.trim().to_owned())
+    .unwrap_or_default()
 }
 
 /// Asks the server of a project's workspace, whose address is `called` this when `policy` refuses
