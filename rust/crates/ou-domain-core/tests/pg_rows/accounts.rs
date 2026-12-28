@@ -217,7 +217,11 @@ async fn a_change_of_an_account_writes_what_it_is_about_and_nothing_else() -> Te
                 app_id: &of_an_app.new_app,
                 first_codes: codes,
             },
-            vec!["UserTotpAuth.isVerified", "UserTwoFactorBackupCode 2 -> 5"],
+            vec![
+                "UserTotpAuth.isVerified",
+                "UserTotpAuth.twoFactorOtpUrl",
+                "UserTwoFactorBackupCode 2 -> 5",
+            ],
         ),
         (
             AccountChange::BackupCodes(codes),
@@ -257,6 +261,16 @@ async fn a_change_of_an_account_writes_what_it_is_about_and_nothing_else() -> Te
             }
             AccountChange::AuthenticatorConfirmed { .. } => {
                 assert!(user.totp_authenticators.iter().all(|app| app.is_verified));
+                let urls: Vec<String> = sqlx::query_scalar(
+                    r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "userId" = $1::uuid"#,
+                )
+                .bind(&account.id)
+                .fetch_all(&pool)
+                .await?;
+                assert!(
+                    urls.iter().all(String::is_empty),
+                    "confirmed apps must clear twoFactorOtpUrl: {urls:?}"
+                );
                 assert_eq!(user.backup_code_hashes.len(), 4, "the unused one is there");
             }
             AccountChange::BackupCodes(_) => {

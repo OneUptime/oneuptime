@@ -163,7 +163,7 @@ export const UserDescriptor: DatabaseModelDescriptor<
     name: { type: "Name", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 50, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
     newUnverifiedTemporaryEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     newUnverifiedTemporaryEmailExpires: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    password: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, hashed: true, length: 255, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },
+    password: { type: "Hashed String", sqlType: "varchar", tsType: "string", nullable: true, hashed: true, length: 255, access: { create: ["Public"], update: TABLE_UPDATE } },
     profilePictureId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     promotionName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"] } },
     referral: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["Public"], read: TABLE_READ, update: TABLE_UPDATE } },

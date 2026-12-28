@@ -4916,3 +4916,281 @@ fn multi_tenant_and_self_reads_enforce_unpaid_subscription_and_unknown_plan_fail
     assert_eq!(email_res.branches.len(), 3);
     Ok(())
 }
+
+/// Sign-in secrets (`User.password`, `User.passwordSalt`, `User.resetPasswordToken`,
+/// `User.magicLinkToken`, `DashboardPrivateUser.password`, `FormPrivateUser.password`,
+/// `UserTotpAuth.twoFactorSecret`, `UserTotpAuth.twoFactorOtpUrl`) must never be readable or
+/// filterable/sortable by any non-root caller (normal session, master admin, or Master API Key),
+/// while internal server (`is_root`) queries and UI-required columns keep working.
+#[test]
+fn sign_in_secrets_are_refused_for_every_caller_except_root(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let user = find_table("User").ok_or("User")?;
+    let totp = find_table("UserTotpAuth").ok_or("UserTotpAuth")?;
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let global_config = find_table("GlobalConfig").ok_or("GlobalConfig")?;
+    let status_page = find_table("StatusPage").ok_or("StatusPage")?;
+    let subscriber = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
+    let read = DatabaseRequestType::Read;
+
+    let normal = InteractionProps::for_user(U1, None::<String>);
+    let admin = InteractionProps::master_admin(Some(U1));
+    let mut master_key = InteractionProps::master_admin(Some(U1));
+    master_key.api_key_name = Some("Master API Key".to_string());
+    let root = InteractionProps::root();
+
+    let non_root_callers = [
+        ("user", &normal),
+        ("admin", &admin),
+        ("master_key", &master_key),
+    ];
+
+    // 1. User.password and sibling sign-in secret columns: refused in select, query, and sort.
+    for col in [
+        "password",
+        "passwordSalt",
+        "resetPasswordToken",
+        "magicLinkToken",
+    ] {
+        let sel = object(json!({ col: true }));
+        let sort = object(json!({ col: "ASC" }));
+        let queries = [
+            object(json!({ col: { "_type": "Search", "value": "scrypt" } })),
+            object(json!({ col: { "_type": "IsNull" } })),
+            object(json!({ "_m": { "_type": "MultiSearch", "value": "scrypt", "fields": [col] } })),
+            object(
+                json!({ "_f": { "_type": "FilterGroups", "match": "AnyOf", "groups": [{ col: "x" }] } }),
+            ),
+        ];
+        for (who, props) in &non_root_callers {
+            assert!(
+                matches!(
+                    rbac.check_query_permissions(
+                        user,
+                        &Map::new(),
+                        Some(&sel),
+                        None,
+                        props,
+                        read,
+                        None
+                    ),
+                    Err(DbError::NotAuthorized(_))
+                ),
+                "{who} select User.{col} must be refused"
+            );
+            assert!(
+                matches!(
+                    rbac.check_query_permissions(
+                        user,
+                        &Map::new(),
+                        None,
+                        Some(&sort),
+                        props,
+                        read,
+                        None
+                    ),
+                    Err(DbError::NotAuthorized(_))
+                ),
+                "{who} sort User.{col} must be refused"
+            );
+            for q in &queries {
+                assert!(
+                    matches!(
+                        rbac.check_query_permissions(user, q, None, None, props, read, None),
+                        Err(DbError::NotAuthorized(_))
+                    ),
+                    "{who} query User.{col} ({q:?}) must be refused"
+                );
+            }
+        }
+        // Internal server (is_root) remains allowed.
+        rbac.check_query_permissions(
+            user,
+            &queries[0],
+            Some(&sel),
+            Some(&sort),
+            &root,
+            read,
+            None,
+        )?;
+    }
+
+    // 2. Nested relation select/query/sort on Incident.createdByUser.password refused even for admin & Master API Key.
+    let rel_sel = object(json!({ "createdByUser": { "password": true } }));
+    let rel_q = object(
+        json!({ "createdByUser": { "password": { "_type": "Search", "value": "scrypt" } } }),
+    );
+    let rel_sort = object(json!({ "createdByUser": { "password": "ASC" } }));
+    for (who, props) in [("admin", &admin), ("master_key", &master_key)] {
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    incident,
+                    &Map::new(),
+                    Some(&rel_sel),
+                    None,
+                    props,
+                    read,
+                    None
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "{who} relation select createdByUser.password must be refused"
+        );
+        assert!(
+            matches!(
+                rbac.check_query_permissions(incident, &rel_q, None, None, props, read, None),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "{who} relation query createdByUser.password must be refused"
+        );
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    incident,
+                    &Map::new(),
+                    None,
+                    Some(&rel_sort),
+                    props,
+                    read,
+                    None
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "{who} relation sort createdByUser.password must be refused"
+        );
+    }
+
+    // 3. UserTotpAuth.twoFactorOtpUrl and twoFactorSecret: refused in all filters and sorts.
+    for col in ["twoFactorOtpUrl", "twoFactorSecret"] {
+        let sort = object(json!({ col: "ASC" }));
+        let queries = [
+            object(json!({ col: { "_type": "Search", "value": "secret=AB" } })),
+            object(json!({ col: "otpauth://totp/x" })),
+            object(json!({ col: { "_type": "IsNull" } })),
+            object(json!({ col: { "_type": "NotNull" } })),
+            object(json!({ "_m": { "_type": "MultiSearch", "value": "AB", "fields": [col] } })),
+            object(
+                json!({ "_f": { "_type": "FilterGroups", "match": "AllOf", "groups": [{ col: { "_type": "Search", "value": "AB" } }] } }),
+            ),
+        ];
+        for (who, props) in &non_root_callers {
+            assert!(
+                matches!(
+                    rbac.check_query_permissions(
+                        totp,
+                        &Map::new(),
+                        None,
+                        Some(&sort),
+                        props,
+                        read,
+                        None
+                    ),
+                    Err(DbError::NotAuthorized(_))
+                ),
+                "{who} sort UserTotpAuth.{col} must be refused"
+            );
+            for q in &queries {
+                assert!(
+                    matches!(
+                        rbac.check_query_permissions(totp, q, None, None, props, read, None),
+                        Err(DbError::NotAuthorized(_))
+                    ),
+                    "{who} query UserTotpAuth.{col} ({q:?}) must be refused"
+                );
+            }
+        }
+        rbac.check_query_permissions(totp, &queries[0], None, Some(&sort), &root, read, None)?;
+    }
+
+    // 4. without_unreadable_columns strips never-selectable columns for master admin while keeping root intact.
+    let all_user = object(json!({
+        "_id": true,
+        "email": true,
+        "password": true,
+        "passwordSalt": true,
+        "resetPasswordToken": true,
+        "magicLinkToken": true
+    }));
+    let cleaned_admin = rbac.without_unreadable_columns(user, &all_user, &admin);
+    assert!(cleaned_admin.contains_key("email"));
+    for secret in [
+        "password",
+        "passwordSalt",
+        "resetPasswordToken",
+        "magicLinkToken",
+    ] {
+        assert!(
+            !cleaned_admin.contains_key(secret),
+            "admin readableColumnsOnly kept {secret}"
+        );
+    }
+    let cleaned_root = rbac.without_unreadable_columns(user, &all_user, &root);
+    assert!(cleaned_root.contains_key("password"));
+
+    // 5. Legitimate AdminDashboard / Dashboard UI reads still work, including admin-only
+    //    configuration secrets (`EnterpriseLicense.licenseKey`, `CustomNotificationChannel.secret`).
+    let enterprise_license = find_table("EnterpriseLicense").ok_or("EnterpriseLicense")?;
+    let custom_channel =
+        find_table("CustomNotificationChannel").ok_or("CustomNotificationChannel")?;
+    let signing_key = find_table("InstanceTokenSigningKey").ok_or("InstanceTokenSigningKey")?;
+    rbac.check_query_permissions(
+        global_config,
+        &Map::new(),
+        Some(&object(json!({ "smtpPassword": true }))),
+        None,
+        &admin,
+        read,
+        None,
+    )?;
+    rbac.check_query_permissions(
+        status_page,
+        &Map::new(),
+        Some(&object(json!({ "masterPassword": true }))),
+        None,
+        &admin,
+        read,
+        None,
+    )?;
+    rbac.check_query_permissions(
+        enterprise_license,
+        &Map::new(),
+        Some(&object(json!({ "licenseKey": true }))),
+        None,
+        &admin,
+        read,
+        None,
+    )?;
+    rbac.check_query_permissions(
+        custom_channel,
+        &Map::new(),
+        Some(&object(json!({ "secret": true, "mqttPassword": true }))),
+        None,
+        &admin,
+        read,
+        None,
+    )?;
+    assert!(matches!(
+        rbac.check_query_permissions(
+            signing_key,
+            &Map::new(),
+            Some(&object(json!({ "signingKey": true }))),
+            None,
+            &admin,
+            read,
+            None,
+        ),
+        Err(DbError::NotAuthorized(_))
+    ));
+    rbac.check_query_permissions(
+        subscriber,
+        &object(json!({ "subscriberWebhook": { "_type": "NotNull" } })),
+        None,
+        None,
+        &admin,
+        read,
+        None,
+    )?;
+    Ok(())
+}

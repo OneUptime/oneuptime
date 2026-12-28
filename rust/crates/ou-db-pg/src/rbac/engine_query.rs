@@ -420,6 +420,9 @@ impl RbacEngine {
         // project picker) never leak records from projects the master admin does not belong to
         // (#14496). Admin Dashboard requests omit `is-multi-tenant-query` and remain instance-wide.
         if props.is_root || props.is_master_admin {
+            if props.is_master_admin && !props.is_root {
+                self.check_privileged_read_guards(table, raw_query, raw_select, raw_sort, props)?;
+            }
             if props.is_master_admin && !props.is_root && props.is_multi_tenant_request {
                 if table.allow_user_query_without_tenant {
                     if let (Some(user_col), Some(uid)) = (

@@ -8,6 +8,72 @@ pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
     col.secret || col.hashed || col.encrypted || col.shown_once
 }
 
+/// Whether a column holds a one-way secret hash, salt, or unencrypted server-only token that no
+/// API caller (not even a server administrator or the Master API Key) may ever select; only
+/// internal server (`is_root`) queries may read it.
+///
+/// Encrypted credentials (`col.encrypted`) and admin-only configuration tables (whose own table
+/// read ACL is empty, such as `EnterpriseLicense`) stay readable by master admins unless the
+/// column is a one-way hash, shown-once secret, salt, or an explicit server-only token.
+pub(crate) fn is_never_selectable_by_api(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> bool {
+    if !col.read_permissions().is_empty() {
+        return false;
+    }
+    if col.is_kept_as_a_hash()
+        || col.shown_once
+        || matches!(col.name, "passwordSalt" | "masterPasswordSalt")
+    {
+        return true;
+    }
+    if col.encrypted || !col.secret {
+        return false;
+    }
+    !table.read_permissions().is_empty()
+        || matches!(
+            (table.table_name, col.name),
+            ("EmailVerificationToken", "token")
+                | ("EnterpriseLicenseAccessLink", "tokenHash")
+                | ("InstanceTokenSigningKey", "signingKey")
+        )
+}
+
+/// Columns that no non-root caller may filter on in any way (not even `IsNull` / `NotNull`).
+fn is_unfilterable_secret_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    is_never_selectable_by_api(table, col)
+        || (table.table_name == "UserTotpAuth" && col.name == "twoFactorOtpUrl")
+}
+
+/// Removes columns that no API caller may ever select (`is_never_selectable_by_api`) from a
+/// privileged (`is_master_admin`, non-root) `readableColumnsOnly` select map, including inside
+/// nested relation selects.
+fn strip_never_selectable_columns(
+    table: &PgTableDescriptor,
+    select: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut kept = Map::new();
+    for (key, val) in select {
+        if let Some(col) = find_column(table, key) {
+            if is_never_selectable_by_api(table, col) {
+                continue;
+            }
+            kept.insert(key.clone(), val.clone());
+            continue;
+        }
+        let related = find_relation(table, key).and_then(target_table_of);
+        let val = match (related, val.as_object()) {
+            (Some(target), Some(nested)) => {
+                Value::Object(strip_never_selectable_columns(target, nested))
+            }
+            _ => val.clone(),
+        };
+        kept.insert(key.clone(), val);
+    }
+    kept
+}
+
 /// Whether `filter` asks only whether a column is filled in, which whoever reads the column may
 /// ask of a protected one too: a status page's webhook subscribers are listed by it.
 fn asks_whether_filled_in(filter: &Value) -> bool {
@@ -212,7 +278,7 @@ impl RbacEngine {
         if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
             return Err(owner_only_refusal(col.name, table));
         }
-        if is_compared && is_protected(col) {
+        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
             return Err(self.deny(
                 props,
                 format!(
@@ -332,7 +398,9 @@ impl RbacEngine {
                 {
                     return Err(self.deny(props, refusal));
                 }
-                if is_protected(col) && !asks_whether_filled_in(inner_val) {
+                if is_unfilterable_secret_column(target, col)
+                    || (is_protected(col) && !asks_whether_filled_in(inner_val))
+                {
                     return Err(self.deny(
                         props,
                         format!(
@@ -778,11 +846,13 @@ impl RbacEngine {
         props: &InteractionProps,
     ) -> Map<String, Value> {
         let project = props.normalized_tenant_id();
-        if props.is_root
-            || props.is_master_admin
-            || props.is_multi_tenant_request
-            || project.is_none()
-        {
+        if props.is_root {
+            return select.clone();
+        }
+        if props.is_master_admin {
+            return strip_never_selectable_columns(table, select);
+        }
+        if props.is_multi_tenant_request || project.is_none() {
             return select.clone();
         }
         let held = Self::held_permissions_for(props, project.as_deref());
@@ -1552,6 +1622,167 @@ impl RbacEngine {
                             col_name, table.singular_name
                         )));
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforces secret/hash read, filter, and sort guards for non-root privileged callers
+    /// (`is_master_admin`, including the Master API Key). Even administrators and the Master API
+    /// Key may never select one-way secret/password hashes or server-only tokens whose `read` ACL
+    /// is empty, nor filter or sort by protected secret/hashed/encrypted/shown-once columns.
+    pub(super) fn check_privileged_read_guards(
+        &self,
+        table: &PgTableDescriptor,
+        raw_query: &Map<String, Value>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        self.check_privileged_query_columns(table, raw_query, props)?;
+        if let Some(select) = raw_select {
+            self.check_privileged_select_columns(table, select, props)?;
+        }
+        if let Some(sort) = raw_sort {
+            self.check_privileged_sort_columns(table, sort, props)?;
+        }
+        Ok(())
+    }
+
+    fn check_privileged_query_columns(
+        &self,
+        table: &PgTableDescriptor,
+        query: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let retired = sanitize_retired_query(table, query);
+        for (key, val) in &retired.query {
+            let composite = val
+                .as_object()
+                .and_then(|filter| Some((filter.get("_type")?.as_str()?, filter)));
+            match composite {
+                Some(("MultiSearch", filter)) => {
+                    let fields = filter.get("fields").and_then(Value::as_array);
+                    for field in fields.into_iter().flatten().filter_map(Value::as_str) {
+                        self.check_privileged_filter_column(table, field, true, props)?;
+                    }
+                }
+                Some(("FilterGroups", filter)) => {
+                    let groups = filter.get("groups").and_then(Value::as_array);
+                    for group in groups.into_iter().flatten().filter_map(Value::as_object) {
+                        self.check_privileged_query_columns(table, group, props)?;
+                    }
+                }
+                Some(("OwnedBy", _)) => {}
+                Some(("LinkedTo", filter)) => {
+                    let relations = filter.get("relations").and_then(Value::as_object);
+                    for relation in relations.into_iter().flat_map(Map::keys) {
+                        if find_link_table_relation(table.table_name, relation).is_none() {
+                            self.check_privileged_filter_column(table, relation, true, props)?;
+                        }
+                    }
+                }
+                _ => {
+                    self.check_privileged_filter_column(
+                        table,
+                        key,
+                        !asks_whether_filled_in(val),
+                        props,
+                    )?;
+                    if let Some(target) = find_relation(table, key).and_then(target_table_of) {
+                        if composite.is_none() {
+                            if let Some(nested) = val.as_object() {
+                                self.check_privileged_query_columns(target, nested, props)?;
+                            } else if let Some(items) = val.as_array() {
+                                for item in items.iter().filter_map(Value::as_object) {
+                                    self.check_privileged_query_columns(target, item, props)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_privileged_filter_column(
+        &self,
+        table: &PgTableDescriptor,
+        name: &str,
+        is_compared: bool,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let Some(col) = find_column(table, name) else {
+            return Ok(());
+        };
+        if is_never_selectable_by_api(table, col) {
+            return Err(self.deny(props, column_query_refusal(col.name, &[])));
+        }
+        if is_unfilterable_secret_column(table, col) || (is_compared && is_protected(col)) {
+            return Err(self.deny(
+                props,
+                format!(
+                    "Cannot query protected column '{}' on {}.",
+                    col.name, table.singular_name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_privileged_select_columns(
+        &self,
+        table: &PgTableDescriptor,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        for (key, val) in select {
+            if !is_selected(val) || is_retired_column(table, key) {
+                continue;
+            }
+            if let Some(col) = find_column(table, key) {
+                if is_never_selectable_by_api(table, col) {
+                    return Err(self.deny(props, column_select_refusal(col.name, &[])));
+                }
+            } else if let Some(target) = find_relation(table, key).and_then(target_table_of) {
+                if let Some(nested) = val.as_object() {
+                    self.check_privileged_select_columns(target, nested, props)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_privileged_sort_columns(
+        &self,
+        table: &PgTableDescriptor,
+        sort: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        for (key, order) in sort {
+            if is_retired_column(table, key) {
+                continue;
+            }
+            if let Some(col) = find_column(table, key) {
+                if is_never_selectable_by_api(table, col) {
+                    return Err(self.deny(props, column_sort_refusal(col.name, &[])));
+                }
+                if is_protected(col) {
+                    return Err(self.deny(
+                        props,
+                        format!(
+                            "Cannot sort by protected column '{}' on {}.",
+                            col.name, table.singular_name
+                        ),
+                    ));
+                }
+            } else if let Some(rel) = find_relation(table, key) {
+                if let (Some(target), Some(nested), "many-to-one") =
+                    (target_table_of(rel), order.as_object(), rel.relation_type)
+                {
+                    self.check_privileged_sort_columns(target, nested, props)?;
                 }
             }
         }

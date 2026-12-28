@@ -76,7 +76,7 @@ pub(super) async fn write(
             first_codes,
         } => {
             let app = sqlx::query(
-                r#"UPDATE "UserTotpAuth" SET "isVerified" = true,
+                r#"UPDATE "UserTotpAuth" SET "isVerified" = true, "twoFactorOtpUrl" = '',
                      "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $2 AND "userId" = $1 AND "deletedAt" IS NULL"#,
             );

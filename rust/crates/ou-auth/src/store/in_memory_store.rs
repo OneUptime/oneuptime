@@ -646,8 +646,11 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn save_totp_authenticator(
         &self,
-        authenticator: TotpAuthenticatorRecord,
+        mut authenticator: TotpAuthenticatorRecord,
     ) -> Result<(), AuthError> {
+        if authenticator.is_verified {
+            authenticator.otp_url.clear();
+        }
         let mut inner = self.inner.write();
         let authenticators = &mut inner.totp_authenticators;
         match authenticators

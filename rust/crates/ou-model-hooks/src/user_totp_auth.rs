@@ -4,8 +4,10 @@
 //!   recent reauthentication (`OwnSignIn`) for non-root, stamps `userId`, looks up `User.email`,
 //!   generates a random 20-byte base32 `twoFactorSecret` and `otpauth://totp/...`
 //!   `twoFactorOtpUrl`, and forces `isVerified = false`.
-//! - On read: strips `twoFactorSecret` for every non-root caller, and strips `twoFactorOtpUrl`
-//!   when `isVerified == true`, for API-key callers, or when viewing another user's row.
+//! - On read: strips `twoFactorSecret` from selects and returned rows for every non-root caller,
+//!   and strips `twoFactorOtpUrl` when `isVerified == true`, for API-key callers, or when viewing
+//!   another user's row. Filters and sorts on both columns are refused by RBAC for every non-root
+//!   caller.
 //! - On update: rejects non-root direct writes to `twoFactorSecret`, `twoFactorOtpUrl`,
 //!   `isVerified`, `userId`, and `user`; requires recent reauthentication (`AdminChange`) for
 //!   non-root master admins; clears `twoFactorOtpUrl` whenever `isVerified` is set to `true`.
@@ -666,8 +668,6 @@ impl ModelHooks for UserTotpAuthHooks {
         if find_by.props.is_root {
             return Ok(OnFind::new(find_by));
         }
-
-        find_by.query.remove("twoFactorSecret");
 
         let mut added_user_id = false;
         let mut added_is_verified = false;

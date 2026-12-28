@@ -129,6 +129,7 @@ pub(super) async fn handle_verify_totp_enrolment(
     // Spend any carried sign-in link BEFORE mutating TOTP enrolment or backup codes (#14490).
     spend_link_carried(&state, &mut user, data).await?;
     pending.is_verified = true;
+    pending.otp_url.clear();
     state.store.save_totp_authenticator(pending).await?;
     state
         .store
