@@ -15,7 +15,8 @@ use serde_json::{json, Map, Value};
 /// Release 2 of the Rust server made the hints without reading criteria written another way
 /// ([`read_criteria_values`]): a website whose criteria is on `"ResponseBody"` was to be
 /// checked with `HEAD`, which answers no body.
-pub const PROBE_MONITOR_STEPS_VERSION: i32 = 3;
+/// Release 4 also reads `recoveryFilters` when computing `useHeadRequest` and `checkDnssec`.
+pub const PROBE_MONITOR_STEPS_VERSION: i32 = 4;
 
 /// `MonitorType.Website`.
 pub const WEBSITE: &str = "Website";
@@ -203,15 +204,17 @@ fn put_probe_hints(
     }
 }
 
-/// Whether a filter of any criteria (enabled or not) checks one of `checks`.
+/// Whether a filter or recovery filter of any criteria (enabled or not) checks one of `checks`.
 fn any_filter_checks(data: &Map<String, Value>, checks: &[&str]) -> bool {
     let criteria = data
         .get("monitorCriteria")
         .and_then(|criteria| criteria.get("value"))
         .and_then(|value| value.get("monitorCriteriaInstanceArray"));
     items(criteria).iter().any(|instance| {
-        items(instance.get("value").and_then(|value| value.get("filters")))
+        let value = instance.get("value");
+        items(value.and_then(|value| value.get("filters")))
             .iter()
+            .chain(items(value.and_then(|value| value.get("recoveryFilters"))))
             .any(|filter| {
                 filter
                     .get("checkOn")
@@ -306,4 +309,106 @@ pub fn read_test_steps(stored: &Value) -> Value {
         }
     }
     steps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_filters_disable_head_request_and_enable_dnssec() {
+        const { assert!(PROBE_MONITOR_STEPS_VERSION >= 4) };
+
+        let website_body_recovery = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "step-web-body",
+                        "requestType": "GET",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [{
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "filters": [{ "checkOn": "Response Status Code", "filterType": "Equal To", "value": 500 }],
+                                        "recoveryFilters": [{ "checkOn": "Response Body", "filterType": "Contains", "value": "OK" }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let mut stripped_web = website_body_recovery.clone();
+        strip_criteria_for_probe(&mut stripped_web, Some(WEBSITE));
+        assert_eq!(
+            stripped_web["value"]["monitorStepsInstanceArray"][0]["value"]["useHeadRequest"],
+            json!(false)
+        );
+
+        let website_js_recovery = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "step-web-js",
+                        "requestType": "GET",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [{
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "filters": [{ "checkOn": "Is Online", "filterType": "False" }],
+                                        "recoveryFilters": [{ "checkOn": "JavaScript Expression", "filterType": "Evaluates To True", "value": "true" }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let mut stripped_js = website_js_recovery.clone();
+        strip_criteria_for_probe(&mut stripped_js, Some(WEBSITE));
+        assert_eq!(
+            stripped_js["value"]["monitorStepsInstanceArray"][0]["value"]["useHeadRequest"],
+            json!(false)
+        );
+
+        let dns_dnssec_recovery = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "step-dns-recovery",
+                        "monitorCriteria": {
+                            "_type": "MonitorCriteria",
+                            "value": {
+                                "monitorCriteriaInstanceArray": [{
+                                    "_type": "MonitorCriteriaInstance",
+                                    "value": {
+                                        "filters": [{ "checkOn": "DNS Is Online", "filterType": "False" }],
+                                        "recoveryFilters": [{ "checkOn": "DNSSEC Is Valid", "filterType": "True" }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let mut stripped_dns = dns_dnssec_recovery.clone();
+        strip_criteria_for_probe(&mut stripped_dns, Some(DNS));
+        assert_eq!(
+            stripped_dns["value"]["monitorStepsInstanceArray"][0]["value"]["checkDnssec"],
+            json!(true)
+        );
+    }
 }

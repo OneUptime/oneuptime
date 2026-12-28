@@ -15,6 +15,7 @@ pub(crate) use summary::fit_summary;
 use crate::criteria::SILENT_SERIES;
 use crate::evaluation_summary::MonitorEvaluationSummary;
 use crate::evidence_redaction::{redact_json, to_stored_check, without_screenshots};
+use crate::incoming_request::to_storable_json;
 use json_budget::{fit, size_within, Texts};
 use of_series::check_of_series;
 use serde_json::{json, Map, Value};
@@ -99,7 +100,7 @@ impl CheckToKeep<'_> {
         if let Some(fields) = copy.as_object_mut().filter(|_| is_cut) {
             fields.insert(IS_CUT.to_string(), json!(true));
         }
-        copy
+        to_storable_json(&copy)
     }
 }
 

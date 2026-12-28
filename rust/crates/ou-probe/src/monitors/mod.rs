@@ -1225,14 +1225,22 @@ fn is_website_head_request(step: &Value, default_monitor_status_id: Option<&str>
     if let Some(criteria) = criteria_array(step) {
         for instance in criteria {
             let inner = instance.get("value").unwrap_or(instance);
-            if let Some(filters) = inner.get("filters").and_then(Value::as_array) {
-                for filter in filters {
-                    if matches!(
-                        filter.get("checkOn").and_then(Value::as_str),
-                        Some("Response Body" | "JavaScript Expression")
-                    ) {
-                        return false;
-                    }
+            let filters = inner
+                .get("filters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            let recovery_filters = inner
+                .get("recoveryFilters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten();
+            for filter in filters.chain(recovery_filters) {
+                if matches!(
+                    filter.get("checkOn").and_then(Value::as_str),
+                    Some("Response Body" | "JavaScript Expression")
+                ) {
+                    return false;
                 }
             }
         }

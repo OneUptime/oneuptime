@@ -1285,7 +1285,8 @@ impl ModelHooks for MonitorHooks {
         self.tell_endpoint(key.as_deref(), &earlier_keys).await;
 
         // 1. If a pause flag was set to false, make all MonitorProbes due now.
-        if lifts_a_pause(data) {
+        let lifted_pause = lifts_a_pause(data);
+        if lifted_pause {
             make_due_now_for_monitors(pool, self.cache.as_deref(), updated_ids).await;
         }
 
@@ -1299,12 +1300,16 @@ impl ModelHooks for MonitorHooks {
         }
 
         // 3. If monitorSteps was written, prune stale entries from MonitorProbe.lastMonitoringLog,
-        // and have a Probe Status monitor judged on the probes it names now.
+        // schedule probes to re-check the updated steps immediately, and have a Probe Status
+        // monitor judged on the probes it names now.
         if let Some(steps) = data.get("monitorSteps").filter(|v| !v.is_null()) {
             let valid_step_ids = extract_monitor_step_ids(steps);
             for mid in updated_ids {
                 prune_stale_last_monitoring_log_entries(ctx, &mid.to_string(), &valid_step_ids)
                     .await;
+            }
+            if !lifted_pause {
+                make_due_now_for_monitors(pool, self.cache.as_deref(), updated_ids).await;
             }
             if let Some(pool) = pool {
                 judge_now(pool, updated_ids).await;

@@ -9,6 +9,7 @@ use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::on_call_run_feed::ON_CALL_RUN_SCHEDULED_MESSAGE;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_model_hooks::DashboardUrl;
+use ou_wire::storable_text;
 use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
 
 /// The monitor types whose records each describe the one check that opened them, even when the
@@ -517,9 +518,10 @@ impl MonitorRecords {
         );
         data.insert("projectId".to_string(), json!(resolving.project_id));
         if !root_cause.is_empty() {
+            let text = format!("{}{root_cause}", kind.resolved_prefix());
             data.insert(
                 "rootCause".to_string(),
-                json!(format!("{}{root_cause}", kind.resolved_prefix())),
+                json!(storable_text(&text).into_owned()),
             );
         }
         if let Some(check) = pass.check.filter(|log| log.check.is_object()) {
@@ -703,15 +705,24 @@ impl MonitorRecords {
         };
 
         let mut data = Map::new();
-        data.insert("title".to_string(), json!(words.title));
-        data.insert("description".to_string(), json!(words.description));
+        data.insert(
+            "title".to_string(),
+            json!(storable_text(&words.title).into_owned()),
+        );
+        data.insert(
+            "description".to_string(),
+            json!(storable_text(&words.description).into_owned()),
+        );
         data.insert(kind.severity_column().to_string(), json!(severity));
         match kind {
             RecordKind::Incident => data.insert("monitors".to_string(), json!([monitor_id])),
             RecordKind::Alert => data.insert("monitorId".to_string(), json!(monitor_id)),
         };
         data.insert("projectId".to_string(), json!(project_id));
-        data.insert("rootCause".to_string(), json!(words.root_cause));
+        data.insert(
+            "rootCause".to_string(),
+            json!(storable_text(&words.root_cause).into_owned()),
+        );
         if let Some(criteria_id) = criteria_id {
             data.insert("createdCriteriaId".to_string(), json!(criteria_id));
         }
@@ -721,11 +732,18 @@ impl MonitorRecords {
         match about {
             About::One(_) => {
                 if let Some(series) = series_fingerprint {
-                    data.insert("seriesFingerprint".to_string(), json!(series));
+                    data.insert(
+                        "seriesFingerprint".to_string(),
+                        json!(storable_text(series).into_owned()),
+                    );
                 }
             }
             About::Rest(many) | About::AllSilent(many) => {
-                let stands_for: Vec<&str> = many.iter().filter_map(|one| one.fingerprint).collect();
+                let stands_for: Vec<String> = many
+                    .iter()
+                    .filter_map(|one| one.fingerprint)
+                    .map(|fp| storable_text(fp).into_owned())
+                    .collect();
                 data.insert(
                     "seriesFingerprint".to_string(),
                     json!(new_rollup_fingerprint()),
@@ -734,7 +752,10 @@ impl MonitorRecords {
             }
         }
         if let Some(labels) = series_labels {
-            data.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
+            data.insert(
+                "seriesLabels".to_string(),
+                to_storable_json(&Value::Object(labels.clone())),
+            );
         }
 
         // Evidence columns (`#14433`): createdStateLog, monitorSummary, evaluationDetails,
@@ -842,7 +863,10 @@ impl MonitorRecords {
         if let Some(description) =
             open_stack_context.and_then(|context| context.added_to(&words.description))
         {
-            data.insert("description".to_string(), json!(description));
+            data.insert(
+                "description".to_string(),
+                json!(storable_text(&description).into_owned()),
+            );
         }
         let reached = open_stack_context
             .map(AlertContext::projects_reached)
@@ -869,7 +893,10 @@ impl MonitorRecords {
             data.insert("createdByProbeId".to_string(), json!(probe_id));
         }
         if let Some(notes) = words.notes {
-            data.insert("remediationNotes".to_string(), json!(notes));
+            data.insert(
+                "remediationNotes".to_string(),
+                json!(storable_text(&notes).into_owned()),
+            );
         }
         // Whoever asked to hear about a project this reaches, once they have seen who that tells
         // (`OpenStackProjectNotices.prepareForIncident`): decided now, owed with the incident.

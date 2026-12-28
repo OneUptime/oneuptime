@@ -520,6 +520,26 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
         }),
         None,
     ));
+    assert!(!is_website_head_request(
+        &json!({
+            "requestType": "GET",
+            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {
+                "filters": [{"checkOn": "Response Status Code"}],
+                "recoveryFilters": [{"checkOn": "Response Body"}]
+            }}]}}
+        }),
+        None,
+    ));
+    assert!(!is_website_head_request(
+        &json!({
+            "requestType": "GET",
+            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {
+                "filters": [{"checkOn": "Is Online"}],
+                "recoveryFilters": [{"checkOn": "JavaScript Expression"}]
+            }}]}}
+        }),
+        None,
+    ));
     assert!(is_website_head_request(
         &json!({
             "requestType": "GET",

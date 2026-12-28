@@ -984,14 +984,18 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
         "Telemetry interval edit must reschedule telemetryMonitorNextMonitorAt, got {new_telemetry_next}"
     );
 
-    // 4. Prune stale MonitorProbe.lastMonitoringLog keys and clear lastCheckTimes when monitorSteps change.
+    // 4. Prune stale MonitorProbe.lastMonitoringLog keys, clear lastCheckTimes, and make
+    // MonitorProbe due now when monitorSteps change (#21668).
+    let steps_future = chrono::Utc::now() + chrono::Duration::hours(1);
     sqlx::query(
         r#"UPDATE "MonitorProbe"
            SET "lastMonitoringLog" = '{"keep-step":{"ok":true},"stale-step":{"ok":false}}'::jsonb,
-               "lastCheckTimes" = '{"keep-step":"2026-01-01T00:00:00Z","stale-step":"2026-01-01T00:00:00Z"}'::jsonb
+               "lastCheckTimes" = '{"keep-step":"2026-01-01T00:00:00Z","stale-step":"2026-01-01T00:00:00Z"}'::jsonb,
+               "nextPingAt" = $2
            WHERE "monitorId" = $1"#,
     )
     .bind(web_mon_uuid)
+    .bind(steps_future)
     .execute(&pool)
     .await?;
     svc.update_by(
@@ -1021,16 +1025,24 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
         ),
     )
     .await?;
-    let (pruned_log, check_times): (serde_json::Value, Option<serde_json::Value>) =
-        sqlx::query_as(
-            r#"SELECT "lastMonitoringLog", "lastCheckTimes" FROM "MonitorProbe" WHERE "monitorId" = $1 LIMIT 1"#,
-        )
-        .bind(web_mon_uuid)
-        .fetch_one(&pool)
-        .await?;
+    let (pruned_log, check_times, next_ping_after_steps): (
+        serde_json::Value,
+        Option<serde_json::Value>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        r#"SELECT "lastMonitoringLog", "lastCheckTimes", "nextPingAt"
+           FROM "MonitorProbe" WHERE "monitorId" = $1 LIMIT 1"#,
+    )
+    .bind(web_mon_uuid)
+    .fetch_one(&pool)
+    .await?;
     assert!(pruned_log.get("keep-step").is_some());
     assert!(pruned_log.get("stale-step").is_none());
     assert!(check_times.is_none());
+    assert!(
+        next_ping_after_steps <= chrono::Utc::now() + chrono::Duration::seconds(10),
+        "Editing monitorSteps must move MonitorProbe.nextPingAt to now, got {next_ping_after_steps}"
+    );
 
     // 5. Template provenance & networkDeviceTieSource + policy release on non-root unlink.
     let template_id = Uuid::new_v4();

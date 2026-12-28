@@ -90,6 +90,7 @@ impl PgMonitorEvaluator {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         }
         let monitor = monitor.unless_paused()?;
+        let raw_response = response;
         // What the check carries of the secrets it was made with is hidden before anything reads
         // it (`MonitorCheckSecretValues.hideInMonitorCheck`, #10825).
         let hidden = self
@@ -113,9 +114,13 @@ impl PgMonitorEvaluator {
         let reporting_probe_id = reporting.probe_id;
 
         let reported_step_id = stored_id(response.get("monitorStepId"));
-        let step = find_step_to_judge(&monitor.steps, reported_step_id.as_deref());
-        let effective_step_id = step
-            .and_then(|step| stored_id(step.get("id")))
+        let Some(step) = find_step_to_judge(&monitor.steps, reported_step_id.as_deref()) else {
+            return Ok(evaluation);
+        };
+        if !check_matches_step_destination(&monitor.identity.monitor_type, step, raw_response) {
+            return Ok(evaluation);
+        }
+        let effective_step_id = stored_id(step.get("id"))
             .or(reported_step_id)
             .unwrap_or_else(|| "default".to_string());
         let ids = (monitor_id, effective_step_id.as_str());
@@ -127,9 +132,6 @@ impl PgMonitorEvaluator {
         };
         self.count_among_probes((monitor_id, reporting_probe_id), &probes, response, now);
         self.stamp_first_measured(&monitor, monitor_id, now).await;
-        let Some(step) = step else {
-            return Ok(evaluation);
-        };
         self.note_answer(&monitor, ids, &probes).await;
         let fence = self.last_log_fence.as_ref();
         let left_out = take_out_late(
@@ -291,8 +293,12 @@ impl PgMonitorEvaluator {
 
         summary.events.extend(left_out_event(&left_out, now));
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
+        let reporting_is_active = probes
+            .iter()
+            .find(|p| p.probe_id == reporting_probe_id)
+            .is_some_and(AssignedProbeRow::is_active);
         let mut agreement = None;
-        if active_probes_count > 1 {
+        if active_probes_count > 1 || (active_probes_count == 1 && !reporting_is_active) {
             let of_probes = check_probe_agreement(
                 &ProbeAgreementInput {
                     monitor_id,
