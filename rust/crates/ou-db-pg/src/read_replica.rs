@@ -1148,4 +1148,44 @@ mod tests {
         assert_eq!(second.last_error, first.last_error);
         Ok(())
     }
+
+    #[test]
+    fn lists_from_replica_tables_account_for_every_time_ordered_id_table() {
+        // `@TimeOrderedIds` tables intentionally kept on the primary (instance health/admin
+        // records and mutable time/reminder logs).
+        const PRIMARY_ONLY_TIME_ORDERED_TABLES: &[&str] = &[
+            "InstanceCapacitySample",
+            "InstanceChangeEvent",
+            "InstanceHealthCheckRun",
+            "InstanceHealthLog",
+            "OnCallDutyPolicyTimeLog",
+            "ServerEmailLog",
+            "UserOnCallShiftReminderLog",
+        ];
+
+        let listed: std::collections::BTreeSet<&str> =
+            LISTS_FROM_REPLICA_TABLES.iter().copied().collect();
+        let exempt: std::collections::BTreeSet<&str> =
+            PRIMARY_ONLY_TIME_ORDERED_TABLES.iter().copied().collect();
+        assert_eq!(
+            listed.len(),
+            LISTS_FROM_REPLICA_TABLES.len(),
+            "duplicate entry in LISTS_FROM_REPLICA_TABLES"
+        );
+        assert!(
+            listed.is_disjoint(&exempt),
+            "table appears in both LISTS_FROM_REPLICA_TABLES and PRIMARY_ONLY_TIME_ORDERED_TABLES"
+        );
+
+        let time_ordered: std::collections::BTreeSet<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .filter(|t| t.has_time_ordered_ids)
+            .map(|t| t.table_name)
+            .collect();
+        let covered: std::collections::BTreeSet<&str> = listed.union(&exempt).copied().collect();
+        assert_eq!(
+            covered, time_ordered,
+            "LISTS_FROM_REPLICA_TABLES is out of step with @TimeOrderedIds tables"
+        );
+    }
 }

@@ -144,6 +144,10 @@ struct PgModel {
     crud_api_path: Option<String>,
     tenant_column: Option<String>,
     access_control_column: Option<String>,
+    #[serde(default)]
+    can_access_if_can_read_on: Option<String>,
+    #[serde(default)]
+    current_user_can_access_column_by: Option<String>,
     is_multi_tenant_query_allowed: bool,
     allow_user_query_without_tenant: bool,
     allow_access_if_subscription_is_unpaid: bool,
@@ -557,7 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             pg_tables_out,
-            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, records_in_sentence: {:?}, field_order_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, create_titled_perms_id: {}, read_titled_perms_id: {}, update_titled_perms_id: {}, delete_titled_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
+            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, can_access_if_can_read_on: {}, current_user_can_access_column_by: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, records_in_sentence: {:?}, field_order_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, create_titled_perms_id: {}, read_titled_perms_id: {}, update_titled_perms_id: {}, delete_titled_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -565,6 +569,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             opt_str_lit(&model.crud_api_path),
             opt_str_lit(&model.tenant_column),
             opt_str_lit(&model.access_control_column),
+            opt_str_lit(&model.can_access_if_can_read_on),
+            opt_str_lit(&model.current_user_can_access_column_by),
             model.is_multi_tenant_query_allowed,
             model.allow_user_query_without_tenant,
             model.allow_access_if_subscription_is_unpaid,

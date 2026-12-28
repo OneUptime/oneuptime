@@ -751,6 +751,7 @@ pub fn assert_can_run_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn all_78_rule_run_specs_exist_in_schema_ir() {
@@ -774,5 +775,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rule_run_specs_account_for_every_rule_table_in_schema() {
+        // `*Rule` tables that run automatically on events, schedules, or ingest rather than via
+        // `POST /api/rule-run/{ruleType}/{ruleId}/run`.
+        const NON_RUNNABLE_RULE_TABLES: &[&str] = &[
+            "AIPostmortemRule",
+            "AlertEpisodeOnCallRule",
+            "AlertGroupingRule",
+            "AlertIncidentRule",
+            "AlertOnCallRule",
+            "AlertReminderRule",
+            "AutoRemediationRule",
+            "DataSecurityResidencyRule",
+            "DetectionRule",
+            "IncidentEpisodeOnCallRule",
+            "IncidentGroupingRule",
+            "IncidentOnCallRule",
+            "IncidentReminderRule",
+            "IncidentSlaRule",
+            "IncomingCallPolicyEscalationRule",
+            "LogRecordingRule",
+            "LogScrubRule",
+            "MetricPipelineRule",
+            "MetricRecordingRule",
+            "NetworkDeviceAutoImportRule",
+            "NetworkDeviceLinkRule",
+            "NetworkDeviceNamingRule",
+            "NetworkSiteAssignmentRule",
+            "OnCallDutyPolicyEscalationRule",
+            "RunbookRule",
+            "ScheduledMaintenanceReminderRule",
+            "ServiceLevelObjectiveBurnRateRule",
+            "StatusPageHistoryChartBarColorRule",
+            "TraceRecordingRule",
+            "TraceScrubRule",
+            "UserNotificationRule",
+            "WorkspaceNotificationRule",
+        ];
+
+        let runnable: BTreeSet<&str> = RULE_RUN_SPECS.iter().map(|s| s.rule_table).collect();
+        let non_runnable: BTreeSet<&str> = NON_RUNNABLE_RULE_TABLES.iter().copied().collect();
+        assert_eq!(
+            runnable.len(),
+            RULE_RUN_SPECS.len(),
+            "duplicate in RULE_RUN_SPECS"
+        );
+        assert!(
+            runnable.is_disjoint(&non_runnable),
+            "rule table appears in both RULE_RUN_SPECS and NON_RUNNABLE_RULE_TABLES"
+        );
+
+        let schema_rules: BTreeSet<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .filter(|name| name.ends_with("Rule"))
+            .collect();
+        let covered: BTreeSet<&str> = runnable.union(&non_runnable).copied().collect();
+        assert_eq!(
+            covered, schema_rules,
+            "RULE_RUN_SPECS is out of step with *Rule tables in schema IR"
+        );
     }
 }

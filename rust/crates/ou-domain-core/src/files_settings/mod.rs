@@ -618,3 +618,32 @@ async fn download_custom_field_file(
 
     Ok(build_file_response(&file, true, false, &headers))
 }
+
+#[cfg(test)]
+mod schema_guard_tests {
+    use super::*;
+    use ou_schema_ir::pg_tables;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn custom_field_definition_tables_cover_every_custom_field_model_in_schema() {
+        let listed: BTreeSet<&str> = CUSTOM_FIELD_DEFINITION_TABLES
+            .iter()
+            .map(|&(_, table)| table)
+            .collect();
+        assert_eq!(
+            listed.len(),
+            CUSTOM_FIELD_DEFINITION_TABLES.len(),
+            "duplicate entry in CUSTOM_FIELD_DEFINITION_TABLES"
+        );
+        let schema_tables: BTreeSet<&str> = pg_tables()
+            .iter()
+            .map(|t| t.table_name)
+            .filter(|name| name.ends_with("CustomField"))
+            .collect();
+        assert_eq!(
+            listed, schema_tables,
+            "CUSTOM_FIELD_DEFINITION_TABLES must cover every *CustomField model in schema IR"
+        );
+    }
+}

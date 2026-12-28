@@ -4,6 +4,7 @@ use crate::props::{DatabaseRequestType, PlanType};
 use ou_schema_ir::find_pg_table;
 
 use ou_schema_ir::SchemaIrDocument;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// A picture pasted into Markdown is shown by a Markdown column or by a custom field, and a record
@@ -265,13 +266,30 @@ fn rule(relation: &str, fk: &str, parent: &str) -> Option<ParentAccessRule> {
 #[test]
 fn the_user_a_row_belongs_to_is_the_column_its_node_model_names(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for &(table_name, column) in CURRENT_USER_COLUMNS {
-        let table = find_table(table_name).ok_or(table_name)?;
-        assert!(
-            find_column(table, column).is_some(),
-            "{table_name}.{column}"
+    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
+    let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+
+    let mut declared_count = 0usize;
+    for model in &doc.postgres_models {
+        let expected = model.current_user_can_access_column_by.as_deref();
+        if let Some(col) = expected {
+            declared_count += 1;
+            let table = find_table(&model.table_name).ok_or(model.table_name.as_str())?;
+            assert!(
+                find_column(table, col).is_some(),
+                "{}.{col}",
+                model.table_name
+            );
+        }
+        assert_eq!(
+            current_user_column(&model.table_name),
+            expected,
+            "current_user_column mismatch for {}",
+            model.table_name
         );
     }
+    assert!(declared_count >= 28);
+
     // TableView.ts: @CurrentUserCanAccessRecordBy("createdByUserId"); User.ts: "_id".
     assert_eq!(current_user_column("TableView"), Some("createdByUserId"));
     assert_eq!(current_user_column("User"), Some("_id"));
@@ -298,9 +316,43 @@ fn the_user_a_row_belongs_to_is_the_column_its_node_model_names(
 
 #[test]
 fn parent_rules_are_the_ones_the_node_models_declare() -> Result<(), Box<dyn std::error::Error>> {
-    for (child, _) in CAN_ACCESS_IF_CAN_READ_ON {
-        assert!(find_table(child).is_some(), "{child} is not a table");
+    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
+    let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+
+    let mut single_parent_count = 0usize;
+    let mut multi_parent_count = 0usize;
+    for model in &doc.postgres_models {
+        let table = find_table(&model.table_name).ok_or(model.table_name.as_str())?;
+        match model.can_access_if_can_read_on.as_deref() {
+            Some(rel_name) => {
+                let rel = find_relation(table, rel_name)
+                    .ok_or_else(|| format!("{}.{rel_name} relation missing", model.table_name))?;
+                if rel.relation_type == "many-to-many" {
+                    multi_parent_count += 1;
+                    assert_eq!(parent_access_rule(table), None, "{}", model.table_name);
+                    let list_rule = parent_list_rule(table)
+                        .ok_or_else(|| format!("{} missing parent_list_rule", model.table_name))?;
+                    assert_eq!(list_rule.parent_relation, rel_name);
+                    assert_eq!(list_rule.parent_table, rel.target_table);
+                } else {
+                    single_parent_count += 1;
+                    let access_rule = parent_access_rule(table).ok_or_else(|| {
+                        format!("{} missing parent_access_rule", model.table_name)
+                    })?;
+                    assert_eq!(access_rule.parent_relation, rel_name);
+                    assert_eq!(access_rule.parent_table, rel.target_table);
+                    assert_eq!(parent_list_rule(table), None, "{}", model.table_name);
+                }
+            }
+            None => {
+                assert_eq!(parent_access_rule(table), None, "{}", model.table_name);
+                assert_eq!(parent_list_rule(table), None, "{}", model.table_name);
+            }
+        }
     }
+    assert!(single_parent_count >= 218);
+    assert!(multi_parent_count >= 2);
+
     // StatusPageOIDC.ts: @CanAccessIfCanReadOn("statusPage").
     let oidc = find_table("StatusPageOIDC").ok_or("StatusPageOIDC")?;
     assert_eq!(
@@ -316,15 +368,99 @@ fn parent_rules_are_the_ones_the_node_models_declare() -> Result<(), Box<dyn std
         let table = find_table(child).ok_or(child)?;
         assert_eq!(parent_access_rule(table), None, "{child}");
     }
-    // StatusPageAnnouncement.ts names a many-to-many parent ("statusPages"),
-    // which no rule follows yet.
+    // StatusPageAnnouncement.ts names a many-to-many parent ("statusPages").
     let announcement = find_table("StatusPageAnnouncement").ok_or("announcement")?;
     assert_eq!(
         find_relation(announcement, "statusPages").map(|r| r.relation_type),
         Some("many-to-many")
     );
     assert_eq!(parent_access_rule(announcement), None);
+    assert!(parent_list_rule(announcement).is_some());
     Ok(())
+}
+
+#[test]
+fn owner_table_registry_covers_every_owner_table_pair_in_schema() {
+    let all_tables: BTreeSet<&str> = ou_schema_ir::pg_tables()
+        .iter()
+        .map(|t| t.table_name)
+        .collect();
+    let expected_resources: BTreeSet<String> = all_tables
+        .iter()
+        .filter_map(|name| name.strip_suffix("OwnerUser"))
+        .filter(|base| all_tables.contains(format!("{base}OwnerTeam").as_str()))
+        .map(str::to_string)
+        .collect();
+    let registered_resources: BTreeSet<String> = OwnerTableRegistry::ALL
+        .iter()
+        .map(|entry| entry.table_name.to_string())
+        .collect();
+
+    assert_eq!(
+        registered_resources.len(),
+        OwnerTableRegistry::ALL.len(),
+        "duplicate resource entry in OwnerTableRegistry::ALL"
+    );
+    assert_eq!(
+        registered_resources, expected_resources,
+        "OwnerTableRegistry::ALL must match every *OwnerUser / *OwnerTeam pair in the schema"
+    );
+    for entry in OwnerTableRegistry::ALL {
+        assert!(
+            all_tables.contains(entry.table_name),
+            "{}",
+            entry.table_name
+        );
+        assert!(
+            all_tables.contains(entry.owner_user_table),
+            "{}",
+            entry.owner_user_table
+        );
+        assert!(
+            all_tables.contains(entry.owner_team_table),
+            "{}",
+            entry.owner_team_table
+        );
+    }
+}
+
+#[test]
+fn owner_only_columns_account_for_every_project_scoped_user_table() {
+    // Project-scoped `User*` tables that hold preferences, rules, logs, or SSO links rather than
+    // private notification destination addresses/tokens guarded by `@OwnerOnlyColumn`.
+    const NON_CONTACT_USER_TABLES: &[&str] = &[
+        "UserIncomingCallNumber",
+        "UserNotificationEmailRollupBatch",
+        "UserNotificationEmailRollupItem",
+        "UserNotificationEmailRollupSetting",
+        "UserNotificationRule",
+        "UserNotificationSetting",
+        "UserOnCallCalendarFeed",
+        "UserOnCallLog",
+        "UserOnCallLogTimeline",
+        "UserOnCallShiftReminder",
+        "UserOnCallShiftReminderLog",
+        "UserProjectSsoConsent",
+        "UserProjectSsoIdentity",
+    ];
+
+    let listed: BTreeSet<&str> = OWNER_ONLY_COLUMNS.iter().map(|&(t, _)| t).collect();
+    let exempt: BTreeSet<&str> = NON_CONTACT_USER_TABLES.iter().copied().collect();
+    assert!(
+        listed.is_disjoint(&exempt),
+        "table appears in both OWNER_ONLY_COLUMNS and NON_CONTACT_USER_TABLES"
+    );
+
+    let schema_user_tables: BTreeSet<&str> = ou_schema_ir::pg_tables()
+        .iter()
+        .filter(|t| t.table_name.starts_with("User") && t.find_column("projectId").is_some())
+        .map(|t| t.table_name)
+        .collect();
+    let covered: BTreeSet<&str> = listed.union(&exempt).copied().collect();
+    assert_eq!(
+        covered, schema_user_tables,
+        "a project-scoped User* table is neither in OWNER_ONLY_COLUMNS nor NON_CONTACT_USER_TABLES"
+    );
 }
 
 #[test]

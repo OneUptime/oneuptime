@@ -41,6 +41,7 @@ use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     Statement,
 };
+use ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES;
 use ou_telemetry::project_retention::ProjectRetention;
 use ou_telemetry::replay_retention::session_replay_retention_in_days;
 use ou_telemetry::service_resolution::TelemetryPillar;
@@ -65,28 +66,6 @@ pub const USAGE_SCAN_MAX_EXECUTION_TIME_SECONDS: u32 = 120;
 
 /// The rows one INSERT writes at most.
 const INSERT_CHUNK_SIZE: usize = 500;
-
-/// The tables of the services and resources that can have a telemetry
-/// retention of their own (`buildTelemetryRetentionMap`).
-const RESOURCE_RETENTION_TABLES: [&str; 17] = [
-    "Service",
-    "Host",
-    "DockerHost",
-    "PodmanHost",
-    "DockerSwarmCluster",
-    "KubernetesCluster",
-    "ProxmoxCluster",
-    "OpenStackCloud",
-    "VMwareVCenter",
-    "XcpNgPool",
-    "CephCluster",
-    "StorageArray",
-    "DatabaseServer",
-    "IoTFleet",
-    "ServerlessFunction",
-    "CloudResource",
-    "RumApplication",
-];
 
 /// The days of a project's product with usage rows (`findBy({ day: QueryHelper.any(...) })`).
 const STAGED_DAYS_SQL: &str = r#"SELECT DISTINCT "day" FROM "TelemetryUsageBilling" WHERE "projectId" = $1 AND "productType" = $2 AND "day" = ANY($3) AND "deletedAt" IS NULL"#;
@@ -965,7 +944,7 @@ impl UsageStaging<'_> {
         };
 
         let project = ProjectRetention::read(self.pool, project_id).await?;
-        for table in RESOURCE_RETENTION_TABLES {
+        for table in TELEMETRY_RETENTION_RESOURCE_TABLES {
             let sql = format!(
                 r#"SELECT "_id", "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND ("retainTelemetryDataForDays" IS NOT NULL OR "telemetryRetentionConfig" IS NOT NULL)"#
             );

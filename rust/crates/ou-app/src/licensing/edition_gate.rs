@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use chrono::Utc;
 use ou_db_pg::{DbError, EditionWriteGate};
+use ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES;
 use serde_json::{Map, Value};
 
 use crate::licensing::{
@@ -49,28 +50,6 @@ pub fn license_entitles(snapshot: Option<&EnterpriseLicenseSnapshot>, feature: &
         }
     }
 }
-
-/// Tables whose telemetry retention columns are Enterprise-gated
-/// (`TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES` in `EnterpriseEdition.ts`).
-const TELEMETRY_RETENTION_RESOURCE_TABLES: &[&str] = &[
-    "Service",
-    "Host",
-    "DockerHost",
-    "PodmanHost",
-    "DockerSwarmCluster",
-    "KubernetesCluster",
-    "ProxmoxCluster",
-    "OpenStackCloud",
-    "CephCluster",
-    "StorageArray",
-    "VMwareVCenter",
-    "XcpNgPool",
-    "IoTFleet",
-    "CloudResource",
-    "ServerlessFunction",
-    "DatabaseServer",
-    "RumApplication",
-];
 
 /// Late-bound holder for the server's shared [`EnterpriseLicensing`] provider,
 /// populated once `EnterpriseModule` initializes during boot (same pattern as
