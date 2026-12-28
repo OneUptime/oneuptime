@@ -2045,9 +2045,19 @@ async fn a_purchase_that_cannot_be_read_back_is_logged_and_the_others_are_read()
         "Marketplace:SyncPurchases",
     )
     .await?;
-    // As Node's sync, a purchase that could not be read fails nothing: the next
-    // day's run reads it again.
-    assert!(!context.report.has_failed());
+    // A purchase that could not be read back records a partial job failure so health
+    // surfaces it, while leaving the purchase Active for the next day's run.
+    assert!(context.report.has_failed());
+    let failure = context
+        .report
+        .into_failure()
+        .ok_or("expected partial failure")?;
+    assert!(
+        failure
+            .to_string()
+            .contains("Microsoft Marketplace API request failed (GET "),
+        "{failure}"
+    );
     assert_eq!(result.records_processed, 0);
     assert!(
         result.summary.contains(

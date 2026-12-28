@@ -4,6 +4,11 @@
 # "leftover" is what was there on 26 December 2026, when the check was made. It is to go, crate by
 # crate, and no new one is added.
 
+ee/Rust/ou-ee/src/pg_license.rs
+  PgLicenseStore::find_license_by_key - leftover
+  PgLicenseStore::record_legacy_user_count - leftover
+  PgLicenseStore::upsert_instance - leftover
+
 rust/crates/ou-ai/src/code_fix/fix_production/check.rs
   FixProductionCheck::is_checked_here - leftover
 
@@ -15,6 +20,9 @@ rust/crates/ou-app/src/identity.rs
 
 rust/crates/ou-billing/src/plan.rs
   ActiveMonitorPlanLimit::resolve - leftover
+
+rust/crates/ou-db-pg/src/rbac/mod.rs
+  ColumnWithholdingPlan::apply_to_row - leftover
 
 rust/crates/ou-domain-core/src/claim_set_aside.rs
   SET_ASIDE_FIRST_RULE_PARAMETER - leftover

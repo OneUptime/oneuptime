@@ -522,12 +522,13 @@ impl StripeApi<'_> {
         &self,
         customer_id: &str,
         payment_method_type: &str,
-        limit: Option<&str>,
+        limit: &str,
     ) -> Result<Value, CallError> {
-        let mut params = vec![("customer", customer_id), ("type", payment_method_type)];
-        if let Some(limit) = limit {
-            params.push(("limit", limit));
-        }
+        let params = [
+            ("customer", customer_id),
+            ("type", payment_method_type),
+            ("limit", limit),
+        ];
         self.read(|| self.get("/payment_methods", &params)).await
     }
 
@@ -644,7 +645,7 @@ impl StripeApi<'_> {
     ) -> Result<bool, BillingError> {
         for payment_method_type in PAYMENT_METHOD_TYPES {
             let methods = self
-                .list_payment_methods(customer_id, payment_method_type, Some("1"))
+                .list_payment_methods(customer_id, payment_method_type, "1")
                 .await?;
             if !list_data(&methods).is_empty() {
                 return Ok(true);

@@ -3662,6 +3662,28 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let _ = store
         .populate_missing_plan_names_with_plans(&test_plans())
         .await?;
+    // PopulatePlanNameInProject with no configured plans falls back to the raw plan ID:
+    let p_raw_plan = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderPlanId", "planName")
+           VALUES ($1, 1, 'RawPlan', $2, 'raw-plan-id', NULL)"#,
+    )
+    .bind(p_raw_plan)
+    .bind(format!("raw-plan-{p_raw_plan}"))
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .populate_missing_plan_names_with_plans(&SubscriptionPlans::default())
+            .await?
+            >= 1
+    );
+    let filled_plan: Option<String> =
+        sqlx::query_scalar(r#"SELECT "planName" FROM "Project" WHERE _id = $1"#)
+            .bind(p_raw_plan)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(filled_plan.as_deref(), Some("raw-plan-id"));
     // reconcile_drifted_seats with empty plans + Some(provider) (drifted=0 or synced):
     let _ = store
         .reconcile_drifted_seats(Some(&err_prov), &SubscriptionPlans::default(), &semaphore)
@@ -3847,18 +3869,27 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_missing, false)
         .await
         .is_err());
+    assert!(svc
+        .find_by(inv_t, Map::new(), None, None, 0, 5, &root_missing, false)
+        .await
+        .is_err());
     let mut root_noc = InteractionProps::root();
     root_noc.tenant_id = Some(p_noc.to_string());
     assert!(svc
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_noc, false)
         .await
         .is_err());
+    assert!(svc
+        .find_by(inv_t, Map::new(), None, None, 0, 5, &root_noc, false)
+        .await
+        .is_err());
     let mut root_mp2 = InteractionProps::root();
     root_mp2.tenant_id = Some(p_mp2.to_string());
     assert!(svc
         .find_by(inv_t, Map::new(), None, None, 0, 5, &root_mp2, false)
-        .await
-        .is_err());
+        .await?
+        .rows
+        .is_empty());
     // count_by never syncs Stripe and succeeds even when paymentProviderCustomerId is NULL:
     assert_eq!(
         svc.count_by(pm_t, Map::new(), None, &root_noc, false)
@@ -6623,6 +6654,27 @@ async fn marketplace_invoice_find_skips_stripe_and_payment_method_delete_seriali
     missing.insert("_id".to_string(), json!(Uuid::new_v4()));
     svc.delete_by(pm_table, DeleteBy::new(missing, InteractionProps::root()))
         .await?;
+    assert!(mock.take_calls().is_empty());
+
+    // A payment method row with empty provider IDs deletes without calling Stripe.
+    let blank_pm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BillingPaymentMethod"
+               (_id, "projectId", "paymentProviderCustomerId", "paymentProviderPaymentMethodId",
+                "paymentMethodType", "last4Digits", "isDefault", version)
+           VALUES ($1, $2, '', '', 'Visa', '0000', false, 1)"#,
+    )
+    .bind(blank_pm_id)
+    .bind(card_project)
+    .execute(&pool)
+    .await?;
+    let mut blank_query = Map::new();
+    blank_query.insert("_id".to_string(), json!(blank_pm_id));
+    svc.delete_by(
+        pm_table,
+        DeleteBy::new(blank_query, InteractionProps::root()),
+    )
+    .await?;
     assert!(mock.take_calls().is_empty());
     Ok(())
 }

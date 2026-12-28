@@ -1161,6 +1161,17 @@ async fn the_jobs_run_licensed_by_one_worker_at_a_time() -> TestResult {
 
     configure(&pool, r#""redisMemoryNotificationEnabled" = true"#).await?;
     assert_eq!(rows_of(&pool, REDIS_MEMORY_EVENT).await?, 0);
+    let local_cache_ctx = job_context(
+        &pool,
+        license.clone(),
+        lock.clone(),
+        mailer.clone(),
+        Some(Arc::new(LocalCacheBackend::new(16))),
+    )?;
+    let (redis_written, _) =
+        run_instance_health_job(&local_cache_ctx, "InstanceHealth:EvaluateRedisHealth", now)
+            .await?;
+    assert_eq!(redis_written, 0);
 
     let closed = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
     closed.close().await;

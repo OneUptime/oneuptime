@@ -341,7 +341,8 @@ impl ModelHooks for BillingInvoiceHooks {
             let project = store
                 .get_project_billing(project_id)
                 .await
-                .map_err(sqlx_db_err)?;
+                .map_err(sqlx_db_err)?
+                .ok_or_else(project_not_found)?;
 
             let provider = require_enabled_provider(&runtime)?;
             let now = Utc::now();
@@ -358,14 +359,9 @@ impl ModelHooks for BillingInvoiceHooks {
                 .await
                 .map_err(billing_to_db_error)?;
 
-            let project = project.ok_or_else(project_not_found)?;
-            let customer_id = project.customer_id.filter(|s| !s.is_empty());
-            if customer_id.is_none() && project.billing_marketplace.is_some() {
+            let Some(customer_id) = project.customer_id.filter(|s| !s.is_empty()) else {
                 return Ok(());
-            }
-            let customer_id = customer_id.ok_or_else(|| {
-                DbError::BadData("Payment provider customer id not found.".to_string())
-            })?;
+            };
 
             let invoices = provider
                 .get_invoices(&customer_id)
