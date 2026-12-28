@@ -211,6 +211,11 @@ impl RecordChannels {
         let Some(facts) = facts.map_err(Unread::of(RECORD))? else {
             return Ok(());
         };
+        // Neither a resolved incident nor a resolved alert starts new video calls, including when
+        // a queued `RecordVideoCalls` job runs or retries after the record resolved.
+        if facts.is_over {
+            return Ok(());
+        }
         let owners = owner_ids_for(&self.pool, record, &candidate_rules)
             .await
             .map_err(Unread::of(RECORD))?;

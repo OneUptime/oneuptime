@@ -719,6 +719,7 @@ impl OwnerFeedHooks {
                     project_id,
                     record_id,
                     changed: Changed::Owners,
+                    state_recorded_by_update: false,
                 });
             }
         }

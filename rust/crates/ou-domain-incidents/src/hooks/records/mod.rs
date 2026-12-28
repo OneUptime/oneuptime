@@ -1024,6 +1024,7 @@ fn queue_pages_with_update(
             project_id,
             record_id,
             changed,
+            state_recorded_by_update: false,
         };
         let job = change.job(Uuid::new_v4());
         update_by.jobs.insert(record_id, job);

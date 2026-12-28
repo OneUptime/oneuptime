@@ -1,6 +1,6 @@
 //! `ModelHooks` implementation for `Incident` and `Alert` (`RecordHooks`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::policy_runs::ai_holds::{release_ai_holds_in_an_outage, start_released_runs};
@@ -222,13 +222,20 @@ impl ModelHooks for RecordHooks {
         }
 
         // A state the update wrote is a change of the record's state, recorded on its timeline.
-        self.record
+        let moved_states = self
+            .record
             .state_written_by_update()
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
 
-        self.apply_post_update_rules_and_reminders(ctx, &on_update.update_by, &before, updated_ids)
-            .await;
+        self.apply_post_update_rules_and_reminders(
+            ctx,
+            &on_update.update_by,
+            &before,
+            updated_ids,
+            &moved_states,
+        )
+        .await;
         self.emit_post_update_analytics(ctx, &on_update.update_by, &before, updated_ids)
             .await;
         // An open record that OneUptime AI found linked to nothing gets its fix once it is linked.
@@ -431,6 +438,7 @@ impl ModelHooks for RecordHooks {
                 project_id: proj_uuid,
                 record_id: rec_uuid,
                 changed: Changed::Owners,
+                state_recorded_by_update: false,
             };
             let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
             let job = change.job(Uuid::new_v4());
@@ -815,6 +823,7 @@ impl RecordHooks {
         update_by: &UpdateBy,
         before: &[PgRow],
         updated_ids: &[Uuid],
+        moved_states: &HashSet<Uuid>,
     ) {
         let affects_on_call_rules =
             writes_rule_input(&update_by.data, &severity_keys_for(self.record));
@@ -845,6 +854,7 @@ impl RecordHooks {
                     project_id: proj_uuid,
                     record_id: rec_id,
                     changed,
+                    state_recorded_by_update: moved_states.contains(&rec_id),
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
                 page_for_update(feed, &self.run_starter, change, update_by).await;

@@ -98,6 +98,11 @@ pub(crate) struct RecordChange {
     pub(crate) project_id: Uuid,
     pub(crate) record_id: Uuid,
     pub(crate) changed: Changed,
+    /// The update also recorded a state move on the record's timeline, which already queues any
+    /// video calls for ongoing states and skips resolved ones (`IncidentService.onUpdateSuccess`,
+    /// `#13291`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) state_recorded_by_update: bool,
 }
 
 impl RecordChange {
@@ -166,7 +171,7 @@ impl RecordChange {
                 self.record_id,
             );
             done = self.start(pool, run_starter, waiting.await).await;
-            if kind == TriggeredRecordKind::Incident {
+            if kind == TriggeredRecordKind::Incident && !self.state_recorded_by_update {
                 done = self.ask_for_video_calls(pool).await.and(done);
             }
         }
@@ -219,16 +224,23 @@ impl RecordChange {
         Ok(())
     }
 
-    /// Has the video calls started that rules ask for on the incident as it is now.
+    /// Has the video calls started that rules ask for on an ongoing incident as it is now
+    /// (`IncidentService.startVideoCallsIfOngoing`). Resolved and deleted incidents start none.
     async fn ask_for_video_calls(&self, pool: &PgPool) -> Result<(), DomainError> {
-        let incident = WorkspaceRecord::new(
-            self.project_id.to_string(),
-            WorkspaceEventType::Incident,
-            self.record_id.to_string(),
-        );
-        queue_video_calls(pool, &incident)
-            .await
-            .map_err(|error| DomainError::Internal(error.to_string()))
+        let kind = PendingRecordKind::Incident;
+        match read_record_lifecycle_state(pool, self.project_id, kind, self.record_id).await? {
+            RecordLifecycleState::Open | RecordLifecycleState::Acknowledged => {
+                let incident = WorkspaceRecord::new(
+                    self.project_id.to_string(),
+                    WorkspaceEventType::Incident,
+                    self.record_id.to_string(),
+                );
+                queue_video_calls(pool, &incident)
+                    .await
+                    .map_err(|error| DomainError::Internal(error.to_string()))
+            }
+            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => Ok(()),
+        }
     }
 
     /// Moves the SLA of an incident that is not resolved to the rule that asks for its severity.
@@ -291,6 +303,7 @@ pub(crate) async fn queue_pages_of_new_texts(
         project_id,
         record_id: episode_id,
         changed: Changed::Details,
+        state_recorded_by_update: false,
     };
     let job = JobWithRecord {
         held_for: Duration::ZERO,
