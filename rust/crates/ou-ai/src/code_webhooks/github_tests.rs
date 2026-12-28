@@ -276,6 +276,123 @@ async fn github_webhooks_cover_app_slug_comments_issues_prs_and_checks() -> Test
             .await?;
     }
 
+    // 5. #21722: Renamed GitHub repository matched by repository.id and reopened/merged fix PRs.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "codeHostRepositoryId" = '501' WHERE "_id" = $1"#)
+        .bind(repo_id)
+        .execute(&pool)
+        .await?;
+    let gh_pr301 = Uuid::new_v4();
+    let gh_pr302 = Uuid::new_v4();
+    for (id, num, state) in [(gh_pr301, 301i32, "open"), (gh_pr302, 302i32, "closed")] {
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId", "pullRequestId",
+                   "pullRequestNumber", "pullRequestUrl", "pullRequestState", "title",
+                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
+               ) VALUES ($1, 1, $2, $3, $4, $4, $5, $6, 'Fix bug', $7, 'main', 'acme', 'web')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(repo_id)
+        .bind(num)
+        .bind(format!("https://github.com/acme/web/pull/{num}"))
+        .bind(state)
+        .bind(format!("oneuptime-fix-{num}"))
+        .execute(&pool)
+        .await?;
+    }
+
+    // Close PR 301 under renamed repo `acme/web-shop` with id=501.
+    let gh_close = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("del-pr-301-close"),
+            &json!({
+                "action": "closed",
+                "installation": {"id": 4242},
+                "repository": {"id": 501, "full_name": "acme/web-shop", "name": "web-shop", "owner": {"login": "acme"}},
+                "sender": {"login": "alice", "type": "User"},
+                "pull_request": {
+                    "number": 301,
+                    "state": "closed",
+                    "merged": false,
+                    "head": {"ref": "oneuptime-fix-301", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(gh_close.outcome, "fix-pull-request-closed");
+    let (gh_st1,): (String,) = sqlx::query_as(
+        r#"SELECT "pullRequestState" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(gh_pr301)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(gh_st1, "closed");
+
+    // Reopen PR 301 -> back to open + nextSyncAt set.
+    let gh_reopen = webhooks
+        .handle_github_event(
+            "pull_request",
+            Some("del-pr-301-reopen"),
+            &json!({
+                "action": "reopened",
+                "installation": {"id": 4242},
+                "repository": {"id": 501, "full_name": "acme/web-shop", "name": "web-shop", "owner": {"login": "acme"}},
+                "sender": {"login": "alice", "type": "User"},
+                "pull_request": {
+                    "number": 301,
+                    "state": "open",
+                    "merged": false,
+                    "head": {"ref": "oneuptime-fix-301", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(gh_reopen.outcome, "fix-pull-request-reopened");
+    let (gh_st2, gh_sync): (String, bool) = sqlx::query_as(
+        r#"SELECT "pullRequestState", "nextSyncAt" IS NOT NULL FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+    )
+    .bind(gh_pr301)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(gh_st2, "open");
+    assert!(gh_sync);
+
+    // Merge PR 301 and merge closed PR 302 directly (missed reopen).
+    let gh_merge_sha = "dddddddddddddddddddddddddddddddddddddddd";
+    for (num, id) in [(301, gh_pr301), (302, gh_pr302)] {
+        let out = webhooks
+            .handle_github_event(
+                "pull_request",
+                Some(&format!("del-pr-{num}-merge")),
+                &json!({
+                    "action": "closed",
+                    "installation": {"id": 4242},
+                    "repository": {"id": 501, "full_name": "acme/web-shop", "name": "web-shop", "owner": {"login": "acme"}},
+                    "sender": {"login": "alice", "type": "User"},
+                    "pull_request": {
+                        "number": num,
+                        "state": "closed",
+                        "merged": true,
+                        "merge_commit_sha": gh_merge_sha,
+                        "merged_at": "2026-12-28T12:00:00Z",
+                        "head": {"ref": format!("oneuptime-fix-{num}"), "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+                    }
+                }),
+            )
+            .await?;
+        assert_eq!(out.outcome, "fix-pull-request-closed");
+        let (st, sha): (String, Option<String>) = sqlx::query_as(
+            r#"SELECT "pullRequestState", "mergeCommitSha" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st, "merged");
+        assert_eq!(sha.as_deref(), Some(gh_merge_sha));
+    }
+
     server.abort();
     Ok(())
 }

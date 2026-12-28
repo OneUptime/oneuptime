@@ -360,6 +360,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_358_720_000, name: "KeepSinceWhenFindingsNeedFixing"),
         migration!(timestamp: 1_809_358_750_000, name: "KeepWhoIsOnCallForEachPolicy"),
         migration!(timestamp: 1_809_358_760_000, name: "KeepRunsForNewSeverities"),
+        migration!(timestamp: 1_809_358_770_000, name: "KeepCodeHostRepositoryIds"),
         migration!(timestamp: 1_809_358_780_000, name: "DropMcpAuditLog"),
     ]
 }

@@ -2240,6 +2240,7 @@ impl StubGitHubClient {
                 },
             ]),
             repos: Mutex::new(vec![GitHubInstallationRepository {
+                external_id: None,
                 organization_name: "acme-org".to_string(),
                 repository_name: "service-api".to_string(),
                 full_name: "acme-org/service-api".to_string(),

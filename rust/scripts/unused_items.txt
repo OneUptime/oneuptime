@@ -7,6 +7,9 @@
 ee/Rust/ou-ee/src/pg_billing/store_core.rs
   PgBillingStore::redeem_promo_code - leftover
 
+ee/Rust/ou-ee/src/pg_billing/store_metered/mod.rs
+  PgBillingStore::count_active_monitors - leftover
+
 ee/Rust/ou-ee/src/pg_license.rs
   PgLicenseStore::find_license_by_key - leftover
   PgLicenseStore::record_legacy_user_count - leftover
@@ -26,6 +29,7 @@ rust/crates/ou-app/src/identity.rs
 
 rust/crates/ou-billing/src/plan.rs
   ActiveMonitorPlanLimit::resolve - leftover
+  ActiveMonitorPlanLimit::resolve_with_free_limit - leftover
 
 rust/crates/ou-db-ch/src/client/wal_flush.rs
   ClickHouseClient::flush_wal_detailed - leftover
@@ -40,11 +44,17 @@ rust/crates/ou-domain-core/src/claim_set_aside.rs
 rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
   MonitorPlanCheck::off - leftover
 
+rust/crates/ou-domain-incidents/src/maintenance_schedule.rs
+  RecurringInterval::subtract_from - leftover
+
 rust/crates/ou-domain-incidents/src/readiness/removal.rs
   DomainPagingMethods::new - leftover
 
 rust/crates/ou-domain-incidents/src/state/oncall_models.rs
   OnCallRuleKind::from_record_kind - leftover
+
+rust/crates/ou-domain-platform/src/security_data_hooks/common.rs
+  enqueue_runbook_execution_job - leftover
 
 rust/crates/ou-kubernetes/src/compliance/node_benchmark_scoring.rs
   get_node_benchmark_scope - leftover

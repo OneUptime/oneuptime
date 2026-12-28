@@ -43,7 +43,9 @@ use uuid::Uuid;
 
 use super::github_runs::{self, Enqueued, NewGitHubRun};
 use super::{CodeWebhooks, WebhookOutcome};
-use crate::code_fix::ci_repair::{CheckEvent, CheckFailure, CiRepairOutcome};
+use crate::code_fix::ci_repair::{
+    CheckEvent, CheckFailure, CiRepairOutcome, GitHubFailureRepository,
+};
 use crate::code_fix::fix_pull_request_read::{FixPullRequestRead, FixPullRequestRow, RunTaskTypes};
 use crate::code_fix::github_run_reply::build_run_url;
 use crate::code_fix::pull_request_sync::GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES;
@@ -127,6 +129,15 @@ fn installation_of(payload: &Value) -> Option<String> {
         payload
             .get("installation")
             .and_then(|installation| installation.get("id")),
+    )
+}
+
+/// The repository's own GitHub id (`payload.repository.id`), kept across renames and moves.
+fn repository_id_of(payload: &Value) -> Option<String> {
+    text_of(
+        payload
+            .get("repository")
+            .and_then(|repository| repository.get("id")),
     )
 }
 
@@ -296,12 +307,16 @@ impl CodeWebhooks {
                 CiRepairOutcome::NoMatchingPullRequest.as_str(),
             ));
         };
+        let external_id = repository_id_of(payload);
         let result = repairs
             .on_github_failure(
                 &failure,
-                &installation_id,
-                &organization_name,
-                &repository_name,
+                GitHubFailureRepository {
+                    installation_id: &installation_id,
+                    external_id: external_id.as_deref(),
+                    organization_name: &organization_name,
+                    repository_name: &repository_name,
+                },
                 delivery_id,
                 self.app_slug().await.as_deref(),
             )
@@ -330,44 +345,105 @@ impl CodeWebhooks {
     async fn connected_repository(
         &self,
         installation_id: &str,
+        repository_external_id: Option<&str>,
         organization_name: &str,
         repository_name: &str,
     ) -> Result<Option<ConnectedRepository>, AiError> {
+        let ext_id = repository_external_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         let row = sqlx::query(
             r#"SELECT cr."_id", cr."projectId", p."name" AS "projectName",
-                      cr."isGitHubCommandsEnabled", cr."gitHubTriggerLabel"
+                      cr."isGitHubCommandsEnabled", cr."gitHubTriggerLabel",
+                      cr."organizationName", cr."repositoryName", cr."codeHostRepositoryId"
                FROM "CodeRepository" cr
                INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
                WHERE cr."gitHubAppInstallationId" = $1
                  AND p."gitHubAppInstallationId" = $1
                  AND cr."repositoryHostedAt" = 'GitHub'
-                 AND LOWER(cr."organizationName") = LOWER($2)
-                 AND LOWER(cr."repositoryName") = LOWER($3)
+                 AND (
+                   ($4::text IS NOT NULL AND cr."codeHostRepositoryId" = $4)
+                   OR (
+                     ($4::text IS NULL OR cr."codeHostRepositoryId" IS NULL)
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)
+                   )
+                 )
                  AND cr."deletedAt" IS NULL
-               ORDER BY cr."createdAt" ASC, cr."_id" ASC
+               ORDER BY CASE WHEN $4::text IS NOT NULL AND cr."codeHostRepositoryId" = $4 THEN 0 ELSE 1 END,
+                        cr."createdAt" ASC, cr."_id" ASC
                LIMIT 1"#,
         )
         .bind(installation_id)
         .bind(organization_name)
         .bind(repository_name)
+        .bind(ext_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(database_error)?;
-        row.map(|row| {
-            Ok(ConnectedRepository {
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                project_name: row
-                    .try_get::<Option<String>, _>("projectName")?
-                    .filter(|name| !name.is_empty()),
-                commands_enabled: row
-                    .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")?
-                    .unwrap_or(true),
-                trigger_label: row.try_get("gitHubTriggerLabel")?,
-            })
-        })
-        .transpose()
-        .map_err(database_error)
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("_id").map_err(database_error)?;
+        let stored_org: String = row
+            .try_get::<Option<String>, _>("organizationName")
+            .map_err(database_error)?
+            .unwrap_or_default();
+        let stored_repo: String = row
+            .try_get::<Option<String>, _>("repositoryName")
+            .map_err(database_error)?
+            .unwrap_or_default();
+        let stored_ext_id: Option<String> = row
+            .try_get::<Option<String>, _>("codeHostRepositoryId")
+            .map_err(database_error)?
+            .filter(|v| !v.trim().is_empty());
+        let renamed = !stored_org.eq_ignore_ascii_case(organization_name)
+            || !stored_repo.eq_ignore_ascii_case(repository_name);
+        let needs_id = ext_id.is_some() && stored_ext_id.as_deref() != ext_id;
+        if renamed || needs_id {
+            let next_url = format!("https://github.com/{organization_name}/{repository_name}");
+            if matches!(
+                sqlx::query(
+                    r#"UPDATE "CodeRepository"
+                       SET "organizationName" = $2,
+                           "repositoryName" = $3,
+                           "repositoryUrl" = CASE WHEN $4 THEN $5 ELSE "repositoryUrl" END,
+                           "codeHostRepositoryId" = COALESCE($6, "codeHostRepositoryId"),
+                           "updatedAt" = now(),
+                           "version" = "version" + 1
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(id)
+                .bind(organization_name)
+                .bind(repository_name)
+                .bind(renamed)
+                .bind(next_url)
+                .bind(ext_id)
+                .execute(&self.pool)
+                .await,
+                Ok(res) if res.rows_affected() > 0 && renamed
+            ) {
+                ou_db_pg::announce_update(
+                    "CodeRepository",
+                    &[id],
+                    &["organizationName", "repositoryName", "repositoryUrl"],
+                )
+                .await;
+            }
+        }
+        Ok(Some(ConnectedRepository {
+            id,
+            project_id: row.try_get("projectId").map_err(database_error)?,
+            project_name: row
+                .try_get::<Option<String>, _>("projectName")
+                .map_err(database_error)?
+                .filter(|name| !name.is_empty()),
+            commands_enabled: row
+                .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")
+                .map_err(database_error)?
+                .unwrap_or(true),
+            trigger_label: row.try_get("gitHubTriggerLabel").map_err(database_error)?,
+        }))
     }
 
     /// A writer of the thread `asker` is in, once GitHub says they may write to the
@@ -498,6 +574,7 @@ impl CodeWebhooks {
         let Some(repository) = self
             .connected_repository(
                 &asker.installation_id,
+                repository_id_of(payload).as_deref(),
                 &asker.organization_name,
                 &asker.repository_name,
             )
@@ -770,6 +847,7 @@ impl CodeWebhooks {
         let Some(repository) = self
             .connected_repository(
                 &asker.installation_id,
+                repository_id_of(payload).as_deref(),
                 &asker.organization_name,
                 &asker.repository_name,
             )
@@ -967,6 +1045,7 @@ impl CodeWebhooks {
         let Some(repository) = self
             .connected_repository(
                 &asker.installation_id,
+                repository_id_of(payload).as_deref(),
                 &asker.organization_name,
                 &asker.repository_name,
             )
@@ -1014,7 +1093,7 @@ impl CodeWebhooks {
             self.deliveries.mark_pull_request(installation_id).await;
         }
         let action = action_of(payload);
-        if !matches!(action.as_str(), "closed" | "synchronize") {
+        if !matches!(action.as_str(), "closed" | "synchronize" | "reopened") {
             return Ok(WebhookOutcome::not_handled("not-tracked"));
         }
         let pull_request = payload.get("pull_request");
@@ -1025,14 +1104,39 @@ impl CodeWebhooks {
         ) else {
             return Ok(WebhookOutcome::not_handled("not-tracked"));
         };
-        let rows = self
-            .open_fix_pull_requests(&installation_id, &organization, &name, number)
-            .await?;
-        if rows.is_empty() {
-            return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
+        let repo_ext_id = repository_id_of(payload);
+        if action == "reopened" {
+            let rows = self
+                .fix_pull_requests(
+                    &installation_id,
+                    repo_ext_id.as_deref(),
+                    &organization,
+                    &name,
+                    number,
+                    true,
+                )
+                .await?;
+            if rows.is_empty() {
+                return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
+            }
+            self.reopen_rows(&rows).await?;
+            return Ok(WebhookOutcome::handled("fix-pull-request-reopened"));
         }
-        let label = format!("{organization}/{name}#{number}");
         if action == "synchronize" {
+            let rows = self
+                .fix_pull_requests(
+                    &installation_id,
+                    repo_ext_id.as_deref(),
+                    &organization,
+                    &name,
+                    number,
+                    false,
+                )
+                .await?;
+            if rows.is_empty() {
+                return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
+            }
+            let label = format!("{organization}/{name}#{number}");
             self.mark_due_for_read(&rows).await?;
             tracing::debug!(
                 "AI agent pull request {label} has new commits; the next sweep reads its CI."
@@ -1043,6 +1147,20 @@ impl CodeWebhooks {
         if merge.state == PullRequestState::Open {
             return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
         }
+        let rows = self
+            .fix_pull_requests(
+                &installation_id,
+                repo_ext_id.as_deref(),
+                &organization,
+                &name,
+                number,
+                merge.state == PullRequestState::Merged,
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(WebhookOutcome::not_handled("no-fix-pull-request"));
+        }
+        let label = format!("{organization}/{name}#{number}");
         let head_sha = text_of(
             pull_request
                 .and_then(|pull_request| pull_request.get("head"))
@@ -1127,9 +1245,17 @@ impl CodeWebhooks {
         // The commit's CI, read once for all its pull requests, and when they are read next.
         let mut read: Option<(Option<CodeHostCiSummary>, Option<DateTime<Utc>>)> = None;
         let mut outcome = WebhookOutcome::not_handled("no-fix-pull-request");
+        let repo_ext_id = repository_id_of(payload);
         for number in numbers {
             let rows = self
-                .open_fix_pull_requests(&installation_id, &organization, &name, number)
+                .fix_pull_requests(
+                    &installation_id,
+                    repo_ext_id.as_deref(),
+                    &organization,
+                    &name,
+                    number,
+                    false,
+                )
                 .await?;
             if rows.is_empty() {
                 continue;
@@ -1188,17 +1314,28 @@ impl CodeWebhooks {
         Ok(outcome)
     }
 
-    /// OneUptime AI's open rows of a pull request (`findOpenFixPullRequests`): in each
-    /// repository row connected through this installation whose project owns it.
-    async fn open_fix_pull_requests(
+    /// OneUptime AI's rows of a pull request (`findOpenFixPullRequests`, extended to include
+    /// closed rows for reopening or a merge whose reopening was missed): in each repository row
+    /// connected through this installation whose project owns it.
+    async fn fix_pull_requests(
         &self,
         installation_id: &str,
+        repository_external_id: Option<&str>,
         organization_name: &str,
         repository_name: &str,
         number: i64,
+        include_closed: bool,
     ) -> Result<Vec<FixPullRequestRow>, AiError> {
         let Ok(number) = i32::try_from(number) else {
             return Ok(Vec::new());
+        };
+        let ext_id = repository_external_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let states: &[&str] = if include_closed {
+            &["open", "closed"]
+        } else {
+            &["open"]
         };
         let rows = sqlx::query(
             r#"SELECT pr."_id", pr."projectId", pr."aiRunId", pr."pullRequestNumber", pr."ciStatus"
@@ -1209,10 +1346,16 @@ impl CodeWebhooks {
                WHERE cr."gitHubAppInstallationId" = $1
                  AND p."gitHubAppInstallationId" = $1
                  AND cr."repositoryHostedAt" = 'GitHub'
-                 AND LOWER(cr."organizationName") = LOWER($2)
-                 AND LOWER(cr."repositoryName") = LOWER($3)
+                 AND (
+                   ($6::text IS NOT NULL AND cr."codeHostRepositoryId" = $6)
+                   OR (
+                     ($6::text IS NULL OR cr."codeHostRepositoryId" IS NULL)
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)
+                   )
+                 )
                  AND pr."pullRequestNumber" = $4
-                 AND pr."pullRequestState" = 'open'
+                 AND pr."pullRequestState" = ANY($7)
                  AND pr."deletedAt" IS NULL
                ORDER BY pr."createdAt" ASC, pr."_id" ASC
                LIMIT $5"#,
@@ -1222,6 +1365,8 @@ impl CodeWebhooks {
         .bind(repository_name)
         .bind(number)
         .bind(MAX_ROWS)
+        .bind(ext_id)
+        .bind(states)
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;
@@ -1239,6 +1384,26 @@ impl CodeWebhooks {
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(database_error)
+    }
+
+    /// Reopens closed AI agent pull request rows and marks them due for a sync read.
+    pub(super) async fn reopen_rows(&self, rows: &[FixPullRequestRow]) -> Result<(), AiError> {
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+        sqlx::query(
+            r#"UPDATE "AIAgentTaskPullRequest"
+               SET "pullRequestState" = 'open',
+                   "nextSyncAt" = now(),
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = ANY($1)
+                 AND "pullRequestState" IN ('open', 'closed')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&ids)
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?;
+        Ok(())
     }
 
     /// Makes the sweep read `rows` on its next run.

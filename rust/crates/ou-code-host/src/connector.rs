@@ -165,6 +165,8 @@ struct ProjectRepository {
     organization_name: String,
     repository_name: String,
     connection_id: Option<Uuid>,
+    gitlab_project_id: Option<String>,
+    code_host_repository_id: Option<String>,
 }
 
 /// What [`CodeRepositoryConnector::save_repositories`] did.
@@ -1027,25 +1029,65 @@ impl CodeRepositoryConnector {
 
         for repository in repositories {
             let key = repository_key(&repository.owner_path, &repository.name);
-            // The project's repository of the same name on this server: one on no
-            // connection or another of this server's moves onto this connection.
-            let same = existing.iter().find(|row| {
+            let ext_id = (!repository.id.is_empty()).then_some(repository.id.as_str());
+            // The project's repository on this server: match by the host's own repository id
+            // first so a renamed/moved repository keeps its existing row and settings, then by
+            // owner/name for rows without a stored host id yet.
+            let on_same_server = |row: &&ProjectRepository| {
                 provider != CodeRepositoryType::Git
                     && row.hosted_at == provider
-                    && repository_key(&row.organization_name, &row.repository_name) == key
                     && row
                         .connection_id
                         .is_none_or(|connection| same_server.contains(&connection))
-            });
+            };
+            let same = ext_id
+                .and_then(|id| {
+                    existing.iter().find(|row| {
+                        on_same_server(row)
+                            && match provider {
+                                CodeRepositoryType::GitLab => {
+                                    row.gitlab_project_id.as_deref() == Some(id)
+                                }
+                                CodeRepositoryType::Forgejo => {
+                                    row.code_host_repository_id.as_deref() == Some(id)
+                                }
+                                _ => false,
+                            }
+                    })
+                })
+                .or_else(|| {
+                    existing.iter().find(|row| {
+                        on_same_server(row)
+                            && repository_key(&row.organization_name, &row.repository_name) == key
+                    })
+                });
             if let Some(same) = same {
-                if same.connection_id != Some(connection_id) {
-                    let mut data = object([(
-                        "codeRepositoryConnectionId",
+                let mut data = Map::new();
+                let reconnecting = same.connection_id != Some(connection_id);
+                if reconnecting {
+                    data.insert(
+                        "codeRepositoryConnectionId".to_string(),
                         json!(connection_id.to_string()),
-                    )]);
-                    if provider == CodeRepositoryType::GitLab && !repository.id.is_empty() {
-                        data.insert("gitLabProjectId".to_string(), json!(repository.id));
+                    );
+                }
+                if provider == CodeRepositoryType::GitLab
+                    && !repository.id.is_empty()
+                    && same.gitlab_project_id.as_deref() != Some(repository.id.as_str())
+                {
+                    data.insert("gitLabProjectId".to_string(), json!(repository.id));
+                }
+                let renamed = !same
+                    .organization_name
+                    .eq_ignore_ascii_case(&repository.owner_path)
+                    || !same.repository_name.eq_ignore_ascii_case(&repository.name);
+                if renamed {
+                    data.insert("organizationName".to_string(), json!(repository.owner_path));
+                    data.insert("repositoryName".to_string(), json!(repository.name));
+                    if !repository.web_url.is_empty() {
+                        data.insert("repositoryUrl".to_string(), json!(repository.web_url));
                     }
+                }
+                if !data.is_empty() {
                     self.db
                         .update_one_by_id(
                             table(REPOSITORY_TABLE)?,
@@ -1055,7 +1097,16 @@ impl CodeRepositoryConnector {
                             &InteractionProps::root(),
                         )
                         .await?;
-                    saved.reconnected += 1;
+                    if reconnecting {
+                        saved.reconnected += 1;
+                    }
+                }
+                if provider == CodeRepositoryType::Forgejo
+                    && !repository.id.is_empty()
+                    && same.code_host_repository_id.as_deref() != Some(repository.id.as_str())
+                {
+                    self.set_code_host_repository_id(project_id, same.id, &repository.id)
+                        .await;
                 }
                 saved.ids.push(same.id);
                 continue;
@@ -1127,6 +1178,10 @@ impl CodeRepositoryConnector {
                     display_names.insert(display_name.to_lowercase());
                     saved.imported += 1;
                     if let Some(id) = uuid_of(created.record.get("_id")) {
+                        if provider == CodeRepositoryType::Forgejo && !repository.id.is_empty() {
+                            self.set_code_host_repository_id(project_id, id, &repository.id)
+                                .await;
+                        }
                         saved.ids.push(id);
                     }
                 }
@@ -1141,6 +1196,17 @@ impl CodeRepositoryConnector {
             }
         }
         Ok(saved)
+    }
+
+    async fn set_code_host_repository_id(&self, project_id: Uuid, id: Uuid, external_id: &str) {
+        let Some(pool) = self.db.primary_pool() else {
+            return;
+        };
+        if let Err(error) =
+            ou_db_pg::code_repository_ids::set(pool, Some(project_id), id, external_id).await
+        {
+            tracing::warn!(%id, %error, "Could not persist codeHostRepositoryId on CodeRepository");
+        }
     }
 
     /// The project's repositories, as the connector reads them.
@@ -1160,6 +1226,7 @@ impl CodeRepositoryConnector {
                     ("organizationName", json!(true)),
                     ("repositoryName", json!(true)),
                     ("codeRepositoryConnectionId", json!(true)),
+                    ("gitLabProjectId", json!(true)),
                 ])),
                 None,
                 0,
@@ -1168,10 +1235,20 @@ impl CodeRepositoryConnector {
                 false,
             )
             .await?;
+        let mut host_ids = match self.db.primary_pool() {
+            Some(pool) => ou_db_pg::code_repository_ids::by_project(pool, project_id)
+                .await
+                .unwrap_or_default(),
+            None => HashMap::new(),
+        };
         Ok(found
             .rows
             .iter()
-            .filter_map(read_project_repository)
+            .filter_map(|row| {
+                let mut repo = read_project_repository(row)?;
+                repo.code_host_repository_id = host_ids.remove(&repo.id);
+                Some(repo)
+            })
             .collect())
     }
 
@@ -1355,6 +1432,13 @@ fn read_project_repository(row: &PgRow) -> Option<ProjectRepository> {
         organization_name: text("organizationName"),
         repository_name: text("repositoryName"),
         connection_id: uuid_of(row.get("codeRepositoryConnectionId")),
+        gitlab_project_id: row
+            .get("gitLabProjectId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+        code_host_repository_id: None,
     })
 }
 

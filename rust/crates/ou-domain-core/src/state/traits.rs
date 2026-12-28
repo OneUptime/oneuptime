@@ -814,6 +814,20 @@ pub trait SettingsStore: Send + Sync {
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         Ok(None)
     }
+    /// Backfills `codeHostRepositoryId` and updates `organizationName`, `repositoryName`, and
+    /// `repositoryUrl` on connected GitHub `CodeRepository` rows for `installation_id` when a
+    /// verified delivery reports a rename, transfer, or first-seen `repository.id`.
+    async fn sync_github_repository_identity(
+        &self,
+        _installation_id: &str,
+        _external_id: Option<&str>,
+        _org: &str,
+        _repo: &str,
+        _repository_url: Option<&str>,
+        _previous: Option<(&str, &str)>,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
 }
 
 /// Monitors, their templates and groups, probes, packet captures and the

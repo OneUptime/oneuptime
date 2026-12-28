@@ -85,6 +85,7 @@ impl ProductionReviewGitHubTrigger {
     async fn connected_repository(
         &self,
         installation_id: &str,
+        repository_external_id: Option<&str>,
         organization_name: &str,
         repository_name: &str,
     ) -> Result<Option<ConnectedRepository>, sqlx::Error> {
@@ -95,15 +96,23 @@ impl ProductionReviewGitHubTrigger {
                WHERE cr."gitHubAppInstallationId" = $1
                  AND p."gitHubAppInstallationId" = $1
                  AND cr."repositoryHostedAt" = 'GitHub'
-                 AND LOWER(cr."organizationName") = LOWER($2)
-                 AND LOWER(cr."repositoryName") = LOWER($3)
+                 AND (
+                   ($4::text IS NOT NULL AND cr."codeHostRepositoryId" = $4)
+                   OR (
+                     ($4::text IS NULL OR cr."codeHostRepositoryId" IS NULL)
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)
+                   )
+                 )
                  AND cr."deletedAt" IS NULL
-               ORDER BY cr."createdAt" ASC, cr."_id" ASC
+               ORDER BY CASE WHEN $4::text IS NOT NULL AND cr."codeHostRepositoryId" = $4 THEN 0 ELSE 1 END,
+                        cr."createdAt" ASC, cr."_id" ASC
                LIMIT 1"#,
         )
         .bind(installation_id)
         .bind(organization_name)
         .bind(repository_name)
+        .bind(repository_external_id)
         .fetch_optional(&self.pool)
         .await?;
         row.map(|row| {
@@ -229,8 +238,21 @@ impl ProductionReviewGitHubTrigger {
         if installation_id.is_empty() {
             return Ok(not_handled("unresolvable-repository"));
         }
+        let repository_external_id = match payload
+            .get("repository")
+            .and_then(|repository| repository.get("id"))
+        {
+            Some(Value::Number(id)) => Some(id.to_string()),
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id.trim().to_string()),
+            _ => None,
+        };
         let Some(repository) = self
-            .connected_repository(&installation_id, organization_name, repository_name)
+            .connected_repository(
+                &installation_id,
+                repository_external_id.as_deref(),
+                organization_name,
+                repository_name,
+            )
             .await
             .map_err(database_error)?
         else {
