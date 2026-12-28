@@ -388,12 +388,30 @@ impl NumberPrefixUtil {
 /// the change is refused ([`assert_side_effect_permissions`]).
 #[derive(Debug, Clone, Default)]
 pub struct StateTransitionSideEffects {
-    /// Optional internal/private note markdown to attach.
+    /// Optional internal/private note markdown to attach (`privateNote`).
     pub private_note: Option<String>,
+    /// Optional legacy alert internal note markdown (`internalNote`, `StateChangeNote.legacyAlertInternalNoteKey`).
+    pub legacy_internal_note: Option<String>,
     /// Optional public note markdown to attach.
     pub public_note: Option<String>,
     /// Optional root cause to write (`writtenRootCause`).
     pub written_root_cause: Option<String>,
+}
+
+impl StateTransitionSideEffects {
+    /// Whether any private/internal note was supplied with the state change.
+    pub fn has_private_note(&self) -> bool {
+        self.legacy_internal_note.is_some() || self.private_note.is_some()
+    }
+
+    /// Private/internal notes to post, in Node's order (`internalNote` then `privateNote`).
+    pub fn private_notes(&self) -> Vec<&str> {
+        self.legacy_internal_note
+            .as_deref()
+            .into_iter()
+            .chain(self.private_note.as_deref())
+            .collect()
+    }
 }
 
 /// Refuses a state change whose note or root cause the caller may not write, before
@@ -417,7 +435,7 @@ pub fn assert_side_effect_permissions(
     let (private_note, public_note, root_cause) = side_effect_permissions(record_kind);
     let asked = [
         (
-            side_effects.private_note.is_some(),
+            side_effects.has_private_note(),
             private_note,
             "You do not have permission to add an internal note with this state change.",
         ),

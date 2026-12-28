@@ -150,6 +150,7 @@ mod states_in_order_pg;
 mod subscriber_messages_pg;
 mod subscribers_of_public_notes_pg;
 mod synthetic_records_pg;
+mod t1_owners_and_notes_pg;
 mod teams_commands_pg;
 mod teams_government_pages_pg;
 mod teams_pages_pg;

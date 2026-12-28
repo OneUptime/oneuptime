@@ -5,10 +5,15 @@ use std::collections::HashMap;
 
 use super::*;
 use ou_config::each_once;
+use ou_db_pg::{
+    is_reference_refusal, record_privacy, resolve_reference_ids, DatabaseRequestType,
+    OwnerTableRegistry, PendingRecord,
+};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::user_markdown;
 use ou_model_hooks::network_device_owners::{NetworkDeviceOwners, DEVICE_WITH_OWNERS_UNREAD};
 use ou_model_hooks::DashboardUrl;
+use ou_schema_ir::PgTableDescriptor;
 
 impl RecordHooks {
     /// `IncidentService.onBeforeUpdate` (`StatusPageVisibility.normalizeWrite` +
@@ -1364,7 +1369,9 @@ pub(in crate::hooks) async fn add_owners(
             ("projectId", json!(project_id)),
             (owner_column, json!(owner_id)),
         ]);
-        if let Err(error) = add_owner(ctx, owner_table, owner, props, told).await {
+        if let Err(error) =
+            add_owner(ctx, owner_table, picks.record_column, owner, props, told).await
+        {
             tracing::error!(
                 record_id,
                 project_id,
@@ -1383,9 +1390,17 @@ pub(in crate::hooks) async fn add_owners(
 /// One of them, unless the person or the team is not the project's, or owns it by now. Whether
 /// an owner is told is OneUptime's to say, also on a row added as the person who picked them:
 /// most owner tables let nobody else set it.
+///
+/// When the creator's own read permission does not reach the record they just created (for
+/// example a private incident, alert, or episode created by a Project Member or API key, or a
+/// record created under a label/owned read scope), `PgService::create_with` refuses the owner row
+/// as referencing an unreadable parent. For that refusal alone, after verifying the picked team
+/// belongs to the project and checking the creator's own create permission and create scope,
+/// OneUptime writes the row on the creator's behalf (Node's `OwnerRuleAssignment.createOwnerForCreator`).
 async fn add_owner(
     ctx: HookContext<'_>,
     owner_table: &str,
+    record_column: &str,
     owner: Map<String, Value>,
     props: &InteractionProps,
     told: Option<bool>,
@@ -1394,19 +1409,201 @@ async fn add_owner(
     if !user_id.is_empty() && !is_project_member(ctx, &project_id, &user_id).await? {
         return Ok(());
     }
-    let mut create_by = CreateBy::new(owner, props.clone());
-    if let Some(told) = told {
-        create_by.server_set_columns = object([("isOwnerNotified", json!(told))]);
-    }
+    let owner_tbl = table(owner_table)?;
+    let make_create = |as_props: InteractionProps| {
+        let mut create_by = CreateBy::new(owner.clone(), as_props);
+        if let Some(told) = told {
+            create_by.server_set_columns = object([("isOwnerNotified", json!(told))]);
+        }
+        create_by
+    };
     let added = ctx
         .service
-        .create_with(table(owner_table)?, create_by)
+        .create_with(owner_tbl, make_create(props.clone()))
         .await;
     match added {
         Ok(_) | Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => Ok(()),
-        Err(DbError::BadData(message)) if message.contains(NOT_IN_PROJECT) => Ok(()),
+        Err(DbError::BadData(ref message)) if is_reference_refusal(message) => {
+            if !props.is_root
+                && !props.is_master_admin
+                && is_unreadable_new_parent(ctx, record_column, &owner, &project_id, props).await?
+            {
+                return add_owner_for_creator(
+                    ctx,
+                    owner_tbl,
+                    record_column,
+                    &owner,
+                    make_create,
+                    props,
+                )
+                .await;
+            }
+            Ok(())
+        }
+        Err(DbError::NotAuthorized(_))
+            if !props.is_root
+                && !props.is_master_admin
+                && is_private_parent_unreached(
+                    ctx,
+                    owner_tbl,
+                    record_column,
+                    &owner,
+                    &project_id,
+                    props,
+                )
+                .await? =>
+        {
+            add_owner_for_creator(ctx, owner_tbl, record_column, &owner, make_create, props).await
+        }
         Err(error) => Err(error),
     }
+}
+
+/// Whether `props` lacks private-record write reach on the newly created parent record
+/// (for example when a team just added by `ownerTeams` lets the creator see the private record,
+/// so `check_private_parent` returns `NotAuthorized` instead of a reference refusal before
+/// `auto_owner_on_create` makes the creator an owner).
+async fn is_private_parent_unreached(
+    ctx: HookContext<'_>,
+    owner_tbl: &'static PgTableDescriptor,
+    record_column: &str,
+    owner: &Map<String, Value>,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    let team_id = id_of(owner, "teamId");
+    if !team_id.is_empty() && !is_team_in_project(ctx, project_id, &team_id).await? {
+        return Ok(false);
+    }
+    let Some(kind) = record_privacy::kind_of(ctx.table.table_name) else {
+        return Ok(false);
+    };
+    let Ok(record_uuid) = Uuid::parse_str(&id_of(owner, record_column)) else {
+        return Ok(false);
+    };
+    Ok(!ctx
+        .service
+        .private_record_reached(
+            owner_tbl,
+            DatabaseRequestType::Create,
+            record_uuid,
+            kind,
+            props,
+        )
+        .await?)
+}
+
+/// Whether the reference refusal on an owner row came only from the newly created parent record
+/// being unreadable to `props` (rather than from a picked team belonging to another project).
+async fn is_unreadable_new_parent(
+    ctx: HookContext<'_>,
+    record_column: &str,
+    owner: &Map<String, Value>,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    let team_id = id_of(owner, "teamId");
+    if !team_id.is_empty() && !is_team_in_project(ctx, project_id, &team_id).await? {
+        return Ok(false);
+    }
+    let record_id = id_of(owner, record_column);
+    let Ok(record_uuid) = Uuid::parse_str(&record_id) else {
+        return Ok(false);
+    };
+    let select = object([("_id", json!(true))]);
+    match ctx
+        .service
+        .find_one_by_id(ctx.table, record_uuid, Some(&select), props)
+        .await
+    {
+        Ok(None) => Ok(true),
+        Ok(Some(_)) => Ok(false),
+        Err(DbError::NotAuthorized(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn is_team_in_project(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    team_id: &str,
+) -> Result<bool, DbError> {
+    let query = object([("_id", json!(team_id)), ("projectId", json!(project_id))]);
+    let found = read(ctx, "Team", query, &["_id"], None).await?;
+    Ok(!found.is_empty())
+}
+
+async fn add_owner_for_creator(
+    ctx: HookContext<'_>,
+    owner_tbl: &'static PgTableDescriptor,
+    record_column: &str,
+    owner: &Map<String, Value>,
+    make_create: impl Fn(InteractionProps) -> CreateBy,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    ctx.service
+        .rbac()
+        .check_create_permission(owner_tbl, owner, props, Vec::new())?;
+    let pending = pending_parent_for_owner_check(ctx, record_column, owner, props).await?;
+    ctx.service
+        .check_create_scope_of(owner_tbl, owner, props, pending.as_ref())
+        .await?;
+    tracing::info!(
+        owner_table = owner_tbl.table_name,
+        parent_table = ctx.table.table_name,
+        "An owner picked when creating a record is added by OneUptime for its creator: the new record is outside what their own read permissions reach."
+    );
+    match ctx
+        .service
+        .create_with(owner_tbl, make_create(props.on_behalf_of()))
+        .await
+    {
+        Ok(_) | Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => Ok(()),
+        Err(DbError::BadData(ref message)) if is_reference_refusal(message) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+async fn pending_parent_for_owner_check(
+    ctx: HookContext<'_>,
+    record_column: &str,
+    owner: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<Option<PendingRecord>, DbError> {
+    let is_person = !props.is_root
+        && !props.is_master_admin
+        && props
+            .user_id
+            .as_deref()
+            .is_some_and(|user| !user.trim().is_empty());
+    if !is_person || !OwnerTableRegistry::has_owner_tables(ctx.table.table_name) {
+        return Ok(None);
+    }
+    let Ok(record_uuid) = Uuid::parse_str(&id_of(owner, record_column)) else {
+        return Ok(None);
+    };
+    let label_ids = match ctx.table.access_control_column {
+        Some(col) => {
+            let select = object([("_id", json!(true)), (col, json!({ "_id": true }))]);
+            let mut root = InteractionProps::root();
+            root.ignore_hooks = true;
+            ctx.service
+                .find_one_by_id(ctx.table, record_uuid, Some(&select), &root)
+                .await?
+                .and_then(|row| row.get(col).map(resolve_reference_ids))
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    Ok(Some(PendingRecord {
+        table_name: ctx.table.table_name,
+        id: record_uuid,
+        label_ids,
+        owned_by_creator: true,
+    }))
 }
 
 /// Node's `releaseCreatedNotificationHeldForOwners`: once the owners are in, the record's
