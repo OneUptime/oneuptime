@@ -3,6 +3,7 @@
 //! monitor's criteria name, the language its words are written in, what a monitor costs on the
 //! Free plan, and a create whose name is numbered when the project requires unique names.
 
+pub use ou_config::js::is_valid_email;
 use ou_db_pg::unique_constraints::numbered_name as bounded_numbered_name;
 use ou_db_pg::{find_column, find_table, CreateBy, DbError, InteractionProps, PlanType};
 use serde_json::{json, Map, Value};
@@ -180,40 +181,6 @@ pub async fn read_member_users(
         out.insert(member_id, MemberUserInfo { name, email });
     }
     Ok(out)
-}
-
-/// Whether `text` is a valid email address, matching Node's `Email.isValid`.
-pub fn is_valid_email(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    if local.is_empty() || local.len() > 64 || domain.is_empty() || domain.contains('@') {
-        return false;
-    }
-    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
-        return false;
-    }
-    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
-        return false;
-    }
-    let labels: Vec<&str> = domain.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-    let tld = labels.last().copied().unwrap_or_default();
-    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    labels.iter().all(|label| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    })
 }
 
 /// Whether this self-hosted server pages admin-added phone numbers before verification
@@ -429,6 +396,8 @@ mod tests {
     fn email_validation_accepts_valid_and_rejects_malformed() {
         assert!(is_valid_email("ana@acme.com"));
         assert!(is_valid_email("  ben+ops@sub.example.co  "));
+        assert!(is_valid_email("ivan@xn--e1afmkfd.xn--p1ai"));
+        assert!(!is_valid_email("a@b.com,c"));
         assert!(!is_valid_email(""));
         assert!(!is_valid_email("Ana Lopez"));
         assert!(!is_valid_email("ana@localhost"));

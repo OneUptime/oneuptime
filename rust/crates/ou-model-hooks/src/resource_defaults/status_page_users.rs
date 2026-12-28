@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::private_user_invitations::{address_changer, PrivateUserAddressChange};
+pub(super) use ou_config::js::is_valid_email as is_valid_email_str;
 
 // ============================================================================
 // Shared relation-key helper & StatusPageResourceHooks (#14443 Finding 9)
@@ -693,22 +694,6 @@ impl ModelHooks for StatusPageGroupHooks {
 pub const MINIMUM_PASSWORD_LENGTH: usize = 15;
 pub const MAXIMUM_PASSWORD_LENGTH: usize = 100;
 pub(super) const PRIVATE_USER_RESET_LINK_LIFETIME_DAYS: i64 = 1;
-
-pub(super) fn is_valid_email_str(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !domain.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-}
 
 /// Normalizes `data["email"]` (plain string or `{ "_type": "Email", "value": ... }`) to
 /// trimmed lowercase, rejecting malformed non-empty email strings.

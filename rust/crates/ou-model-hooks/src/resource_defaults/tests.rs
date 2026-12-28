@@ -1101,6 +1101,8 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
     assert!(!is_valid_email_str(""));
     assert!(!is_valid_email_str(&format!("{}@b.com", "a".repeat(250))));
     assert!(!is_valid_email_str("bad space@example.com"));
+    assert!(!is_valid_email_str("a@b.com,c"));
+    assert!(is_valid_email_str("ivan@xn--e1afmkfd.xn--p1ai"));
     assert_eq!(
         normalize_private_user_email(&mut only("email", Value::Null)).ok(),
         Some(None)

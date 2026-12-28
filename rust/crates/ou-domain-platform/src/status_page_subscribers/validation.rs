@@ -8,6 +8,7 @@ use crate::PlatformError;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
+pub(super) use ou_config::js::is_valid_email;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{
     find_table, AuditEvent, InteractionProps, PgRow, RealtimeEvent, RecordChange,
@@ -126,22 +127,6 @@ pub fn normalize_subscriber_language(
             UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE.to_string(),
         ))
     }
-}
-
-pub(super) fn is_valid_email(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !domain.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
 }
 
 pub(super) fn is_valid_slack_webhook(raw: &str) -> bool {

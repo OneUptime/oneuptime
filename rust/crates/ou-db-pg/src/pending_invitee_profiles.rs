@@ -11,6 +11,7 @@ use crate::props::{DbError, InteractionProps, UserType};
 use crate::query::{quote_ident, ParamBinder, SqlParam};
 use crate::service::PgRow;
 use chrono::{DateTime, Utc};
+use ou_config::js::is_valid_email_strict;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -368,7 +369,7 @@ pub fn resolve_withheld_profiles(
             r.invitee_email
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| is_valid_email(s))
+                .filter(|s| is_valid_email_strict(s))
                 .map(str::to_string)
         });
 
@@ -448,21 +449,6 @@ fn compare_timestamps_desc(a: Option<&str>, b: Option<&str>) -> std::cmp::Orderi
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => b.cmp(&a),
     }
-}
-
-fn is_valid_email(raw: &str) -> bool {
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some((local, domain)) = raw.split_once('@') else {
-        return false;
-    };
-    !local.is_empty()
-        && !domain.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
 }
 
 #[cfg(test)]

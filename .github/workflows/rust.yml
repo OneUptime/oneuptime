@@ -134,6 +134,9 @@ jobs:
       - name: Check that a program uses every public item
         run: python3 rust/scripts/check_unused_items.py --self-test
 
+      - name: Check that small shared helpers are not duplicated across crates
+        run: python3 rust/scripts/check_duplicate_helpers.py --self-test
+
       - name: Clippy check
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
