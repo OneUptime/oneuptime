@@ -825,11 +825,39 @@ pub fn resolve_public_promql_variables(
 }
 
 /// Resolves and validates public dashboard variable selections for `/slo-history-aggregate`.
-/// Enforces selection bounds, `isMultiSelect`, `CustomList` / `ProjectLabel` allowlists, and
-/// prevents overriding free-text (`Text`) variables outside their saved values.
+/// Skips `Text` and `CustomList` variables when called without a specific followed widget
+/// variable (matching Node's `PublicDashboardResourceListPolicy.resolveDashboardVariableSelections`,
+/// `#21740`). Use [`resolve_public_slo_history_variables_for_widget`] for an `Slo` widget so
+/// a followed `CustomList` / `Text` variable still enforces its allowlist while unrelated toolbar
+/// variables are ignored.
 pub fn resolve_public_slo_history_variables(
     drawn_config: &Value,
     requested_variables: Option<&Value>,
+) -> Result<Vec<ValidatedDashboardVariable>, PlatformError> {
+    resolve_slo_history_variables_inner(drawn_config, requested_variables, None)
+}
+
+/// Resolves and validates only the toolbar variable that `widget` follows
+/// (`serviceLevelObjectiveVariableId`), ignoring unrelated dashboard variables such as a free
+/// `Text` variable typed by a visitor (`#21740`) while keeping allowlist enforcement on the
+/// followed variable intact (`#16348`).
+pub fn resolve_public_slo_history_variables_for_widget(
+    drawn_config: &Value,
+    widget: &Value,
+    requested_variables: Option<&Value>,
+) -> Result<Vec<ValidatedDashboardVariable>, PlatformError> {
+    let Some(followed_id) = crate::public_dashboard::slo_widget_followed_variable_id(widget) else {
+        // Pinned or unconfigured SLO widget uses no toolbar variable; still validate payload bounds.
+        let _ = validate_requested_variable_selections(requested_variables)?;
+        return Ok(Vec::new());
+    };
+    resolve_slo_history_variables_inner(drawn_config, requested_variables, Some(&followed_id))
+}
+
+fn resolve_slo_history_variables_inner(
+    drawn_config: &Value,
+    requested_variables: Option<&Value>,
+    followed_variable_id: Option<&str>,
 ) -> Result<Vec<ValidatedDashboardVariable>, PlatformError> {
     let selections = validate_requested_variable_selections(requested_variables)?;
     let drawn = read_drawn_variables(drawn_config);
@@ -838,6 +866,13 @@ pub fn resolve_public_slo_history_variables(
     for entry in &drawn {
         let saved = read_saved_variable(entry);
         if saved.id.is_empty() {
+            continue;
+        }
+        if let Some(target_id) = followed_variable_id {
+            if saved.id != target_id {
+                continue;
+            }
+        } else if !saved.is_telemetry_attribute() && !saved.is_project_label() {
             continue;
         }
         let candidate = match selections.get(&saved.id) {
@@ -857,8 +892,8 @@ pub fn resolve_public_slo_history_variables(
             None => saved.clone(),
         };
         // Only TelemetryAttribute variables may accept arbitrary free selections (e.g. sloName);
-        // CustomList and ProjectLabel enforce their allowlists, and free Text variables keep
-        // their saved value.
+        // CustomList and ProjectLabel enforce their allowlists, and a followed Text variable keeps
+        // its saved value.
         let keep_saved = !saved.is_telemetry_attribute();
         assert_allowed_pick(&saved, &candidate, keep_saved, false)?;
         resolved.push(candidate);
@@ -1448,6 +1483,118 @@ mod tests {
             selected_values: Some(vec!["ok".to_string(), "bad\nline".to_string()]),
         }];
         assert!(interpolate_promql_variables("m{a=\"$bad\"}", &bad_multi).is_err());
+
+        Ok(())
+    }
+
+    /// Regression for #21740: on a public dashboard, typing into an unrelated `Text` variable
+    /// (such as "Host") must not cause an SLO chart's variable resolution to fail with 400,
+    /// while allowlist enforcement on the variable the SLO chart actually follows stays closed.
+    #[test]
+    fn slo_history_variables_ignore_unrelated_text_variable_picks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let drawn = json!({
+            "variables": [
+                {
+                    "id": "v-slo-attr",
+                    "name": "slo",
+                    "label": "SLO",
+                    "type": "Telemetry Attribute",
+                    "attributeKey": "slo.name",
+                    "defaultValue": "Checkout SLO"
+                },
+                {
+                    "id": "v-slo-list",
+                    "name": "slo_list",
+                    "label": "SLO List",
+                    "type": "Custom List",
+                    "customListValues": "Public API SLO",
+                    "defaultValue": "Public API SLO"
+                },
+                {
+                    "id": "v-host",
+                    "name": "host",
+                    "label": "Host",
+                    "type": "Text",
+                    "selectedValue": "web-1"
+                }
+            ]
+        });
+
+        let attr_widget = json!({
+            "componentType": "Slo",
+            "arguments": {
+                "displayType": "Chart",
+                "serviceLevelObjectiveVariableId": "v-slo-attr"
+            }
+        });
+        let list_widget = json!({
+            "componentType": "Slo",
+            "arguments": {
+                "displayType": "Chart",
+                "serviceLevelObjectiveVariableId": "v-slo-list"
+            }
+        });
+        let pinned_widget = json!({
+            "componentType": "Slo",
+            "arguments": {
+                "displayType": "Chart",
+                "serviceLevelObjectiveId": "11111111-1111-4111-8111-111111111111"
+            }
+        });
+
+        // Visitor types "web-2" into the Text variable "Host" (differs from saved "web-1"):
+        // Telemetry-attribute SLO chart succeeds.
+        let req_vars = json!([
+            { "id": "v-slo-attr", "selectedValue": "Checkout SLO", "selectedValues": [] },
+            { "id": "v-host", "selectedValue": "web-2", "selectedValues": [] }
+        ]);
+        let resolved_attr =
+            resolve_public_slo_history_variables_for_widget(&drawn, &attr_widget, Some(&req_vars))?;
+        assert_eq!(resolved_attr.len(), 1);
+        assert_eq!(resolved_attr[0].id, "v-slo-attr");
+        assert_eq!(
+            resolved_attr[0].selected_value.as_deref(),
+            Some("Checkout SLO")
+        );
+
+        // Node-compatible 2-arg resolver also skips Text variables.
+        let resolved_compat = resolve_public_slo_history_variables(&drawn, Some(&req_vars))?;
+        assert_eq!(resolved_compat.len(), 1);
+        assert_eq!(resolved_compat[0].id, "v-slo-attr");
+
+        // Custom-list SLO chart succeeds when unrelated Host is typed,
+        // and STILL refuses an unlisted SLO name on its followed Custom List variable (#16348).
+        let req_list_ok = json!([
+            { "id": "v-slo-list", "selectedValue": "Public API SLO", "selectedValues": [] },
+            { "id": "v-host", "selectedValue": "web-2", "selectedValues": [] }
+        ]);
+        let resolved_list = resolve_public_slo_history_variables_for_widget(
+            &drawn,
+            &list_widget,
+            Some(&req_list_ok),
+        )?;
+        assert_eq!(resolved_list.len(), 1);
+        assert_eq!(resolved_list[0].id, "v-slo-list");
+
+        let req_list_bad = json!([
+            { "id": "v-slo-list", "selectedValue": "Private Internal SLO", "selectedValues": [] },
+            { "id": "v-host", "selectedValue": "web-2", "selectedValues": [] }
+        ]);
+        assert!(resolve_public_slo_history_variables_for_widget(
+            &drawn,
+            &list_widget,
+            Some(&req_list_bad)
+        )
+        .is_err());
+
+        // Pinned SLO chart also succeeds when visitor typed into Host.
+        let resolved_pinned = resolve_public_slo_history_variables_for_widget(
+            &drawn,
+            &pinned_widget,
+            Some(&req_vars),
+        )?;
+        assert!(resolved_pinned.is_empty());
 
         Ok(())
     }

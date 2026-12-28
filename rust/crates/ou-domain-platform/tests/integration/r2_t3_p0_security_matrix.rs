@@ -2384,3 +2384,289 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
 
     Ok(())
 }
+
+/// Regression for #21739 and #21740 on the live public dashboard HTTP routes:
+/// - Saved empty filter rows (`""`, `Includes([])`) filter nothing on `/metrics-aggregate`
+///   both alone and beside a second chart with a real value on the same key (#21739).
+/// - Typing into an unrelated `Text` variable on the toolbar does not fail `/slo-history-aggregate`
+///   for an SLO chart that follows its own toolbar variable (#21740).
+#[tokio::test]
+async fn public_dashboard_empty_filters_and_unrelated_text_variable_succeed() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, ch_client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "MetricItemV3",
+            "MetricItemAggMV1m",
+            "MetricItemAggMV1m_mv",
+            "SloHistory",
+        ])
+        .await?
+    );
+
+    let project_id = Uuid::new_v4();
+    ensure_project(&pool, project_id).await?;
+    let slo_id = insert_slo(&pool, project_id, "Checkout Availability").await?;
+    let dash_id = Uuid::new_v4();
+    let slo_chart_id = Uuid::new_v4();
+    let svc_id = Uuid::new_v4();
+
+    let view_config = json!({
+        "variables": [
+            {
+                "id": "v-slo",
+                "name": "slo",
+                "label": "SLO",
+                "type": "Telemetry Attribute",
+                "attributeKey": "slo.name"
+            },
+            {
+                "id": "v-host",
+                "name": "host",
+                "label": "Host",
+                "type": "Text",
+                "selectedValue": "web-1"
+            }
+        ],
+        "components": [
+            {
+                "componentId": Uuid::new_v4().to_string(),
+                "componentType": "Chart",
+                "arguments": {
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": {
+                                "metricName": "http.requests",
+                                "attributes": { "http.method": "" }
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "componentId": Uuid::new_v4().to_string(),
+                "componentType": "Chart",
+                "arguments": {
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": {
+                                "metricName": "events.delta",
+                                "attributes": { "region": { "_type": "Includes", "value": [] } }
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "componentId": Uuid::new_v4().to_string(),
+                "componentType": "Chart",
+                "arguments": {
+                    "metricQueryConfig": {
+                        "metricQueryData": {
+                            "filterData": {
+                                "metricName": "events.delta",
+                                "attributes": { "region": "eu" }
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "componentId": slo_chart_id.to_string(),
+                "componentType": "Slo",
+                "arguments": {
+                    "displayType": "Chart",
+                    "serviceLevelObjectiveVariableId": "v-slo",
+                    "sloMetric": "Sli"
+                }
+            }
+        ]
+    });
+
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" (
+               "_id", "projectId", "name", "slug", "isPublicDashboard", "isArchived",
+               "enableMasterPassword", "requireSignIn", "dashboardViewConfig",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'Public Filters & SLO', $3, TRUE, FALSE, FALSE, FALSE, $4, 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(dash_id)
+    .bind(project_id)
+    .bind(format!("pub-filters-slo-{}", dash_id.simple()))
+    .bind(&view_config)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let ts = (now - Duration::minutes(5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let ret = (now + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MetricItemV3 \
+             (projectId, primaryEntityId, name, time, metricPointType, value, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', '{svc_id}', 'http.requests', '{ts}', 'Sum', 100.0, {{'http.method': 'GET'}}, ['http.method'], '{ret}'), \
+             ('{project_id}', '{svc_id}', 'http.requests', '{ts}', 'Sum', 250.0, {{'http.method': 'POST'}}, ['http.method'], '{ret}'), \
+             ('{project_id}', '{svc_id}', 'events.delta', '{ts}', 'Sum', 40.0, {{'region': 'eu'}}, ['region'], '{ret}'), \
+             ('{project_id}', '{svc_id}', 'events.delta', '{ts}', 'Sum', 60.0, {{'region': 'us'}}, ['region'], '{ret}')",
+            ch_client.database()
+        ))
+        .await?;
+
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.SloHistory \
+             (projectId, sloId, metricName, bucketStart, value, version, _id, createdAt) VALUES \
+             ('{project_id}', '{slo_id}', 'sli.percent', '{ts}', 99.9, 1, '{}', '{ts}')",
+            ch_client.database(),
+            Uuid::new_v4()
+        ))
+        .await?;
+
+    let state = pg_state_with_executor(
+        pool.clone(),
+        Some(ch_client),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+    );
+    let router = common::router(state);
+    let start_iso = (now - Duration::hours(1)).to_rfc3339();
+    let end_iso = (now + Duration::minutes(5)).to_rfc3339();
+    let metrics_uri = format!("/api/dashboard/metrics-aggregate/{dash_id}");
+
+    // 1. Single chart with blank `http.method: ""` returns all 350 requests (not 0).
+    let http_resp = send_json(
+        &router,
+        Method::POST,
+        &metrics_uri,
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": { "name": "http.requests" },
+                "aggregationType": "Sum",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(
+        http_resp.status,
+        StatusCode::OK,
+        "http.requests aggregate failed: {}",
+        http_resp.text()?
+    );
+    let http_sum: f64 = http_resp.json()?["data"]
+        .as_array()
+        .ok_or("data array")?
+        .iter()
+        .filter_map(|row| row["value"].as_f64())
+        .sum();
+    assert!(
+        (http_sum - 350.0).abs() < 0.01,
+        "expected 350.0, got {http_sum}"
+    );
+
+    // 2. Chart A with empty `Includes([])` on `events.delta` returns 200 with all 100 (eu + us).
+    let delta_all_resp = send_json(
+        &router,
+        Method::POST,
+        &metrics_uri,
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": { "name": "events.delta" },
+                "aggregationType": "Sum",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(
+        delta_all_resp.status,
+        StatusCode::OK,
+        "events.delta unfiltered aggregate failed: {}",
+        delta_all_resp.text()?
+    );
+    let delta_all_sum: f64 = delta_all_resp.json()?["data"]
+        .as_array()
+        .ok_or("data array")?
+        .iter()
+        .filter_map(|row| row["value"].as_f64())
+        .sum();
+    assert!(
+        (delta_all_sum - 100.0).abs() < 0.01,
+        "expected 100.0, got {delta_all_sum}"
+    );
+
+    // 3. Chart B with `region: "eu"` returns 200 with 40.
+    let delta_eu_resp = send_json(
+        &router,
+        Method::POST,
+        &metrics_uri,
+        &[],
+        &json!({
+            "aggregateBy": {
+                "query": { "name": "events.delta", "attributes": { "region": "eu" } },
+                "aggregationType": "Sum",
+                "startTimestamp": start_iso,
+                "endTimestamp": end_iso
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(
+        delta_eu_resp.status,
+        StatusCode::OK,
+        "events.delta region=eu aggregate failed: {}",
+        delta_eu_resp.text()?
+    );
+    let delta_eu_sum: f64 = delta_eu_resp.json()?["data"]
+        .as_array()
+        .ok_or("data array")?
+        .iter()
+        .filter_map(|row| row["value"].as_f64())
+        .sum();
+    assert!(
+        (delta_eu_sum - 40.0).abs() < 0.01,
+        "expected 40.0, got {delta_eu_sum}"
+    );
+
+    // 4. SLO chart following `v-slo` returns 200 when visitor types "web-2" into Text var "Host".
+    let slo_resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/slo-history-aggregate/{dash_id}"),
+        &[],
+        &json!({
+            "componentId": slo_chart_id.to_string(),
+            "variables": [
+                { "id": "v-slo", "selectedValue": "Checkout Availability", "selectedValues": [] },
+                { "id": "v-host", "selectedValue": "web-2", "selectedValues": [] }
+            ],
+            "aggregateBy": { "startTimestamp": start_iso, "endTimestamp": end_iso }
+        }),
+    )
+    .await?;
+    assert_eq!(
+        slo_resp.status,
+        StatusCode::OK,
+        "typing into unrelated Text variable must not fail SLO history: {}",
+        slo_resp.text()?
+    );
+    let slo_points = slo_resp.json()?["data"]
+        .as_array()
+        .cloned()
+        .ok_or("slo data array")?;
+    assert_eq!(slo_points.len(), 1, "expected 1 SLO history point");
+    let slo_val = slo_points[0]["value"].as_f64().ok_or("slo value")?;
+    assert!(
+        (slo_val - 99.9).abs() < 0.01,
+        "expected 99.9, got {slo_val}"
+    );
+
+    pool.close().await;
+    Ok(())
+}

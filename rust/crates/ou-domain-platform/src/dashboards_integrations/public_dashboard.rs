@@ -23,7 +23,7 @@ use crate::public_dashboard_metrics::{
 };
 use crate::public_dashboard_promql::{
     interpolate_promql_variables, resolve_public_promql_variables,
-    resolve_public_slo_history_variables, shape_promql_time_series_result,
+    resolve_public_slo_history_variables_for_widget, shape_promql_time_series_result,
     ValidatedDashboardVariable,
 };
 use crate::request_transport::is_https_request;
