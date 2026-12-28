@@ -425,3 +425,131 @@ async fn a_membership_that_is_stored_again_gives_nothing_back() -> TestResult {
     assert_eq!(has(&pool, ours.0, person).await?, Has { rules: 0, ..ALL });
     Ok(())
 }
+
+/// On a self-hosted server (`is_billing_enabled = false`), creating a team member by email for a
+/// new address marks the account verified and immediately sets up its default email method,
+/// notification settings, notification rules, and shift reminder when added directly. When
+/// billing is enabled (cloud), the placeholder account starts unverified with no notification
+/// defaults until email verification (#21690).
+#[tokio::test]
+async fn self_hosted_invited_and_direct_added_members_start_verified_and_pageable() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ours = project(&pool).await?;
+
+    let build_service = |is_billing_enabled: bool| -> TestResult<PgService> {
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks)?;
+        let mut config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        config.rbac.is_billing_enabled = is_billing_enabled;
+        Ok(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            config,
+        ))
+    };
+
+    // 1. Self-hosted (billing off): directly added new user starts verified and receives full
+    //    default paging setup immediately.
+    let self_hosted = build_service(false)?;
+    let mut direct_create = ou_db_pg::CreateBy::new(
+        object(json!({
+            "projectId": ours.0,
+            "teamId": ours.1,
+            "hasAcceptedInvitation": true,
+        })),
+        InteractionProps::root(),
+    );
+    direct_create
+        .misc_data_props
+        .insert("email".to_string(), json!("direct-selfhosted@acme.test"));
+    let created = self_hosted
+        .create_with(memberships()?, direct_create)
+        .await?
+        .record;
+    let direct_uid: Uuid = created["userId"]
+        .as_str()
+        .ok_or("missing userId")?
+        .parse()?;
+    let verified: bool =
+        sqlx::query_scalar(r#"SELECT "isEmailVerified" FROM "User" WHERE "_id" = $1"#)
+            .bind(direct_uid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(verified, "self-hosted direct add must start email-verified");
+    assert_eq!(has(&pool, ours.0, direct_uid).await?, ALL);
+
+    // 2. Self-hosted pending invitation also creates a verified placeholder account.
+    let mut invite_create = ou_db_pg::CreateBy::new(
+        object(json!({
+            "projectId": ours.0,
+            "teamId": ours.1,
+            "hasAcceptedInvitation": false,
+        })),
+        InteractionProps::root(),
+    );
+    invite_create
+        .misc_data_props
+        .insert("email".to_string(), json!("invited-selfhosted@acme.test"));
+    let invited = self_hosted
+        .create_with(memberships()?, invite_create)
+        .await?
+        .record;
+    let invited_uid: Uuid = invited["userId"]
+        .as_str()
+        .ok_or("missing userId")?
+        .parse()?;
+    let invited_verified: bool =
+        sqlx::query_scalar(r#"SELECT "isEmailVerified" FROM "User" WHERE "_id" = $1"#)
+            .bind(invited_uid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        invited_verified,
+        "self-hosted invitation must start email-verified"
+    );
+
+    // 3. Cloud (billing on): directly added new user starts unverified with no notification setup.
+    let cloud_project = project(&pool).await?;
+    let cloud = build_service(true)?;
+    let mut cloud_props = InteractionProps::root();
+    cloud_props.is_master_admin = true;
+    let mut cloud_create = ou_db_pg::CreateBy::new(
+        object(json!({
+            "projectId": cloud_project.0,
+            "teamId": cloud_project.1,
+            "hasAcceptedInvitation": true,
+        })),
+        cloud_props,
+    );
+    cloud_create
+        .misc_data_props
+        .insert("email".to_string(), json!("direct-cloud@acme.test"));
+    let cloud_rec = cloud
+        .create_with(memberships()?, cloud_create)
+        .await?
+        .record;
+    let cloud_uid: Uuid = cloud_rec["userId"]
+        .as_str()
+        .ok_or("missing userId")?
+        .parse()?;
+    let cloud_verified: bool =
+        sqlx::query_scalar(r#"SELECT "isEmailVerified" FROM "User" WHERE "_id" = $1"#)
+            .bind(cloud_uid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!cloud_verified, "cloud direct add must start unverified");
+    assert_eq!(
+        has(&pool, cloud_project.0, cloud_uid).await?,
+        Has {
+            memberships: 1,
+            rules: 0,
+            settings: 0,
+            set_ups: 0,
+            news: 1,
+        }
+    );
+
+    Ok(())
+}

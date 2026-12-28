@@ -252,15 +252,21 @@ impl PgCoreStore {
             return Ok(id);
         }
         let id = Uuid::new_v4();
+        let is_billing_enabled =
+            self.env()
+                .parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
+        let is_email_verified =
+            crate::is_email_verified_for_new_account_by_email(is_billing_enabled);
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "email", "slug", "isEmailVerified", "isBlocked",
                "isMasterAdmin", "enableTwoFactorAuth", "isPasswordGenerated", "version",
                "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, false, false, false, false, false, 1, $4, now(), now())"#,
+               VALUES ($1, $2, $3, $4, false, false, false, false, 1, $5, now(), now())"#,
         )
         .bind(id)
         .bind(&email)
         .bind(Slug::get_slug(&email, Some(100)))
+        .bind(is_email_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
         .await

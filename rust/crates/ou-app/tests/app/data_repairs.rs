@@ -625,3 +625,135 @@ async fn latest_requests_are_shown_as_their_monitors_say() -> TestResult {
     pool.close().await;
     Ok(())
 }
+
+/// On a self-hosted server (`BILLING_ENABLED=false`), `Repair:InvitedMembersVerifiedWithoutBilling`
+/// marks accepted passwordless members verified and queues default paging setup for them once,
+/// leaving pending invitations and password-bearing unverified accounts untouched. When billing is
+/// enabled, it makes no changes (#21690).
+#[tokio::test]
+async fn invited_members_without_billing_are_verified_and_set_up() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let pool = composition.datastores.postgres.clone();
+    workers::ensure_queue(&pool).await?;
+
+    let [project, team, affected, pending_invite, with_password] = [(); 5].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme-{project}');
+           INSERT INTO "IncidentSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, '{project}', 'Critical', 'critical', '#dc2626', 1);
+           INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, '{project}', 'High', 'high', '#dc2626', 1);
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{team}', 1, '{project}', 'SRE', 'sre-{team}');
+           INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isEmailVerified", "password")
+           VALUES
+             ('{affected}', 1, 'Affected', '{affected}@example.com', '{affected}', false, NULL),
+             ('{pending_invite}', 1, 'Pending', '{pending_invite}@example.com', '{pending_invite}', false, NULL),
+             ('{with_password}', 1, 'SignedUp', '{with_password}@example.com', '{with_password}', false, 'hashed-pw');
+           INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES
+             (1, '{project}', '{team}', '{affected}', true),
+             (1, '{project}', '{team}', '{pending_invite}', false),
+             (1, '{project}', '{team}', '{with_password}', true);"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    let repair_name = "Repair:InvitedMembersVerifiedWithoutBilling";
+
+    // 1. With BILLING_ENABLED=true, the repair is a no-op.
+    let cloud_runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[("BILLING_ENABLED", "true")]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    cloud_runner.run_domain_migration(repair_name).await?;
+    let affected_verified: bool =
+        sqlx::query_scalar(r#"SELECT "isEmailVerified" FROM "User" WHERE "_id" = $1"#)
+            .bind(affected)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!affected_verified);
+    let queued_cloud: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "ou_jobs""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(queued_cloud, 0);
+
+    // 2. With BILLING_ENABLED=false (self-hosted), run twice to prove idempotency.
+    let self_hosted_runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[("BILLING_ENABLED", "false")]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    let mut executors = DomainExecutorRegistry::ported_only();
+    ou_domain_incidents::register_executors(
+        &mut executors,
+        &workers::executor_deps(&composition, false),
+    );
+    let queue = PgJobQueue::new(pool.clone());
+
+    for expected_people in [vec![json!(affected)], Vec::new()] {
+        self_hosted_runner.run_domain_migration(repair_name).await?;
+        let mut people = Vec::new();
+        while let Some(job) = queue
+            .claim_next("Worker", "a-worker", std::time::Duration::from_secs(60))
+            .await?
+        {
+            let name = job.payload["jobName"].as_str().ok_or("a job has a name")?;
+            assert_eq!(name, SET_UP_JOB);
+            people.push(job.payload["data"]["userId"].clone());
+            let mut registered = executors.extra_jobs().iter().copied();
+            let spec = registered
+                .find(|spec| spec.name == name)
+                .ok_or("no such job")?;
+            let deadline = JobDeadline::new(Some(Utc::now() + Duration::minutes(5)));
+            let context = WorkerJobContext::new(name, spec.queue, job.payload.clone(), deadline);
+            executors.resolve(spec).execute(spec, &context).await?;
+        }
+        assert_eq!(people, expected_people);
+    }
+
+    let verified_flags: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "_id", "isEmailVerified" FROM "User" WHERE "_id" = ANY($1::uuid[])"#,
+    )
+    .bind([affected, pending_invite, with_password].as_slice())
+    .fetch_all(&pool)
+    .await?;
+    for (uid, expected_verified) in [
+        (affected, true),
+        (pending_invite, false),
+        (with_password, false),
+    ] {
+        let actual = verified_flags
+            .iter()
+            .find(|(id, _)| *id == uid)
+            .map(|(_, flag)| *flag)
+            .ok_or("missing user row")?;
+        assert_eq!(actual, expected_verified, "{uid}");
+    }
+
+    let setup_counts: (i64, i64, i64, i64) = sqlx::query_as(
+        r#"SELECT
+              (SELECT count(*) FROM "UserEmail" WHERE "userId" = $1),
+              (SELECT count(*) FROM "UserNotificationRule" WHERE "userId" = $1),
+              (SELECT count(*) FROM "UserOnCallShiftReminder" WHERE "userId" = $1),
+              (SELECT count(*) FROM "UserNotificationSetting" WHERE "userId" = $1)"#,
+    )
+    .bind(affected)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(setup_counts, (1, 6, 1, 55));
+
+    pool.close().await;
+    Ok(())
+}

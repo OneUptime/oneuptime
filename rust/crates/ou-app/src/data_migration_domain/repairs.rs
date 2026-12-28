@@ -3,6 +3,7 @@
 
 mod device_addresses;
 mod first_metrics;
+mod invited_members_verified;
 mod kubernetes_costs;
 mod latest_requests;
 mod members_left_without;
@@ -77,6 +78,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:LogsWithoutTheAddressesOfDevices" => Some(device_addresses::mask(deps).await),
         "Repair:MembersWhomNoPageCouldReach" => Some(members_left_without::set_up(deps).await),
+        "Repair:InvitedMembersVerifiedWithoutBilling" => {
+            Some(invited_members_verified::verify_and_set_up(deps).await)
+        }
         "Repair:FormerMonitorLogsAreMoved" => {
             let queued = former_monitor_logs::queue_move(&deps.pool).await;
             Some(queued.map_err(|error| error.to_string()))
