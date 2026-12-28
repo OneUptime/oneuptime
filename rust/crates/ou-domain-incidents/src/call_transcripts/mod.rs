@@ -45,12 +45,21 @@ pub const PROVIDER_SOURCE: &str = "Provider";
 pub const UPLOAD_SOURCE: &str = "Upload";
 
 /// An access token of the sign-in, or the app, a connection starts calls with.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ConnectionToken {
     /// The token.
     pub access_token: String,
     /// Where Zoom takes this account's requests, when its sign-in said.
     pub api_base_url: Option<String>,
+}
+
+impl fmt::Debug for ConnectionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionToken")
+            .field("access_token", &"[REDACTED]")
+            .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
 }
 
 /// Why a connection gave no token.
@@ -301,5 +310,34 @@ impl CallTranscripts {
             entry = entry.by_user(user_id);
         }
         let _ = self.feeds.write(&self.service, &record, entry).await;
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::providers::Asker;
+    use super::ConnectionToken;
+
+    #[test]
+    fn call_transcript_tokens_redact_access_token_in_debug() {
+        let token = ConnectionToken {
+            access_token: "zoom-access-secret-21434".to_string(),
+            api_base_url: Some("https://api.zoom.us/v2".to_string()),
+        };
+        let token_dbg = format!("{token:?}");
+        assert!(token_dbg.contains("access_token: \"[REDACTED]\""));
+        assert!(!token_dbg.contains("zoom-access-secret-21434"));
+
+        let asker = Asker {
+            access_token: "teams-access-secret-21434".to_string(),
+            api_base_url: Some("https://api.zoom.us/v2".to_string()),
+            is_sign_in: true,
+            granted_scope: Some("cloud_recording:read".to_string()),
+            connected_account: Some("ops@example.com".to_string()),
+            organizer_user_id: "org-1".to_string(),
+        };
+        let asker_dbg = format!("{asker:?}");
+        assert!(asker_dbg.contains("access_token: \"[REDACTED]\""));
+        assert!(!asker_dbg.contains("teams-access-secret-21434"));
     }
 }

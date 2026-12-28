@@ -15,6 +15,7 @@ use ou_http_kit::{send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfP
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool, Row};
+use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 use uuid::Uuid;
@@ -49,7 +50,7 @@ pub trait ClickHouseQueryClient: Send + Sync + std::fmt::Debug {
 
 /// HTTP ClickHouse client backed by `ou_http_kit` with `readonly=1` and
 /// `default_format=JSONEachRow`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpClickHouseQueryClient {
     pub(super) base_url: String,
     pub(super) username: String,
@@ -58,6 +59,20 @@ pub struct HttpClickHouseQueryClient {
     pub(super) host: String,
     pub(super) port: u16,
     pub(super) native: Option<ClickHouseClient>,
+}
+
+impl fmt::Debug for HttpClickHouseQueryClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpClickHouseQueryClient")
+            .field("base_url", &self.base_url)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("database", &self.database)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("has_native", &self.native.is_some())
+            .finish()
+    }
 }
 
 impl HttpClickHouseQueryClient {
@@ -576,4 +591,23 @@ pub(crate) async fn enqueue_resource_command_job_for(
         time,
     };
     job.queue(pool).await
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::HttpClickHouseQueryClient;
+
+    #[test]
+    fn http_clickhouse_query_client_redacts_password_in_debug() -> Result<(), String> {
+        let client = HttpClickHouseQueryClient::new(
+            "http://127.0.0.1:8123",
+            "default",
+            "clickhouse-super-secret-21434",
+            "oneuptime",
+        )?;
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("password: \"[REDACTED]\""));
+        assert!(!rendered.contains("clickhouse-super-secret-21434"));
+        Ok(())
+    }
 }

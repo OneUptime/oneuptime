@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ const FORBIDDEN_CONFIG_KEYS: &[&str] = &[
 
 /// Serializable TLS options extracted from a script's `new https.Agent({...})`,
 /// matching the 12 TLS keys `VMHttpBridge.ts` forwards to Node's `https.Agent`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTlsOptions {
     /// Custom root CA PEM bundle(s) (`ca`).
@@ -105,6 +105,28 @@ pub struct AgentTlsOptions {
     /// Custom SNI server name (`servername`).
     #[serde(default)]
     pub servername: Option<String>,
+}
+
+impl fmt::Debug for AgentTlsOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentTlsOptions")
+            .field("ca_count", &self.ca.as_ref().map(Vec::len))
+            .field("cert_count", &self.cert.len())
+            .field("key_count", &self.key.len())
+            .field("pfx", &self.pfx.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("ciphers", &self.ciphers)
+            .field("min_version", &self.min_version)
+            .field("max_version", &self.max_version)
+            .field("secure_protocol", &self.secure_protocol)
+            .field("honor_cipher_order", &self.honor_cipher_order)
+            .field("alpn_protocols", &self.alpn_protocols)
+            .field("servername", &self.servername)
+            .finish()
+    }
 }
 
 impl AgentTlsOptions {
@@ -1425,5 +1447,26 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn agent_tls_options_redacts_private_key_pfx_and_passphrase_in_debug() {
+        let opts = AgentTlsOptions {
+            key: vec![
+                "-----BEGIN PRIVATE KEY-----\nSECRET_KEY_21434\n-----END PRIVATE KEY-----"
+                    .to_string(),
+            ],
+            pfx: Some(vec![0xde, 0xad, 0xbe, 0xef]),
+            passphrase: Some("tls-passphrase-21434".to_string()),
+            servername: Some("api.example.com".to_string()),
+            ..AgentTlsOptions::default()
+        };
+        let rendered = format!("{opts:?}");
+        assert!(rendered.contains("key_count: 1"));
+        assert!(rendered.contains("pfx: Some(\"[REDACTED]\")"));
+        assert!(rendered.contains("passphrase: Some(\"[REDACTED]\")"));
+        assert!(!rendered.contains("SECRET_KEY_21434"));
+        assert!(!rendered.contains("tls-passphrase-21434"));
+        assert!(!rendered.contains("222, 173"));
     }
 }

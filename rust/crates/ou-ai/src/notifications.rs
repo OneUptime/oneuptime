@@ -90,7 +90,7 @@ pub struct OwnerEmailMessage {
 }
 
 /// One message posted to an operator Slack incoming webhook (`OperatorSlackNotice.post`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OperatorSlackMessage {
     /// Incoming Slack webhook URL (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`).
     pub webhook_url: String,
@@ -100,6 +100,17 @@ pub struct OperatorSlackMessage {
     pub about: String,
     /// Related project, if known.
     pub project_id: Option<Uuid>,
+}
+
+impl fmt::Debug for OperatorSlackMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OperatorSlackMessage")
+            .field("webhook_url", &"[REDACTED]")
+            .field("text", &self.text)
+            .field("about", &self.about)
+            .field("project_id", &self.project_id)
+            .finish()
+    }
 }
 
 /// Pluggable delivery backend for project-owner emails and operator Slack webhooks.
@@ -847,3 +858,21 @@ impl DailyLimitNoticeTracker {
 #[cfg(test)]
 #[path = "notifications_tests.rs"]
 mod coverage_tests;
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::OperatorSlackMessage;
+
+    #[test]
+    fn operator_slack_message_redacts_webhook_url_in_debug() {
+        let msg = OperatorSlackMessage {
+            webhook_url: "https://hooks.slack.com/services/T0/B0/SECRET_HOOK_21434".to_string(),
+            text: "Refilled".to_string(),
+            about: "AI balance refill".to_string(),
+            project_id: None,
+        };
+        let rendered = format!("{msg:?}");
+        assert!(rendered.contains("webhook_url: \"[REDACTED]\""));
+        assert!(!rendered.contains("SECRET_HOOK_21434"));
+    }
+}
