@@ -56,9 +56,9 @@ use ou_domain_incidents::state::{
     UndeliveredNotificationDispatcher,
 };
 use ou_domain_incidents::testing::{open_incident, ProjectMembers};
-use ou_domain_incidents::twilio::{
-    expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TwilioCallbackKey,
-    KEYPAD_CALLBACK, TWILIO_SIGNATURE_HEADER,
+use ou_notifications::provider_webhooks::{twilio_callbacks_counted, InMemoryTwilioAccounts};
+use ou_notifications::twilio_requests::{
+    expected_twilio_signature, TwilioCallbackChecks, TwilioSigner, TWILIO_SIGNATURE_HEADER,
 };
 use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use serde_json::{json, Value};
@@ -739,12 +739,16 @@ impl World {
         let accounts = Arc::new(InMemoryTwilioAccounts::new());
         accounts.add_project_account(
             PROJ,
-            TwilioAccount {
+            TwilioSigner {
                 account_sid: twilio_sid(),
                 auth_token: TWILIO_TOKEN.to_string(),
             },
         );
-        self.state.set_twilio_accounts(accounts);
+        let cache = self.state.cache_backend();
+        if let (Some(cache), Some(atomic)) = (cache, self.state.atomic_cache_backend()) {
+            let checks = TwilioCallbackChecks::new(accounts, cache, atomic);
+            self.state.set_twilio_checks(Arc::new(checks));
+        }
     }
 
     /// The keypad token of a call about notification `item`, as the call was placed: what

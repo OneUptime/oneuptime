@@ -1,32 +1,30 @@
-//! Whether a request is Twilio's, and the log of the callbacks refused (`twilio.rs`), pinned
-//! to what Node's `TwilioWebhookSignature`, twilio-node's `validateRequest` (with `url-parse`)
-//! and `TwilioCallbackRefusalLog` do: `fixtures/golden_call_keypad.json` holds what they gave.
+//! Pinned to what Node's `TwilioWebhookSignature`, twilio-node's `validateRequest` (with
+//! `url-parse`) and `TwilioCallbackRefusalLog` do: `tests/fixtures/twilio_requests.json` holds
+//! what they gave.
 
-use crate::common::{at, AnyError, TestResult, PROJ};
-use async_trait::async_trait;
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use chrono::{Duration, Utc};
-use ou_cache::LocalCacheBackend;
-use ou_domain_incidents::state::DomainError;
-use ou_domain_incidents::twilio::{
-    describe_twilio_account_sid, describe_twilio_webhook_url, expected_twilio_signature,
-    find_twilio_account_that_signed, is_signed_with_auth_token, twilio_public_path,
-    twilio_signature, twilio_url_variants, twilio_webhook_urls, InMemoryTwilioAccounts,
-    TwilioAccount, TwilioAccountSource, TwilioCallbackHealth, TwilioCallbackKey,
-    TwilioCallbackRefusalLog, TwilioSignatureCheck, TwilioStatusCallbackSignatures,
-    TwilioWebhookRequest, KEYPAD_CALLBACK, TWILIO_SIGNATURE_HEADER,
+use super::*;
+use crate::provider_webhooks::{
+    twilio_callbacks_counted, CountedCallbacks, InMemoryTwilioAccounts,
 };
-use ou_notifications::router::{
-    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
-};
+use axum::http::{HeaderName, HeaderValue};
+use chrono::TimeZone;
 use serde_json::Value;
-use std::sync::Arc;
+
+type AnyError = Box<dyn std::error::Error>;
+type TestResult = Result<(), AnyError>;
+
+const PROJ: &str = "5d2e8a1f-7b3c-4e9d-8a6f-1c2b3d4e5f60";
 
 /// What the Node code gave.
-pub fn golden() -> Result<Value, AnyError> {
+fn golden() -> Result<Value, AnyError> {
     Ok(serde_json::from_str(include_str!(
-        "../../fixtures/golden_call_keypad.json"
+        "../../tests/fixtures/twilio_requests.json"
     ))?)
+}
+
+fn at_ten() -> Result<DateTime<Utc>, AnyError> {
+    let ten = Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0);
+    Ok(ten.single().ok_or("no time")?)
 }
 
 /// The values of a fixture list.
@@ -46,6 +44,13 @@ fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, AnyError> {
 /// An account SID as Twilio makes one, made here at run time.
 fn account_sid() -> String {
     concat!("AC", "0123456789abcdef", "0123456789abcdef").to_string()
+}
+
+fn signer(account_sid: &str, auth_token: &str) -> TwilioSigner {
+    TwilioSigner {
+        account_sid: account_sid.to_string(),
+        auth_token: auth_token.to_string(),
+    }
 }
 
 fn params(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -157,36 +162,28 @@ fn a_request_is_checked_at_every_url_twilio_may_have_signed() -> TestResult {
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         let headers = headers(&pairs)?;
-        let request = TwilioWebhookRequest {
-            headers: &headers,
-            original_url: text(case, "url")?,
-            params: &[],
-            public_base_url: Some("https://oneuptime.example.com"),
-        };
         let expected: Vec<&str> = list(case, "urls")?
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert_eq!(twilio_webhook_urls(&request), expected, "{case}");
+        for base in [
+            "https://oneuptime.example.com",
+            "https://oneuptime.example.com/",
+        ] {
+            let addresses = public_addresses(&headers, text(case, "url")?, Some(base));
+            assert_eq!(addresses, expected, "{case}");
+        }
     }
     // The path is the one the request came to, whatever a header says of it.
-    let request = TwilioWebhookRequest {
-        headers: &headers(&[
-            ("host", "oneuptime.example.com"),
-            ("x-forwarded-proto", "https"),
-            ("x-forwarded-uri", "/api/another"),
-        ])?,
-        original_url: KEYPAD_URL,
-        params: &[],
-        public_base_url: None,
-    };
+    let headers = headers(&[
+        ("host", "oneuptime.example.com"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-uri", "/api/another"),
+    ])?;
     let expected = [format!("https://oneuptime.example.com{KEYPAD_URL}")];
-    assert_eq!(twilio_webhook_urls(&request), expected);
-    assert_eq!(twilio_public_path("/api/notification"), "/notification");
-    assert_eq!(
-        twilio_public_path("/api/notificationx"),
-        "/api/notificationx"
-    );
+    assert_eq!(public_addresses(&headers, KEYPAD_URL, None), expected);
+    assert_eq!(public_path("/api/notification"), "/notification");
+    assert_eq!(public_path("/api/notificationx"), "/api/notificationx");
     Ok(())
 }
 
@@ -223,14 +220,11 @@ fn a_log_line_leaves_out_what_is_secret() -> TestResult {
     }
 
     // An account is never written whole: not its SID, and nothing of its auth token.
-    let account = TwilioAccount {
-        account_sid: sid.clone(),
-        auth_token: "auth-token-fixture".to_string(),
-    };
+    let account = signer(&sid, "auth-token-fixture");
     let debug = format!("{account:?}");
     assert_eq!(
         debug,
-        "TwilioAccount { account_sid: \"Twilio account AC…cdef\", .. }"
+        "TwilioSigner { account_sid: \"Twilio account AC…cdef\", .. }"
     );
     Ok(())
 }
@@ -259,16 +253,12 @@ struct Unreadable;
 
 #[async_trait]
 impl TwilioAccountSource for Unreadable {
-    async fn project_accounts(&self, _project_id: &str) -> Result<Vec<TwilioAccount>, DomainError> {
-        Err(DomainError::Internal(
-            "the configs cannot be read".to_string(),
-        ))
+    async fn project_accounts(&self, _project_id: &str) -> Result<Vec<TwilioSigner>, DbError> {
+        Err(DbError::Database("the configs cannot be read".to_string()))
     }
 
-    async fn server_account(&self) -> Result<Option<TwilioAccount>, DomainError> {
-        Err(DomainError::Internal(
-            "the settings cannot be read".to_string(),
-        ))
+    async fn server_account(&self) -> Result<Option<TwilioSigner>, DbError> {
+        Err(DbError::Database("the settings cannot be read".to_string()))
     }
 }
 
@@ -300,14 +290,19 @@ async fn check(
     posted: &[(String, String)],
     project: Option<&str>,
     public_base_url: Option<&str>,
-) -> Result<TwilioSignatureCheck, DomainError> {
-    let request = TwilioWebhookRequest {
+) -> Result<TwilioSignatureCheck, String> {
+    let request = TwilioCallbackRequest {
+        callback: TwilioCallback::Keypad,
+        about: "on-call notification a",
+        project_id: project,
         headers,
         original_url: KEYPAD_URL,
         params: posted,
         public_base_url,
+        url_secrets: &[],
     };
-    find_twilio_account_that_signed(accounts, &request, project).await
+    let signed = find_twilio_account_that_signed(accounts, &request).await;
+    signed.map_err(|error| error.to_string())
 }
 
 fn refused(reason: &str) -> TwilioSignatureCheck {
@@ -318,28 +313,13 @@ fn refused(reason: &str) -> TwilioSignatureCheck {
 async fn an_account_signed_a_request_when_its_auth_token_made_the_signature() -> TestResult {
     let sid = account_sid();
     let other_sid = concat!("AC", "fedcba9876543210", "fedcba9876543210").to_string();
-    let project_account = TwilioAccount {
-        account_sid: format!(" {sid} "),
-        auth_token: "project-token".to_string(),
-    };
-    let second_project_account = TwilioAccount {
-        account_sid: sid.clone(),
-        auth_token: "second-project-token".to_string(),
-    };
-    let server_account = TwilioAccount {
-        account_sid: other_sid.clone(),
-        auth_token: "server-token".to_string(),
-    };
+    let project_account = signer(&format!(" {sid} "), "project-token");
+    let second_project_account = signer(&sid, "second-project-token");
+    let server_account = signer(&other_sid, "server-token");
     let accounts = InMemoryTwilioAccounts::new();
     accounts.add_project_account(PROJ, project_account.clone());
     accounts.add_project_account(PROJ, second_project_account.clone());
-    accounts.add_project_account(
-        PROJ,
-        TwilioAccount {
-            account_sid: "AC-another".to_string(),
-            auth_token: "x".to_string(),
-        },
-    );
+    accounts.add_project_account(PROJ, signer("AC-another", "x"));
     accounts.set_server_account(Some(server_account.clone()));
 
     // The project's own config signed it - the second of two on the account too.
@@ -420,7 +400,7 @@ async fn an_account_signed_a_request_when_its_auth_token_made_the_signature() ->
     for (project, what) in [(Some(PROJ), "configs"), (None, "settings")] {
         assert_eq!(
             check(&Unreadable, &signed, &posted, project, None).await,
-            Err(DomainError::Internal(format!("the {what} cannot be read")))
+            Err(format!("the {what} cannot be read"))
         );
     }
     Ok(())
@@ -430,38 +410,35 @@ async fn an_account_signed_a_request_when_its_auth_token_made_the_signature() ->
 fn a_refused_callback_is_logged_at_most_once_a_minute_for_each_kind() -> TestResult {
     let golden = golden()?;
     let log = TwilioCallbackRefusalLog::default();
-    let mut now = at(2026, 6, 1, 10, 0)?;
+    let mut now = at_ten()?;
     for step in list(&golden, "refusalLog")? {
-        now += Duration::milliseconds(step["afterMs"].as_i64().ok_or("no time")?);
+        now += chrono::Duration::milliseconds(step["afterMs"].as_i64().ok_or("no time")?);
         let kind = text(step, "kind")?;
-        let line = log.record(
-            kind,
-            "the keypad callback for on-call notification a",
-            text(step, "reason")?,
-            now,
-        );
+        let callback = match kind {
+            "keypad callback" => TwilioCallback::Keypad,
+            "SMS status callback" => TwilioCallback::SmsStatus,
+            _ => return Err(kind.into()),
+        };
+        let described = "the keypad callback for on-call notification a";
         let logged = &step["lines"][0];
-        assert_eq!(line.line, logged[1].as_str().ok_or("no line")?, "{step}");
-        assert_eq!(line.is_operator_notice, logged[0] == "warn", "{step}");
-        assert_eq!(
-            log.unlogged_count(kind),
-            step["counts"][kind].as_u64().unwrap_or_default(),
-            "{step}"
-        );
+        let line = logged[1].as_str().ok_or("no line")?.to_string();
+        let line = if logged[0] == "warn" {
+            RefusalLogLine::OperatorNotice(line)
+        } else {
+            RefusalLogLine::Counted(line)
+        };
+        let counted = log.count(callback, described, text(step, "reason")?, now);
+        assert_eq!(counted, line, "{step}");
+        let not_told = log.kinds.lock().get(&callback).map(|kind| kind.count);
+        let expected = step["counts"][kind].as_u64().unwrap_or_default();
+        assert_eq!(not_told, Some(expected), "{step}");
     }
-    assert_eq!(log.unlogged_count(KEYPAD_CALLBACK), 0);
-    assert_eq!(log.unlogged_count("never refused"), 0);
     Ok(())
 }
 
 /// An SMS's log and the token its status callback's address carries.
 const SMS_LOG: &str = "6d1f4f9e-2f5a-4c55-9a51-3b8f0f3c1a42";
 const SMS_CALLBACK_TOKEN: &str = "sms-callback-token-0123456789abcdef";
-
-/// The SMS's status callback, as the ingress hands it to the server.
-fn sms_status_callback_url() -> String {
-    format!("/api/notification/sms/status-callback/{SMS_LOG}/{SMS_CALLBACK_TOKEN}")
-}
 
 /// A delivery status posted on account `sid`, signed with `token` at the address Twilio was
 /// given.
@@ -487,135 +464,105 @@ fn status_signed_by(
     ))
 }
 
-/// A callback of `callback`'s kind about the SMS, as it reached the server.
-fn status_callback<'a>(
-    callback: TwilioStatusCallback,
-    url: &'a str,
-    headers: &'a HeaderMap,
-    posted: &'a [(String, String)],
-) -> TwilioStatusCallbackRequest<'a> {
-    TwilioStatusCallbackRequest {
-        callback,
-        log_id: SMS_LOG,
-        project_id: Some(PROJ),
-        headers,
-        original_url: url,
-        params: posted,
-        url_secrets: &[SMS_CALLBACK_TOKEN],
-    }
-}
-
+/// What a refused callback is counted with, and an accepted one: for OneUptime Health, and never
+/// with the token of its address.
 #[tokio::test]
-async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_token() -> TestResult
-{
+async fn a_callback_is_counted_for_oneuptime_health_without_its_token() -> TestResult {
     let sid = account_sid();
     let accounts = InMemoryTwilioAccounts::new();
-    accounts.add_project_account(
-        PROJ,
-        TwilioAccount {
-            account_sid: sid.clone(),
-            auth_token: "project-token".to_string(),
-        },
-    );
+    accounts.add_project_account(PROJ, signer(&sid, "project-token"));
     let cache = Arc::new(LocalCacheBackend::new(256));
-    let checks = TwilioStatusCallbackSignatures::new(Arc::new(accounts), None)
-        .with_cache(cache.clone(), cache.clone());
-    let url = sms_status_callback_url();
+    let checks = TwilioCallbackChecks::new(Arc::new(accounts), cache.clone(), cache.clone());
+    let url = format!("/api/notification/sms/status-callback/{SMS_LOG}/{SMS_CALLBACK_TOKEN}");
+    let about = format!("log {SMS_LOG}");
+    let now = at_ten()?;
+    let signed_by = async |checks: &TwilioCallbackChecks,
+                           callback: TwilioCallback,
+                           headers: &HeaderMap,
+                           now: DateTime<Utc>| {
+        let request = TwilioCallbackRequest {
+            callback,
+            about: &about,
+            project_id: Some(PROJ),
+            headers,
+            original_url: &url,
+            params: &params(&[("MessageStatus", "delivered"), ("AccountSid", &sid)]),
+            public_base_url: None,
+            url_secrets: &[SMS_CALLBACK_TOKEN],
+        };
+        checks.signer_of(&request, now).await
+    };
 
     // Signed with a token that is not the account's: refused, and counted with why.
-    let (forged, posted) = status_signed_by("not-the-token", &sid)?;
-    let signer = checks.signed_by(status_callback(
-        TwilioStatusCallback::SmsStatus,
-        &url,
-        &forged,
-        &posted,
-    ));
-    assert_eq!(signer.await?, None);
+    let (forged, _) = status_signed_by("not-the-token", &sid)?;
+    let signer = signed_by(&checks, TwilioCallback::SmsStatus, &forged, now).await?;
+    assert_eq!(signer, None);
     // A call's status with no signature at all, refused on its own count.
     let mut unsigned = forged.clone();
     unsigned.remove(TWILIO_SIGNATURE_HEADER);
-    let signer = checks.signed_by(status_callback(
-        TwilioStatusCallback::CallStatus,
-        &url,
-        &unsigned,
-        &posted,
-    ));
-    assert_eq!(signer.await?, None);
-    // Signed by the project's account: accepted, and counted as arriving. Whoever asks Twilio for
+    let signer = signed_by(&checks, TwilioCallback::CallStatus, &unsigned, now).await?;
+    assert_eq!(signer, None);
+    // Signed by the project's account, whose secrets are not printed. Whoever asks Twilio for
     // something of the message asks with that account.
-    let (signed, posted) = status_signed_by("project-token", &sid)?;
-    let signer = checks.signed_by(status_callback(
-        TwilioStatusCallback::SmsStatus,
-        &url,
-        &signed,
-        &posted,
-    ));
-    let signer = signer.await?.ok_or("refused")?;
+    let (signed, _) = status_signed_by("project-token", &sid)?;
+    let signer = signed_by(&checks, TwilioCallback::SmsStatus, &signed, now).await?;
+    let signer = signer.ok_or("refused")?;
     assert_eq!(
         (signer.account_sid.as_str(), signer.auth_token.as_str()),
         (sid.as_str(), "project-token")
     );
-    let shown = format!("{signer:?}");
-    assert!(!shown.contains(&sid) && !shown.contains("project-token"));
 
-    // Read back from the cache, where OneUptime Health reads every App server's counts.
-    let readings = TwilioCallbackHealth::new()
-        .snapshot(Utc::now(), Some(cache.as_ref()))
-        .await;
-    let sms = readings
-        .get(&TwilioCallbackKey::SmsStatus)
-        .ok_or("no SMS status reading")?;
-    assert_eq!(sms.refused_count, 1);
-    // The reason names where the signature was checked, the log's token left out.
-    let reason = sms.last_refused_reason.as_deref().ok_or("no reason")?;
-    assert_eq!(
-        reason,
-        format!(
-            "Its X-Twilio-Signature does not match the one Twilio account AC…cdef makes for https://oneuptime.example.com/notification/sms/status-callback/{SMS_LOG}/…: the request is not Twilio's, or a proxy on the way changed its host, protocol, path, query or body."
-        )
+    let refusal = format!(
+        "Its X-Twilio-Signature does not match the one Twilio account AC…cdef makes for https://oneuptime.example.com/notification/sms/status-callback/{SMS_LOG}/…: the request is not Twilio's, or a proxy on the way changed its host, protocol, path, query or body."
     );
-    assert!(!reason.contains(SMS_CALLBACK_TOKEN));
-    assert!(sms.last_refused_at.is_some());
-    assert!(sms.last_accepted_at.is_some());
-    let call = readings
-        .get(&TwilioCallbackKey::CallStatus)
-        .ok_or("no call status reading")?;
-    assert_eq!(call.refused_count, 1);
-    assert_eq!(
-        call.last_refused_reason.as_deref(),
-        Some("It carries no X-Twilio-Signature header: it is not Twilio's, or a proxy on the way dropped the header.")
-    );
-    assert_eq!(call.last_accepted_at, None);
-    for untouched in [
-        TwilioCallbackKey::CallAnsweringMachine,
-        TwilioCallbackKey::Keypad,
+    let unsigned = "It carries no X-Twilio-Signature header: it is not Twilio's, or a proxy on the way dropped the header.";
+    let nothing = CountedCallbacks::default();
+    for (kind, counted) in [
+        (
+            "smsStatus",
+            CountedCallbacks {
+                refused: 1,
+                last_refusal: Some(refusal),
+                is_one_taken: true,
+            },
+        ),
+        (
+            "callStatus",
+            CountedCallbacks {
+                refused: 1,
+                last_refusal: Some(unsigned.to_string()),
+                is_one_taken: false,
+            },
+        ),
+        ("callAnsweringMachine", nothing),
+        ("keypad", CountedCallbacks::default()),
     ] {
-        let reading = readings.get(&untouched).ok_or("no reading")?;
-        assert_eq!(reading.refused_count, 0, "{untouched:?}");
-        assert_eq!(reading.last_accepted_at, None, "{untouched:?}");
+        let read = twilio_callbacks_counted(cache.as_ref(), kind, now).await?;
+        assert_eq!(read, counted, "{kind}");
     }
-    // Each refusal was logged as the first of its kind: a warning, none left to count.
-    assert_eq!(checks.unlogged_refusals(TwilioStatusCallback::SmsStatus), 0);
-    assert_eq!(
-        checks.unlogged_refusals(TwilioStatusCallback::CallStatus),
-        0
-    );
 
-    // When the project's Twilio configs cannot be read, the callback is neither signed nor
-    // refused: the route asks Twilio to send it again.
-    let unreadable = TwilioStatusCallbackSignatures::new(Arc::new(Unreadable), None);
-    assert!(unreadable
-        .signed_by(status_callback(
-            TwilioStatusCallback::CallAnsweringMachine,
-            &url,
-            &signed,
-            &posted
-        ))
-        .await
-        .is_err());
-    assert_eq!(
-        TwilioStatusCallbackSignatures::key_of(TwilioStatusCallback::CallAnsweringMachine),
-        TwilioCallbackKey::CallAnsweringMachine
-    );
+    // One that is taken is written down once a minute.
+    let written = async || cache.get("twilio-callbacks-last-accepted-smsStatus").await;
+    let first = written().await?;
+    let within_the_minute = now + chrono::Duration::seconds(59);
+    signed_by(
+        &checks,
+        TwilioCallback::SmsStatus,
+        &signed,
+        within_the_minute,
+    )
+    .await?;
+    assert_eq!(written().await?, first);
+    let a_minute_on = now + chrono::Duration::minutes(1);
+    signed_by(&checks, TwilioCallback::SmsStatus, &signed, a_minute_on).await?;
+    let then = json!({ "at": a_minute_on.timestamp_millis(), "reason": null });
+    assert_eq!(written().await?, Some(then.to_string()));
+
+    // While the project's accounts cannot be read, the callback is neither signed nor refused:
+    // the route asks Twilio to send it again.
+    let unreadable = TwilioCallbackChecks::in_process(Arc::new(Unreadable));
+    let callback = TwilioCallback::CallAnsweringMachine;
+    let signer = signed_by(&unreadable, callback, &signed, now).await;
+    assert!(signer.is_err(), "{signer:?}");
     Ok(())
 }

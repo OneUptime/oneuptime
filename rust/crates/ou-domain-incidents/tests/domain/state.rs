@@ -35,7 +35,8 @@ use ou_domain_incidents::state::{
     TranscriptProvider, UserReadinessProfile, AUTHENTICATION_REQUIRED_MESSAGE,
     READ_ONLY_CREDENTIAL_MESSAGE, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
-use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
+use ou_notifications::provider_webhooks::InMemoryTwilioAccounts;
+use ou_notifications::twilio_requests::{TwilioCallbackChecks, TwilioSigner};
 use ou_runtime::testing::{answered, unexplained};
 use ou_wire::error::ErrorField;
 use serde_json::{json, Value};
@@ -1432,13 +1433,14 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
         IncidentsSharedParts::in_process(),
     );
     let accounts = InMemoryTwilioAccounts::new();
-    let account = TwilioAccount {
+    let account = TwilioSigner {
         account_sid: concat!("AC", "0123456789abcdef", "0123456789abcdef").to_string(),
         auth_token: "a-very-secret-auth-token".to_string(),
     };
     accounts.add_project_account(PROJ, account.clone());
     accounts.set_server_account(Some(account));
-    domain.set_twilio_accounts(Arc::new(accounts));
+    let checks = TwilioCallbackChecks::in_process(Arc::new(accounts));
+    domain.set_twilio_checks(Arc::new(checks));
     domain.set_public_base_url("https://oneuptime.example.com/");
     let debug = format!("{domain:?}");
     assert!(debug.starts_with("IncidentsDomainState { clock: ManualClock"));

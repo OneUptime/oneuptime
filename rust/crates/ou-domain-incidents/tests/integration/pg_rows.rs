@@ -12,7 +12,7 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use ou_config::EnvSource;
-use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, PgTwilioAccounts};
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, DayOfWeek, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
     RotationUnit, WallClockTime, WeeklyRestriction,
@@ -23,7 +23,7 @@ use ou_domain_incidents::state::{
     PostmortemActionItemRecord, PrivacyScope, StateDefinition, StateTimelineRecordKind,
     StateTimelineRow, StoredScheduleLayer, StoredScheduleLayerUser,
 };
-use ou_domain_incidents::twilio::TwilioAccountSource;
+use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioAccountSource as _};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 

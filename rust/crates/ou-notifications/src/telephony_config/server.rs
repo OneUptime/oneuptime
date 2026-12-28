@@ -263,13 +263,6 @@ impl ServerTelephonyConfig {
             .or_else(|| self.gateway_config(true))
     }
 
-    /// What Twilio signs its webhooks about the server's messages with.
-    pub fn twilio_auth_token(&self) -> Option<&str> {
-        self.twilio
-            .as_ref()
-            .map(|account| account.auth_token.as_str())
-    }
-
     /// What the webhooks of `kind` about the messages this server sends on its own account (its
     /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
     /// has no such secret.

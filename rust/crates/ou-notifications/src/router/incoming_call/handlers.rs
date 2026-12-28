@@ -19,7 +19,7 @@ use super::*;
 use crate::missed_calls::{CallEnd, POLICY_IS_DISABLED};
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
-use crate::router::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
+use crate::router::{parse_form_params, signed_addresses, NotificationRouterState};
 
 fn plain_status(status: StatusCode, body: &'static str) -> Response {
     (status, body).into_response()
@@ -342,7 +342,7 @@ impl KnownCall {
             return Err(refused(StatusCode::NOT_FOUND, "Policy not found"));
         };
 
-        let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+        let urls = signed_addresses(state, headers, uri);
         let webhook = Webhook {
             headers,
             urls: &urls,
@@ -523,7 +523,7 @@ async fn dialled_call(
         .or_else(|| policy.project_call_sms_config_id.clone());
 
     let params = parse_form_params(body);
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+    let urls = signed_addresses(&state, headers, uri);
     let webhook = Webhook {
         headers,
         urls: &urls,

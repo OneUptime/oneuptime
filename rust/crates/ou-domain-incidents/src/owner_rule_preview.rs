@@ -27,6 +27,7 @@ use crate::rules::{
     draft_rule_subject, plan_owner_rules_for_subject, DraftRuleRecord, RuleRecordKind,
 };
 use crate::state::{holds_any_permission, DomainError};
+use ou_config::js::trim as js_trim;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -250,11 +251,6 @@ pub fn assert_caller_may_preview(
         return Ok(());
     }
     Err(DomainError::NotAuthorized(PREVIEW_REFUSAL.to_string()))
-}
-
-/// JavaScript's `trim()`.
-fn js_trim(text: &str) -> &str {
-    ou_config::js::trim(text)
 }
 
 /// Text where text is asked for: none is "".

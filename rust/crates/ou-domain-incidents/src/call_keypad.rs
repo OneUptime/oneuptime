@@ -4,7 +4,7 @@
 //! `OnCallPageCallAnswers`, `CallVoice` and `CallTwimlSpeech`).
 //!
 //! Twilio posts the key to the address the call's `<Gather>` was given, and signs the request
-//! with the auth token of the account that placed the call (`twilio`). The tokens in that
+//! with the auth token of the account that placed the call. The tokens in that
 //! address travel in a URL - Twilio's request logs, a proxy's access log - so alone they
 //! acknowledge and escalate nothing: a request Twilio did not sign is refused (403), changes
 //! nothing, and is logged with why, its tokens left out. And the key is the call's: its
@@ -24,14 +24,11 @@ use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LIN
 use crate::policy_runs::execute_pending::RecordLifecycleState;
 use crate::record_on_call::{answer_late_acknowledgement, AcknowledgedBy};
 use crate::state::{parse_uuid, DomainError, IncidentsDomainState};
-use crate::twilio::{
-    find_twilio_account_that_signed, js_trim, values_of, TwilioCallbackKey, TwilioSignatureCheck,
-    TwilioWebhookRequest, KEYPAD_CALLBACK,
-};
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use ou_config::js::trim as js_trim;
 use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
@@ -39,6 +36,7 @@ use ou_notifications::installation_brand;
 use ou_notifications::on_call_answers::{
     AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers, CALL_WRONG_KEY_ASKS, WRONG_KEYS_PARAM,
 };
+use ou_notifications::twilio_requests::{TwilioCallback, TwilioCallbackRequest};
 use ou_notifications::voice_sms::{
     gather_open, get_spoken_call_voice, say_element, AlternativeCallGather, CatalogCallVoice,
 };
@@ -775,6 +773,12 @@ fn query_params(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The values posted, or sent in a query, under `name`, in order.
+fn values_of<'a>(params: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    let named = params.iter().filter(|(key, _)| key == name);
+    named.map(|(_, value)| value.as_str()).collect()
+}
+
 /// The value sent once under `name`; none when it was sent twice, as an array is no text.
 fn single_value<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
     match values_of(params, name).as_slice() {
@@ -815,41 +819,23 @@ pub async fn answer_keypad_press(
         .ok_or_else(|| DomainError::BadData(PAGE_NOT_AVAILABLE.to_string()))?;
 
     let public_base_url = state.public_base_url();
-    let request = TwilioWebhookRequest {
+    let request = TwilioCallbackRequest {
+        callback: TwilioCallback::Keypad,
+        about: &format!("on-call notification {item_id}"),
+        project_id: Some(&item.project_id),
         headers: &press.headers,
         original_url: &press.original_url,
         params: &press.params,
         public_base_url: public_base_url.as_deref(),
+        url_secrets: &[],
     };
-    let accounts = state.twilio_accounts();
-    let signed =
-        find_twilio_account_that_signed(accounts.as_ref(), &request, Some(&item.project_id))
-            .await?;
-    let cache = state.cache_backend();
-    let atomic = state.atomic_cache_backend();
-    if let TwilioSignatureCheck::Refused(reason) = signed {
-        state.twilio_callback_refusals.record(
-            KEYPAD_CALLBACK,
-            &format!("the keypad callback for on-call notification {item_id}"),
-            &reason,
-            now,
-        );
-        state
-            .twilio_callback_health
-            .record_refusal(
-                TwilioCallbackKey::Keypad,
-                &reason,
-                now,
-                cache.as_deref(),
-                atomic.as_deref(),
-            )
-            .await;
+    let signer = match state.twilio_checks() {
+        Some(checks) => checks.signer_of(&request, now).await?,
+        None => None,
+    };
+    if signer.is_none() {
         return Ok(KeypadAnswer::forbidden());
     }
-    state
-        .twilio_callback_health
-        .record_accepted(TwilioCallbackKey::Keypad, now, cache.as_deref())
-        .await;
 
     let page_token = single_value(&query, PAGE_LINK_TOKEN_PARAM);
     let keypad = match read_keypad_token(&claims, &item_id, page_token, signing_key, now) {

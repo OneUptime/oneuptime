@@ -346,8 +346,8 @@ async fn a_key_press_acknowledges_a_page_only_when_twilio_signed_it() -> TestRes
         "Forbidden".to_string(),
     );
 
-    // Signed by an account that is neither the project's nor the server's; not signed; signed
-    // with another auth token than the account's: refused, and nothing changes.
+    // Signed, while the server knows of no accounts; not signed; signed with another auth token
+    // than the account's: refused, and nothing changes.
     assert_eq!(
         w.press(&member.id, &query, &["1"], Some(TWILIO_TOKEN))
             .await?,
@@ -360,14 +360,9 @@ async fn a_key_press_acknowledges_a_page_only_when_twilio_signed_it() -> TestRes
             forbidden
         );
     }
-    // The first refusal was logged as the operator's notice; those since are counted for the
-    // next one.
-    assert_eq!(
-        w.state
-            .twilio_callback_refusals
-            .unlogged_count(KEYPAD_CALLBACK),
-        2
-    );
+    let cache = w.state.cache_backend().ok_or("no cache")?;
+    let counted = twilio_callbacks_counted(cache.as_ref(), "keypad", w.clock.now()).await?;
+    assert_eq!((counted.refused, counted.is_one_taken), (2, false));
     assert!(w.run(&run.id).await?.acknowledged_at.is_none());
     let unchanged = first_message(&w, &run.id, MEMBER).await?;
     assert_eq!(unchanged.status, member.status);

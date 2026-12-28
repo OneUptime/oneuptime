@@ -167,6 +167,5 @@ async fn the_servers_twilio_token_is_read_from_its_file() -> TestResult {
     // What Twilio is asked with, and what its callbacks are checked with.
     let account = settings.twilio.as_ref().ok_or("no account")?;
     assert_eq!(account.auth_token, "the token in the file");
-    assert_eq!(settings.twilio_auth_token(), Some("the token in the file"));
     Ok(())
 }

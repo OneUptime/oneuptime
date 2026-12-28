@@ -8,17 +8,18 @@ use super::provider_reports::{
 use super::*;
 use crate::delivery_reports::provider_config_of_query;
 use crate::telephony_config::ServerTelephonyConfig;
+use crate::twilio_requests::{TwilioCallback, TwilioCallbackRequest, TwilioSigner};
 use crate::voice_sms::{
     delivery_status_line, telephony_failure_reason, verify_gateway_status_callback,
-    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallEnd,
-    TelephonyError, TelephonyProviderKind, TwilioClient, VoicemailMessage,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallEnd, TelephonyError,
+    TelephonyProviderKind, TwilioClient, VoicemailMessage,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
-use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::Utc;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use ou_wire::ExceptionCode;
@@ -65,30 +66,9 @@ fn end_by_machine(answered_by: &str) -> Option<CallEnd> {
     }
 }
 
-async fn collect_twilio_candidate_auth_tokens(
-    store: &dyn stores::NotificationDataStore,
-    project_id: Option<&str>,
-) -> Result<Vec<String>, DbError> {
-    let mut auth_tokens = Vec::new();
-    if let Some(proj_id) = project_id {
-        for tok in store.list_project_twilio_auth_tokens(proj_id).await? {
-            if !tok.is_empty() && !auth_tokens.contains(&tok) {
-                auth_tokens.push(tok);
-            }
-        }
-    }
-    let server_cfg = store.load_server_telephony_config().await?;
-    if let Some(tok) = server_cfg.twilio_auth_token() {
-        if !auth_tokens.iter().any(|t| t == tok) {
-            auth_tokens.push(tok.to_owned());
-        }
-    }
-    Ok(auth_tokens)
-}
-
 /// A status or answering machine callback of Twilio's, at the address of its own message.
 struct TwilioReport<'a> {
-    callback: TwilioStatusCallback,
+    callback: TwilioCallback,
     log_id: &'a str,
     token: &'a str,
     uri: &'a Uri,
@@ -99,7 +79,7 @@ struct TwilioReport<'a> {
 
 impl<'a> TwilioReport<'a> {
     fn new(
-        callback: TwilioStatusCallback,
+        callback: TwilioCallback,
         (log_id, token): (&'a str, &'a str),
         (uri, headers, body): (&'a Uri, &'a HeaderMap, &'a Bytes),
     ) -> Self {
@@ -148,58 +128,29 @@ impl<'a> TwilioReport<'a> {
         provider_config_of_query(self.uri.query())
     }
 
-    /// The account that sends for `project_id` and signed it (`findTwilioAccountThatSigned`): by
-    /// the server's own checks ([`NotificationRouterState::twilio_status_callback_checks`]), which
-    /// log and count a refusal for OneUptime Health, else by every auth token there is. `Err` is
-    /// the answer when none did, or when they could not be read.
+    /// The account that sends for `project_id` and signed it
+    /// ([`NotificationRouterState::twilio_callback_checks`]). `Err` is the answer when none did,
+    /// or when the accounts could not be read.
     async fn signed(
         &self,
         state: &NotificationRouterState,
-        store: &dyn NotificationDataStore,
         project_id: Option<&str>,
     ) -> Result<TwilioSigner, Response> {
-        let Self { uri, headers, .. } = *self;
-        let signer = if let Some(checks) = &state.twilio_status_callback_checks {
-            // As posted, in order: Twilio signs every value of a parameter posted twice.
-            let posted: Vec<(String, String)> = url::form_urlencoded::parse(self.body)
-                .into_owned()
-                .take(FORM_FIELD_LIMIT)
-                .collect();
-            let request = TwilioStatusCallbackRequest {
-                callback: self.callback,
-                log_id: self.log_id,
-                project_id,
-                headers,
-                original_url: uri
-                    .path_and_query()
-                    .map_or(uri.path(), PathAndQuery::as_str),
-                params: &posted,
-                url_secrets: &[self.token],
-            };
-            let signer = checks.signed_by(request).await;
-            signer.map_err(DbError::Database)
-        } else {
-            let tokens = collect_twilio_candidate_auth_tokens(store, project_id).await;
-            let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
-            let signature = header_str(headers, "x-twilio-signature").unwrap_or_default();
-            let signs = |token: &String| {
-                verify_twilio_webhook_signature(token, signature, &urls, &self.params)
-            };
-            tokens.map(|tokens| {
-                let auth_token = tokens.into_iter().find(signs)?;
-                Some(TwilioSigner {
-                    account_sid: self.filled_param("AccountSid").unwrap_or_default().into(),
-                    auth_token,
-                })
-            })
+        let refused = || json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+        let checks = state.twilio_callback_checks.as_ref().ok_or_else(refused)?;
+        let request = TwilioCallbackRequest {
+            callback: self.callback,
+            about: &format!("log {}", self.log_id),
+            project_id,
+            headers: self.headers,
+            original_url: path_and_query(self.uri),
+            params: &posted_pairs(self.body),
+            public_base_url: Some(&state.twilio_public_base_url),
+            url_secrets: &[self.token],
         };
-        match signer {
-            Ok(Some(signer)) => Ok(signer),
-            Ok(None) => Err(json_error(
-                StatusCode::FORBIDDEN,
-                "invalid twilio signature",
-            )),
-            Err(error) => Err(not_taken(headers, &error)),
+        match checks.signer_of(&request, Utc::now()).await {
+            Ok(signer) => signer.ok_or_else(refused),
+            Err(error) => Err(not_taken(self.headers, &error)),
         }
     }
 
@@ -221,12 +172,12 @@ pub(super) async fn handle_sms_status_callback_per_log(
 ) -> Result<Response, Response> {
     let (store, log) = reported_sms(&state, &headers, &sms_log_id, &token).await?;
     let posted = TwilioReport::new(
-        TwilioStatusCallback::SmsStatus,
+        TwilioCallback::SmsStatus,
         (&log.id, &token),
         (&uri, &headers, &body),
     );
     let project = log.project_id.as_deref();
-    posted.signed(&state, store, project).await?;
+    posted.signed(&state, project).await?;
 
     let status = posted.param("MessageStatus");
     let status = status.or_else(|| posted.param("SmsStatus"));
@@ -250,12 +201,12 @@ pub(super) async fn handle_call_status_callback_per_log(
 ) -> Result<Response, Response> {
     let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
     let posted = TwilioReport::new(
-        TwilioStatusCallback::CallStatus,
+        TwilioCallback::CallStatus,
         (&log.id, &token),
         (&uri, &headers, &body),
     );
     let project = log.project_id.as_deref();
-    posted.signed(&state, store, project).await?;
+    posted.signed(&state, project).await?;
 
     let lasted = posted.param("CallDuration");
     let lasted = lasted.and_then(|seconds| seconds.trim().parse::<u64>().ok());
@@ -287,12 +238,12 @@ pub(super) async fn handle_call_amd_callback(
 ) -> Result<Response, Response> {
     let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
     let posted = TwilioReport::new(
-        TwilioStatusCallback::CallAnsweringMachine,
+        TwilioCallback::CallAnsweringMachine,
         (&log.id, &token),
         (&uri, &headers, &body),
     );
     let project = log.project_id.as_deref();
-    let signer = posted.signed(&state, store, project).await?;
+    let signer = posted.signed(&state, project).await?;
 
     let Some(end) = end_by_machine(posted.param("AnsweredBy").unwrap_or_default()) else {
         return posted.answer(Ok(()));

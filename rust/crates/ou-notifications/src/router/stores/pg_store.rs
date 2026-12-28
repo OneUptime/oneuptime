@@ -149,40 +149,6 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(row.as_ref().and_then(call_sms_config_of))
     }
 
-    async fn list_project_twilio_auth_tokens(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<String>, DbError> {
-        let table = find_table("ProjectCallSMSConfig")
-            .ok_or_else(|| DbError::Database("ProjectCallSMSConfig table missing".to_owned()))?;
-        let mut query = Map::new();
-        query.insert("projectId".to_owned(), Value::String(project_id.to_owned()));
-        let mut select = Map::new();
-        select.insert("twilioAuthToken".to_owned(), Value::Bool(true));
-        let found = self
-            .service
-            .find_by(
-                table,
-                query,
-                Some(&select),
-                None,
-                0,
-                100,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
-        let mut tokens = Vec::new();
-        for row in &found.rows {
-            if let Some(tok) = pg_string_field(row, "twilioAuthToken") {
-                if !tokens.contains(&tok) {
-                    tokens.push(tok);
-                }
-            }
-        }
-        Ok(tokens)
-    }
-
     async fn check_call_sms_config_plan(&self, props: &InteractionProps) -> Result<(), DbError> {
         let table = find_table("ProjectCallSMSConfig").ok_or_else(no_call_sms_config_table)?;
         let create = DatabaseRequestType::Create;

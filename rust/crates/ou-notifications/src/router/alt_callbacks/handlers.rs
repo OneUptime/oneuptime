@@ -6,15 +6,16 @@ use crate::router::provider_reports::{
     ProviderReport,
 };
 use crate::router::{
-    answers, constant_time_str_eq, header_str, json_error, parse_form_params, twilio_webhook_urls,
+    answers, constant_time_str_eq, header_str, json_error, parse_form_params, signed_addresses,
     NotificationDataStore, NotificationRouterState,
 };
 use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
 use crate::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
+use crate::twilio_requests::public_path;
 use crate::voice_sms::{
     build_plivo_voice_xml, build_plivo_voice_xml_with_steps, plivo_answer_of_log,
-    rewrite_twilio_public_path, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
-    words_of_an_unknown_call, AlternativeCallGather, TelephonyProviderKind, TwimlStep,
+    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, words_of_an_unknown_call,
+    AlternativeCallGather, TelephonyProviderKind, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -142,7 +143,7 @@ pub(super) async fn signed_by_provider(
         TelephonyProviderKind::Plivo => {
             let signature = header("x-plivo-signature-v3").unwrap_or_default();
             let nonce = header("x-plivo-signature-v3-nonce").unwrap_or_default();
-            let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+            let urls = signed_addresses(state, headers, uri);
             let form = parse_form_params(body);
             let signs = |token: &String| {
                 urls.iter()
@@ -825,7 +826,7 @@ async fn sinch_apps_that_signed(
     let raw_body = String::from_utf8_lossy(request.body);
     // Sinch signs the path it was given, which a proxy may have written another way.
     let path = request.uri.path();
-    let public_path = rewrite_twilio_public_path(path);
+    let public_path = public_path(path);
     let signs = |app: &SinchVoiceAppSecret, path: &str| {
         verify_sinch_voice_callback_signature(
             "POST",

@@ -251,11 +251,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         config_id: &str,
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError>;
 
-    async fn list_project_twilio_auth_tokens(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<String>, DbError>;
-
     /// Refuses a caller whose project is not on the plan configurations of its own are sold on,
     /// as adding one would (`BillingPermissions.checkFeatureIsOnPlan`).
     async fn check_call_sms_config_plan(&self, _props: &InteractionProps) -> Result<(), DbError> {

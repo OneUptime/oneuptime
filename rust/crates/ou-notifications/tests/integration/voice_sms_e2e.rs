@@ -2,23 +2,17 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, build_twiml_for_call_with_speech, compute_twilio_signature,
-    mask_twilio_account_sid, rewrite_twilio_public_path, verify_gateway_status_callback,
-    verify_plivo_v3_signature, verify_twilio_webhook_signature,
-    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    build_call_and_sms_gateway_payload, build_twiml_for_call_with_speech,
+    verify_gateway_status_callback, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallSpeechOptions,
     CallWebhooks, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
     TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
-use sha2::Sha256;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -82,77 +76,6 @@ fn twiml_says_every_step_within_4000_characters() {
         MAX_CALL_TWIML_LENGTH
     );
     assert!(fitted_xml.ends_with("</Response>"));
-}
-
-#[test]
-fn twilio_signature_and_plivo_v3_signature() -> TestResult {
-    // Twilio URL rewriting, masking, retry fragment & signature verification
-    assert_eq!(
-        rewrite_twilio_public_path("/api/notification/call/status-callback/tok"),
-        "/notification/call/status-callback/tok"
-    );
-    let fake_sid = format!("{}{}", "AC", "1234567890abcdef1234567890abcd12");
-    assert_eq!(mask_twilio_account_sid(&fake_sid), "AC…cd12");
-    assert_eq!(
-        mask_twilio_account_sid("short"),
-        "invalid Twilio account SID"
-    );
-    assert_eq!(
-        with_twilio_callback_retry_fragment("https://example.com/cb"),
-        "https://example.com/cb#rc=3&rp=ct,5xx"
-    );
-    assert_eq!(
-        with_twilio_callback_retry_fragment("https://example.com/cb#rc=3&rp=ct,5xx"),
-        "https://example.com/cb#rc=3&rp=ct,5xx"
-    );
-
-    let auth_token = "twilio-auth-secret";
-    let url = "https://oneuptime.example.com/notification/sms/status-callback/secret-tok";
-    let params = BTreeMap::from([
-        ("MessageSid".to_owned(), vec!["SM123".to_owned()]),
-        ("MessageStatus".to_owned(), vec!["delivered".to_owned()]),
-    ]);
-    let sig = compute_twilio_signature(auth_token, url, &params);
-    assert!(verify_twilio_webhook_signature(
-        auth_token,
-        &sig,
-        &[
-            "https://oneuptime.example.com/api/notification/sms/status-callback/secret-tok"
-                .to_owned(),
-            url.to_owned()
-        ],
-        &params,
-    ));
-    // Wrong signature fails!
-    assert!(!verify_twilio_webhook_signature(
-        auth_token,
-        "bad-sig",
-        &[url.to_owned()],
-        &params,
-    ));
-
-    // Plivo v3 signature verification: HMAC-SHA256 of "{url}.{nonce}" (Node PlivoWebhookSignature.ts)
-    let plivo_token = "plivo-auth-token";
-    let plivo_url = "https://oneuptime.example.com/plivo/cb";
-    let nonce = "nonce-12345";
-    let mut mac = Hmac::<Sha256>::new_from_slice(plivo_token.as_bytes())?;
-    mac.update(format!("{plivo_url}.{nonce}").as_bytes());
-    let plivo_sig = STANDARD.encode(mac.finalize().into_bytes());
-    assert!(verify_plivo_v3_signature(
-        plivo_token,
-        plivo_url,
-        &BTreeMap::new(),
-        nonce,
-        &plivo_sig
-    ));
-    assert!(!verify_plivo_v3_signature(
-        plivo_token,
-        plivo_url,
-        &BTreeMap::new(),
-        nonce,
-        "wrong"
-    ));
-    Ok(())
 }
 
 #[tokio::test]

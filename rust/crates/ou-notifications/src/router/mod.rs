@@ -7,17 +7,15 @@ use crate::server_test_sends::SmsDeliveryWait;
 use crate::slack::SlackClient;
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient};
 use crate::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
-use crate::voice_sms::{
-    rewrite_twilio_public_path, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
-    TwilioClient,
-};
+use crate::twilio_requests::{public_addresses, PgTwilioAccounts, TwilioCallbackChecks};
+use crate::voice_sms::{AlternativeTelephonyDispatcher, CallAndSmsGatewayClient, TwilioClient};
 #[cfg(any(test, feature = "testkit"))]
 use crate::whatsapp_store::InMemoryWhatsAppStatusStore;
 use crate::whatsapp_store::WhatsAppStatusStore;
 use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::extract::State;
 use axum::http::uri::PathAndQuery;
-use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -61,7 +59,6 @@ mod seen_deliveries;
 pub(crate) mod slack_handlers;
 pub mod stores;
 mod teams_handlers;
-pub mod twilio_callbacks;
 pub mod user_routes;
 mod whatsapp_admin;
 mod whatsapp_reports;
@@ -99,9 +96,6 @@ pub use stores::{
     PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
     UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
-pub use twilio_callbacks::{
-    TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
-};
 pub use workspace_common::{add_private_note, CHAT_AI_NOT_AVAILABLE};
 
 use callback_gateway_handlers::{
@@ -135,11 +129,8 @@ pub struct NotificationRouterState {
     /// page is read at its domain once that has one.
     pub issues_free_custom_domain_certificates: bool,
     /// Checks Twilio's SMS status, call status and answering machine callbacks against the
-    /// accounts their messages and calls went out on, and logs and counts each refusal for
-    /// OneUptime Health (`findTwilioAccountThatSigned`, `TwilioCallbackRefusalLog`,
-    /// `TwilioCallbackHealth`). Without it, a callback signed with any of the candidate auth
-    /// tokens is accepted, and nothing is counted.
-    pub twilio_status_callback_checks: Option<Arc<dyn TwilioStatusCallbackChecks>>,
+    /// accounts their messages and calls went out on. Without it, none is taken.
+    pub twilio_callback_checks: Option<Arc<TwilioCallbackChecks>>,
     /// The address that stands in for a provider's own when it is asked with a project's account,
     /// in tests: Twilio's, and for the phone numbers of incoming calls every provider's.
     pub twilio_api_base_url_override: Option<String>,
@@ -287,8 +278,8 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field(
-                "has_twilio_status_callback_checks",
-                &self.twilio_status_callback_checks.is_some(),
+                "has_twilio_callback_checks",
+                &self.twilio_callback_checks.is_some(),
             )
             .field(
                 "has_incoming_call_store",
@@ -352,7 +343,7 @@ impl NotificationRouterState {
             twilio_client: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
             issues_free_custom_domain_certificates: false,
-            twilio_status_callback_checks: None,
+            twilio_callback_checks: None,
             twilio_api_base_url_override: None,
             aws_sns_base_url_override: None,
             sns_signing_keys: amazon_sns::SnsSigningKeys::default(),
@@ -447,8 +438,8 @@ impl NotificationRouterState {
     }
 
     /// Wires PostgreSQL stores for telephony logs, project configs, incoming call routing,
-    /// user lookups, and subscriber previews in one call, and the `cache` the installation's
-    /// servers share, unless there is one.
+    /// user lookups, and subscriber previews in one call, and unless there are any, the `cache`
+    /// the installation's servers share and the Twilio accounts that callbacks are checked with.
     pub fn with_pg_stores(
         mut self,
         pool: PgPool,
@@ -464,6 +455,12 @@ impl NotificationRouterState {
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store))
                 .with_on_call_duty(self.on_call_duty.clone()),
         );
+        if self.twilio_callback_checks.is_none() {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let accounts = Arc::new(PgTwilioAccounts::new(pool.clone(), env));
+            let checks = TwilioCallbackChecks::in_process(accounts);
+            self.twilio_callback_checks = Some(Arc::new(checks));
+        }
         self.emails_to_all_users = Some(EmailsToAllUsers::new(pool));
         if self.server_products.is_none() {
             let env = EnvSource::from_process_env().unwrap_or_default();
@@ -506,40 +503,25 @@ pub(crate) fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {
     map
 }
 
-/// The first value of a forwarded header: a chain of proxies lists one per hop
-/// (`https, http`), the first being what the caller used.
-fn first_forwarded_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    header_str(headers, name)
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+/// The parameters of a form as they were posted, in order, one posted twice twice.
+pub(crate) fn posted_pairs(body: &[u8]) -> Vec<(String, String)> {
+    let posted = url::form_urlencoded::parse(body).into_owned();
+    posted.take(FORM_FIELD_LIMIT).collect()
 }
 
-/// The public URLs Twilio may have signed a webhook request at, as Node's
-/// `getTwilioWebhookUrls` (`Common/Server/Utils/TwilioWebhookSignature.ts`) builds
-/// them: the request's own path and query, behind the ingress's `/api/notification`
-/// to `/notification` rewrite, at the scheme and host the request names and at the
-/// configured public base URL, each once.
-pub(crate) fn twilio_webhook_urls(
-    public_base_url: &str,
+/// The path and query of a request.
+pub(crate) fn path_and_query(uri: &Uri) -> &str {
+    uri.path_and_query().map_or("/", PathAndQuery::as_str)
+}
+
+/// The public addresses that a provider may have signed its request to `uri` at.
+pub(crate) fn signed_addresses(
+    state: &NotificationRouterState,
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Vec<String> {
-    let path = rewrite_twilio_public_path(uri.path_and_query().map_or("/", PathAndQuery::as_str));
-    let mut urls = Vec::with_capacity(2);
-    let host = first_forwarded_value(headers, "x-forwarded-host")
-        .or_else(|| first_forwarded_value(headers, header::HOST.as_str()));
-    if let Some(host) = host {
-        let scheme = first_forwarded_value(headers, "x-forwarded-proto")
-            .or(uri.scheme_str())
-            .unwrap_or("http");
-        urls.push(format!("{scheme}://{host}{path}"));
-    }
-    let configured = format!("{}{path}", public_base_url.trim_end_matches('/'));
-    if !urls.contains(&configured) {
-        urls.push(configured);
-    }
-    urls
+    let base = Some(state.twilio_public_base_url.as_str());
+    public_addresses(headers, path_and_query(uri), base)
 }
 
 /// Build the complete notification Axum router mounted at BOTH `/*` and `/api/notification/*`,

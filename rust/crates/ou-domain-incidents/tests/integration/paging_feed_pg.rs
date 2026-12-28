@@ -73,7 +73,6 @@ use ou_domain_incidents::state::{
     NotificationDispatcher, OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider,
 };
-use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
@@ -91,12 +90,13 @@ use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
-use ou_notifications::provider_webhooks::{Webhook, PUBLIC_BASE};
+use ou_notifications::provider_webhooks::{InMemoryTwilioAccounts, Webhook, PUBLIC_BASE};
 use ou_notifications::router::{
     notification_router, NotificationDataStore, NotificationRouterState, PgNotificationDataStore,
 };
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::twilio_requests::{TwilioCallbackChecks, TwilioSigner};
 use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_testkit::TestPgDatabase;
@@ -2363,11 +2363,12 @@ async fn a_key_answers_the_page_whichever_route_hears_it() -> TestResult {
         r#"<Gather action="https://{HOST}/api/user-notification-log-timeline/call/gather-input/{page}?{KEYPAD_TOKEN_PARAM}={token}">"#
     );
     let accounts = InMemoryTwilioAccounts::new();
-    accounts.set_server_account(Some(TwilioAccount {
+    accounts.set_server_account(Some(TwilioSigner {
         account_sid: "AC1".to_string(),
         auth_token: "token".to_string(),
     }));
-    w.state.set_twilio_accounts(Arc::new(accounts));
+    let checks = TwilioCallbackChecks::in_process(Arc::new(accounts));
+    w.state.set_twilio_checks(Arc::new(checks));
     let (status, said) = press(&w.state, &script, "1", ("AC1", "token"))
         .await
         .map_err(|error| error.to_string())?;

@@ -9,7 +9,7 @@
 //!   check out behind a proxy that rewrote the request, a token that did not
 //!   match. Every App server counts them in Valkey by the hour, with the last
 //!   refusal and its reason and the last acceptance of each kind
-//!   (`ou_domain_incidents::twilio::TwilioCallbackHealth`, under its keys
+//!   (`TwilioCallbackHealth` in `ou_notifications::twilio_requests`, under its keys
 //!   `twilio-callbacks-refusals-<kind>-<hour>`, `twilio-callbacks-last-refusal-<kind>`
 //!   and `twilio-callbacks-last-accepted-<kind>`). Each kind refused in the
 //!   last day is a finding: a keypad press is always to fix - it was a

@@ -12,8 +12,9 @@ use chrono::Utc;
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt, KEYPAD_TOKEN_PARAM};
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
-use ou_domain_incidents::twilio::{
-    expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TWILIO_SIGNATURE_HEADER,
+use ou_notifications::provider_webhooks::InMemoryTwilioAccounts;
+use ou_notifications::twilio_requests::{
+    expected_twilio_signature, TwilioCallbackChecks, TwilioSigner, TWILIO_SIGNATURE_HEADER,
 };
 use ou_testkit::CapturedLog;
 use serde_json::json;
@@ -121,13 +122,14 @@ pub(crate) async fn press_on_call(
     let accounts = InMemoryTwilioAccounts::new();
     accounts.add_project_account(
         &PROJECT.to_string(),
-        TwilioAccount {
+        TwilioSigner {
             account_sid: TWILIO_ACCOUNT.to_string(),
             auth_token: TWILIO_TOKEN.to_string(),
         },
     );
     let state = w.state();
-    state.set_twilio_accounts(Arc::new(accounts));
+    let checks = TwilioCallbackChecks::in_process(Arc::new(accounts));
+    state.set_twilio_checks(Arc::new(checks));
     let answers = json!({
         "1": { "sayMessage": THANKS },
         "default": { "sayMessage": "Invalid input. Good bye." },

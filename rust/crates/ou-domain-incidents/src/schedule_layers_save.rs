@@ -15,7 +15,7 @@ use crate::schedule_math::{
     compare_text, normalize_id, ScheduleLayersSaveUtil, ScheduleLayersState,
     ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
 };
-use crate::twilio::js_trim;
+use ou_config::js::trim as js_trim;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};

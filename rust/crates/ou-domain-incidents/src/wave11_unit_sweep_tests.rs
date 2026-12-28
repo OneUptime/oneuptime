@@ -9,8 +9,7 @@
 //! - `live_ai`: `parse_call_summary_part_answer` (`NotEnoughDiscussion` on missing `rootCause`)
 //! - `call_transcripts::text`: `prepare` with valid & invalid URL schemes
 //! - `Debug` impls & formatting helpers across `setup_health::SetupHealthSettings`,
-//!   `twilio::TwilioStatusCallbackSignatures`, `policy_runs::chat_text::OverrideLine`,
-//!   `hooks::IncidentsHookDeps`.
+//!   `policy_runs::chat_text::OverrideLine`, `hooks::IncidentsHookDeps`.
 
 use crate::call_keypad::call_answer_escalated;
 use crate::call_transcripts::text::prepare as prepare_transcript;
@@ -42,7 +41,6 @@ use crate::state::{
     OnCallStore, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
     ReferenceTranscriptProvider, UserProfileSummary,
 };
-use crate::twilio::{InMemoryTwilioAccounts, TwilioStatusCallbackSignatures};
 use crate::who_is_told::model::Channel;
 use axum::http::HeaderMap;
 use chrono::{Duration, TimeZone, Utc};
@@ -202,16 +200,11 @@ fn wave11_who_is_told_channels_keypad_names_and_paging_feed_direct_page_variants
     assert!(!override_added(&ov_line, &moment).as_str().is_empty());
     assert!(!override_changed(&ov_line, &moment).as_str().is_empty());
 
-    // 5. Debug impls across SetupHealthSettings, IncidentsHookDeps, TwilioStatusCallbackSignatures
+    // 5. Debug impls across SetupHealthSettings, IncidentsHookDeps
     let sh = SetupHealthSettings::default();
     assert!(format!("{sh:?}").contains("SetupHealthSettings"));
     let hd = IncidentsHookDeps::default();
     assert!(format!("{hd:?}").contains("IncidentsHookDeps"));
-    let sigs = TwilioStatusCallbackSignatures::new(
-        Arc::new(InMemoryTwilioAccounts::default()),
-        Some("https://oneuptime.test".to_string()),
-    );
-    assert!(format!("{sigs:?}").contains("TwilioStatusCallbackSignatures"));
 }
 
 #[test]

@@ -8,10 +8,14 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::Router;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use hmac::{Hmac, Mac as _};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
 use ou_notifications::router::{AltProviderCallbackSecrets, NotificationRouterState};
 use serde_json::{json, Value};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -50,6 +54,11 @@ struct Project {
 
 impl Project {
     async fn new() -> Result<Option<(ou_testkit::TestPgDatabase, Self)>, BoxError> {
+        Self::at(PUBLIC_BASE).await
+    }
+
+    /// The same, in an app that is reached at `address`.
+    async fn at(address: &str) -> Result<Option<(ou_testkit::TestPgDatabase, Self)>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -89,7 +98,7 @@ impl Project {
             PgServiceConfig::default(),
         ));
         let state = NotificationRouterState {
-            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_public_base_url: address.to_owned(),
             alt_callback_secrets: AltProviderCallbackSecrets {
                 telnyx_public_keys: vec![telnyx_public_key(SERVER_SECRET)?],
                 vonage_signature_secrets: vec![SERVER_SECRET.to_owned()],
@@ -278,6 +287,56 @@ async fn a_call_is_taken_from_the_provider_and_the_account_of_the_number_alone()
         let reply = genuine.post_to(&project.app).await?;
         assert_eq!(reply.status, StatusCode::OK, "{provider}: {}", reply.text());
         assert_eq!(project.calls().await?, calls + 1, "{provider}");
+    }
+    Ok(())
+}
+
+/// Twilio signs an address that has a port with it or without it, and the values of a parameter
+/// that it posts twice each once and in order.
+#[tokio::test]
+async fn a_call_to_an_address_with_a_port_is_taken_however_twilio_signs_it() -> TestResult {
+    let Some((_database, project)) = Project::at("https://oneuptime.example.com:8443").await?
+    else {
+        return Ok(());
+    };
+    let config = project.config("Twilio").await?;
+    project.set_up_with(Some(config), None).await?;
+    let mut calls = 0;
+    for (call, host, is_taken) in [
+        ("CA1", "oneuptime.example.com:8443", true),
+        ("CA2", "oneuptime.example.com", true),
+        ("CA3", "oneuptime.example.com:3002", false),
+        ("CA4", "another.example.com:8443", false),
+    ] {
+        let posted = [
+            ("AccountSid", "AC1"),
+            ("To", NUMBER),
+            ("From", "+14155559999"),
+            ("CallSid", call),
+            ("ForwardedFrom", "+14155550188"),
+            ("ForwardedFrom", "+14155550177"),
+            ("ForwardedFrom", "+14155550188"),
+        ];
+        let signed = format!(
+            "https://{host}/notification/incoming-call/voiceAccountSidAC1CallSid{call}\
+             ForwardedFrom+14155550177ForwardedFrom+14155550188From+14155559999To{NUMBER}"
+        );
+        let mut signature = Hmac::<Sha1>::new_from_slice(PROJECT_SECRET.as_bytes())?;
+        signature.update(signed.as_bytes());
+        let signature = STANDARD.encode(signature.finalize().into_bytes());
+        let webhook = Webhook {
+            signed: vec![("x-twilio-signature", signature)],
+            ..Webhook::by("Twilio", PROJECT_SECRET, "/incoming-call/voice", &posted)?
+        };
+        let reply = webhook.post_to(&project.app).await?;
+        let answer = if is_taken {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(reply.status, answer, "{host}: {}", reply.text());
+        calls += i64::from(is_taken);
+        assert_eq!(project.calls().await?, calls, "{host}");
     }
     Ok(())
 }
