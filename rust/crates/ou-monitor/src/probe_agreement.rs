@@ -143,8 +143,10 @@ pub fn can_reuse_compact_verdict(step: &Map<String, Value>) -> bool {
 }
 
 /// Computes how many active probes must agree (matching Node's `getProbeAgreementRequiredCount`):
-/// - `None` or `<= 0`: all active probes must agree.
-/// - `Some(k)`: `min(k, active_probe_count)`.
+/// - `None`: all active probes must agree.
+/// - `Some(k)` with `k <= 0`: `0` (one probe is enough, matching Node's `Math.min(k, active_probe_count)`
+///   and the Dashboard's `ProbeAgreementRule.ts`).
+/// - `Some(k)` with `k > 0`: `min(k, active_probe_count)`.
 pub fn required_probe_agreement_count(
     minimum_probe_agreement: Option<i32>,
     active_probe_count: usize,
@@ -153,10 +155,11 @@ pub fn required_probe_agreement_count(
         return 0;
     }
     match minimum_probe_agreement {
-        Some(min) if min > 0 => usize::try_from(min)
+        Some(min) if min <= 0 => 0,
+        Some(min) => usize::try_from(min)
             .unwrap_or(active_probe_count)
             .min(active_probe_count),
-        _ => active_probe_count,
+        None => active_probe_count,
     }
 }
 
@@ -939,6 +942,7 @@ pub async fn check_probe_agreement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::criteria::MetCriteria;
 
     #[test]
     fn pick_winner_with_no_buckets_respects_required_count() {
@@ -951,5 +955,203 @@ mod tests {
         let need_one = pick_winner(&[], &empty_buckets, 1);
         assert!(!need_one.has_agreement);
         assert_eq!(need_one.agreement_count, 0);
+    }
+
+    /// Issue #21672: `minimumProbeAgreement` of 0 or a negative number matches Node's
+    /// `getProbeAgreementRequiredCount` (no multi-probe quorum required; one probe is enough)
+    /// instead of requiring all active probes to agree.
+    #[test]
+    fn required_probe_agreement_count_matches_node_for_zero_and_negative_values() {
+        assert_eq!(required_probe_agreement_count(Some(0), 3), 0);
+        assert_eq!(required_probe_agreement_count(Some(-1), 3), 0);
+        assert_eq!(required_probe_agreement_count(Some(i32::MIN), 3), 0);
+        assert_eq!(required_probe_agreement_count(Some(1), 3), 1);
+        assert_eq!(required_probe_agreement_count(Some(2), 3), 2);
+        assert_eq!(required_probe_agreement_count(Some(5), 3), 3);
+        assert_eq!(required_probe_agreement_count(None, 3), 3);
+        assert_eq!(required_probe_agreement_count(Some(0), 0), 0);
+    }
+
+    #[tokio::test]
+    async fn zero_and_negative_minimum_probe_agreement_do_not_require_all_probes() {
+        let monitor_id = Uuid::new_v4();
+        let p1 = Uuid::new_v4();
+        let p2 = Uuid::new_v4();
+        let p3 = Uuid::new_v4();
+        let now = Utc::now();
+        let step_val = serde_json::json!({
+            "id": "step-1",
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [
+                        {
+                            "_type": "MonitorCriteriaInstance",
+                            "value": {
+                                "id": "c-down",
+                                "name": "Offline",
+                                "filterCondition": "All",
+                                "changeMonitorStatus": true,
+                                "monitorStatusId": "st-down",
+                                "filters": [{ "checkOn": "Is Online", "filterType": "False" }]
+                            }
+                        },
+                        {
+                            "_type": "MonitorCriteriaInstance",
+                            "value": {
+                                "id": "c-up",
+                                "name": "Operational",
+                                "filterCondition": "All",
+                                "changeMonitorStatus": true,
+                                "monitorStatusId": "st-up",
+                                "filters": [{ "checkOn": "Is Online", "filterType": "True" }]
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let step = step_val.as_object().cloned().unwrap_or_default();
+        let down_verdict = StepVerdict {
+            first_met: Some(MetCriteria {
+                criteria_id: "c-down".to_string(),
+                criteria: Map::new(),
+                root_cause: "offline".to_string(),
+            }),
+            status_met: Some(MetCriteria {
+                criteria_id: "c-down".to_string(),
+                criteria: Map::new(),
+                root_cause: "offline".to_string(),
+            }),
+            ..StepVerdict::default()
+        };
+
+        // 3 connected probes; only probe 1 has reported down so far.
+        let one_reported = vec![
+            AssignedProbeRow {
+                probe_id: p1,
+                probe_name: "P1".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: None,
+                assigned_at: None,
+            },
+            AssignedProbeRow {
+                probe_id: p2,
+                probe_name: "P2".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: None,
+                assigned_at: None,
+            },
+            AssignedProbeRow {
+                probe_id: p3,
+                probe_name: "P3".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: None,
+                assigned_at: None,
+            },
+        ];
+
+        for min in [Some(0), Some(-1)] {
+            let res = check_probe_agreement(
+                &ProbeAgreementInput {
+                    monitor_id,
+                    monitor_type: "Website",
+                    minimum_probe_agreement: min,
+                    step: &step,
+                    reporting_probe_id: p1,
+                    current_verdict: &down_verdict,
+                    assigned_probes: &one_reported,
+                    now,
+                    async_ctx: None,
+                },
+                None,
+            )
+            .await;
+            assert!(res.has_agreement, "min={min:?}");
+            assert_eq!(res.required_count, 0, "min={min:?}");
+            assert_eq!(
+                res.agreed_criteria_id.as_deref(),
+                Some("c-down"),
+                "min={min:?}"
+            );
+        }
+
+        // 2 probes report down, 1 reports up: `Some(0)` and `Some(-1)` agree on down, while
+        // `None` (all 3 must agree) does not reach agreement.
+        let two_down_one_up = vec![
+            AssignedProbeRow {
+                probe_id: p1,
+                probe_name: "P1".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: None,
+                assigned_at: None,
+            },
+            AssignedProbeRow {
+                probe_id: p2,
+                probe_name: "P2".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: Some(serde_json::json!({
+                    "step-1": { "isOnline": false }
+                })),
+                assigned_at: None,
+            },
+            AssignedProbeRow {
+                probe_id: p3,
+                probe_name: "P3".to_string(),
+                is_enabled: true,
+                connection_status: Some("connected".to_string()),
+                last_monitoring_log: Some(serde_json::json!({
+                    "step-1": { "isOnline": true }
+                })),
+                assigned_at: None,
+            },
+        ];
+
+        for min in [Some(0), Some(-1)] {
+            let res = check_probe_agreement(
+                &ProbeAgreementInput {
+                    monitor_id,
+                    monitor_type: "Website",
+                    minimum_probe_agreement: min,
+                    step: &step,
+                    reporting_probe_id: p1,
+                    current_verdict: &down_verdict,
+                    assigned_probes: &two_down_one_up,
+                    now,
+                    async_ctx: None,
+                },
+                None,
+            )
+            .await;
+            assert!(res.has_agreement, "min={min:?}");
+            assert_eq!(
+                res.agreed_criteria_id.as_deref(),
+                Some("c-down"),
+                "min={min:?}"
+            );
+        }
+
+        let all_required = check_probe_agreement(
+            &ProbeAgreementInput {
+                monitor_id,
+                monitor_type: "Website",
+                minimum_probe_agreement: None,
+                step: &step,
+                reporting_probe_id: p1,
+                current_verdict: &down_verdict,
+                assigned_probes: &two_down_one_up,
+                now,
+                async_ctx: None,
+            },
+            None,
+        )
+        .await;
+        assert!(!all_required.has_agreement);
+        assert_eq!(all_required.required_count, 3);
     }
 }

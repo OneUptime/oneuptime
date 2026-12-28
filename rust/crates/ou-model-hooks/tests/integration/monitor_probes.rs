@@ -694,7 +694,16 @@ async fn a_probe_is_told_of_a_monitor_test_as_soon_as_it_is_made() -> TestResult
         world.add_probe("connected", false).await?,
     );
     let test = |steps: usize| {
-        let steps = vec![json!({"_type": "MonitorStep", "value": {}}); steps];
+        let step = json!({
+            "_type": "MonitorStep",
+            "value": {
+                "monitorCriteria": {
+                    "_type": "MonitorCriteria",
+                    "value": { "monitorCriteriaInstanceArray": [] }
+                }
+            }
+        });
+        let steps = vec![step; steps];
         let steps = json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": steps}});
         json!({"projectId": world.project, "probeId": probe, "monitorType": "API", "monitorSteps": steps})
     };
@@ -715,5 +724,131 @@ async fn a_probe_is_told_of_a_monitor_test_as_soon_as_it_is_made() -> TestResult
         .await?;
     assert!(is_told(probe).await?);
     assert!(!is_told(another).await?);
+    Ok(())
+}
+
+/// Issue #21673: `MonitorTest` create and update run `monitorSteps` through the same step reader as
+/// `Monitor`, completing scheme-less URLs (`example.com/health` -> `https://example.com/health`),
+/// normalizing request bodies and rolling times, and refusing invalid addresses.
+#[tokio::test]
+async fn a_monitor_test_reads_and_completes_its_steps_like_a_monitor() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let probe = world.add_probe("connected", false).await?;
+    let make_steps = |step: Value| {
+        let mut obj = step.as_object().cloned().unwrap_or_default();
+        obj.insert(
+            "monitorCriteria".to_string(),
+            json!({
+                "_type": "MonitorCriteria",
+                "value": { "monitorCriteriaInstanceArray": [] }
+            }),
+        );
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": Value::Object(obj) }]
+            }
+        })
+    };
+
+    // 1. Scheme-less URL on create is completed with https://, and requestBody/rollingTime read alike.
+    let created_id = world
+        .create(
+            "MonitorTest",
+            json!({
+                "projectId": world.project,
+                "probeId": probe,
+                "monitorType": "Website",
+                "monitorSteps": make_steps(json!({
+                    "monitorDestination": { "_type": "URL", "value": "example.com/health" },
+                    "requestBody": { "ok": true },
+                    "metricMonitor": { "rollingTime": "15 minutes" }
+                })),
+                "isInQueue": true
+            }),
+            &world.as_owner(),
+        )
+        .await?;
+    let stored_steps = async |id: Uuid| -> TestResult<Value> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "MonitorTest" WHERE "_id" = $1"#)
+                .bind(id)
+                .fetch_one(&world.pool)
+                .await?,
+        )
+    };
+    let step_ptr = "/value/monitorStepsInstanceArray/0/value";
+    let created = stored_steps(created_id).await?;
+    assert_eq!(
+        created.pointer(&format!("{step_ptr}/monitorDestination/value")),
+        Some(&json!("https://example.com/health"))
+    );
+    assert!(created
+        .pointer(&format!("{step_ptr}/requestBody"))
+        .and_then(Value::as_str)
+        .is_some());
+    assert_eq!(
+        created.pointer(&format!("{step_ptr}/metricMonitor/rollingTime")),
+        Some(&json!("Past 15 Minutes"))
+    );
+
+    // 2. Host:port without scheme is completed to https://localhost:8080/.
+    let local_id = world
+        .create(
+            "MonitorTest",
+            json!({
+                "projectId": world.project,
+                "probeId": probe,
+                "monitorType": "Website",
+                "monitorSteps": make_steps(json!({
+                    "monitorDestination": { "_type": "URL", "value": "localhost:8080" }
+                })),
+                "isInQueue": true
+            }),
+            &world.as_owner(),
+        )
+        .await?;
+    let local_test = stored_steps(local_id).await?;
+    assert_eq!(
+        local_test.pointer(&format!("{step_ptr}/monitorDestination/value")),
+        Some(&json!("https://localhost:8080/"))
+    );
+
+    // 3. Invalid hostname is refused on create.
+    let bad = world
+        .create(
+            "MonitorTest",
+            json!({
+                "projectId": world.project,
+                "probeId": probe,
+                "monitorType": "Ping",
+                "monitorSteps": make_steps(json!({
+                    "monitorDestination": { "_type": "Hostname", "value": "not a hostname" }
+                })),
+                "isInQueue": true
+            }),
+            &world.as_owner(),
+        )
+        .await;
+    assert!(refusal(bad).contains("not in valid format"));
+
+    // 4. Updating `monitorSteps` on an existing `MonitorTest` also completes scheme-less URLs.
+    world
+        .update(
+            "MonitorTest",
+            &[created_id],
+            json!({
+                "monitorSteps": make_steps(json!({
+                    "monitorDestination": { "_type": "URL", "value": "api.example.com/ping" }
+                }))
+            }),
+            &world.as_owner(),
+        )
+        .await?;
+    let updated = stored_steps(created_id).await?;
+    assert_eq!(
+        updated.pointer(&format!("{step_ptr}/monitorDestination/value")),
+        Some(&json!("https://api.example.com/ping"))
+    );
     Ok(())
 }

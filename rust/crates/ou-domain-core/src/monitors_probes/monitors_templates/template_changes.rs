@@ -365,7 +365,10 @@ pub(in super::super) async fn template_change_start(
                 linked,
             )
             .await?
-        } else if let Some(arr) = payload.get("monitorIds").and_then(Value::as_array) {
+        } else if let Some(raw_ids) = payload.get("monitorIds").filter(|v| !v.is_null()) {
+            let arr = raw_ids.as_array().ok_or_else(|| {
+                DomainError::BadData("Select the monitors to change, then try again.".to_string())
+            })?;
             let mut parsed = Vec::with_capacity(arr.len());
             let mut seen = HashSet::new();
             for item in arr {
@@ -384,15 +387,6 @@ pub(in super::super) async fn template_change_start(
                 )));
             }
             parsed
-        } else if let Some(ref t) = tpl {
-            filter_monitor_ids_for_caller(
-                &state,
-                &props,
-                &project_id,
-                DatabaseRequestType::Read,
-                t.linked_monitor_ids.clone(),
-            )
-            .await?
         } else {
             Vec::new()
         };

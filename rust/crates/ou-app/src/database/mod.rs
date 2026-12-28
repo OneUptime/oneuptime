@@ -726,9 +726,10 @@ pub(super) fn register_model_hooks_inner(
     ou_domain_platform::network_address_names::register_network_address_name_hooks(registry)?;
     ou_domain_platform::public_form::register_form_template_hooks(registry)?;
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
-    // `MonitorLifecycleHooks` via `register_additional` so both run in order.
-    let lifecycle = MonitorLifecycleHooks::new(deps.dashboard_url.clone());
-    registry.register_additional("Monitor", Arc::new(lifecycle))?;
+    // `MonitorStatusUpdateHooks` BEFORE `MonitorLifecycleHooks` (matching Node's
+    // `MonitorService.ts:3056-3135`) so turning monitoring off writes the
+    // actor-attributed monitoring-switch status event before auto-resolving
+    // open incidents flips the monitor back to Operational.
     let status_locks: Arc<dyn DistributedLock> = match &relays.status_locks {
         Some(locks) => Arc::clone(locks) as Arc<dyn DistributedLock>,
         None => Arc::new(LocalCacheBackend::new(1_000)),
@@ -738,6 +739,8 @@ pub(super) fn register_model_hooks_inner(
         status_locks,
         deps.dashboard_url.clone(),
     )?;
+    let lifecycle = MonitorLifecycleHooks::new(deps.dashboard_url.clone());
+    registry.register_additional("Monitor", Arc::new(lifecycle))?;
     // After the mark that its monitoring was turned off or on: what still pauses it speaks last.
     if let Some(pool) = &deps.postgres {
         ou_domain_incidents::hooks::register_monitor_pause_hooks(registry, pool)?;

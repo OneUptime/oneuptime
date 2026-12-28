@@ -129,8 +129,10 @@ impl ModelHooks for MonitorTestHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        assert_monitor_step_limit(create_by.data.get("monitorSteps"))?;
+        crate::monitor_steps::read_written_steps(&mut create_by.data)?;
         let project = project_id_of(&create_by.data, &create_by.props)
             .filter(|_| !create_by.props.is_root)
             .map(|project| (project, 1));
@@ -144,6 +146,8 @@ impl ModelHooks for MonitorTestHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        assert_monitor_step_limit(update_by.data.get("monitorSteps"))?;
+        crate::monitor_steps::read_written_steps(&mut update_by.data)?;
         let mut runs = BTreeMap::new();
         if !update_by.props.is_root && may_start_runs(&update_by.data) {
             let select = select_of(&["_id", "projectId", TEST_RESULT]);
