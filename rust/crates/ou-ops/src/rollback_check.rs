@@ -4,7 +4,7 @@
 //!
 //! Going back runs no migration backwards. The older release works as long as
 //! no migration since it dropped, renamed or retyped what it still uses. What
-//! the migrations of the releases before 18.8 take away stands in a record
+//! the migrations of the releases before 19.0 take away stands in a record
 //! beside their list (#18703); the server's own are SQL, read here
 //! (`migration_sql`). `Tests/Ops/Fixtures/MigrationsOfOlderReleases.json` and
 //! `SqlMigrationsJudged.json` hold both programs to the same answers.
@@ -28,11 +28,11 @@ use crate::update::{parse_version, SemVer};
 use crate::update_parity::run_compose_psql;
 use crate::upgrade_postgres::{major_of, uses_bundled_postgres};
 
-/// The migrations of the releases before 18.8, and what they take away.
+/// The migrations of the releases before 19.0, and what they take away.
 const NODE_MIGRATIONS: &str = include_str!("../../ou-db-pg/baseline/typeorm_migrations.tsv");
 const TAKE_AWAY: &str = include_str!("../../ou-db-pg/baseline/typeorm_migrations_take_away.json");
 
-/// Where a release from before 18.8 has its migrations, a class each.
+/// Where a release from before 19.0 has its migrations, a class each.
 const NODE_MIGRATIONS_FOLDER: &str =
     "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations";
 
@@ -41,8 +41,8 @@ const NAMED_AT_MOST: usize = 5;
 
 /// The first release whose server is this one.
 pub(crate) const FIRST_RUST_RELEASE: SemVer = SemVer {
-    major: 18,
-    minor: 8,
+    major: 19,
+    minor: 0,
     patch: 0,
 };
 
@@ -61,7 +61,7 @@ struct Record {
     take_away: BTreeMap<String, String>,
 }
 
-/// What the migrations of the releases before 18.8 are called and take away.
+/// What the migrations of the releases before 19.0 are called and take away.
 struct NodeMigrations {
     names: HashSet<String>,
     record: Record,
@@ -425,7 +425,7 @@ fn one_line(name: Option<&str>) -> String {
     }
 }
 
-/// `WaitingRuns.js`: the releases before 18.8 never wake a workflow run that
+/// `WaitingRuns.js`: the releases before 19.0 never wake a workflow run that
 /// waits in a Sleep step or for an approval, so going back to one names those
 /// that do. It stops nothing.
 pub fn say_waiting_runs(

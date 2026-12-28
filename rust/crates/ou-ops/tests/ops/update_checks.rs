@@ -33,12 +33,12 @@ fn install(settings: &str) -> Result<tempfile::TempDir, std::io::Error> {
     Ok(folder)
 }
 
-/// `oneuptime update --to 18.9.0`, answering `input`: its exit code, and what it said and warned of.
+/// `oneuptime update --to 19.1.0`, answering `input`: its exit code, and what it said and warned of.
 async fn update(world: &World, folder: &Path, input: &str) -> (i32, String) {
     let mut terminal = Terminal::answering(input);
     let args = UpdateArgs {
         folder: folder.to_path_buf(),
-        to: Some("18.9.0".to_string()),
+        to: Some("19.1.0".to_string()),
         ..UpdateArgs::default()
     };
     let code = run_update(&args, &context(world, &[]), &mut terminal.console()).await;
@@ -57,7 +57,7 @@ async fn answering() -> Result<String, std::io::Error> {
 async fn a_release_git_does_not_have_stops_the_update_before_the_backup() -> TestResult {
     let folder = install("ONEUPTIME_RUN_BACKUP=true\n")?;
     let world = World::with(&[
-        ("docker inspect", runs("18.8.0")),
+        ("docker inspect", runs("19.0.0")),
         ("fetch --tags", failed(1, "no network")),
         ("refs/tags/", failed(1, "")),
     ]);
@@ -68,7 +68,7 @@ async fn a_release_git_does_not_have_stops_the_update_before_the_backup() -> Tes
         "{said}"
     );
     assert!(
-        said.contains("✗ This checkout has no release 18.9.0"),
+        said.contains("✗ This checkout has no release 19.1.0"),
         "{said}"
     );
     for command in ["pg_dump", "git checkout", "compose pull", "compose up"] {
@@ -87,8 +87,8 @@ fn disk(device: &str, free_kib: u64) -> Finished {
 fn with_images(answers: &[(&str, Finished)]) -> World {
     let id = "ab".repeat(32);
     let images = format!(
-        r#"[{{"Id":"sha256:{id}","Size":3000000000,"RepoTags":["oneuptime/app:18.8.0"]}},
-            {{"Id":"sha256:{id}","Size":500000000,"RepoTags":["registry.example.com/oneuptime/probe:18.8.0"],"Config":{{"Labels":{{"org.opencontainers.image.vendor":"OneUptime"}}}}}},
+        r#"[{{"Id":"sha256:{id}","Size":3000000000,"RepoTags":["oneuptime/app:19.0.0"]}},
+            {{"Id":"sha256:{id}","Size":500000000,"RepoTags":["registry.example.com/oneuptime/probe:19.0.0"],"Config":{{"Labels":{{"org.opencontainers.image.vendor":"OneUptime"}}}}}},
             {{"Id":"sha256:{id}","Size":9000000000,"RepoTags":["postgres:17"]}}]"#
     );
     let mut all = answers.to_vec();
@@ -97,7 +97,7 @@ fn with_images(answers: &[(&str, Finished)]) -> World {
             "docker inspect --format {{.Image}}",
             ok(&format!("sha256:{id}\n")),
         ),
-        ("docker inspect", runs("18.8.0")),
+        ("docker inspect", runs("19.0.0")),
         ("docker image inspect", ok(&images)),
         ("ps --all --quiet", ok(&format!("{id}\n"))),
         ("DockerRootDir", ok("/var/lib/docker\n")),
@@ -188,10 +188,10 @@ fn config(host: &str) -> Finished {
     ))
 }
 
-/// A release from before 18.8 gets two minutes for its queued jobs; what the
+/// A release from before 19.0 gets two minutes for its queued jobs; what the
 /// new release does not do is said, and left behind only with a yes.
 #[tokio::test]
-async fn the_queues_of_a_release_from_before_18_8_are_waited_for() -> TestResult {
+async fn the_queues_of_a_release_from_before_19_0_are_waited_for() -> TestResult {
     let queued = |jobs: &str| {
         ok(&format!(
             "a line\n{MARK}{{\"queues\":{jobs},\"isSeparate\":false}}\n"
@@ -243,7 +243,7 @@ async fn the_queues_of_a_release_from_before_18_8_are_waited_for() -> TestResult
 
     // This server keeps its jobs in PostgreSQL, and is not asked.
     let folder = install(&answering().await?)?;
-    let rust = World::with(&[("docker inspect", runs("18.8.0"))]);
+    let rust = World::with(&[("docker inspect", runs("19.0.0"))]);
     let (code, said) = update(&rust, folder.path(), "").await;
     assert_eq!(code, 0, "{said}");
     assert_eq!(rust.ran("node -e"), 0);
@@ -266,7 +266,7 @@ async fn the_release_starts_beside_the_one_that_serves() -> TestResult {
         let folder = install(&answering().await?)?;
         fs::write(folder.path().join("Scripts/Install/StartBeside.sh"), "")?;
         let world = World::with(&[
-            ("docker inspect", runs("18.8.0")),
+            ("docker inspect", runs("19.0.0")),
             ("StartBeside.sh", started),
         ]);
         let (code, said) = update(&world, folder.path(), "").await;
@@ -292,7 +292,7 @@ async fn containers_of_services_that_are_off_now_are_taken_away() -> TestResult 
     let listed = format!("{app} app\n{valkey} valkey\n{old} old-worker\n");
     let world = |host: &str, left: &str, removed: Finished| {
         World::with(&[
-            ("docker inspect", runs("18.8.0")),
+            ("docker inspect", runs("19.0.0")),
             ("config --format json", config(host)),
             ("label=com.docker.compose.project=oneuptime", ok(&listed)),
             (
@@ -368,12 +368,12 @@ async fn containers_of_services_that_are_off_now_are_taken_away() -> TestResult 
 
 #[tokio::test]
 async fn an_update_is_complete_only_when_oneuptime_answers() -> TestResult {
-    let world = || World::with(&[("docker inspect", runs("18.8.0"))]);
+    let world = || World::with(&[("docker inspect", runs("19.0.0"))]);
     let folder = install(&answering().await?)?;
     let (code, said) = update(&world(), folder.path(), "").await;
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("✓ OneUptime is up: every part of it answers at http://127.0.0.1:"));
-    assert!(said.contains("✓ OneUptime update complete (18.9.0)."));
+    assert!(said.contains("✓ OneUptime update complete (19.1.0)."));
 
     let port = closed_port().await?;
     let folder = install(&format!(
@@ -403,7 +403,7 @@ async fn config_env_has_what_the_new_release_wants_before_it_starts() -> TestRes
     )?;
     let world = |compose: Finished| {
         World::with(&[
-            ("docker inspect", runs("18.8.0")),
+            ("docker inspect", runs("19.0.0")),
             (
                 "MemTotal",
                 ok("27.1.1|16000000000|/var/lib/docker|host|[]\n"),

@@ -100,7 +100,7 @@ describe("ProbeCapability", () => {
   });
 
   test("the LDAP answer ships in the release that main leads up to: the last one out was 18.7.6", () => {
-    expect(FIRST_PROBE_VERSION_WITH_LDAP_ANSWER).toBe("18.8.0");
+    expect(FIRST_PROBE_VERSION_WITH_LDAP_ANSWER).toBe("19.0.0");
   });
 
   test("a probe from before the LDAP answer does not declare it asks for one", () => {

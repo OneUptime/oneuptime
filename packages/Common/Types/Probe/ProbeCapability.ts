@@ -188,7 +188,7 @@ export const FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY: string = "17.2.1";
  * (ProbeCapability.LdapAnswer, #14359): the one that main led up to when it
  * was merged. Write the release here once it is out.
  */
-export const FIRST_PROBE_VERSION_WITH_LDAP_ANSWER: string = "18.8.0";
+export const FIRST_PROBE_VERSION_WITH_LDAP_ANSWER: string = "19.0.0";
 
 // How many capabilities, of how many characters, a request is read for.
 export const MAX_PROBE_CAPABILITIES: number = 32;

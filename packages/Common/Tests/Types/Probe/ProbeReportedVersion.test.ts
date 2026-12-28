@@ -456,15 +456,15 @@ describe("the features a probe has from some release on", () => {
   );
 
   test.each([
-    ["its first release", "18.8.0", ProbeFeatureSupport.Supported],
-    ["a later release", "18.8.1", ProbeFeatureSupport.Supported],
-    ["a later major release", "19.0.0", ProbeFeatureSupport.Supported],
+    ["its first release", "19.0.0", ProbeFeatureSupport.Supported],
+    ["a later release", "19.0.1", ProbeFeatureSupport.Supported],
+    ["a later major release", "20.0.0", ProbeFeatureSupport.Supported],
     [
       "a pre-release of its first release",
-      "18.8.0-rc.1",
+      "19.0.0-rc.1",
       ProbeFeatureSupport.Supported,
     ],
-    ["main's test build", "18.8.0-test", ProbeFeatureSupport.Supported],
+    ["main's test build", "19.0.0-test", ProbeFeatureSupport.Supported],
     ["the release before", "18.7.6", ProbeFeatureSupport.TooOld],
     ["an older major release", "17.2.1", ProbeFeatureSupport.TooOld],
     [
@@ -637,8 +637,8 @@ describe("the features a probe has from some release on", () => {
         reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
         lastAlive: CONNECTED_AT,
       },
-      { reportedVersion: "18.8.0-test", lastAlive: CONNECTED_AT },
-      { reportedVersion: "19.0.0", lastAlive: CONNECTED_AT },
+      { reportedVersion: "19.0.0-test", lastAlive: CONNECTED_AT },
+      { reportedVersion: "19.1.0", lastAlive: CONNECTED_AT },
       // A test build of an older release cannot be told.
       { reportedVersion: "18.7.6-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "17.2.0-test", lastAlive: CONNECTED_AT },

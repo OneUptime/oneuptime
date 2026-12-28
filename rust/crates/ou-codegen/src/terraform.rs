@@ -447,7 +447,7 @@ fn find_base_path_for_tag(
 /// Options controlling Terraform provider generation.
 #[derive(Debug, Clone)]
 pub struct TerraformGenerateOptions {
-    /// Provider semantic version (e.g. `"18.8.0"`).
+    /// Provider semantic version (e.g. `"19.0.0"`).
     pub version: String,
     /// Optional root LICENSE text (stripped to pure Apache 2.0).
     pub root_license_text: String,
@@ -458,7 +458,7 @@ pub struct TerraformGenerateOptions {
 impl Default for TerraformGenerateOptions {
     fn default() -> Self {
         Self {
-            version: "18.8.0".to_string(),
+            version: "19.0.0".to_string(),
             root_license_text: String::new(),
             name_overrides: BTreeMap::new(),
         }
@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn a_small_provider_registers_its_models_and_legacy_aliases() -> TestResult {
         let options = TerraformGenerateOptions::default();
-        assert_eq!(options.version, "18.8.0");
+        assert_eq!(options.version, "19.0.0");
         let provider = generate_terraform_provider(&synthetic_spec(), &options)?;
         assert_eq!(
             (provider.resource_count, provider.data_source_count),
@@ -1078,7 +1078,7 @@ mod tests {
             );
         }
         let tf_opts = TerraformGenerateOptions {
-            version: "18.8.0".to_string(),
+            version: "19.0.0".to_string(),
             root_license_text: root_lic.to_string(),
             name_overrides: BTreeMap::new(),
         };
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(goreleaser.contains("CGO_ENABLED=0"));
         assert!(goreleaser.contains("CommitDate"));
         let version_file = tf_a.files.get("VERSION").ok_or("missing VERSION")?;
-        assert!(version_file.starts_with("18.8.0\n"));
+        assert!(version_file.starts_with("19.0.0\n"));
 
         // Write generated provider to temp directory
         let dir = tempdir()?;

@@ -165,10 +165,10 @@ struct Release {
 }
 
 /// git, as a checkout of today's release sees it: HEAD is this repository, and
-/// the tag of a release from before 18.8 has the files of its migrations.
+/// the tag of a release from before 19.0 has the files of its migrations.
 struct Checkout {
     releases: Vec<Release>,
-    /// The migrations of the releases before 18.8, by the names a database has them under.
+    /// The migrations of the releases before 19.0, by the names a database has them under.
     listed: Vec<String>,
     /// The files of those that are not named like it: name to file.
     named_otherwise: BTreeMap<String, String>,
@@ -292,7 +292,7 @@ fn it_goes_back_to_every_release_that_runs_on_the_database() -> TestResult {
             &checkout,
             &repository(),
             ReleaseAt {
-                version: "18.9.0",
+                version: "19.1.0",
                 git_ref: "HEAD",
             },
             ReleaseAt {
@@ -347,7 +347,7 @@ fn the_runs_that_wait_are_read_as_the_npm_script_reads_them() -> TestResult {
     Ok(())
 }
 
-/// An install of 18.9.0, with what git and Docker say of it.
+/// An install of 19.1.0, with what git and Docker say of it.
 struct Install {
     folder: tempfile::TempDir,
 }
@@ -356,7 +356,7 @@ impl Install {
     fn with(settings: &str) -> Result<Self, std::io::Error> {
         let folder = tempfile::tempdir()?;
         let install = Self { folder };
-        install.write("config.env", &format!("HOST=example.com\nAPP_TAG=18.9.0\nDATABASE_NAME=oneuptimedb\nDATABASE_USERNAME=postgres\nDATABASE_PASSWORD=x\nENCRYPTION_SECRET=y\n{settings}"))?;
+        install.write("config.env", &format!("HOST=example.com\nAPP_TAG=19.1.0\nDATABASE_NAME=oneuptimedb\nDATABASE_USERNAME=postgres\nDATABASE_PASSWORD=x\nENCRYPTION_SECRET=y\n{settings}"))?;
         Ok(install)
     }
 
@@ -372,7 +372,7 @@ impl Install {
         fs::write(file, contents)
     }
 
-    /// 18.9.0 runs, whose own migration `sql` came after `target`; `git` and
+    /// 19.1.0 runs, whose own migration `sql` came after `target`; `git` and
     /// Docker say `more` first.
     /// 17.2.0 has not dropped the columns that every later release did without.
     fn world(target: &str, sql: &str, more: &[(&str, Finished)]) -> World {
@@ -386,22 +386,22 @@ impl Install {
         world.overrides.extend([
             (
                 "docker inspect".to_string(),
-                ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.9.0\"]}}]\n"),
+                ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=19.1.0\"]}}]\n"),
             ),
             (
                 tag("ls-tree --name-only TARGET -- packages/"),
                 ok(&files),
             ),
             (
-                format!("show 18.9.0:{NODE_MIGRATIONS_FILE}"),
+                format!("show 19.1.0:{NODE_MIGRATIONS_FILE}"),
                 ok("1809100000000\tFirst1809100000000\n1809187480000\tDropDeletedByUserColumns1809187480000\n"),
             ),
             (
-                "ls-tree --name-only 18.9.0 -- rust/".to_string(),
+                "ls-tree --name-only 19.1.0 -- rust/".to_string(),
                 ok(&format!("{OWN_MIGRATIONS_FOLDER}1809400000000-Own.sql\n")),
             ),
             (
-                format!("show 18.9.0:{OWN_MIGRATIONS_FOLDER}1809400000000-Own.sql"),
+                format!("show 19.1.0:{OWN_MIGRATIONS_FOLDER}1809400000000-Own.sql"),
                 ok(sql),
             ),
         ]);
@@ -447,7 +447,7 @@ fn nothing_changed(world: &World, install: &Install) -> TestResult {
         assert_eq!(world.ran(command), 0, "{command}");
     }
     let config = fs::read_to_string(install.path().join("config.env"))?;
-    assert!(config.contains("APP_TAG=18.9.0"), "{config}");
+    assert!(config.contains("APP_TAG=19.1.0"), "{config}");
     Ok(())
 }
 
@@ -457,7 +457,7 @@ async fn a_release_the_database_no_longer_fits_is_not_gone_back_to() -> TestResu
     for backup in [
         "db-2026-12-01T0215Z-v17.2.0.backup",
         "db-2026-12-02T0215Z-v17.2.0.backup",
-        "db-2026-12-03T0215Z-v18.9.0.backup",
+        "db-2026-12-03T0215Z-v19.1.0.backup",
     ] {
         install.write(&format!("Backups/{backup}"), "PGDMP")?;
     }
@@ -475,7 +475,7 @@ async fn a_release_the_database_no_longer_fits_is_not_gone_back_to() -> TestResu
         "1809400000000-Own.sql: it drops the column \"color\" of \"Monitor\"",
         "Go back with db-2026-12-02T0215Z-v17.2.0.backup, the newest backup 17.2.0 made, instead.",
         "       oneuptime rollback --restore db-2026-12-02T0215Z-v17.2.0.backup",
-        "Or stay on 18.9.0.",
+        "Or stay on 19.1.0.",
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
@@ -485,12 +485,12 @@ async fn a_release_the_database_no_longer_fits_is_not_gone_back_to() -> TestResu
 #[tokio::test]
 async fn a_migration_nobody_could_read_is_not_said_to_break_the_release() -> TestResult {
     let install = Install::with("")?;
-    let unread = format!("show 18.9.0:{OWN_MIGRATIONS_FOLDER}1809400000000-Own.sql");
+    let unread = format!("show 19.1.0:{OWN_MIGRATIONS_FOLDER}1809400000000-Own.sql");
     let world = Install::world("18.7.0", "", &[(&unread, failed(128, "gone"))]);
     let (code, said) = install.go_back(&world, to("18.7.0")).await;
     assert_eq!(code, 1, "{said}");
     for line in [
-        "✗ Whether 18.7.0 can use the database as 18.9.0 left it is not known, so nothing was changed.",
+        "✗ Whether 18.7.0 can use the database as 19.1.0 left it is not known, so nothing was changed.",
         "1809400000000-Own.sql",
         "Backups holds no backup 18.7.0 made.",
         "       oneuptime rollback --to 18.7.0 --restore <that backup>",
@@ -566,13 +566,13 @@ async fn it_names_the_runs_that_wait_and_ends_when_the_release_answers() -> Test
     let (code, said) = install.go_back(&world, to("18.7.0")).await;
     assert_eq!(code, 0, "{said}");
     let lines = [
-        "✓ Going back leaves the database as 18.9.0 left it",
+        "✓ Going back leaves the database as 19.1.0 left it",
         "! 2 workflow runs wait in a Sleep step or for an approval, and OneUptime 18.7.0 cannot go on with such a run",
         "    Ask first (project Example), due 2026-12-13 08:00 UTC\n    a workflow without a name\n",
-        "✓ Going back from 18.9.0 to 18.7.0.",
+        "✓ Going back from 19.1.0 to 18.7.0.",
         "! Not checked here: what 18.7.0's own npm start checks of this server and config.env, such as memory, ports and secrets. Run npm start once",
         "✓ OneUptime is up: every part of it answers",
-        "✓ Rolled back OneUptime from 18.9.0 to 18.7.0.",
+        "✓ Rolled back OneUptime from 19.1.0 to 18.7.0.",
     ];
     let mut rest = said.as_str();
     for line in lines {
@@ -584,7 +584,7 @@ async fn it_names_the_runs_that_wait_and_ends_when_the_release_answers() -> Test
     let state = |file: &str| fs::read_to_string(install.path().join(".oneuptime").join(file));
     assert_eq!(state("running-version")?, "18.7.0\n");
     // A second rollback knows by it whose migrations the database has.
-    assert_eq!(state("previous-version")?, "18.9.0\n");
+    assert_eq!(state("previous-version")?, "19.1.0\n");
     Ok(())
 }
 
@@ -594,7 +594,7 @@ async fn it_names_the_runs_that_wait_and_ends_when_the_release_answers() -> Test
 async fn an_update_whose_release_did_not_start_is_undone() -> TestResult {
     let updated = |settings: &str| -> Result<Install, std::io::Error> {
         let install = Install::with(settings)?;
-        install.write("package.json", "{\n  \"version\": \"18.9.0\"\n}\n")?;
+        install.write("package.json", "{\n  \"version\": \"19.1.0\"\n}\n")?;
         install.write(".oneuptime/running-version", "18.7.0\n")?;
         install.write(".oneuptime/previous-version", "17.2.0\n")?;
         Ok(install)
@@ -614,38 +614,38 @@ async fn an_update_whose_release_did_not_start_is_undone() -> TestResult {
                 ),
             ],
         );
-        // The files are 18.9.0's, so git has them at HEAD.
+        // The files are 19.1.0's, so git has them at HEAD.
         for (part, _) in &mut world.overrides {
-            *part = part.replace("18.9.0", "HEAD");
+            *part = part.replace("19.1.0", "HEAD");
         }
         world
     };
 
-    for running in ["18.7.0", "18.9.0"] {
+    for running in ["18.7.0", "19.1.0"] {
         let port = oneuptime_that_answers().await?;
         let install = updated(&format!("ONEUPTIME_HTTP_PORT={port}\n"))?;
         let world = world(running);
         let (code, said) = install.go_back(&world, RollbackArgs::default()).await;
         assert_eq!(code, 0, "{running}: {said}");
         for line in [
-            "✓ Going back leaves the database as 18.9.0 left it, with what was written since: none of the 1 schema migrations since 18.7.0",
-            "✓ Going back from 18.9.0 to 18.7.0.",
+            "✓ Going back leaves the database as 19.1.0 left it, with what was written since: none of the 1 schema migrations since 18.7.0",
+            "✓ Going back from 19.1.0 to 18.7.0.",
         ] {
             assert!(said.contains(line), "{running}: {line}: {said}");
         }
-        // Runs that wait are 18.7.0's own, and it goes on with them, unless 18.9.0 ran.
-        assert_eq!(said.contains("Sleep step"), running == "18.9.0", "{said}");
+        // Runs that wait are 18.7.0's own, and it goes on with them, unless 19.1.0 ran.
+        assert_eq!(said.contains("Sleep step"), running == "19.1.0", "{said}");
         let state = |file: &str| fs::read_to_string(install.path().join(".oneuptime").join(file));
         assert_eq!(state("running-version")?, "18.7.0\n");
-        assert_eq!(state("previous-version")?, "18.9.0\n");
+        assert_eq!(state("previous-version")?, "19.1.0\n");
     }
 
     for (named, says) in [
         (
-            "18.9.0",
-            "✗ 18.9.0's files are here already, and OneUptime 18.7.0 runs: oneuptime update --to 18.9.0 starts 18.9.0. Nothing was changed.",
+            "19.1.0",
+            "✗ 19.1.0's files are here already, and OneUptime 18.7.0 runs: oneuptime update --to 19.1.0 starts 19.1.0. Nothing was changed.",
         ),
-        ("18.10.0", "✗ 18.10.0 is newer than 18.9.0, whose files are here,"),
+        ("19.2.0", "✗ 19.2.0 is newer than 19.1.0, whose files are here,"),
     ] {
         let install = updated("")?;
         let world = world("18.7.0");

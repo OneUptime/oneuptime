@@ -12,7 +12,7 @@ use ou_admin::version_util;
 use std::cmp::Ordering;
 
 /// The first release whose agents and probes ask again within [`RECONNECT_GRACE_MS`].
-const ASKS_AGAIN_SOON_SINCE: &str = "18.8.0";
+const ASKS_AGAIN_SOON_SINCE: &str = "19.0.0";
 
 /// What those of the releases before it need at most: their pause grows to five minutes, and the
 /// report of a server waits for its agent's next turn, up to half a minute more.
@@ -149,13 +149,13 @@ mod tests {
         for (release, seconds) in [
             (Some("18.7.6"), 360),
             (Some("18.1.0"), 360),
-            (Some("18.8.0-rc.1"), 360),
+            (Some("19.0.0-rc.1"), 360),
             (Some("a build of my own"), 360),
             (Some(""), 360),
             (None, 360),
-            (Some("18.8.0"), 120),
-            (Some("v18.10.2"), 120),
             (Some("19.0.0"), 120),
+            (Some("v19.2.0"), 120),
+            (Some("20.0.0"), 120),
         ] {
             let comes_back = ComesBack::of_release(release);
             // However long the outage was.

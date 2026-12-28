@@ -159,7 +159,7 @@ impl Default for OpenApiBuildOptions {
     fn default() -> Self {
         Self {
             version: OpenApiVersion::V3_0,
-            api_version: "18.8.0".to_string(),
+            api_version: "19.0.0".to_string(),
             server_url: SERVER_URL_PLACEHOLDER.to_string(),
             groups: None,
         }

@@ -910,7 +910,7 @@ fn app_exec_failure_of(
 }
 
 /// Whether the app pod has no `oneuptime` to run (`isMissingBinary`): OneUptime ran on Node.js
-/// before 18.8.0.
+/// before 19.0.0.
 fn has_no_oneuptime(asked: &Finished) -> bool {
     let said = asked.stderr.to_lowercase();
     !asked.succeeded()
@@ -940,7 +940,7 @@ fn older_image_finding(pod: &Value, release: &str) -> Finding {
     skipped_finding(
         "server-unchecked",
         "app",
-        format!("The app pod {} runs an image from before 18.8.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are", name_of(pod)),
+        format!("The app pod {} runs an image from before 19.0.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are", name_of(pod)),
         format!("Check it with the CLI of its version, which can from 18.5.0 on: npx @oneuptime/cli@{} doctor --kubernetes. Or with diagnose.sh, which checks earlier releases too: curl -fsSL https://oneuptime.com/install/diagnose -o diagnose.sh, then bash diagnose.sh.", chart_version_of(image)),
     )
 }
