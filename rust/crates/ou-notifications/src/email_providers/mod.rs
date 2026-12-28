@@ -25,6 +25,7 @@ pub(super) use parking_lot::Mutex;
 pub(super) use rand::Rng as _;
 pub(super) use serde::Serialize;
 pub(super) use serde_json::Value;
+pub(super) use std::collections::BTreeMap;
 pub(super) use uuid::Uuid;
 
 pub use ou_http_kit::{sign_aws_request, AwsSignInput};
@@ -339,7 +340,16 @@ struct SesSimple {
     subject: SesText,
     body: SesBody,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<SesMessageHeader>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<SesAttachment>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct SesMessageHeader {
+    name: String,
+    value: String,
 }
 
 #[derive(Serialize)]
@@ -409,6 +419,14 @@ fn ses_request(message: &EmailMessage) -> SesRequest {
                     html: utf8_text(message.html.clone()),
                     text: (!text.is_empty()).then(|| utf8_text(text)),
                 },
+                headers: message
+                    .headers
+                    .iter()
+                    .map(|(name, value)| SesMessageHeader {
+                        name: name.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
                 attachments: inline.chain(files).collect(),
             },
         },
@@ -770,6 +788,15 @@ struct GraphMessage {
     from: GraphRecipient,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<GraphAttachment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    internet_message_headers: Vec<GraphHeader>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphHeader {
+    name: String,
+    value: String,
 }
 
 #[derive(Serialize)]
@@ -891,7 +918,40 @@ impl MicrosoftGraphTransport {
         message: &EmailMessage,
         token: &str,
     ) -> Result<MailApiRequest, EmailError> {
+        self.build_request_with_draw(message, token, &SendDraw::random())
+    }
+
+    /// The request sent for `message` with `token`, using `draw` when raw MIME is composed
+    /// (Microsoft Graph's JSON `internetMessageHeaders` rejects non-`x-` headers such as
+    /// `List-Unsubscribe`, so messages carrying standard headers are sent as base64 MIME with
+    /// `Content-Type: text/plain`).
+    pub fn build_request_with_draw(
+        &self,
+        message: &EmailMessage,
+        token: &str,
+        draw: &SendDraw,
+    ) -> Result<MailApiRequest, EmailError> {
         let sender = message.from_email.clone();
+        let url = format!(
+            "{}/v1.0/users/{}/sendMail",
+            self.base_url.trim_end_matches('/'),
+            encode_uri_component(&sender)
+        );
+        let needs_raw_mime = message
+            .headers
+            .keys()
+            .any(|key| !key.to_ascii_lowercase().starts_with("x-"));
+        if needs_raw_mime {
+            let mime = compose_for_api(message, draw.now, &draw.mime).message;
+            return Ok(MailApiRequest {
+                url,
+                headers: vec![
+                    ("Authorization".to_owned(), format!("Bearer {token}")),
+                    ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ],
+                body: STANDARD.encode(mime.as_bytes()).into_bytes(),
+            });
+        }
         let inline = message.inline_images.iter().map(|image| GraphAttachment {
             odata_type: "#microsoft.graph.fileAttachment",
             name: image.file_name.clone(),
@@ -908,6 +968,14 @@ impl MicrosoftGraphTransport {
             content_id: None,
             is_inline: false,
         });
+        let internet_message_headers = message
+            .headers
+            .iter()
+            .map(|(name, value)| GraphHeader {
+                name: name.clone(),
+                value: value.clone(),
+            })
+            .collect();
         let payload = GraphRequest {
             message: GraphMessage {
                 subject: message.subject.clone(),
@@ -926,20 +994,17 @@ impl MicrosoftGraphTransport {
                     .collect(),
                 from: GraphRecipient {
                     email_address: GraphAddress {
-                        address: sender.clone(),
+                        address: sender,
                         name: message.from_name.clone(),
                     },
                 },
                 attachments: inline.chain(files).collect(),
+                internet_message_headers,
             },
             save_to_sent_items: false,
         };
         Ok(MailApiRequest {
-            url: format!(
-                "{}/v1.0/users/{}/sendMail",
-                self.base_url.trim_end_matches('/'),
-                encode_uri_component(&sender)
-            ),
+            url,
             headers: vec![
                 ("Authorization".to_owned(), format!("Bearer {token}")),
                 ("Content-Type".to_owned(), "application/json".to_owned()),

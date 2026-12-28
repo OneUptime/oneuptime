@@ -29,6 +29,7 @@ use ou_kubernetes::js_builtins::to_fixed;
 use ou_model_hooks::report_schedule::{
     known_zone, occurrence, occurrence_index_after, read_stored_recurring, IntervalType, Recurring,
 };
+use ou_notifications::email::{list_unsubscribe_headers, status_page_one_click_unsubscribe_url};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
@@ -812,7 +813,13 @@ impl PreparedReport {
                     words.insert(language.to_owned(), self.words(language));
                 }
             }
-            let emails: Vec<(Uuid, String, EmailEnvelope)> = batch
+            let base_url = deps.public_base_url();
+            let emails: Vec<(
+                Uuid,
+                String,
+                EmailEnvelope,
+                std::collections::BTreeMap<String, String>,
+            )> = batch
                 .subscribers
                 .into_iter()
                 .filter_map(|subscriber| {
@@ -822,15 +829,27 @@ impl PreparedReport {
                         "{}/unsubscribe/{}-{}",
                         self.page.url, subscriber.id, subscriber.unsubscribe_token
                     );
+                    let one_click_url = status_page_one_click_unsubscribe_url(
+                        &base_url,
+                        &self.page.url,
+                        &self.page.id.to_string(),
+                        &subscriber.id.to_string(),
+                        &subscriber.unsubscribe_token,
+                    );
                     values.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
                     let language = language.to_owned();
                     let template = self.template.as_ref();
                     let envelope = report_email_envelope(template, values, subject, language);
-                    Some((subscriber.id, subscriber.email?, envelope))
+                    Some((
+                        subscriber.id,
+                        subscriber.email?,
+                        envelope,
+                        list_unsubscribe_headers(&one_click_url),
+                    ))
                 })
                 .collect();
             let sent: Vec<Result<SubscriberSend, sqlx::Error>> = stream::iter(emails)
-                .map(|(subscriber, address, envelope)| {
+                .map(|(subscriber, address, envelope, headers)| {
                     let (about, server) = (&about, self.mail_server.clone());
                     async move {
                         if deadline.has_passed() || cannot_note.load(Ordering::Relaxed) {
@@ -840,7 +859,9 @@ impl PreparedReport {
                         match notice.take(&deps.pool, &reader).await {
                             Ok(true) => {
                                 let outcome = dispatcher
-                                    .send_email(&address, envelope, about, server)
+                                    .send_email_with_headers(
+                                        &address, envelope, about, server, headers,
+                                    )
                                     .await;
                                 if outcome.sent {
                                     Ok(SubscriberSend::Done)

@@ -22,6 +22,7 @@ use ou_delivery_ledger::{
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_i18n::ServerTranslator;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
+use ou_notifications::email::{list_unsubscribe_headers, status_page_one_click_unsubscribe_url};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
 use ou_notifications::subscriber_messages::TemplateValues;
@@ -316,6 +317,7 @@ pub(super) struct PageMessage<'a> {
 struct Reader {
     translator: ServerTranslator,
     unsubscribe_url: String,
+    one_click_unsubscribe_url: String,
 }
 
 /// What became of the messages to one subscriber.
@@ -650,6 +652,13 @@ impl<'a> Sender<'a> {
                 "{}/unsubscribe/{}-{}",
                 page.url, subscriber.id, subscriber.unsubscribe_token
             ),
+            one_click_unsubscribe_url: status_page_one_click_unsubscribe_url(
+                &self.deps.public_base_url(),
+                &page.url,
+                &page.id.to_string(),
+                &subscriber.id.to_string(),
+                &subscriber.unsubscribe_token,
+            ),
         };
         let mut told = Told::default();
         if let Some(address) = &subscriber.email {
@@ -735,7 +744,10 @@ impl<'a> Sender<'a> {
                 PageMailServer::Unusable(_) => return false,
             };
             self.show_pictures(send.templates.email.as_ref()).await;
-            let sent = self.dispatcher.send_email(address, envelope, about, server);
+            let headers = list_unsubscribe_headers(&reader.one_click_unsubscribe_url);
+            let sent = self
+                .dispatcher
+                .send_email_with_headers(address, envelope, about, server, headers);
             sent.await.sent
         };
         let outcome = self.once(Channel::Email, email_key(address), sent).await;

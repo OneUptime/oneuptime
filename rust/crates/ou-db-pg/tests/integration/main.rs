@@ -76,6 +76,7 @@ mod statements;
 mod switches_as_stored;
 mod time_ordered_ids;
 mod tls;
+mod total_items_by;
 mod typed_columns;
 mod unique_names;
 mod updates_with_write_live;

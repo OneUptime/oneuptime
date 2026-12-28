@@ -196,6 +196,12 @@ pub struct EmailSendOptions {
     pub about: EmailAbout,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SendMode<'a> {
+    headers: &'a BTreeMap<String, String>,
+    checks_afresh: bool,
+}
+
 /// Why an email was not sent, as Node's exceptions say it.
 #[derive(Debug, Error)]
 pub enum EmailSendError {
@@ -919,7 +925,35 @@ impl MailService {
         email: &OutgoingEmail,
         options: &EmailSendOptions,
     ) -> Result<(), EmailSendError> {
-        self.send_with_mode(email, options, false).await
+        let empty = BTreeMap::new();
+        self.send_with_mode(
+            email,
+            options,
+            SendMode {
+                headers: &empty,
+                checks_afresh: false,
+            },
+        )
+        .await
+    }
+
+    /// Like [`Self::send`], attaching custom MIME `headers` (e.g. RFC 8058 `List-Unsubscribe`
+    /// and `List-Unsubscribe-Post`).
+    pub async fn send_with_headers(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        headers: &BTreeMap<String, String>,
+    ) -> Result<(), EmailSendError> {
+        self.send_with_mode(
+            email,
+            options,
+            SendMode {
+                headers,
+                checks_afresh: false,
+            },
+        )
+        .await
     }
 
     /// Like [`Self::send`], but probes any project Amazon SES IAM role afresh (used by
@@ -929,14 +963,23 @@ impl MailService {
         email: &OutgoingEmail,
         options: &EmailSendOptions,
     ) -> Result<(), EmailSendError> {
-        self.send_with_mode(email, options, true).await
+        let empty = BTreeMap::new();
+        self.send_with_mode(
+            email,
+            options,
+            SendMode {
+                headers: &empty,
+                checks_afresh: true,
+            },
+        )
+        .await
     }
 
     async fn send_with_mode(
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
-        checks_afresh: bool,
+        mode: SendMode<'_>,
     ) -> Result<(), EmailSendError> {
         if let Some(reason) = refusal(
             &self.blocked_projects,
@@ -954,7 +997,7 @@ impl MailService {
             );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
-        self.deliver_with_mode(email, options, checks_afresh).await
+        self.deliver_with_mode(email, options, mode).await
     }
 
     /// Sends `email` as the Mail API's `MailService.send` sends it, and keeps what Node
@@ -965,14 +1008,23 @@ impl MailService {
         email: &OutgoingEmail,
         options: &EmailSendOptions,
     ) -> Result<(), EmailSendError> {
-        self.deliver_with_mode(email, options, false).await
+        let empty = BTreeMap::new();
+        self.deliver_with_mode(
+            email,
+            options,
+            SendMode {
+                headers: &empty,
+                checks_afresh: false,
+            },
+        )
+        .await
     }
 
     async fn deliver_with_mode(
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
-        checks_afresh: bool,
+        mode: SendMode<'_>,
     ) -> Result<(), EmailSendError> {
         // How it went, for OneUptime Health > Delivery (`measureDispatch`): a mail server
         // the caller handed over is a project's own.
@@ -985,7 +1037,7 @@ impl MailService {
                 DeliveryConfig::Server
             });
         let delivered = self
-            .deliver_measured(email, options, checks_afresh, &mut dispatch)
+            .deliver_measured(email, options, mode, &mut dispatch)
             .await;
         if let Err(error) = &delivered {
             dispatch.set_failure_reason(email_failure_reason(error));
@@ -999,7 +1051,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
-        checks_afresh: bool,
+        mode: SendMode<'_>,
         dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         if !is_valid_email_address(&email.to_email) {
@@ -1029,7 +1081,7 @@ impl MailService {
             .attempt(
                 email,
                 options,
-                checks_afresh,
+                mode,
                 &mut email_log,
                 &mut server_log_subject,
                 dispatch,
@@ -1171,7 +1223,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
-        checks_afresh: bool,
+        mode: SendMode<'_>,
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
         dispatch: &mut DeliveryDispatch,
@@ -1192,7 +1244,7 @@ impl MailService {
             dispatch.set_provider(DeliveryProvider::SendGrid);
         }
         let sender = self
-            .sender(&read, server_type, options, checks_afresh)
+            .sender(&read, server_type, options, mode.checks_afresh)
             .await?;
         dispatch.set_provider(sender.provider);
         if let Some(row) = email_log.as_mut() {
@@ -1209,7 +1261,7 @@ impl MailService {
             text: Some(EmailPlainText::from_html(&prepared.html, None)),
             inline_images: prepared.inline_images.clone(),
             attachments: email.attachments.clone(),
-            headers: BTreeMap::new(),
+            headers: mode.headers.clone(),
             idempotency_key: None,
         };
         let (provider_message_id, images_refused) = self
@@ -2047,6 +2099,99 @@ mod email_service_unit_tests {
             "expected carried logo CID inline attachment"
         );
         assert!(prepared.html.contains("cid:"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_service_forwards_custom_headers_from_options_to_transport(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::email::list_unsubscribe_headers;
+
+        #[derive(Debug, Default)]
+        struct CaptureTransport {
+            captured: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+        }
+
+        #[async_trait]
+        impl MailTransport for CaptureTransport {
+            fn provider_name(&self) -> &'static str {
+                "SendGrid"
+            }
+
+            async fn send_mail(
+                &self,
+                message: &EmailMessage,
+            ) -> Result<Option<String>, EmailError> {
+                self.captured.lock().push(message.headers.clone());
+                Ok(Some("msg-headers-1".to_owned()))
+            }
+        }
+
+        #[derive(Debug)]
+        struct CaptureTransports {
+            captured: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+        }
+
+        #[async_trait]
+        impl MailTransports for CaptureTransports {
+            async fn transport(
+                &self,
+                _: &EmailServer,
+                _: Option<Duration>,
+            ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+                Ok(Box::new(CaptureTransport {
+                    captured: Arc::clone(&self.captured),
+                }))
+            }
+
+            fn server_sendgrid(&self, _: &SendGridConfig) -> Box<dyn MailTransport> {
+                Box::new(CaptureTransport {
+                    captured: Arc::clone(&self.captured),
+                })
+            }
+        }
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let settings = ServerEmailSettings {
+            email_server_type: Some("Sendgrid".to_owned()),
+            sendgrid_api_key: Some("SG.test".to_owned()),
+            sendgrid_from_email: Some("status@example.com".to_owned()),
+            sendgrid_from_name: Some("Status".to_owned()),
+            ..ServerEmailSettings::default()
+        };
+        let svc = MailService::new(
+            Arc::new(StubEmailStore),
+            Arc::new(CaptureTransports {
+                captured: Arc::clone(&captured),
+            }),
+            ServerEmailEnvironmentReading {
+                is_set: true,
+                server_type: Some(EmailServerType::Sendgrid),
+                settings: Some(settings),
+                problems: Vec::new(),
+                ignored: Vec::new(),
+            },
+            EmailRenderSettings::default(),
+            "https://oneuptime.test/admin".to_owned(),
+        );
+
+        let url = "https://oneuptime.test/api/status-page/unsubscribe/p1/s1/tok1";
+        let headers = list_unsubscribe_headers(url);
+        let email = OutgoingEmail {
+            to_email: "reader@example.com".to_owned(),
+            envelope: EmailEnvelope {
+                subject: "Incident".to_owned(),
+                body: Some("<p>Outage</p>".to_owned()),
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        let options = EmailSendOptions::default();
+        svc.send_with_headers(&email, &options, &headers).await?;
+
+        let seen = captured.lock();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0], headers);
         Ok(())
     }
 }

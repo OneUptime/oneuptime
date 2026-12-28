@@ -4,6 +4,7 @@
 
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 use crate::email_address::to_email;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
@@ -52,6 +53,17 @@ pub async fn send_confirm_status_page_subscription(
     params: &StatusPageSubscriptionEmail<'_>,
     options: &EmailSendOptions,
 ) -> Result<(), EmailSendError> {
+    send_confirm_status_page_subscription_with_headers(mail, params, options, &BTreeMap::new())
+        .await
+}
+
+/// Like [`send_confirm_status_page_subscription`], attaching custom MIME `headers`.
+pub async fn send_confirm_status_page_subscription_with_headers(
+    mail: &MailService,
+    params: &StatusPageSubscriptionEmail<'_>,
+    options: &EmailSendOptions,
+    headers: &BTreeMap<String, String>,
+) -> Result<(), EmailSendError> {
     let mut vars = status_page_vars(params);
     vars.insert(
         "confirmationUrl".to_owned(),
@@ -64,6 +76,7 @@ pub async fn send_confirm_status_page_subscription(
         "ConfirmStatusPageSubscription.hbs",
         vars,
         options,
+        headers,
     )
     .await
 }
@@ -73,6 +86,16 @@ pub async fn send_subscribed_to_status_page(
     mail: &MailService,
     params: &StatusPageSubscriptionEmail<'_>,
     options: &EmailSendOptions,
+) -> Result<(), EmailSendError> {
+    send_subscribed_to_status_page_with_headers(mail, params, options, &BTreeMap::new()).await
+}
+
+/// Like [`send_subscribed_to_status_page`], attaching custom MIME `headers`.
+pub async fn send_subscribed_to_status_page_with_headers(
+    mail: &MailService,
+    params: &StatusPageSubscriptionEmail<'_>,
+    options: &EmailSendOptions,
+    headers: &BTreeMap<String, String>,
 ) -> Result<(), EmailSendError> {
     let mut vars = status_page_vars(params);
     vars.insert(
@@ -86,6 +109,7 @@ pub async fn send_subscribed_to_status_page(
         "SubscribedToStatusPage.hbs",
         vars,
         options,
+        headers,
     )
     .await
 }
@@ -96,6 +120,16 @@ pub async fn send_manage_status_page_subscription(
     mail: &MailService,
     params: &StatusPageSubscriptionEmail<'_>,
     options: &EmailSendOptions,
+) -> Result<(), EmailSendError> {
+    send_manage_status_page_subscription_with_headers(mail, params, options, &BTreeMap::new()).await
+}
+
+/// Like [`send_manage_status_page_subscription`], attaching custom MIME `headers`.
+pub async fn send_manage_status_page_subscription_with_headers(
+    mail: &MailService,
+    params: &StatusPageSubscriptionEmail<'_>,
+    options: &EmailSendOptions,
+    headers: &BTreeMap<String, String>,
 ) -> Result<(), EmailSendError> {
     let mut vars = status_page_vars(params);
     vars.insert(
@@ -109,6 +143,7 @@ pub async fn send_manage_status_page_subscription(
         "ManageExistingStatusPageSubscriberSubscription.hbs",
         vars,
         options,
+        headers,
     )
     .await
 }
@@ -123,6 +158,7 @@ async fn send_subscription_email(
     template: &str,
     vars: Map<String, Value>,
     options: &EmailSendOptions,
+    headers: &BTreeMap<String, String>,
 ) -> Result<(), EmailSendError> {
     let email = OutgoingEmail {
         to_email: to_email(params.to_email).map_err(EmailSendError::BadData)?,
@@ -140,7 +176,7 @@ async fn send_subscription_email(
         },
         ..OutgoingEmail::default()
     };
-    mail.send(&email, options).await
+    mail.send_with_headers(&email, options, headers).await
 }
 
 fn status_page_vars(params: &StatusPageSubscriptionEmail<'_>) -> Map<String, Value> {

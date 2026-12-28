@@ -356,6 +356,48 @@ fn validate_postgres_models(
             }
         }
 
+        let has_total_items_by_decorator = model.decorators.iter().any(|d| d == "TotalItemsBy");
+        match (&model.total_items_by, has_total_items_by_decorator) {
+            (None, true) => {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    "decorators lists TotalItemsBy but totalItemsBy metadata is missing",
+                ));
+            }
+            (Some(tib), has_dec) => {
+                if !has_dec {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        "totalItemsBy metadata is set without TotalItemsBy in decorators",
+                    ));
+                }
+                if tib.column.trim().is_empty()
+                    || !model.columns.iter().any(|c| c.name == tib.column)
+                {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "totalItemsBy column {:?} does not match any column on {}",
+                            tib.column, model.table_name
+                        ),
+                    ));
+                }
+                if tib.max_count == 0 {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        "totalItemsBy maxCount must be greater than zero",
+                    ));
+                }
+                if tib.error_message.trim().is_empty() {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        "totalItemsBy errorMessage must not be empty",
+                    ));
+                }
+            }
+            (None, false) => {}
+        }
+
         let (cols, rels, idxs) =
             validate_postgres_model_fields(model, &subject, pg_table_names, issues);
         pg_columns_total += cols;

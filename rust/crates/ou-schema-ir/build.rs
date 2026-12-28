@@ -175,6 +175,16 @@ struct PgModel {
     records_in_sentence: Option<String>,
     #[serde(default)]
     field_order: Vec<String>,
+    #[serde(default)]
+    total_items_by: Option<TotalItemsBy>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TotalItemsBy {
+    column: String,
+    max_count: u64,
+    error_message: String,
 }
 
 #[derive(Deserialize)]
@@ -776,6 +786,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     writeln!(out, "pub static PG_TABLES: &[PgTableDescriptor] = &[")?;
     out.push_str(&pg_tables_out);
+    writeln!(out, "];")?;
+
+    writeln!(
+        out,
+        "pub static PG_TOTAL_ITEMS_BY: &[(&str, PgTotalItemsByDescriptor)] = &["
+    )?;
+    for model in &ir.postgres_models {
+        if let Some(ref tib) = model.total_items_by {
+            writeln!(
+                out,
+                "    ({:?}, PgTotalItemsByDescriptor {{ column: {:?}, max_count: {}, error_message: {:?} }}),",
+                model.table_name, tib.column, tib.max_count, tib.error_message,
+            )?;
+        }
+    }
     writeln!(out, "];")?;
 
     writeln!(out, "pub static CH_COLUMNS: &[ChColumnDescriptor] = &[")?;
