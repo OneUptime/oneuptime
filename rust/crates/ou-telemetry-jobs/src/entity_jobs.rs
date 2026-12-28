@@ -357,7 +357,7 @@ async fn projects_with_recent_telemetry(
         "SELECT DISTINCT toString(projectId) AS projectId FROM SpanItemV3 \
          WHERE startTime >= {start_sql} AND startTime < {end_sql} \
          LIMIT {MAX_PROJECTS_PER_RUN} \
-         SETTINGS max_execution_time = 60, timeout_overflow_mode = 'break', max_memory_usage = 2000000000, max_bytes_before_external_group_by = 1000000000, max_bytes_before_external_sort = 1000000000"
+         SETTINGS max_execution_time = 60, timeout_overflow_mode = 'throw', max_memory_usage = 2000000000, max_bytes_before_external_group_by = 1000000000, max_bytes_before_external_sort = 1000000000"
     );
     match read_rows(ch, &span_sql).await {
         Ok(rows) => projects.extend(
@@ -373,7 +373,7 @@ async fn projects_with_recent_telemetry(
         "SELECT DISTINCT toString(projectId) AS projectId FROM MetricItemV3 \
          WHERE name = '{SERVICE_GRAPH_REQUEST_TOTAL_METRIC}' AND time >= {start_sql} AND time < {end_sql} \
          LIMIT {MAX_PROJECTS_PER_RUN} \
-         SETTINGS max_execution_time = 60, timeout_overflow_mode = 'break', max_memory_usage = 2000000000, max_bytes_before_external_group_by = 1000000000, max_bytes_before_external_sort = 1000000000"
+         SETTINGS max_execution_time = 60, timeout_overflow_mode = 'throw', max_memory_usage = 2000000000, max_bytes_before_external_group_by = 1000000000, max_bytes_before_external_sort = 1000000000"
     );
     // The counters are an optional source: never let them block the span edges.
     match read_rows(ch, &metric_sql).await {

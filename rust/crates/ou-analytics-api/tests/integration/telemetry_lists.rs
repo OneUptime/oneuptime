@@ -573,3 +573,43 @@ async fn what_was_not_found_is_kept_for_a_moment_or_not_at_all() -> TestResult {
     }
     Ok(())
 }
+
+/// `#21752`: metric attribute values run with `timeout_overflow_mode = 'throw'` so a timed-out
+/// lookup returns 504 and caches `Kept::Stopped` instead of caching an empty 200 list for five
+/// minutes.
+#[tokio::test]
+async fn metric_attribute_values_timeout_returns_504_and_never_caches_empty() -> TestResult {
+    let mock = MockClickHouse::start(|_| (500, TIMED_OUT.to_string())).await?;
+    let router = mock.router()?;
+    let path = "/telemetry/metrics/get-attribute-values";
+    let body = json!({
+        "attributeKey": "path",
+        "startTime": "2026-05-14T10:00:00Z",
+        "endTime": "2026-05-14T11:00:00Z",
+    });
+
+    // First call hits ClickHouse with `throw`, times out -> 504.
+    let (st1, _) = asked(&router, path, Some(&body), &owner_headers()).await?;
+    assert_eq!(st1, StatusCode::GATEWAY_TIMEOUT);
+    let sent = mock.requests.lock().clone();
+    assert!(!sent.is_empty());
+    for raw in &sent {
+        let sql = inlined_statement(raw);
+        assert!(
+            sql.contains("timeout_overflow_mode = 'throw'"),
+            "metric attribute values must use throw, got: {sql}"
+        );
+        assert!(
+            !sql.contains("timeout_overflow_mode = 'break'"),
+            "metric attribute values must not use break, got: {sql}"
+        );
+    }
+
+    // Second call serves the short-lived `Kept::Stopped` 504 without hitting ClickHouse again
+    // (never a cached 200 `{"values": []}`).
+    let before = mock.request_count();
+    let (st2, _) = asked(&router, path, Some(&body), &owner_headers()).await?;
+    assert_eq!(st2, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(mock.request_count(), before);
+    Ok(())
+}

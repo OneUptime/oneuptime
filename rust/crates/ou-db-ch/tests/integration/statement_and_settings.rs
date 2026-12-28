@@ -1,4 +1,4 @@
-use chrono::{TimeZone, Utc};
+use chrono::{TimeZone, Timelike, Utc};
 use ou_db_ch::{
     any_kept_out_of_plan, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
     format_clickhouse_datetime64, glob_to_like_pattern, holds_scrub_hash_token,
@@ -116,7 +116,7 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(find.contains("max_execution_time = 45"));
 
     let count_approx = QuerySettings::for_count(false).to_sql_clause();
-    assert!(count_approx.contains("timeout_overflow_mode = 'break'"));
+    assert!(count_approx.contains("timeout_overflow_mode = 'throw'"));
     assert!(count_approx.contains("optimize_use_projections = 1"));
 
     let count_exact = QuerySettings::for_count(true).to_sql_clause();
@@ -538,4 +538,42 @@ fn scan_bound_threads_and_setting_names() {
     assert!(!named.contains("9lives"), "{named}");
     assert!(!named.contains(", = 1"), "{named}");
     assert!(named.ends_with(", _ok = 2"), "{named}");
+}
+
+/// `#21753`: `parse_datetime_str` reads colonless offsets, timestamps without seconds,
+/// RFC 2822 dates, and slash dates as Node did, while rejecting non-dates.
+#[test]
+fn parse_datetime_str_reads_node_formats_and_rejects_unreadable() {
+    let offset = parse_datetime_str("2026-12-28T05:29:00+0200");
+    assert!(offset.is_ok(), "{offset:?}");
+    if let Ok(dt) = offset {
+        assert_eq!((dt.hour(), dt.minute(), dt.second()), (3, 29, 0));
+    }
+
+    let no_sec_z = parse_datetime_str("2026-12-28T03:29Z");
+    assert!(no_sec_z.is_ok(), "{no_sec_z:?}");
+    if let Ok(dt) = no_sec_z {
+        assert_eq!((dt.hour(), dt.minute(), dt.second()), (3, 29, 0));
+    }
+
+    let no_sec_naive = parse_datetime_str("2026-12-28T03:29");
+    assert!(no_sec_naive.is_ok(), "{no_sec_naive:?}");
+    if let Ok(dt) = no_sec_naive {
+        assert_eq!((dt.hour(), dt.minute(), dt.second()), (3, 29, 0));
+    }
+
+    let rfc2822 = parse_datetime_str("Mon, 28 Dec 2026 03:29:00 GMT");
+    assert!(rfc2822.is_ok(), "{rfc2822:?}");
+    if let Ok(dt) = rfc2822 {
+        assert_eq!((dt.hour(), dt.minute(), dt.second()), (3, 29, 0));
+    }
+
+    let slash = parse_datetime_str("2026/12/27");
+    assert!(slash.is_ok(), "{slash:?}");
+    if let Ok(dt) = slash {
+        assert_eq!(dt.to_rfc3339(), "2026-12-27T00:00:00+00:00");
+    }
+
+    assert!(parse_datetime_str("yesterday").is_err());
+    assert!(parse_datetime_str("not-a-date").is_err());
 }

@@ -849,6 +849,7 @@ pub(super) async fn prepare_signal_request_with_default_hours(
 
     let safe = copy_safe_json_value(&raw_body);
     let mut body = safe.as_object().cloned().unwrap_or_default();
+    validate_signal_filter_types(&body)?;
 
     let requested = extract_opt_string_vec(&body, "serviceIds")
         .or_else(|| extract_opt_string_vec(&body, "telemetryServiceIds"))
@@ -912,17 +913,8 @@ pub(super) async fn prepare_signal_request_with_default_hours(
     };
 
     let now = Utc::now();
-    let end = body
-        .get("endTime")
-        .or_else(|| body.get("endsAt"))
-        .or_else(|| body.get("endDate"))
-        .and_then(|v| parse_datetime_value(v).ok())
-        .unwrap_or(now);
-    let start = body
-        .get("startTime")
-        .or_else(|| body.get("startsAt"))
-        .or_else(|| body.get("startDate"))
-        .and_then(|v| parse_datetime_value(v).ok())
+    let end = parse_opt_body_datetime(&body, &["endTime", "endsAt", "endDate"])?.unwrap_or(now);
+    let start = parse_opt_body_datetime(&body, &["startTime", "startsAt", "startDate"])?
         .unwrap_or_else(|| end - ChronoDuration::hours(default_lookback_hours));
 
     Ok(ScopedSignalRequest {
@@ -1050,9 +1042,116 @@ pub(crate) fn json_to_f64(v: Option<&Value>) -> f64 {
     }
 }
 
+pub(crate) fn parse_opt_body_datetime(
+    body: &Map<String, Value>,
+    keys: &[&str],
+) -> Result<Option<DateTime<Utc>>, AnalyticsApiError> {
+    for &key in keys {
+        match body.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(text)) if text.trim().is_empty() => continue,
+            Some(value) => {
+                return parse_datetime_value(value)
+                    .map(Some)
+                    .map_err(|_| AnalyticsApiError::BadData(format!("{key} is not a valid date")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses telemetry filter fields sent with the wrong JSON type instead of
+/// silently ignoring them and returning unfiltered results (#21753).
+pub(crate) fn validate_signal_filter_types(
+    body: &Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    const STRING_LIST_KEYS: &[&str] = &[
+        "serviceIds",
+        "telemetryServiceIds",
+        "rumApplicationIds",
+        "networkDeviceIds",
+        "excludedServiceIds",
+        "entityKeys",
+        "severityTexts",
+        "excludedSeverityTexts",
+        "traceIds",
+        "spanIds",
+        "sessionIds",
+        "spanKinds",
+        "excludedSpanKinds",
+        "spanNames",
+        "excludedSpanNames",
+        "spanNameSearches",
+        "statusMessages",
+        "exceptionTypes",
+        "excludedExceptionTypes",
+        "environments",
+        "excludedEnvironments",
+        "fingerprints",
+        "metricNames",
+    ];
+    for &key in STRING_LIST_KEYS {
+        let Some(value) = body.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let Some(arr) = value.as_array() else {
+            return Err(AnalyticsApiError::BadData(format!(
+                "{key} must be an array of strings."
+            )));
+        };
+        for item in arr {
+            let is_text = item.is_string()
+                || item
+                    .as_object()
+                    .and_then(|o| o.get("value"))
+                    .is_some_and(Value::is_string);
+            if !is_text {
+                return Err(AnalyticsApiError::BadData(format!(
+                    "{key} must contain only strings."
+                )));
+            }
+        }
+    }
+
+    const STRING_KEYS: &[&str] = &[
+        "bodySearchText",
+        "body",
+        "bodyContains",
+        "nameSearchText",
+        "spanName",
+        "statusMessageSearchText",
+        "messageSearchText",
+        "message",
+        "messageContains",
+    ];
+    for &key in STRING_KEYS {
+        let Some(value) = body.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if !value.is_string() {
+            return Err(AnalyticsApiError::BadData(format!(
+                "{key} must be a string."
+            )));
+        }
+    }
+
+    if let Some(attrs) = body.get("attributes").filter(|v| !v.is_null()) {
+        if !attrs.is_object() {
+            return Err(AnalyticsApiError::BadData(
+                "attributes must be an object.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
     body.get(key).and_then(Value::as_array).map(|arr| {
-        arr.iter()
+        if arr.is_empty() {
+            return Vec::new();
+        }
+        let non_empty: Vec<String> = arr
+            .iter()
             .filter_map(|v| {
                 v.as_str().or_else(|| {
                     v.as_object()
@@ -1062,7 +1161,14 @@ pub(crate) fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Op
             })
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .collect()
+            .collect();
+        // A non-empty list holding only empty strings (`[""]`) must stay a filter
+        // that matches nothing rather than being dropped (#21753).
+        if non_empty.is_empty() {
+            vec![String::new()]
+        } else {
+            non_empty
+        }
     })
 }
 
@@ -1150,7 +1256,11 @@ pub(super) fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str
     if bucket_minutes >= 1440 {
         if let Some(t) = tz {
             let safe_tz = t.replace('\'', "");
-            return format!("toStartOfDay({ts_col}, '{safe_tz}')");
+            // Convert the local midnight instant back to UTC so callers receive the
+            // true UTC timestamp of the reader's day boundary, matching Node (#21760).
+            return format!(
+                "toTimeZone(toDateTime(toStartOfDay({ts_col}, '{safe_tz}'), '{safe_tz}'), 'UTC')"
+            );
         }
     }
     format!("toStartOfInterval({ts_col}, INTERVAL {bucket_minutes} MINUTE)")
@@ -1691,5 +1801,67 @@ mod tests {
             .collect();
         let over_cap = json!({ "_type": "Wildcard", "value": many });
         assert_eq!(ctx.bind_serialized_value(&over_cap), over_cap);
+    }
+
+    /// `#21753`: unreadable dates and wrong-typed filters return 400 naming the field, while
+    /// non-empty lists containing only empty strings stay as filters matching nothing.
+    #[test]
+    fn unreadable_dates_and_wrong_typed_filters_are_rejected_and_empty_string_lists_kept() {
+        let obj = |v: Value| v.as_object().cloned().unwrap_or_default();
+
+        // Unreadable date names the field.
+        let bad_start = obj(json!({ "startTime": "yesterday" }));
+        assert!(matches!(
+            parse_opt_body_datetime(&bad_start, &["startTime"]),
+            Err(AnalyticsApiError::BadData(msg)) if msg.contains("startTime")
+        ));
+        // Valid Node formats parse cleanly.
+        let colonless = obj(json!({ "startTime": "2026-12-28T05:29:00+0200" }));
+        assert!(parse_opt_body_datetime(&colonless, &["startTime"]).is_ok_and(|dt| dt.is_some()));
+
+        // Wrong-typed filters are rejected with 400 naming the field.
+        for (body, expected_field) in [
+            (json!({ "severityTexts": "Error" }), "severityTexts"),
+            (json!({ "serviceIds": "svc-1" }), "serviceIds"),
+            (json!({ "serviceIds": [123] }), "serviceIds"),
+            (json!({ "bodySearchText": 5 }), "bodySearchText"),
+            (json!({ "bodySearchText": ["timeout"] }), "bodySearchText"),
+            (
+                json!({ "attributes": [{"key": "http.method", "value": "GET"}] }),
+                "attributes",
+            ),
+        ] {
+            let map = obj(body);
+            assert!(
+                matches!(
+                    validate_signal_filter_types(&map),
+                    Err(AnalyticsApiError::BadData(msg)) if msg.contains(expected_field)
+                ),
+                "expected BadData naming {expected_field}"
+            );
+        }
+
+        // Empty array `[]` is no filter, whereas `[""]` stays as `[""]` so it matches nothing.
+        let empty_arr = obj(json!({ "severityTexts": [] }));
+        assert_eq!(
+            extract_opt_string_vec(&empty_arr, "severityTexts"),
+            Some(Vec::new())
+        );
+        let blank_arr = obj(json!({ "severityTexts": [""], "serviceIds": [""] }));
+        assert!(validate_signal_filter_types(&blank_arr).is_ok());
+        assert_eq!(
+            extract_opt_string_vec(&blank_arr, "severityTexts"),
+            Some(vec![String::new()])
+        );
+        assert_eq!(
+            extract_opt_string_vec(&blank_arr, "serviceIds"),
+            Some(vec![String::new()])
+        );
+
+        // `#21760`: day buckets convert local midnight back to a UTC instant.
+        assert_eq!(
+            bucket_sql_expr("time", 1440, Some("America/New_York")),
+            "toTimeZone(toDateTime(toStartOfDay(time, 'America/New_York'), 'America/New_York'), 'UTC')"
+        );
     }
 }

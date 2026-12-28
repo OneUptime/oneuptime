@@ -206,14 +206,9 @@ pub async fn count_rows_as(
             exact,
         },
     )?;
-    let rows = match client
+    let rows = client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(error) if error.is_timeout() && !exact => return Ok(0),
-        Err(error) => return Err(error.into()),
-    };
+        .await?;
     Ok(count_in_answer(&rows).unwrap_or(0))
 }
 

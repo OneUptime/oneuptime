@@ -362,18 +362,11 @@ pub(super) async fn handle_count(
 
     let compiled = compile_count(table, state.client.database(), &count_req)?;
 
-    let rows = match state
+    let rows = state
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await
-    {
-        Ok(rows) => rows,
-        Err(err) if err.is_timeout() && !exact => {
-            // Non-exact count timeout returns 0 gracefully; exact count surfaces 504
-            return Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response());
-        }
-        Err(err) => return Err(RouteError::from(err)),
-    };
+        .map_err(RouteError::from)?;
 
     let count = count_in_answer(&rows).unwrap_or(0);
     Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())

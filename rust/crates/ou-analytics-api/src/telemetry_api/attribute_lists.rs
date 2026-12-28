@@ -7,8 +7,8 @@ use crate::kept_lists::{
     list_budget, whole_list, FoundList, Keep, KeptLists, ReadWindow, SortedBy, LOOKUP, PROJECT_LIST,
 };
 use crate::scope::SnappedWindowCache;
-use futures::future::try_join_all;
-use ou_db_ch::{ClickHouseClient, TimeoutOverflowMode};
+use futures::future::join_all;
+use ou_db_ch::ClickHouseClient;
 
 /// The most attributes a list names (`ATTRIBUTE_KEYS_LIMIT`). The pages take a shorter list for
 /// all there are.
@@ -419,19 +419,17 @@ impl<'a> ListedRows<'a> {
     }
 
     /// The values that metric points have of an attribute and that hold `search`, as far as the
-    /// budget reaches. The list is complete where it is not cut at [`MAX_LISTED_VALUES`]: what
-    /// the budget does not reach, it does not reach with a search either.
+    /// budget reaches. Uses `throw` on timeout (via `list_budget`) so a timed-out lookup is
+    /// remembered briefly as stopped instead of caching an empty list for five minutes (#21752).
+    /// When the window is split into two reads and only one times out, returns the partial values
+    /// found with `is_complete = false`.
     async fn listed_of_points(
         &self,
         asked: &AskedValues<'_>,
         search: &str,
     ) -> Result<FoundList<String>, AnalyticsApiError> {
         let window = asked.window();
-        let settings = QuerySettings {
-            // What was found in time is offered.
-            timeout_overflow_mode: Some(TimeoutOverflowMode::Break),
-            ..list_budget(PROJECT_LIST)
-        };
+        let settings = list_budget(PROJECT_LIST);
         let values_in = |part: ReadWindow| {
             let mut stmt = Statement::from_sql("SELECT DISTINCT ");
             stmt.append(&attribute_value(asked.attribute));
@@ -450,8 +448,36 @@ impl<'a> ListedRows<'a> {
             let reads = statements
                 .iter()
                 .map(|statement| self.texts(statement, &settings, VALUE));
-            let found = try_join_all(reads).await?.concat();
-            Ok(FoundList::first_of(found, MAX_LISTED_VALUES))
+            let results = join_all(reads).await;
+            let mut found = Vec::new();
+            let mut succeeded = 0usize;
+            let mut timed_out = false;
+            let mut first_timeout: Option<AnalyticsApiError> = None;
+            for result in results {
+                match result {
+                    Ok(values) => {
+                        succeeded += 1;
+                        found.extend(values);
+                    }
+                    Err(err @ AnalyticsApiError::Timeout(_)) => {
+                        timed_out = true;
+                        if first_timeout.is_none() {
+                            first_timeout = Some(err);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            if succeeded == 0 {
+                if let Some(err) = first_timeout {
+                    return Err(err);
+                }
+            }
+            let mut list = FoundList::first_of(found, MAX_LISTED_VALUES);
+            if timed_out {
+                list.is_complete = false;
+            }
+            Ok(list)
         };
         let question = asked.question("values of metric points", window, search);
         let question = self.of_these_rows(question);

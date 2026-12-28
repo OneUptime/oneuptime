@@ -288,8 +288,8 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     assert_eq!(st_au2, StatusCode::OK);
     assert_eq!(mock.request_count(), r_before_audit + 2);
 
-    // 3. Count timeout: non-exact returns { count: 0 }, exact returns 504!
-    let (st_cnt_approx, body_cnt_approx) = send_json(
+    // 3. Count timeout: both non-exact and exact return 504 instead of silent 0 (#21752).
+    let (st_cnt_approx, _) = send_json(
         &router,
         Method::POST,
         "/logs/count",
@@ -297,11 +297,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         Some(json!({"query": {"body": "TIMEOUT_ROW"}, "exact": false})),
     )
     .await?;
-    assert_eq!(st_cnt_approx, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body_cnt_approx)?["count"],
-        json!(0)
-    );
+    assert_eq!(st_cnt_approx, StatusCode::GATEWAY_TIMEOUT);
 
     let (st_cnt_exact, _) = send_json(
         &router,

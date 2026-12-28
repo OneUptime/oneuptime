@@ -203,7 +203,9 @@ pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseEr
     )))
 }
 
-/// Parses an ISO-8601 / RFC 3339 or ClickHouse space-separated UTC timestamp string.
+/// Parses an ISO-8601 / RFC 3339, RFC 2822, colonless-offset, slash-date, or
+/// ClickHouse space-separated UTC timestamp string (matching Node's
+/// `OneUptimeDate.fromString` and `ou-db-pg`'s `parse_timestamp`, #16666, #21753).
 pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -214,18 +216,45 @@ pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
         return Ok(dt.with_timezone(&Utc));
     }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f%#z",
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%dT%H:%M%#z",
+        "%Y-%m-%d %H:%M%#z",
+        "%Y/%m/%dT%H:%M:%S%.f%#z",
+        "%Y/%m/%d %H:%M:%S%.f%#z",
+        "%Y/%m/%dT%H:%M%#z",
+        "%Y/%m/%d %H:%M%#z",
+    ] {
+        if let Ok(dt) = DateTime::parse_from_str(trimmed, fmt) {
+            return Ok(dt.with_timezone(&Utc));
+        }
+    }
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y/%m/%d %H:%M:%S%.f",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d %H:%M",
+        "%Y/%m/%dT%H:%M:%S%.f",
+        "%Y/%m/%dT%H:%M:%S",
+        "%Y/%m/%dT%H:%M",
     ] {
         if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
             return Ok(Utc.from_utc_datetime(&naive));
         }
     }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        return Ok(Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)));
+    for fmt in ["%Y-%m-%d", "%Y/%m/%d"] {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, fmt) {
+            return Ok(Utc.from_utc_datetime(&date.and_time(NaiveTime::MIN)));
+        }
     }
     Err(ClickHouseError::BadQuery(format!(
         "invalid date/time string: {trimmed:?}"

@@ -359,14 +359,15 @@ impl Evaluation<'_> {
         } else {
             None
         };
-        let refused = |sample: &SamplePoint| sample.value == 0.0 || !sample.value.is_finite();
-        if nearest.iter().flatten().any(refused) {
-            return Err(call.refusal("second argument must be a non-zero finite number"));
-        }
         let series = self.vector(call, 0)?;
         Ok(map_values(series, |sample| {
             let nearest = nearest.as_ref();
             let nearest = nearest.map_or(1.0, |nearest| scalar_at(nearest, sample.ts_ms).abs());
+            // Matching Prometheus and Node: a 0 or non-finite rounding step yields NaN
+            // rather than rejecting the entire query (#21763).
+            if nearest == 0.0 || !nearest.is_finite() {
+                return f64::NAN;
+            }
             let inverse = 1.0 / nearest;
             (sample.value * inverse + 0.5).floor() / inverse
         }))
