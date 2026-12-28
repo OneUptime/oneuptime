@@ -686,48 +686,64 @@ fn get_report_portal_url(event: &IncidentReport) -> Option<String> {
     ))
 }
 
+fn find_ascii_case_insensitive(haystack: &str, needle_ascii: &str) -> Option<usize> {
+    let needle = needle_ascii.as_bytes();
+    if needle.is_empty() {
+        return Some(0);
+    }
+    // Pure-ASCII bytes never appear inside multi-byte UTF-8 sequences, so any matching byte
+    // index is guaranteed to lie on valid UTF-8 character boundaries in `haystack`.
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// Strips a trailing ` (<org_name>)` suffix from `rest` case-insensitively while mapping back to
+/// exact UTF-8 byte offsets in `rest`, even when `char::to_lowercase` expands one character into
+/// multiple Unicode scalar values (for example `İ` U+0130 -> `i` + U+0307).
+fn strip_org_suffix_case_insensitive<'a>(rest: &'a str, org_name: &str) -> Option<&'a str> {
+    let suffix_lower = format!(" ({})", org_name.to_lowercase());
+    let mut rest_lower = String::with_capacity(rest.len());
+    let mut orig_byte_for_lower_byte: Vec<(usize, usize)> = Vec::with_capacity(rest.len());
+    for (orig_byte, ch) in rest.char_indices() {
+        let lower_start = rest_lower.len();
+        for lower_ch in ch.to_lowercase() {
+            rest_lower.push(lower_ch);
+        }
+        orig_byte_for_lower_byte.push((lower_start, orig_byte));
+    }
+    let prefix_lower_len = rest_lower.len().checked_sub(suffix_lower.len())?;
+    if !rest_lower.ends_with(&suffix_lower) {
+        return None;
+    }
+    if prefix_lower_len == rest_lower.len() {
+        return Some(rest);
+    }
+    let idx = orig_byte_for_lower_byte
+        .binary_search_by_key(&prefix_lower_len, |(lower_start, _)| *lower_start)
+        .ok()?;
+    let end_byte = orig_byte_for_lower_byte.get(idx)?.1;
+    rest.get(..end_byte)
+}
+
 fn get_affected_name(event: &IncidentReport) -> Option<String> {
     let subject = event.subject.as_deref().filter(|s| !s.is_empty())?;
-    let lower = subject.to_lowercase();
-    let marker_at = lower.find(SUBJECT_HOST_MARKER)?;
-    // Map byte offset in lowercased string safely back by slicing char-aligned prefix.
-    // `SUBJECT_HOST_MARKER` is pure ASCII; advance over the corresponding chars.
-    let prefix_chars = lower[..marker_at].chars().count();
-    let start_byte = subject
-        .char_indices()
-        .nth(prefix_chars)
-        .map(|(i, _)| i)
-        .unwrap_or(subject.len());
-    let after_marker = subject.get(start_byte + SUBJECT_HOST_MARKER.len()..)?;
+    let marker_at = find_ascii_case_insensitive(subject, SUBJECT_HOST_MARKER)?;
+    let after_marker = subject.get(marker_at + SUBJECT_HOST_MARKER.len()..)?;
     let mut rest = js_trim(after_marker);
 
     let stripped =
         if let Some(org_name) = event.organization_name.as_deref().filter(|s| !s.is_empty()) {
-            let suffix_lower = format!(" ({})", org_name.to_lowercase());
-            let rest_lower = rest.to_lowercase();
-            if rest_lower.ends_with(&suffix_lower) {
-                let keep_chars = rest_lower[..rest_lower.len() - suffix_lower.len()]
-                    .chars()
-                    .count();
-                let end_byte = rest
-                    .char_indices()
-                    .nth(keep_chars)
-                    .map(|(i, _)| i)
-                    .unwrap_or(rest.len());
-                Some(js_trim(&rest[..end_byte]))
-            } else {
-                None
-            }
+            strip_org_suffix_case_insensitive(rest, org_name).map(js_trim)
         } else {
             None
         };
 
     if let Some(s) = stripped {
         rest = s;
-    } else if let Some(bracket_at) = rest.find(" (") {
-        if bracket_at > 0 {
-            rest = js_trim(&rest[..bracket_at]);
-        }
+    } else if let Some(bracket_at) = rest.find(" (").filter(|&at| at > 0) {
+        rest = js_trim(&rest[..bracket_at]);
     }
 
     if rest.is_empty() || rest.starts_with('(') {
@@ -747,12 +763,16 @@ fn get_affected_label(platform: Option<&str>) -> &'static str {
 
 fn get_subject_without_severity(subject: Option<&str>) -> String {
     let text = js_trim(subject.unwrap_or(""));
-    let lower = text.to_lowercase();
     for sev in SEVERITIES {
         let prefix = format!("{sev} -");
-        let with_space = format!("{prefix} ");
-        if lower.starts_with(&with_space) || lower == prefix {
-            return js_trim(&text[prefix.len()..]).to_string();
+        let Some(head) = text.get(..prefix.len()) else {
+            continue;
+        };
+        if head.eq_ignore_ascii_case(&prefix) {
+            let after = &text[prefix.len()..];
+            if after.is_empty() || after.starts_with(' ') {
+                return js_trim(after).to_string();
+            }
         }
     }
     text.to_string()
@@ -1294,5 +1314,65 @@ mod tests {
         assert!(titled.ends_with("…)"), "{titled}");
 
         Ok(())
+    }
+
+    /// Regression test for `#21372`: characters whose `.to_lowercase()` expands into multiple
+    /// Unicode scalar values (such as `İ` U+0130 -> `i` + U+0307) must not drift byte offsets
+    /// when extracting the affected host/identity name or stripping the organization suffix.
+    #[test]
+    fn huntress_affected_name_handles_multi_char_lowercase_unicode() {
+        let report = |subject: &str, org: Option<&str>| IncidentReport {
+            event_type: "created",
+            report_id: "700".to_string(),
+            organization_id: None,
+            organization_name: org.map(str::to_string),
+            severity: Some("high"),
+            status: None,
+            subject: Some(subject.to_string()),
+            summary: None,
+            platform: Some("windows".to_string()),
+            indicator_counts: Vec::new(),
+            comment: None,
+        };
+
+        // Expanding char before "Incident on " must not truncate leading host characters.
+        assert_eq!(
+            get_affected_name(&report(
+                "HIGH - İSTANBUL Incident on HOST-01 (Acme)",
+                Some("Acme")
+            )),
+            Some("HOST-01".to_string())
+        );
+        // Expanding char before a multi-byte UTF-8 host must not land mid-character and return None.
+        assert_eq!(
+            get_affected_name(&report("İ Incident on öhost (Acme)", Some("Acme"))),
+            Some("öhost".to_string())
+        );
+        // Expanding char inside the host/identity name and org name must strip the org suffix accurately.
+        assert_eq!(
+            get_affected_name(&report(
+                "High - Incident on İSTANBUL-WEB-01 (İZMİR CORP)",
+                Some("İzmir Corp")
+            )),
+            Some("İSTANBUL-WEB-01".to_string())
+        );
+        // Host name containing its own parenthetical alongside expanding chars + matching org suffix.
+        assert_eq!(
+            get_affected_name(&report(
+                "High - Incident on İ-srv (prod) (Acme)",
+                Some("acme")
+            )),
+            Some("İ-srv (prod)".to_string())
+        );
+        // Severity stripping handles ASCII case and multi-byte leading characters cleanly.
+        assert_eq!(
+            get_subject_without_severity(Some("HIGH - Incident on HOST-01")),
+            "Incident on HOST-01"
+        );
+        assert_eq!(get_subject_without_severity(Some("Critical -")), "");
+        assert_eq!(
+            get_subject_without_severity(Some("İSTANBUL - Alert")),
+            "İSTANBUL - Alert"
+        );
     }
 }
