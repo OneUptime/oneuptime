@@ -1,46 +1,6 @@
-//! The feed items of state changes, and `FileOwnership`'s check of a note's attachment.
+//! `FileOwnership`'s check of a note's attachment.
 
-use crate::state::{DomainError, FeedItemRecord, FileRecord, IncidentsStore};
-use chrono::{DateTime, Utc};
-use ou_markdown::{FeedMarkdown, MarkdownArg};
-use uuid::Uuid;
-
-fn state_change_feed_markdown(state_name: &str) -> String {
-    FeedMarkdown::template(
-        &["State changed to **", "**."],
-        &[MarkdownArg::Text(state_name)],
-    )
-    .into_string()
-}
-
-/// Creates batched state change feed items (`createStateChangeFeedItems`), one per record,
-/// credited to the user given with it. Wired from `StateTimelineEngine::transition_state`
-/// (`#14421` Finding 3).
-pub async fn create_state_change_feed_items(
-    store: &dyn IncidentsStore,
-    project_id: &str,
-    record_kind: &str,
-    entries: Vec<(String, String, Option<String>)>,
-    now: DateTime<Utc>,
-) -> Result<(), DomainError> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let items = entries
-        .into_iter()
-        .map(|(record_id, state_name, user_id)| FeedItemRecord {
-            id: Uuid::now_v7().to_string(),
-            project_id: project_id.to_lowercase(),
-            record_kind: record_kind.to_string(),
-            record_id: record_id.to_lowercase(),
-            feed_info_in_markdown: state_change_feed_markdown(&state_name),
-            user_id,
-            event_type: "StateChanged".to_string(),
-            created_at: now,
-        })
-        .collect();
-    store.append_feed_items(items).await
-}
+use crate::state::{DomainError, FileRecord, IncidentsStore};
 
 /// Enforces `FileOwnership.findProjectAttachment`: verifies `file_id` is listed in
 /// `attached_file_ids` AND that the stored file belongs to `project_id`. Masks all failures

@@ -3,40 +3,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 
 // ============================================================================
 // Wave 3 Data Models
 // ============================================================================
-
-/// Numbering sequence kinds managed atomically on a `Project`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum NumberKind {
-    /// `incidentCounter` / `incidentNumberPrefix` (`INC-`).
-    Incident,
-    /// `alertCounter` / `alertNumberPrefix` (`ALT-`).
-    Alert,
-    /// `scheduledMaintenanceCounter` / `scheduledMaintenanceNumberPrefix` (`SM-`).
-    ScheduledMaintenance,
-    /// `incidentEpisodeCounter` / `incidentEpisodeNumberPrefix` (`IE-`).
-    IncidentEpisode,
-    /// `alertEpisodeCounter` / `alertEpisodeNumberPrefix` (`AE-`).
-    AlertEpisode,
-    /// `securityCaseCounter` / `securityCaseNumberPrefix` (`CASE-`).
-    SecurityCase,
-}
-
-/// Per-sequence counter state stored on a project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NumberSequenceConfig {
-    /// Last assigned counter value.
-    pub counter: i64,
-    /// Optional minimum starting number (`COALESCE(startsAt, 0)`).
-    pub starts_at: Option<i64>,
-    /// Optional prefix (e.g. `"INC-"`). `None` or empty falls back to `"#"`.
-    pub prefix: Option<String>,
-}
 
 /// Project settings needed by Incidents, Alerts, Episodes, Postmortems, and On-Call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,8 +24,6 @@ pub struct ProjectRecord {
     pub limit_incidents_to_one_episode: bool,
     /// Optional single-episode membership enforcement for alerts.
     pub limit_alerts_to_one_episode: bool,
-    /// Atomic numbering counters per kind.
-    pub sequences: HashMap<NumberKind, NumberSequenceConfig>,
     /// Whether on-call fallback to verified methods is enabled when no rule matches.
     pub is_on_call_fallback_enabled: bool,
     /// Whether project requires a phone method for on-call responders.
@@ -66,55 +34,6 @@ pub struct ProjectRecord {
 impl ProjectRecord {
     /// Creates a new project record with OneUptime defaults.
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
-        let mut sequences = HashMap::new();
-        sequences.insert(
-            NumberKind::Incident,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("INC-".to_string()),
-            },
-        );
-        sequences.insert(
-            NumberKind::Alert,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("ALT-".to_string()),
-            },
-        );
-        sequences.insert(
-            NumberKind::ScheduledMaintenance,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("SM-".to_string()),
-            },
-        );
-        sequences.insert(
-            NumberKind::IncidentEpisode,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("IE-".to_string()),
-            },
-        );
-        sequences.insert(
-            NumberKind::AlertEpisode,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("AE-".to_string()),
-            },
-        );
-        sequences.insert(
-            NumberKind::SecurityCase,
-            NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: Some("CASE-".to_string()),
-            },
-        );
         Self {
             id: id.into().to_lowercase(),
             name: name.into(),
@@ -122,7 +41,6 @@ impl ProjectRecord {
             ai_context: None,
             limit_incidents_to_one_episode: false,
             limit_alerts_to_one_episode: false,
-            sequences,
             is_on_call_fallback_enabled: true,
             require_phone_method_for_on_call: false,
         }
@@ -208,32 +126,13 @@ pub enum StateTimelineRecordKind {
     ScheduledMaintenance,
 }
 
-/// One row of a state timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// One row of a state timeline: the state a record came into, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateTimelineRow {
-    /// Timeline row UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Parent record kind.
-    pub record_kind: StateTimelineRecordKind,
-    /// Parent record UUID.
-    pub record_id: String,
     /// State UUID.
     pub state_id: String,
-    /// State name snapshot.
-    pub state_name: String,
-    /// Whether this row's state is the created state.
-    pub is_created_state: bool,
-    /// Whether this row's state is a resolved state.
-    pub is_resolved_state: bool,
     /// When this state took effect.
     pub starts_at: DateTime<Utc>,
-    /// When this state ended (chained to successor's `starts_at`, `None` for current row).
-    pub ends_at: Option<DateTime<Utc>>,
-    /// Soft-delete timestamp (never kept by retention cleanup).
-    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Ownership metadata for privacy-filtered records (private incidents / alerts).
@@ -462,28 +361,6 @@ pub struct NoteRecord {
     pub is_published: bool,
     /// Creator user UUID.
     pub created_by_user_id: Option<String>,
-}
-
-/// Feed item written for an incident/alert/episode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FeedItemRecord {
-    /// Feed row UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Parent record kind (`"Incident"`, `"Alert"`, etc.).
-    pub record_kind: String,
-    /// Parent record UUID.
-    pub record_id: String,
-    /// Human-readable feed summary markdown.
-    pub feed_info_in_markdown: String,
-    /// Optional credited user UUID (kept even for former project members).
-    pub user_id: Option<String>,
-    /// Event category.
-    pub event_type: String,
-    /// Created timestamp.
-    pub created_at: DateTime<Utc>,
 }
 
 /// Postmortem action item entity.

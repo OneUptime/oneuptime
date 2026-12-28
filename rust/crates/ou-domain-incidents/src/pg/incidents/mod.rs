@@ -11,25 +11,20 @@ pub(super) use super::{
     IN_ORDER, SYSTEM_ACTOR,
 };
 use crate::grouping::episode_in_the_way;
+pub(super) use crate::state::AlertRecord;
 pub(super) use crate::state::{
     AffectedResourceEntry, CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord,
-    EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord,
-    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StateTimelineRow, StatusPageSummary,
+    EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
+    MonitorSummary, NoteKind, NoteRecord, PostmortemActionItemRecord, PrivacyScope, ProjectRecord,
+    RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
 };
-pub(super) use crate::state::{AlertRecord, NumberSequenceConfig};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, NaiveDate, Utc};
 pub(super) use ou_db_pg::Slug;
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Value};
 pub(super) use sqlx::{PgPool, Postgres, Transaction};
-pub(super) use std::collections::HashMap;
 pub(super) use uuid::Uuid;
-
-/// The color Node gives a feed item it has no other color for (`Gray500`).
-pub(super) const FEED_COLOR: &str = "#6b7280";
 
 /// The color a state or severity this store writes is shown in, when it writes one: Node
 /// requires one (`color`), and the record of this crate carries none.
@@ -72,47 +67,6 @@ impl PgIncidentsStore {
 // Tables of each kind of record
 // ---------------------------------------------------------------------------------------
 
-/// The columns of a project that number one kind of record (`ProjectService`'s counter).
-pub(super) fn sequence_columns(kind: NumberKind) -> (&'static str, &'static str, &'static str) {
-    match kind {
-        NumberKind::Incident => (
-            "incidentCounter",
-            "incidentNumbersStartAt",
-            "incidentNumberPrefix",
-        ),
-        NumberKind::Alert => ("alertCounter", "alertNumbersStartAt", "alertNumberPrefix"),
-        NumberKind::ScheduledMaintenance => (
-            "scheduledMaintenanceCounter",
-            "scheduledMaintenanceNumbersStartAt",
-            "scheduledMaintenanceNumberPrefix",
-        ),
-        NumberKind::IncidentEpisode => (
-            "incidentEpisodeCounter",
-            "incidentEpisodeNumbersStartAt",
-            "incidentEpisodeNumberPrefix",
-        ),
-        NumberKind::AlertEpisode => (
-            "alertEpisodeCounter",
-            "alertEpisodeNumbersStartAt",
-            "alertEpisodeNumberPrefix",
-        ),
-        NumberKind::SecurityCase => (
-            "securityCaseCounter",
-            "securityCaseNumbersStartAt",
-            "securityCaseNumberPrefix",
-        ),
-    }
-}
-
-pub(super) const NUMBER_KINDS: [(NumberKind, &str); 6] = [
-    (NumberKind::Incident, "incident"),
-    (NumberKind::Alert, "alert"),
-    (NumberKind::ScheduledMaintenance, "scheduledMaintenance"),
-    (NumberKind::IncidentEpisode, "incidentEpisode"),
-    (NumberKind::AlertEpisode, "alertEpisode"),
-    (NumberKind::SecurityCase, "securityCase"),
-];
-
 /// A kind of state: its table, and the columns its flags are read from. A scheduled
 /// maintenance's states are scheduled, ongoing and resolved where the others' are created,
 /// acknowledged and resolved.
@@ -148,56 +102,6 @@ pub(super) fn state_table(kind: StateTimelineRecordKind) -> StateTable {
     }
 }
 
-/// A kind of record's state timeline: its table, its record's column, its state's column,
-/// and the record's table and current-state column.
-pub(super) struct TimelineTable {
-    pub(super) table: &'static str,
-    pub(super) record: &'static str,
-    pub(super) state: &'static str,
-    pub(super) parent: &'static str,
-    pub(super) parent_state: &'static str,
-}
-
-pub(super) fn timeline_table(kind: StateTimelineRecordKind) -> TimelineTable {
-    match kind {
-        StateTimelineRecordKind::Incident => TimelineTable {
-            table: "IncidentStateTimeline",
-            record: "incidentId",
-            state: "incidentStateId",
-            parent: "Incident",
-            parent_state: "currentIncidentStateId",
-        },
-        StateTimelineRecordKind::Alert => TimelineTable {
-            table: "AlertStateTimeline",
-            record: "alertId",
-            state: "alertStateId",
-            parent: "Alert",
-            parent_state: "currentAlertStateId",
-        },
-        StateTimelineRecordKind::IncidentEpisode => TimelineTable {
-            table: "IncidentEpisodeStateTimeline",
-            record: "incidentEpisodeId",
-            state: "incidentStateId",
-            parent: "IncidentEpisode",
-            parent_state: "currentIncidentStateId",
-        },
-        StateTimelineRecordKind::AlertEpisode => TimelineTable {
-            table: "AlertEpisodeStateTimeline",
-            record: "alertEpisodeId",
-            state: "alertStateId",
-            parent: "AlertEpisode",
-            parent_state: "currentAlertStateId",
-        },
-        StateTimelineRecordKind::ScheduledMaintenance => TimelineTable {
-            table: "ScheduledMaintenanceStateTimeline",
-            record: "scheduledMaintenanceId",
-            state: "scheduledMaintenanceStateId",
-            parent: "ScheduledMaintenance",
-            parent_state: "currentScheduledMaintenanceStateId",
-        },
-    }
-}
-
 /// A kind of episode's tables and columns.
 pub(super) struct EpisodeTable {
     pub(super) table: &'static str,
@@ -212,7 +116,8 @@ pub(super) struct EpisodeTable {
     pub(super) record_episode: &'static str,
     pub(super) owner_users: &'static str,
     pub(super) owner_teams: &'static str,
-    pub(super) timeline: StateTimelineRecordKind,
+    pub(super) timeline: &'static str,
+    pub(super) timeline_state: &'static str,
 }
 
 pub(super) fn episode_table(kind: EpisodeKind) -> EpisodeTable {
@@ -230,7 +135,8 @@ pub(super) fn episode_table(kind: EpisodeKind) -> EpisodeTable {
             record_episode: "incidentEpisodeId",
             owner_users: "IncidentEpisodeOwnerUser",
             owner_teams: "IncidentEpisodeOwnerTeam",
-            timeline: StateTimelineRecordKind::IncidentEpisode,
+            timeline: "IncidentEpisodeStateTimeline",
+            timeline_state: "incidentStateId",
         },
         EpisodeKind::Alert => EpisodeTable {
             table: "AlertEpisode",
@@ -245,7 +151,8 @@ pub(super) fn episode_table(kind: EpisodeKind) -> EpisodeTable {
             record_episode: "alertEpisodeId",
             owner_users: "AlertEpisodeOwnerUser",
             owner_teams: "AlertEpisodeOwnerTeam",
-            timeline: StateTimelineRecordKind::AlertEpisode,
+            timeline: "AlertEpisodeStateTimeline",
+            timeline_state: "alertStateId",
         },
     }
 }
@@ -300,62 +207,6 @@ pub(super) fn note_table(kind: NoteKind) -> NoteTable {
     }
 }
 
-/// A kind of record's feed: its table, its record's column, its event type's column, and
-/// the event type Node writes for a change of the record's state.
-pub(super) struct FeedTable {
-    pub(super) table: &'static str,
-    pub(super) record: &'static str,
-    pub(super) event_type: &'static str,
-    pub(super) state_changed: &'static str,
-}
-
-/// The feed of the record kind a feed item names (`"Incident"`, `"alert"`,
-/// `"IncidentEpisode"`...), in any case and with or without separators.
-pub(super) fn feed_table(record_kind: &str) -> Option<FeedTable> {
-    let kind: String = record_kind
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let table = match kind.as_str() {
-        "incident" => FeedTable {
-            table: "IncidentFeed",
-            record: "incidentId",
-            event_type: "incidentFeedEventType",
-            state_changed: "IncidentStateChanged",
-        },
-        "alert" => FeedTable {
-            table: "AlertFeed",
-            record: "alertId",
-            event_type: "alertFeedEventType",
-            state_changed: "AlertStateChanged",
-        },
-        "incidentepisode" => FeedTable {
-            table: "IncidentEpisodeFeed",
-            record: "incidentEpisodeId",
-            event_type: "incidentEpisodeFeedEventType",
-            state_changed: "EpisodeStateChanged",
-        },
-        "alertepisode" => FeedTable {
-            table: "AlertEpisodeFeed",
-            record: "alertEpisodeId",
-            event_type: "alertEpisodeFeedEventType",
-            state_changed: "EpisodeStateChanged",
-        },
-        "scheduledmaintenance" => FeedTable {
-            table: "ScheduledMaintenanceFeed",
-            record: "scheduledMaintenanceId",
-            event_type: "scheduledMaintenanceFeedEventType",
-            state_changed: "ScheduledMaintenanceStateChanged",
-        },
-        _ => return None,
-    };
-    Some(table)
-}
-
-/// The state-changed event type this crate writes (`"StateChanged"`), as each feed names it.
-pub(super) const STATE_CHANGED: &str = "StateChanged";
-
 // ---------------------------------------------------------------------------------------
 // Rows as they are read
 // ---------------------------------------------------------------------------------------
@@ -374,14 +225,6 @@ impl IncidentsStore for PgIncidentsStore {
         self.upsert_project_impl(project).await
     }
 
-    async fn take_next_number(
-        &self,
-        project_id: &str,
-        kind: NumberKind,
-    ) -> Result<(i64, Option<String>), DomainError> {
-        self.take_next_number_impl(project_id, kind).await
-    }
-
     async fn list_states(
         &self,
         project_id: &str,
@@ -396,29 +239,6 @@ impl IncidentsStore for PgIncidentsStore {
         state: StateDefinition,
     ) -> Result<(), DomainError> {
         self.upsert_state_impl(record_kind, state).await
-    }
-
-    async fn list_timeline_rows(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-    ) -> Result<Vec<StateTimelineRow>, DomainError> {
-        self.list_timeline_rows_impl(record_kind, record_id).await
-    }
-
-    async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError> {
-        self.save_timeline_row_impl(row).await
-    }
-
-    async fn set_record_current_state(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        state_id: &str,
-        resolved_at: Option<DateTime<Utc>>,
-    ) -> Result<(), DomainError> {
-        self.set_record_current_state_impl(record_kind, record_id, state_id, resolved_at)
-            .await
     }
 
     async fn get_incident(&self, incident_id: &str) -> Result<Option<IncidentRecord>, DomainError> {
@@ -496,18 +316,6 @@ impl IncidentsStore for PgIncidentsStore {
 
     async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError> {
         self.upsert_note_impl(note).await
-    }
-
-    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError> {
-        self.append_feed_items_impl(items).await
-    }
-
-    async fn list_feed_items(
-        &self,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<FeedItemRecord>, DomainError> {
-        self.list_feed_items_impl(record_kind, record_id).await
     }
 
     async fn list_action_items(

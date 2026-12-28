@@ -2,7 +2,7 @@
 
 use super::{columns, id_of, is_set, moment_of, object, project_of, read, refuse};
 use crate::sla::IncidentSlaEngine;
-use crate::state::{StateDefinition, StateTimelineRecordKind, StateTimelineRow};
+use crate::state::{StateDefinition, StateTimelineRow};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::relation_id::read_consistent;
@@ -203,7 +203,7 @@ async fn start_from_rule(
             ("incidentId", json!(incident_id)),
             ("projectId", json!(project_id)),
         ]),
-        &["_id", "startsAt", "incidentStateId"],
+        &["startsAt", "incidentStateId"],
         Some(("startsAt", "ASC")),
     )
     .await?;
@@ -235,22 +235,9 @@ async fn start_from_rule(
     let rows: Vec<StateTimelineRow> = timeline
         .iter()
         .filter_map(|row| {
-            let state_id = id_of(row, "incidentStateId");
-            let is_created_state = states
-                .iter()
-                .any(|state| state.id.eq_ignore_ascii_case(&state_id) && state.is_created_state);
             Some(StateTimelineRow {
-                id: id_of(row, "_id"),
-                project_id: project_id.to_string(),
-                record_kind: StateTimelineRecordKind::Incident,
-                record_id: incident_id.to_string(),
-                state_id,
-                state_name: String::new(),
-                is_created_state,
-                is_resolved_state: false,
+                state_id: id_of(row, "incidentStateId"),
                 starts_at: time_of(row, "startsAt")?,
-                ends_at: None,
-                deleted_at: None,
             })
         })
         .collect();

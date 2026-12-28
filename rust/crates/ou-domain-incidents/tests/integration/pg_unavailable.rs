@@ -114,10 +114,6 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
     let incident = StateTimelineRecordKind::Incident;
     assert!(incidents.list_states(bad, incident).await?.is_empty());
     assert!(incidents
-        .list_timeline_rows(incident, bad)
-        .await?
-        .is_empty());
-    assert!(incidents
         .get_episode(EpisodeKind::Incident, bad)
         .await?
         .is_none());

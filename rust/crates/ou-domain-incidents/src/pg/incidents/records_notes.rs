@@ -14,45 +14,17 @@ impl PgIncidentsStore {
         let Some(id) = uuid_of(project_id) else {
             return Ok(None);
         };
-        let sequences: Vec<String> = NUMBER_KINDS
-            .iter()
-            .map(|(kind, name)| {
-                let (counter, starts_at, prefix) = sequence_columns(*kind);
-                format!(
-                    r#"'{name}', jsonb_build_array(p."{counter}", p."{starts_at}", p."{prefix}")"#
-                )
-            })
-            .collect();
-        let sql = format!(
-            r#"SELECT jsonb_build_object('id', p."_id", 'name', p."name", 'enableAi', p."enableAi",
+        let sql = r#"SELECT jsonb_build_object('id', p."_id", 'name', p."name", 'enableAi', p."enableAi",
                 'aiContext', p."aiContext",
                 'limitIncidentsToOneEpisode', p."limitIncidentsToOneEpisode",
                 'limitAlertsToOneEpisode', p."limitAlertsToOneEpisode",
                 'disableOnCallNotificationFallback', p."disableOnCallNotificationFallback",
-                'requirePhoneMethodForOnCall', COALESCE(p."requirePhoneMethodForOnCall", false),
-                'sequences', jsonb_build_object({}))
-            FROM "Project" p WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
-            sequences.join(", ")
-        );
-        let Some(row) = self.one(&sql, id).await? else {
+                'requirePhoneMethodForOnCall', COALESCE(p."requirePhoneMethodForOnCall", false))
+            FROM "Project" p WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#;
+        let Some(row) = self.one(sql, id).await? else {
             return Ok(None);
         };
         let row: ProjectRow = decode(row)?;
-        let sequences = NUMBER_KINDS
-            .iter()
-            .filter_map(|(kind, name)| {
-                row.sequences
-                    .get(*name)
-                    .map(|(counter, starts_at, prefix)| {
-                        let config = NumberSequenceConfig {
-                            counter: *counter,
-                            starts_at: *starts_at,
-                            prefix: prefix.clone(),
-                        };
-                        (*kind, config)
-                    })
-            })
-            .collect();
         Ok(Some(ProjectRecord {
             id: row.id,
             name: row.name,
@@ -60,7 +32,6 @@ impl PgIncidentsStore {
             ai_context: row.ai_context,
             limit_incidents_to_one_episode: row.limit_incidents_to_one_episode,
             limit_alerts_to_one_episode: row.limit_alerts_to_one_episode,
-            sequences,
             is_on_call_fallback_enabled: !row.disable_on_call_notification_fallback,
             require_phone_method_for_on_call: row.require_phone_method_for_on_call,
         }))
@@ -71,7 +42,6 @@ impl PgIncidentsStore {
         project: ProjectRecord,
     ) -> Result<(), DomainError> {
         let id = id_to_write(&project.id)?;
-        let mut tx = self.begin().await?;
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "enableAi", "aiContext",
                    "limitIncidentsToOneEpisode", "limitAlertsToOneEpisode",
@@ -96,59 +66,10 @@ impl PgIncidentsStore {
         .bind(!project.is_on_call_fallback_enabled)
         .bind(project.require_phone_method_for_on_call)
         .bind(SYSTEM_ACTOR)
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await
         .map_err(failed)?;
-        // A kind the project keeps no counter for is a counter at 0 with no prefix, as its
-        // columns are kept for every project.
-        let none = NumberSequenceConfig {
-            counter: 0,
-            starts_at: None,
-            prefix: None,
-        };
-        for (kind, _) in NUMBER_KINDS {
-            let config = project.sequences.get(&kind).unwrap_or(&none);
-            let (counter, starts_at, prefix) = sequence_columns(kind);
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "Project" SET "{counter}" = $2, "{starts_at}" = $3, "{prefix}" = $4
-                   WHERE "_id" = $1"#
-            )))
-            .bind(id)
-            .bind(i32::try_from(config.counter).unwrap_or(i32::MAX))
-            .bind(
-                config
-                    .starts_at
-                    .map(|n| i32::try_from(n).unwrap_or(i32::MAX)),
-            )
-            .bind(&config.prefix)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        }
-        tx.commit().await.map_err(failed)
-    }
-
-    /// `ProjectService`'s counter: one statement takes the next number of a kind, so two
-    /// records made at once never share one.
-    pub(super) async fn take_next_number_impl(
-        &self,
-        project_id: &str,
-        kind: NumberKind,
-    ) -> Result<(i64, Option<String>), DomainError> {
-        let not_found = || DomainError::NotFound("Project not found.".to_string());
-        let id = uuid_of(project_id).ok_or_else(not_found)?;
-        let (counter, starts_at, prefix) = sequence_columns(kind);
-        let taken: Option<(i32, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0))
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
-        )))
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        let (number, prefix) = taken.ok_or_else(not_found)?;
-        Ok((i64::from(number), prefix))
+        Ok(())
     }
 
     pub(super) async fn list_states_impl(
@@ -219,108 +140,6 @@ impl PgIncidentsStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(())
-    }
-
-    pub(super) async fn list_timeline_rows_impl(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-    ) -> Result<Vec<StateTimelineRow>, DomainError> {
-        let Some(id) = uuid_of(record_id) else {
-            return Ok(Vec::new());
-        };
-        let tl = timeline_table(record_kind);
-        let st = state_table(record_kind);
-        let kind = serde_json::to_value(record_kind).map_err(super::super::undecodable)?;
-        let sql = format!(
-            r#"SELECT jsonb_build_object('id', t."_id", 'projectId', t."projectId",
-                   'recordKind', $2::jsonb, 'recordId', t."{record}", 'stateId', t."{state}",
-                   'stateName', COALESCE(s."name", ''),
-                   'isCreatedState', COALESCE(s."{created}", false),
-                   'isResolvedState', COALESCE(s."isResolvedState", false),
-                   'startsAt', COALESCE(t."startsAt", t."createdAt"), 'endsAt', t."endsAt",
-                   'deletedAt', t."deletedAt")
-               FROM "{table}" t LEFT JOIN "{states}" s ON s."_id" = t."{state}"
-               WHERE t."{record}" = $1 AND t."deletedAt" IS NULL
-               ORDER BY COALESCE(t."startsAt", t."createdAt"), t."endsAt" NULLS LAST, t."_id""#,
-            record = tl.record,
-            state = tl.state,
-            table = tl.table,
-            states = st.table,
-            created = st.created,
-        );
-        let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id)
-            .bind(kind)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        decode_all(rows)
-    }
-
-    pub(super) async fn save_timeline_row_impl(
-        &self,
-        row: StateTimelineRow,
-    ) -> Result<(), DomainError> {
-        let tl = timeline_table(row.record_kind);
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "{state}", "startsAt",
-                   "endsAt", "deletedAt", "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 1, '{SYSTEM_ACTOR}', now(), now())
-               ON CONFLICT ("_id") DO UPDATE SET "{state}" = EXCLUDED."{state}",
-                   "startsAt" = EXCLUDED."startsAt", "endsAt" = EXCLUDED."endsAt",
-                   "deletedAt" = EXCLUDED."deletedAt", "version" = "{table}"."version" + 1,
-                   "updatedAt" = now()"#,
-            table = tl.table,
-            record = tl.record,
-            state = tl.state,
-        )))
-        .bind(id_to_write(&row.id)?)
-        .bind(id_to_write(&row.project_id)?)
-        .bind(id_to_write(&row.record_id)?)
-        .bind(id_to_write(&row.state_id)?)
-        .bind(row.starts_at)
-        .bind(row.ends_at)
-        .bind(row.deleted_at)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
-    }
-
-    pub(super) async fn set_record_current_state_impl(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        state_id: &str,
-        resolved_at: Option<DateTime<Utc>>,
-    ) -> Result<(), DomainError> {
-        let tl = timeline_table(record_kind);
-        let is_episode = matches!(
-            record_kind,
-            StateTimelineRecordKind::IncidentEpisode | StateTimelineRecordKind::AlertEpisode
-        );
-        let resolved = if is_episode {
-            r#", "resolvedAt" = $3"#
-        } else {
-            ""
-        };
-        let sql = format!(
-            r#"UPDATE "{parent}" SET "{column}" = $2{resolved}, "updatedAt" = now(),
-                   "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            parent = tl.parent,
-            column = tl.parent_state,
-        );
-        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(id_to_write(record_id)?)
-            .bind(id_to_write(state_id)?);
-        let query = if is_episode {
-            query.bind(resolved_at)
-        } else {
-            query
-        };
-        query.execute(&self.pool).await.map_err(failed)?;
         Ok(())
     }
 
@@ -908,84 +727,6 @@ impl PgIncidentsStore {
         let files = ids_to_write(&note.attachment_ids)?;
         replace_links(&mut tx, t.files, t.file_note, "fileId", id, &files).await?;
         tx.commit().await.map_err(failed)
-    }
-
-    pub(super) async fn append_feed_items_impl(
-        &self,
-        items: Vec<FeedItemRecord>,
-    ) -> Result<(), DomainError> {
-        let mut tx = self.begin().await?;
-        for item in items {
-            let feed = feed_table(&item.record_kind).ok_or_else(|| {
-                DomainError::BadData(format!("{} has no feed.", item.record_kind))
-            })?;
-            let event_type = if item.event_type == STATE_CHANGED {
-                feed.state_changed.to_string()
-            } else {
-                item.event_type.clone()
-            };
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "feedInfoInMarkdown",
-                       "{event}", "displayColor", "userId", "postedAt", "version",
-                       "createdByActorType", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $8, $8)"#,
-                table = feed.table,
-                record = feed.record,
-                event = feed.event_type,
-            )))
-            .bind(id_to_write(&item.id)?)
-            .bind(id_to_write(&item.project_id)?)
-            .bind(id_to_write(&item.record_id)?)
-            .bind(&item.feed_info_in_markdown)
-            .bind(fit(&event_type, 100))
-            .bind(FEED_COLOR)
-            .bind(optional_id(item.user_id.as_deref())?)
-            .bind(item.created_at)
-            .bind(SYSTEM_ACTOR)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        }
-        tx.commit().await.map_err(failed)
-    }
-
-    pub(super) async fn list_feed_items_impl(
-        &self,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<FeedItemRecord>, DomainError> {
-        let (Some(feed), Some(id)) = (feed_table(record_kind), uuid_of(record_id)) else {
-            return Ok(Vec::new());
-        };
-        let sql = format!(
-            r#"SELECT jsonb_build_object('id', f."_id", 'projectId', f."projectId",
-                   'recordId', f."{record}", 'feedInfoInMarkdown', f."feedInfoInMarkdown",
-                   'userId', f."userId", 'eventType', f."{event}",
-                   'createdAt', COALESCE(f."postedAt", f."createdAt"))
-               FROM "{table}" f WHERE f."{record}" = $1 AND f."deletedAt" IS NULL
-               ORDER BY f."createdAt", f.xmin::text::bigint, f."_id""#,
-            record = feed.record,
-            event = feed.event_type,
-            table = feed.table,
-        );
-        let rows: Vec<FeedRow> = decode_all(self.all(&sql, id).await?)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| FeedItemRecord {
-                id: row.id,
-                project_id: row.project_id,
-                record_kind: record_kind.to_string(),
-                record_id: row.record_id,
-                feed_info_in_markdown: row.feed_info_in_markdown,
-                user_id: row.user_id,
-                event_type: if row.event_type == feed.state_changed {
-                    STATE_CHANGED.to_string()
-                } else {
-                    row.event_type
-                },
-                created_at: row.created_at,
-            })
-            .collect())
     }
 
     pub(super) async fn list_action_items_impl(

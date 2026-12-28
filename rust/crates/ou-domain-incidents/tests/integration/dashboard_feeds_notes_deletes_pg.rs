@@ -1,7 +1,6 @@
 //! Comprehensive live PostgreSQL regression tests for Epic #14394 Wave 3 Worker 3G:
 //! - `#14421` Finding 2: `POST /incident/active/get-list` & `/incident/active/count` parity
 //! - `#14421` Finding 3: Activity feeds across all 6 feed tables + `ou_jobs` follow-up enqueues
-//!   + `StateTimelineEngine` wiring `create_state_change_feed_items`
 //! - `#14421` Finding 4: `PublicNoteHooks` approval gating on all 3 public note tables
 //! - `#14421` Finding 5: Postmortem hooks (`IncidentPostmortemVersion`, `IncidentPostmortemComment`,
 //!   `IncidentPostmortemActionItem`)
@@ -45,10 +44,7 @@ use ou_domain_incidents::state::{
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, StateTimelineRecordKind, SystemClock,
     UndeliveredNotificationDispatcher,
 };
-use ou_domain_incidents::state_timeline::{
-    only_state_delete_message, StateTimelineEngine, StateTransitionRequest,
-    StateTransitionSideEffects,
-};
+use ou_domain_incidents::state_timeline::only_state_delete_message;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::ServerEmailEnvironmentReading;
@@ -973,21 +969,18 @@ async fn activity_feeds_follow_up_queues_and_internal_notes() -> TestResult {
         assert!(count > 0, "expected feed rows in {feed_tbl} for {rec_id}");
     }
 
-    // 3. `StateTimelineEngine::transition_state` writes feed item via `create_state_change_feed_items`.
-    let pg_store: Arc<dyn IncidentsStore> = Arc::new(PgIncidentsStore::new(pool.clone()));
-    let engine = StateTimelineEngine::new(Arc::clone(&pg_store), Arc::new(SystemClock));
-    engine
-        .transition_state(
-            StateTransitionRequest {
-                project_id: project_id.to_string(),
-                record_kind: StateTimelineRecordKind::Alert,
-                record_id: alert_id.clone(),
-                target_state_id: states.alert_ack.to_string(),
-                starts_at: Some(Utc::now() + Duration::seconds(3)),
-                is_grouping_rule_reopen: false,
-                side_effects: StateTransitionSideEffects::default(),
-            },
-            &props,
+    // 3. A change of an alert's state is told in the alert's feed.
+    service
+        .create_with(
+            table("AlertStateTimeline")?,
+            CreateBy::new(
+                row(json!({
+                    "projectId": project_id.to_string(),
+                    "alertId": &alert_id,
+                    "alertStateId": states.alert_ack.to_string(),
+                })),
+                props.clone(),
+            ),
         )
         .await?;
     let alert_feed_events: Vec<String> = sqlx::query_scalar(
@@ -998,7 +991,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes() -> TestResult {
     .await?;
     assert!(
         alert_feed_events.iter().any(|e| e == "AlertStateChanged"),
-        "expected AlertStateChanged from StateTimelineEngine; got {alert_feed_events:?}"
+        "{alert_feed_events:?}"
     );
 
     // 4. `POST /api/incident-episode-member/add-incidents-to-episode` enqueues `EpisodeMembersAddedPost`.
@@ -1035,7 +1028,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes() -> TestResult {
     let auth_hdr = format!("Bearer {token}");
     let ep_router = build_router(IncidentsDomainState::new(
         resolver,
-        Arc::clone(&pg_store),
+        Arc::new(PgIncidentsStore::new(pool.clone())),
         Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None)),
         Arc::new(ReferenceAiDraftProvider),
         Arc::new(ReferenceTranscriptProvider::default()),

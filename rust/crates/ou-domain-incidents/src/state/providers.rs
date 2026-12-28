@@ -501,6 +501,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Returns all recorded outbound dispatches.
+    #[cfg(any(test, feature = "testing"))]
     pub fn sent(&self) -> Vec<DispatchedNotification> {
         self.sent.read().clone()
     }

@@ -28,13 +28,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
     /// Upserts a project record.
     async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError>;
-    /// Atomically allocates the next counter value for `(project_id, kind)`:
-    /// `GREATEST(counter + 1, COALESCE(startsAt, 0))` and returns `(counter, prefix)`.
-    async fn take_next_number(
-        &self,
-        project_id: &str,
-        kind: NumberKind,
-    ) -> Result<(i64, Option<String>), DomainError>;
 
     /// Lists ordered state definitions for `(project_id, record_kind)`.
     async fn list_states(
@@ -47,23 +40,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
         &self,
         record_kind: StateTimelineRecordKind,
         state: StateDefinition,
-    ) -> Result<(), DomainError>;
-
-    /// Lists live (non-deleted) timeline rows for `(record_kind, record_id)`.
-    async fn list_timeline_rows(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-    ) -> Result<Vec<StateTimelineRow>, DomainError>;
-    /// Inserts or updates a timeline row.
-    async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError>;
-    /// Updates the current state ID on the parent record.
-    async fn set_record_current_state(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        state_id: &str,
-        resolved_at: Option<DateTime<Utc>>,
     ) -> Result<(), DomainError>;
 
     /// Loads an incident by UUID.
@@ -115,15 +91,6 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Option<NoteRecord>, DomainError>;
     /// Upserts a note.
     async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError>;
-
-    /// Appends one or more feed items (server writes skip membership validation).
-    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError>;
-    /// Lists feed items for `(record_kind, record_id)`.
-    async fn list_feed_items(
-        &self,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<FeedItemRecord>, DomainError>;
 
     /// Lists action items for an incident.
     async fn list_action_items(
@@ -217,14 +184,12 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
 pub struct InMemoryIncidentsStore {
     projects: RwLock<HashMap<String, ProjectRecord>>,
     states: RwLock<HashMap<(String, StateTimelineRecordKind), Vec<StateDefinition>>>,
-    timelines: RwLock<HashMap<(StateTimelineRecordKind, String), Vec<StateTimelineRow>>>,
     incidents: RwLock<HashMap<String, IncidentRecord>>,
     alerts: RwLock<HashMap<String, AlertRecord>>,
     episodes: RwLock<HashMap<(EpisodeKind, String), EpisodeRecord>>,
     episode_members: RwLock<Vec<EpisodeMemberRecord>>,
     files: RwLock<HashMap<String, FileRecord>>,
     notes: RwLock<HashMap<(NoteKind, String), NoteRecord>>,
-    feeds: RwLock<Vec<FeedItemRecord>>,
     action_items: RwLock<HashMap<String, PostmortemActionItemRecord>>,
     video_calls: RwLock<HashMap<String, IncidentVideoCallRecord>>,
     affected_resources: RwLock<Vec<AffectedResourceEntry>>,
@@ -297,29 +262,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
         Ok(())
     }
 
-    async fn take_next_number(
-        &self,
-        project_id: &str,
-        kind: NumberKind,
-    ) -> Result<(i64, Option<String>), DomainError> {
-        let mut projects = self.projects.write();
-        let proj = projects
-            .get_mut(&project_id.to_lowercase())
-            .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
-        let seq = proj
-            .sequences
-            .entry(kind)
-            .or_insert_with(|| NumberSequenceConfig {
-                counter: 0,
-                starts_at: None,
-                prefix: None,
-            });
-        // Exact Postgres SQL semantics: GREATEST(counter + 1, COALESCE(startsAt, 0))
-        let next = (seq.counter + 1).max(seq.starts_at.unwrap_or(0));
-        seq.counter = next;
-        Ok((next, seq.prefix.clone()))
-    }
-
     async fn list_states(
         &self,
         project_id: &str,
@@ -350,88 +292,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
             *existing = state;
         } else {
             list.push(state);
-        }
-        Ok(())
-    }
-
-    async fn list_timeline_rows(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-    ) -> Result<Vec<StateTimelineRow>, DomainError> {
-        let mut rows: Vec<StateTimelineRow> = self
-            .timelines
-            .read()
-            .get(&(record_kind, record_id.to_lowercase()))
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.deleted_at.is_none())
-            .collect();
-        rows.sort_by(|a, b| {
-            a.starts_at
-                .cmp(&b.starts_at)
-                .then_with(|| match (a.ends_at, b.ends_at) {
-                    (None, None) => std::cmp::Ordering::Equal,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (Some(x), Some(y)) => x.cmp(&y),
-                })
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        Ok(rows)
-    }
-
-    async fn save_timeline_row(&self, mut row: StateTimelineRow) -> Result<(), DomainError> {
-        row.id = row.id.to_lowercase();
-        row.record_id = row.record_id.to_lowercase();
-        row.project_id = row.project_id.to_lowercase();
-        row.state_id = row.state_id.to_lowercase();
-        let mut guard = self.timelines.write();
-        let rows = guard
-            .entry((row.record_kind, row.record_id.clone()))
-            .or_default();
-        if let Some(existing) = rows.iter_mut().find(|r| r.id == row.id) {
-            *existing = row;
-        } else {
-            rows.push(row);
-        }
-        Ok(())
-    }
-
-    async fn set_record_current_state(
-        &self,
-        record_kind: StateTimelineRecordKind,
-        record_id: &str,
-        state_id: &str,
-        resolved_at: Option<DateTime<Utc>>,
-    ) -> Result<(), DomainError> {
-        let rid = record_id.to_lowercase();
-        let sid = state_id.to_lowercase();
-        match record_kind {
-            StateTimelineRecordKind::Incident => {
-                if let Some(inc) = self.incidents.write().get_mut(&rid) {
-                    inc.current_incident_state_id = sid;
-                }
-            }
-            StateTimelineRecordKind::Alert => {
-                if let Some(alert) = self.alerts.write().get_mut(&rid) {
-                    alert.current_alert_state_id = sid;
-                }
-            }
-            StateTimelineRecordKind::IncidentEpisode => {
-                if let Some(ep) = self.episodes.write().get_mut(&(EpisodeKind::Incident, rid)) {
-                    ep.current_state_id = sid;
-                    ep.resolved_at = resolved_at;
-                }
-            }
-            StateTimelineRecordKind::AlertEpisode => {
-                if let Some(ep) = self.episodes.write().get_mut(&(EpisodeKind::Alert, rid)) {
-                    ep.current_state_id = sid;
-                    ep.resolved_at = resolved_at;
-                }
-            }
-            StateTimelineRecordKind::ScheduledMaintenance => {}
         }
         Ok(())
     }
@@ -585,31 +445,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
             .write()
             .insert((note.kind, note.id.clone()), note);
         Ok(())
-    }
-
-    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError> {
-        let mut guard = self.feeds.write();
-        for mut item in items {
-            item.project_id = item.project_id.to_lowercase();
-            item.record_id = item.record_id.to_lowercase();
-            guard.push(item);
-        }
-        Ok(())
-    }
-
-    async fn list_feed_items(
-        &self,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<FeedItemRecord>, DomainError> {
-        let rid = record_id.to_lowercase();
-        Ok(self
-            .feeds
-            .read()
-            .iter()
-            .filter(|f| f.record_kind == record_kind && f.record_id == rid)
-            .cloned()
-            .collect())
     }
 
     async fn list_action_items(

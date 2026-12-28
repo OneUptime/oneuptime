@@ -18,10 +18,9 @@ use ou_domain_incidents::schedule_math::{
     RotationUnit, WallClockTime, WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
-    CallSummaryStatus, DomainError, FeedItemRecord, HolidayCalendarRecord, IncidentsStore,
-    MonitorSummary, NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep,
-    PostmortemActionItemRecord, PrivacyScope, StateDefinition, StateTimelineRecordKind,
-    StateTimelineRow, StoredScheduleLayer, StoredScheduleLayerUser,
+    CallSummaryStatus, DomainError, HolidayCalendarRecord, IncidentsStore, MonitorSummary,
+    NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep, PostmortemActionItemRecord,
+    PrivacyScope, StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser,
 };
 use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioAccountSource as _};
 use serde_json::{json, Value};
@@ -199,12 +198,6 @@ async fn an_incident_node_wrote_is_read_by_rust() -> TestResult {
         names,
         [("Identified", true, false), ("Resolved", false, true)]
     );
-    let lines = store
-        .list_timeline_rows(StateTimelineRecordKind::Incident, INCIDENT)
-        .await?;
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].state_id, CREATED);
-    assert_eq!(lines[0].starts_at, at(2026, 6, 1, 10)?);
 
     let note = store
         .get_note(NoteKind::IncidentInternalNote, NOTE)
@@ -594,72 +587,23 @@ async fn a_project_s_twilio_config_node_wrote_is_an_account_rust_signs_with() ->
     Ok(())
 }
 
-const MAINTENANCE: &str = "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f";
 const SCHEDULED: &str = "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f";
 const ONGOING: &str = "c3d4e5f6-a7b8-4c9d-8e1f-2a3b4c5d6e7f";
 const COMPLETED: &str = "c4d5e6f7-a8b9-4cad-9e2f-3a4b5c6d7e8f";
-const POSTPONED: &str = "c5d6e7f8-a9ba-4cbd-8e3f-4a5b6c7d8e9f";
-const LINE: &str = "c6d7e8f9-aabb-4ccd-9e4f-5a6b7c8d9eaf";
-const ALERT: &str = "d1e2f3a4-b5c6-4d7e-8f9a-0b1c2d3e4f5a";
-const ALERT_CREATED: &str = "d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f6a";
-const ALERT_SEV: &str = "d3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f7a";
-const INCIDENT_EPISODE: &str = "d4e5f6a7-b8c9-4dae-9f2a-3b4c5d6e7f8a";
-const ALERT_EPISODE: &str = "d5e6f7a8-b9ca-4dbe-8f3a-4b5c6d7e8f9a";
 
-/// A feed item of a state change, as the state timeline writes one.
-fn state_change(
-    id: &str,
-    record_kind: &str,
-    record_id: &str,
-) -> Result<FeedItemRecord, Box<dyn std::error::Error>> {
-    Ok(FeedItemRecord {
-        id: id.to_string(),
-        project_id: PROJECT.to_string(),
-        record_kind: record_kind.to_string(),
-        record_id: record_id.to_string(),
-        feed_info_in_markdown: "Moved on.".to_string(),
-        user_id: None,
-        event_type: "StateChanged".to_string(),
-        created_at: at(2026, 6, 2, 2)?,
-    })
-}
-
-/// A maintenance event's states and lines are Node's (`ScheduledMaintenanceState`: scheduled
-/// is where it starts, ongoing where it is worked on), and each record's feed is a table of its
-/// own, a state change in that table's words.
+/// A maintenance event's states are Node's (`ScheduledMaintenanceState`): scheduled is where it
+/// starts, ongoing where it is worked on.
 #[tokio::test]
-async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> TestResult {
+async fn a_maintenance_event_s_states_are_node_s() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     node_writes_a_project(&pool).await?;
-    // ScheduledMaintenanceStateService and ScheduledMaintenanceService.create, an alert and
-    // the episodes their services write.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order",
                "isScheduledState", "isOngoingState", "isResolvedState", "version", "createdByActorType",
                "createdAt", "updatedAt")
            VALUES ('{SCHEDULED}', '{PROJECT}', 'Scheduled', 'scheduled', '#6b7280', 1, true, false, false, 1, 'System', now(), now()),
                   ('{ONGOING}', '{PROJECT}', 'Ongoing', 'ongoing', '#f59e0b', 2, false, true, false, 1, 'System', now(), now()),
-                  ('{COMPLETED}', '{PROJECT}', 'Completed', 'completed', '#16a34a', 3, false, false, true, 1, 'System', now(), now());
-           INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug",
-               "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "version", "createdByActorType",
-               "createdAt", "updatedAt")
-           VALUES ('{MAINTENANCE}', '{PROJECT}', 'Database upgrade', 'database-upgrade', '{SCHEDULED}',
-               '2026-06-02T01:00:00Z', '2026-06-02T03:00:00Z', 1, 'User', now(), now());
-           INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState",
-               "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{ALERT_CREATED}', '{PROJECT}', 'Created', '#dc2626', 1, true, 1, 'System', now(), now());
-           INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{ALERT_SEV}', '{PROJECT}', 'High', 'high', '#dc2626', 1, 1, 'System', now(), now());
-           INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId",
-               "version", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{ALERT}', '{PROJECT}', 'CPU is high', '{ALERT_CREATED}', '{ALERT_SEV}', 1, 'System', now(), now());
-           INSERT INTO "IncidentEpisode" ("_id", "projectId", "title", "currentIncidentStateId", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{INCIDENT_EPISODE}', '{PROJECT}', 'Checkout outage', '{CREATED}', 1, 'System', now(), now());
-           INSERT INTO "AlertEpisode" ("_id", "projectId", "title", "currentAlertStateId", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-           VALUES ('{ALERT_EPISODE}', '{PROJECT}', 'CPU storm', '{ALERT_CREATED}', 1, 'System', now(), now());"#
+                  ('{COMPLETED}', '{PROJECT}', 'Completed', 'completed', '#16a34a', 3, false, false, true, 1, 'System', now(), now());"#
     )))
     .execute(&pool)
     .await?;
@@ -685,135 +629,6 @@ async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> T
             ("Completed", false, false, true)
         ]
     );
-    // A state Rust adds comes last, with a slug of its name.
-    store
-        .upsert_state(
-            kind,
-            StateDefinition {
-                id: POSTPONED.to_string(),
-                project_id: PROJECT.to_string(),
-                name: "Postponed".to_string(),
-                order: None,
-                is_created_state: false,
-                is_acknowledged_state: false,
-                is_resolved_state: false,
-            },
-        )
-        .await?;
-    let (slug, order): (String, i16) = sqlx::query_as(
-        r#"SELECT "slug", "order" FROM "ScheduledMaintenanceState" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(POSTPONED)
-    .fetch_one(&pool)
-    .await?;
-    // `Slug.getSlug`: its name's words and a number of its own.
-    let number = slug
-        .strip_prefix("postponed-")
-        .ok_or("not the name's slug")?;
-    assert!(!number.is_empty() && number.chars().all(|c| c.is_ascii_digit()));
-    assert_eq!(order, 4);
-
-    // Its lines, and the state it is in, in Node's columns.
-    store
-        .save_timeline_row(StateTimelineRow {
-            id: LINE.to_string(),
-            project_id: PROJECT.to_string(),
-            record_kind: kind,
-            record_id: MAINTENANCE.to_string(),
-            state_id: ONGOING.to_string(),
-            state_name: String::new(),
-            is_created_state: false,
-            is_resolved_state: false,
-            starts_at: at(2026, 6, 2, 1)?,
-            ends_at: None,
-            deleted_at: None,
-        })
-        .await?;
-    store
-        .set_record_current_state(kind, MAINTENANCE, ONGOING, None)
-        .await?;
-    let lines = store.list_timeline_rows(kind, MAINTENANCE).await?;
-    let lines: Vec<(&str, DateTime<Utc>)> = lines
-        .iter()
-        .map(|line| (line.state_name.as_str(), line.starts_at))
-        .collect();
-    assert_eq!(lines, [("Ongoing", at(2026, 6, 2, 1)?)]);
-    let current: String = sqlx::query_scalar(
-        r#"SELECT "currentScheduledMaintenanceStateId"::text FROM "ScheduledMaintenance"
-           WHERE "_id" = $1::uuid"#,
-    )
-    .bind(MAINTENANCE)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(current, ONGOING);
-
-    // Each record's feed, a state change in its own words, read back as a state change.
-    let feeds = [
-        (
-            "ScheduledMaintenance",
-            MAINTENANCE,
-            "ScheduledMaintenanceFeed",
-            "scheduledMaintenanceId",
-            "scheduledMaintenanceFeedEventType",
-            "ScheduledMaintenanceStateChanged",
-        ),
-        (
-            "alert",
-            ALERT,
-            "AlertFeed",
-            "alertId",
-            "alertFeedEventType",
-            "AlertStateChanged",
-        ),
-        (
-            "Incident Episode",
-            INCIDENT_EPISODE,
-            "IncidentEpisodeFeed",
-            "incidentEpisodeId",
-            "incidentEpisodeFeedEventType",
-            "EpisodeStateChanged",
-        ),
-        (
-            "alert-episode",
-            ALERT_EPISODE,
-            "AlertEpisodeFeed",
-            "alertEpisodeId",
-            "alertEpisodeFeedEventType",
-            "EpisodeStateChanged",
-        ),
-    ];
-    for (n, (record_kind, record_id, table, record, event, words)) in feeds.into_iter().enumerate()
-    {
-        let id = format!("e{n}111111-1111-4111-8111-111111111111");
-        store
-            .append_feed_items(vec![state_change(&id, record_kind, record_id)?])
-            .await?;
-        let stored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "{event}" FROM "{table}" WHERE "{record}" = $1::uuid"#
-        )))
-        .bind(record_id)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(stored, words);
-        let listed = store.list_feed_items(record_kind, record_id).await?;
-        let listed: Vec<(&str, &str)> = listed
-            .iter()
-            .map(|item| (item.id.as_str(), item.event_type.as_str()))
-            .collect();
-        assert_eq!(listed, [(id.as_str(), "StateChanged")]);
-    }
-    // A record with no feed is refused, and nothing of its batch is written.
-    let refused = store
-        .append_feed_items(vec![
-            state_change("e9111111-1111-4111-8111-111111111111", "Alert", ALERT)?,
-            state_change("e9222222-2222-4222-8222-222222222222", "Monitor", ALERT)?,
-        ])
-        .await;
-    assert_eq!(
-        refused,
-        Err(DomainError::BadData("Monitor has no feed.".to_string()))
-    );
-    assert_eq!(store.list_feed_items("Alert", ALERT).await?.len(), 1);
     Ok(())
 }
 

@@ -13,7 +13,6 @@ use ou_db_pg::heap_future::boxed;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fmt;
-use std::hash::Hash;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -25,36 +24,14 @@ struct KeyLock {
 }
 
 /// One lock per key: made when first asked for, dropped once nobody holds or waits for it.
-pub struct RecordLocks<K> {
-    locks: Mutex<HashMap<K, KeyLock>>,
-}
+#[derive(Default)]
+struct RecordLocks(Mutex<HashMap<String, KeyLock>>);
 
-impl<K> fmt::Debug for RecordLocks<K> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RecordLocks")
-            .field("keys", &self.locks.lock().len())
-            .finish()
-    }
-}
-
-impl<K> Default for RecordLocks<K> {
-    fn default() -> Self {
-        Self {
-            locks: Mutex::new(HashMap::new()),
-        }
-    }
-}
-
-impl<K: Eq + Hash + Clone> RecordLocks<K> {
-    /// No lock yet.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
+impl RecordLocks {
     /// Waits for `key`'s lock, and holds it until the guard is dropped.
-    pub async fn lock(&self, key: K) -> RecordLockGuard<'_, K> {
+    async fn lock(&self, key: String) -> RecordLockGuard<'_> {
         let lock = {
-            let mut locks = self.locks.lock();
+            let mut locks = self.0.lock();
             let entry = locks.entry(key.clone()).or_insert_with(|| KeyLock {
                 lock: Arc::new(AsyncMutex::new(())),
                 users: 0,
@@ -71,32 +48,17 @@ impl<K: Eq + Hash + Clone> RecordLocks<K> {
         held.guard = Some(lock.lock_owned().await);
         held
     }
-
-    /// Whether somebody holds `key`'s lock, or waits for it, now.
-    pub fn is_held(&self, key: &K) -> bool {
-        self.locks.lock().contains_key(key)
-    }
-
-    /// How many keys have a lock now: held, or waited for.
-    pub fn len(&self) -> usize {
-        self.locks.lock().len()
-    }
-
-    /// Whether no key has a lock now.
-    pub fn is_empty(&self) -> bool {
-        self.locks.lock().is_empty()
-    }
 }
 
 /// A key's lock, held (or waited for, until [`RecordLocks::lock`] returns it). Dropping it lets
 /// go of the lock, and drops the key's lock once nobody else holds or waits for it.
-pub struct RecordLockGuard<'a, K: Eq + Hash + Clone> {
-    locks: &'a RecordLocks<K>,
-    key: K,
+struct RecordLockGuard<'a> {
+    locks: &'a RecordLocks,
+    key: String,
     guard: Option<OwnedMutexGuard<()>>,
 }
 
-impl<K: Eq + Hash + Clone> fmt::Debug for RecordLockGuard<'_, K> {
+impl fmt::Debug for RecordLockGuard<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RecordLockGuard")
             .field("is_held", &self.guard.is_some())
@@ -104,10 +66,10 @@ impl<K: Eq + Hash + Clone> fmt::Debug for RecordLockGuard<'_, K> {
     }
 }
 
-impl<K: Eq + Hash + Clone> Drop for RecordLockGuard<'_, K> {
+impl Drop for RecordLockGuard<'_> {
     fn drop(&mut self) {
         self.guard = None;
-        let mut locks = self.locks.locks.lock();
+        let mut locks = self.locks.0.lock();
         // Each holder and waiter was counted under the map's lock as it came: with none left,
         // whoever comes next finds the key gone, and makes its lock afresh.
         let users = locks.get_mut(&self.key).map_or(0, |entry| {
@@ -130,7 +92,7 @@ static FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 const LEFT_ALONE: Duration = Duration::from_secs(5);
 
 /// This process's part of every [`RecordLock`], by its name in Valkey.
-static IN_THIS_PROCESS: LazyLock<RecordLocks<String>> = LazyLock::new(RecordLocks::new);
+static IN_THIS_PROCESS: LazyLock<RecordLocks> = LazyLock::new(RecordLocks::default);
 
 /// Takes every [`RecordLock`] in Valkey too from now on, so that the servers of an installation
 /// wait for each other. The app says so once, as it starts. A process that is never told has no
@@ -218,7 +180,7 @@ impl AmongServers {
 pub(crate) struct RecordLock {
     /// Held while Valkey's is waited for and until that is given back, so the changes of one
     /// server stand in line here, and only one of them asks Valkey.
-    here: Option<RecordLockGuard<'static, String>>,
+    here: Option<RecordLockGuard<'static>>,
     among_servers: Option<AmongServers>,
 }
 
@@ -299,6 +261,35 @@ mod tests {
             Ok(lock) => server.release(&lock).await.is_ok(),
             Err(_) => false,
         }
+    }
+
+    /// Kept while somebody holds or waits for it and let go of after, the locks of a server do not
+    /// pile up for as long as it runs (#13875).
+    #[tokio::test]
+    async fn a_lock_is_kept_while_held_or_waited_for_and_let_go_after() -> TestResult {
+        let locks = RecordLocks::default();
+        let kept = || locks.0.lock().len();
+        let lock = |key: &str| locks.lock(key.to_string());
+
+        let first = timeout(LET_THROUGH, lock("a")).await?;
+        // Nobody else waits for another record's.
+        let other = timeout(LET_THROUGH, lock("b")).await?;
+        assert_eq!(kept(), 2);
+        drop(other);
+
+        let second = lock("a");
+        tokio::pin!(second);
+        assert!(timeout(HELD_UP, &mut second).await.is_err());
+        // The holder lets go; the lock is kept for the one waiting.
+        drop(first);
+        assert_eq!(kept(), 1);
+        let second = timeout(LET_THROUGH, &mut second).await?;
+        // A wait given up on leaves nothing behind.
+        assert!(timeout(HELD_UP, lock("a")).await.is_err());
+        assert_eq!(kept(), 1);
+        drop(second);
+        assert_eq!(kept(), 0);
+        Ok(())
     }
 
     #[tokio::test]

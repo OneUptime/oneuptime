@@ -3,10 +3,11 @@
 //! answer says what is missing and why, and it can be sent again on its own.
 
 use crate::on_call_world::{
-    run_sql, signed_in, without_links, Kind, OnCallWorld, Severity, State, TestResult, ADA, PROJECT,
+    member, run_sql, signed_in, without_links, Kind, OnCallWorld, Severity, State, TestResult, ADA,
+    PROJECT,
 };
 use chrono::{Duration, Utc};
-use ou_db_pg::{find_table, CreateBy, DbError};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
@@ -172,9 +173,20 @@ impl World {
         record: Uuid,
         parts: &[Part],
     ) -> TestResult<Option<DbError>> {
+        self.change_as(signed_in(ADA), of, record, parts).await
+    }
+
+    /// The same for a request by `by`.
+    async fn change_as(
+        &self,
+        by: InteractionProps,
+        of: Record,
+        record: Uuid,
+        parts: &[Part],
+    ) -> TestResult<Option<DbError>> {
         let (timeline, record_column, state_column) = of.timeline();
         let row = json!({ "projectId": PROJECT, record_column: record, state_column: of.next() });
-        let mut change = CreateBy::new(object(row), signed_in(ADA));
+        let mut change = CreateBy::new(object(row), by);
         for part in parts {
             let name = part.names().0.to_string();
             change.misc_data_props.insert(name, json!(part.text()));
@@ -253,6 +265,45 @@ async fn a_change_says_which_part_of_it_was_not_saved_and_why() -> TestResult {
         assert_eq!(w.change(of, record, &parts).await?, None, "{of:?}");
         for part in parts {
             assert_eq!(w.kept(of, record, part).await?, [part.text()], "{of:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A change of state is refused whole when its author may not write a part of it.
+#[tokio::test]
+async fn a_change_with_a_part_its_author_may_not_write_changes_nothing() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    for of in RECORDS {
+        let (timeline, record_column, _) = of.timeline();
+        let read_parent = match of {
+            Record::Of(Kind::Incident) => "ReadProjectIncident",
+            Record::Of(Kind::Alert) => "ReadAlert",
+            Record::Of(Kind::IncidentEpisode) => "ReadIncidentEpisode",
+            Record::Of(Kind::AlertEpisode) => "ReadAlertEpisode",
+            Record::Event => "ReadProjectScheduledMaintenance",
+        };
+        let may_move = member(ADA, &[read_parent, &format!("Create{timeline}")]);
+        for part in of.parts() {
+            let what = format!("{of:?}: {part:?}");
+            let record = w.open(of).await?;
+            let answer = w.change_as(may_move.clone(), of, record, &[part]).await?;
+            let may_not = match part {
+                Part::RootCause => "update the root cause",
+                Part::PublicNote => "add a public note",
+                Part::PrivateNote => "add an internal note",
+            };
+            let said = format!("You do not have permission to {may_not} with this state change.");
+            assert_eq!(answer, Some(DbError::NotAuthorized(said)), "{what}");
+            assert!(!w.is_changed(of, record).await?, "{what}");
+            assert!(w.kept(of, record, part).await?.is_empty(), "{what}");
+            let lines =
+                format!(r#"SELECT COUNT(*) FROM "{timeline}" WHERE "{record_column}" = $1"#);
+            let lines: i64 = sqlx::query_scalar(AssertSqlSafe(lines))
+                .bind(record)
+                .fetch_one(&w.0.pool)
+                .await?;
+            assert_eq!(lines, 1, "{what}");
         }
     }
     Ok(())
