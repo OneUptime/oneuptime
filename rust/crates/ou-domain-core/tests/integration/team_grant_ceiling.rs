@@ -1052,3 +1052,188 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
     an_invitation_is_accepted_only_by_the_person_invited(&scene(&shared).await?).await?;
     a_membership_is_left_only_through_its_delete(&scene(&shared).await?).await
 }
+
+async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
+    world: &World,
+) -> TestResult {
+    let (l1, l2) = (&world.l1, &world.l2);
+    let team_exists = |team_id: &str| {
+        let team_id = team_id.to_string();
+        let pool = world.pool.clone();
+        async move {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "Team" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+            )
+            .bind(&team_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok::<bool, Box<dyn std::error::Error>>(count == 1)
+        }
+    };
+    let member_count = |team_id: &str| {
+        let team_id = team_id.to_string();
+        let pool = world.pool.clone();
+        async move {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "deletedAt" IS NULL"#,
+            )
+            .bind(&team_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok::<i64, Box<dyn std::error::Error>>(count)
+        }
+    };
+    let delete_team = |token: &str, team_id: &str| {
+        let (name, value) = signed_in(token);
+        let uri = format!("/api/team/{team_id}");
+        async move { ask(world, Method::DELETE, &uri, (name, &value), json!({})).await }
+    };
+
+    // 1. A Project Admin cannot delete a custom team that blocks a permission they do not hold.
+    let readers = team(world, "Readers", true, &[allow("ReadProjectIncident")]).await?;
+    let quiet = team(world, "Quiet", true, &[block("ReadProjectIncident")]).await?;
+    let (_, member) = person_with_id(world, &[]).await?;
+    join(world, &member, &readers).await?;
+    join(world, &member, &quiet).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+
+    let refused = delete_team(&admin, &quiet).await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
+    assert!(team_exists(&quiet).await?);
+    assert_eq!(member_count(&quiet).await?, 1);
+
+    // 2. A Project Admin (who also holds DeleteProjectMonitor) cannot delete a custom blocking
+    // team they belong to in order to lift their own block.
+    let no_delete = team(world, "NoDelete", true, &[block("DeleteProjectMonitor")]).await?;
+    let (blocked_admin_token, blocked_admin_id) = person_with_id(
+        world,
+        &[allow("ProjectAdmin"), allow("DeleteProjectMonitor")],
+    )
+    .await?;
+    join(world, &blocked_admin_id, &no_delete).await?;
+
+    let self_refused = delete_team(&blocked_admin_token, &no_delete).await?;
+    assert_refused(
+        &self_refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot delete the NoDelete team: it blocks Delete Monitor for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
+    assert!(team_exists(&no_delete).await?);
+    assert_eq!(member_count(&no_delete).await?, 1);
+
+    // 3. A DeleteProjectTeam holder limited to label l1 cannot delete teams blocking l2 or All.
+    let block_l2 = team(
+        world,
+        "BlockL2",
+        true,
+        &[Row {
+            block: true,
+            ..on_labels("MonitorViewer", &[l2])
+        }],
+    )
+    .await?;
+    let block_all = team(world, "BlockAll", true, &[block("MonitorViewer")]).await?;
+    let limited_deleter = person(
+        world,
+        &[
+            allow("DeleteProjectTeam"),
+            allow("ReadProjectTeam"),
+            on_labels("MonitorViewer", &[l1]),
+        ],
+    )
+    .await?;
+    for (tid, expected_team) in [(&block_l2, "BlockL2"), (&block_all, "BlockAll")] {
+        let refused = delete_team(&limited_deleter, tid).await?;
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!(
+                "You cannot delete the {expected_team} team: it blocks Monitor Viewer for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block."
+            ),
+        );
+        assert!(team_exists(tid).await?);
+    }
+
+    // 4. Even when a team blocks ProjectOwner, neither the blocked ProjectOwner nor a ProjectAdmin
+    // can delete it (and POST /api/team/{id}/delete-item is refused by the same guard).
+    let clipped_owner_team = team(world, "ClippedOwner", true, &[block("ProjectOwner")]).await?;
+    let (clipped_owner_token, clipped_owner_id) =
+        person_with_id(world, &[allow("ProjectOwner"), allow("DeleteProjectTeam")]).await?;
+    join(world, &clipped_owner_id, &clipped_owner_team).await?;
+    let owner_refused = delete_team(&clipped_owner_token, &clipped_owner_team).await?;
+    assert_eq!(
+        owner_refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        owner_refused.body
+    );
+    let admin_vs_clipped = delete_team(&admin, &clipped_owner_team).await?;
+    assert_refused(
+        &admin_vs_clipped,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot delete the ClippedOwner team: it blocks Project Owner for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
+    let (admin_hdr, admin_val) = signed_in(&admin);
+    let delete_item_refused = ask(
+        world,
+        Method::POST,
+        &format!("/api/team/{quiet}/delete-item"),
+        (admin_hdr, &admin_val),
+        json!({}),
+    )
+    .await?;
+    assert_refused(
+        &delete_item_refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot delete the Quiet team: it blocks Read Incident for its members, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
+    assert!(team_exists(&clipped_owner_team).await?);
+    assert_eq!(member_count(&clipped_owner_team).await?, 1);
+    assert!(team_exists(&quiet).await?);
+    assert_eq!(member_count(&quiet).await?, 1);
+
+    // 5. A DeleteProjectTeam holder who DOES hold unblocked MonitorViewer (All) can delete a
+    // custom team that only blocks MonitorViewer on l1.
+    let block_l1 = team(
+        world,
+        "BlockL1",
+        true,
+        &[Row {
+            block: true,
+            ..on_labels("MonitorViewer", &[l1])
+        }],
+    )
+    .await?;
+    let broad_deleter = person(
+        world,
+        &[
+            allow("DeleteProjectTeam"),
+            allow("ReadProjectTeam"),
+            allow("MonitorViewer"),
+        ],
+    )
+    .await?;
+    let allowed = delete_team(&broad_deleter, &block_l1).await?;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    assert!(!team_exists(&block_l1).await?);
+
+    // 6. An unblocked Project Owner can delete any custom blocking team.
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let removed = delete_team(&owner, &quiet).await?;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    assert!(!team_exists(&quiet).await?);
+    assert_eq!(member_count(&quiet).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them_over_api() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(&scene(&shared).await?).await
+}

@@ -9,6 +9,7 @@ use crate::service_references::table_named;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::grant_ceiling;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::query::written_boolean;
 use ou_db_pg::typed_values::email;
@@ -616,12 +617,35 @@ impl ModelHooks for TeamBuiltInProtectionHooks {
         }
 
         let mut deletable_ids = Vec::new();
+        let mut teams_by_project: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for team in &teams {
             if team.get("isTeamDeleteable").and_then(Value::as_bool) == Some(false) {
                 return Err(DbError::BadData(BUILT_IN_TEAM_DELETE_MESSAGE.to_string()));
             }
             if let Some(tid) = team.get("_id").and_then(relation_id::read) {
+                if !delete_by.props.is_root && !delete_by.props.is_master_admin {
+                    let pid = team
+                        .get("projectId")
+                        .and_then(relation_id::read)
+                        .ok_or_else(|| {
+                            DbError::NotAuthorized(
+                                grant_ceiling::TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE.to_string(),
+                            )
+                        })?;
+                    teams_by_project.entry(pid).or_default().push(tid.clone());
+                }
                 deletable_ids.push(tid);
+            }
+        }
+        if !delete_by.props.is_root && !delete_by.props.is_master_admin {
+            for (project_id, team_ids) in &teams_by_project {
+                grant_ceiling::assert_can_delete_teams_with_blocks(
+                    ctx.service,
+                    team_ids,
+                    project_id,
+                    &delete_by.props,
+                )
+                .await?;
             }
         }
         if !deletable_ids.is_empty() {
