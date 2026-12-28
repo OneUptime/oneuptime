@@ -11,7 +11,7 @@ use object_store::gcp::GoogleCloudStorageBuilder;
 use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
-use object_store::{ObjectStore, PutPayload};
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -250,7 +250,8 @@ impl BlobStore {
                 let mut builder = AmazonS3Builder::new()
                     .with_bucket_name(bucket)
                     .with_region(region)
-                    .with_allow_http(true);
+                    .with_allow_http(true)
+                    .with_disable_bulk_delete(true);
                 if let Some(ep) = endpoint {
                     builder = builder.with_endpoint(ep);
                 }
@@ -351,7 +352,7 @@ impl BlobStore {
         let meta = self.inner.head(&path).await?;
         Ok(BlobMeta {
             key: key.to_string(),
-            size: meta.size,
+            size: usize::try_from(meta.size).unwrap_or(usize::MAX),
             e_tag: meta.e_tag,
             last_modified_unix_secs: Some(meta.last_modified.timestamp()),
         })
@@ -377,7 +378,7 @@ impl BlobStore {
             .into_iter()
             .map(|m| BlobMeta {
                 key: m.location.to_string(),
-                size: m.size,
+                size: usize::try_from(m.size).unwrap_or(usize::MAX),
                 e_tag: m.e_tag,
                 last_modified_unix_secs: Some(m.last_modified.timestamp()),
             })

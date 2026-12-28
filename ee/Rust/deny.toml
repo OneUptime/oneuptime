@@ -13,7 +13,11 @@ all-features = true
 [advisories]
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
-ignore = []
+ignore = [
+    # chrono is pulled in transitively by sqlx, tiberius, and oracledb (plus workspace crates)
+    # with no drop-in upstream replacement yet. Tracked for future migration to jiff.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is pulled in by sqlx/tiberius/oracledb with no drop-in upgrade available yet" },
+]
 
 [licenses]
 confidence-threshold = 0.8

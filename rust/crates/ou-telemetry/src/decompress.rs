@@ -405,7 +405,9 @@ fn decompress_zstd_frames(
             rest = after_skippable_frame(rest)?;
         } else {
             validate_zstd_window(rest, max_window_bytes)?;
-            let mut decoder = StreamingDecoder::new(&mut rest).map_err(invalid_stream)?;
+            let mut decoder =
+                StreamingDecoder::new_with_max_window_size(&mut rest, max_window_bytes)
+                    .map_err(invalid_stream)?;
             read_bounded(&mut decoder, &mut out, limit)?;
             // ruzstd reads a frame's checksum but leaves checking it to the caller.
             let frame = decoder.into_frame_decoder();

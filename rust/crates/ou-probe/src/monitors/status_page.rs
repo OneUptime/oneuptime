@@ -18,9 +18,11 @@ use chrono::{DateTime, Utc};
 use http::Method;
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::js::date as js_date;
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -983,9 +985,8 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
     let mut capturing_description = false;
     let mut recent_items = Vec::new();
 
-    let mut buf = Vec::new();
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
             Ok(Event::DocType(_)) => {
                 return Err(ParsePayloadError::XmlSafety(
                     "Remote XML response contains an unsupported declaration.".to_string(),
@@ -1004,7 +1005,7 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                         "status feed XML exceeded maximum depth limit".to_string(),
                     ));
                 }
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
+                let tag = e.local_name().into_inner().to_ascii_lowercase();
                 if depth == 1 && provider.is_none() {
                     provider = match tag.as_str() {
                         "rss" => Some(ExternalStatusPageProviderType::Rss),
@@ -1044,7 +1045,7 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
+                let tag = e.local_name().into_inner().to_ascii_lowercase();
                 if tag == "item" || tag == "entry" {
                     let title = item_title.trim().to_string();
                     let date = item_date.trim().to_string();
@@ -1084,7 +1085,7 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                 depth = depth.saturating_sub(1);
             }
             Ok(Event::Text(t)) if in_item => {
-                let text = t.unescape().map(|s| s.into_owned()).unwrap_or_default();
+                let text = t.xml10_content();
                 match current_tag.as_str() {
                     "title" => item_title.push_str(&text),
                     "pubdate" | "updated" | "published" if capturing_date => {
@@ -1096,15 +1097,34 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                     _ => {}
                 }
             }
+            Ok(Event::GeneralRef(r)) if in_item => {
+                let resolved = match r.resolve_char_ref() {
+                    Ok(Some(ch)) => Some(Cow::Owned(ch.to_string())),
+                    Ok(None) => resolve_xml_entity(&r.xml10_content()).map(Cow::Borrowed),
+                    Err(_) => None,
+                };
+                if let Some(text) = resolved {
+                    match current_tag.as_str() {
+                        "title" => item_title.push_str(&text),
+                        "pubdate" | "updated" | "published" if capturing_date => {
+                            item_date.push_str(&text);
+                        }
+                        "description" | "summary" | "content" if capturing_description => {
+                            item_description.push_str(&text);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Ok(Event::CData(c)) if in_item => {
-                let text = String::from_utf8_lossy(c.as_ref());
+                let text = c.as_ref();
                 match current_tag.as_str() {
-                    "title" => item_title.push_str(&text),
+                    "title" => item_title.push_str(text),
                     "pubdate" | "updated" | "published" if capturing_date => {
-                        item_date.push_str(&text);
+                        item_date.push_str(text);
                     }
                     "description" | "summary" | "content" if capturing_description => {
-                        item_description.push_str(&text);
+                        item_description.push_str(text);
                     }
                     _ => {}
                 }
@@ -1113,7 +1133,6 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
             Err(_) => return Err(ParsePayloadError::NotStatusFeed),
             _ => {}
         }
-        buf.clear();
     }
 
     Ok(ParsedFeedContents {
@@ -2890,6 +2909,31 @@ mod tests {
         assert_eq!(ou_res.component_statuses[1].status, "under_maintenance");
         assert_eq!(ou_res.active_incident_count, 1);
 
+        Ok(())
+    }
+
+    #[test]
+    fn xml_status_feed_decodes_entities_and_char_refs() -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let pub_date = now.to_rfc2822();
+        let rss = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Status</title>
+  <item>
+    <title>API &amp; Auth&#x20;Outage</title>
+    <description>Impact on EU &lt;primary&gt; &apos;edge&apos;</description>
+    <pubDate>{pub_date}</pubDate>
+  </item>
+</channel></rss>"#
+        );
+        let parsed = parse_xml_feed(&rss, now).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(parsed.provider, ExternalStatusPageProviderType::Rss);
+        assert_eq!(parsed.recent_items.len(), 1);
+        assert_eq!(parsed.recent_items[0].title, "API & Auth Outage");
+        assert_eq!(
+            parsed.recent_items[0].description.as_deref(),
+            Some("Impact on EU <primary> 'edge'")
+        );
         Ok(())
     }
 }

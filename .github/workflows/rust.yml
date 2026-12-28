@@ -143,7 +143,7 @@ jobs:
 
       - name: Audit dependencies and licenses with cargo-deny
         working-directory: rust
-        run: cargo deny check bans licenses sources
+        run: cargo deny --locked check bans licenses sources advisories
 
   # Compiles every workspace test binary once with coverage instrumentation
   # and packages one nextest archive per test part (#21818). The six shards
@@ -1010,7 +1010,7 @@ jobs:
       # for the workspace's own crates.
       - name: Audit dependencies and licenses with cargo-deny
         working-directory: ee/Rust
-        run: cargo deny check bans licenses sources
+        run: cargo deny --locked check bans licenses sources advisories
 
   # The Enterprise Edition's Rust tests, against the datastores the job above
   # tests rust/ against, started the same way. Every line of the workspace's

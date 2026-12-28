@@ -159,7 +159,7 @@ indexmap = "2"
 # release, so `cargo update -p jiff-tzdb` brings it up to date (#14528).
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat", "perf-inline"] }
 jiff-tzdb = "1.0"
-ruzstd = "0.8"
+ruzstd = "0.9"
 md-5 = "0.10"
 memchr = "2"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
@@ -170,7 +170,7 @@ mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-
 moxcms = "0.8"
 # The workspace's own: see `[patch.crates-io]`.
 native-tls = "0.2"
-object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
+object_store = { version = "0.14", features = ["aws", "gcp", "azure"] }
 # The TLS of the server's connections to others (ou-tls), as Node's was OpenSSL's. Built from the
 # source openssl-src carries, so tests, CI and every image have the same one. A security release of
 # OpenSSL is taken with `cargo update -p openssl-src`. The lock file names 400.0.3 (OpenSSL 4.0.4):
@@ -180,7 +180,7 @@ oracledb = { version = "26.0.0-beta.7", features = ["chrono"] }
 parking_lot = "0.12"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-quick-xml = "0.37"
+quick-xml = "0.42"
 rand = "0.8"
 # The threads that compile the script engine (ou-js-engine), which wasmtime brings anyway.
 rayon = "1"

@@ -34,7 +34,7 @@ ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-schema-ir.workspace = true
 rand.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true

@@ -15,7 +15,7 @@ use axum::Router;
 use chrono::{TimeZone, Utc};
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjectPath;
-use object_store::ObjectStore;
+use object_store::{ObjectStore, ObjectStoreExt};
 use ou_ops::offsite::{
     copy_backup, decrypt_config_bytes, encrypt_config_bytes, encrypted_config_name, file_made_at,
     parse_destination, redact_secrets, test_destination, upload_file_to_s3_with_chunk_size,
