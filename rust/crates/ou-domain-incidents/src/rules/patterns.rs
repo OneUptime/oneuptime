@@ -95,8 +95,21 @@ mod tests {
                 false,
             ),
             ("MatchesPattern", "*api*", "checkout api is down", true),
-            // A wildcard is one of the whole text.
+            // A wildcard is one of the whole text, with a star anywhere in it (#21647).
             ("MatchesPattern", "*api", "checkout api is down", false),
+            ("MatchesPattern", "api-*-prod", "api-eu-prod", true),
+            ("MatchesPattern", "api-*-prod", "api-prod", true),
+            ("MatchesPattern", "api-*-prod", "x-api-eu-prod", false),
+            ("MatchesPattern", "db*timeout", "db1 timeout", true),
+            ("MatchesPattern", "web-0* down", "web-01 is down", true),
+            (
+                "MatchesPattern",
+                "payments*timeout*",
+                "payments api timeout on 3",
+                true,
+            ),
+            ("DoesNotMatchPattern", "api-*-prod", "api-eu-prod", false),
+            ("DoesNotMatchPattern", "api-*-prod", "api-eu-staging", true),
             ("DoesNotMatchPattern", "*test*", "test: db timeout", false),
             ("DoesNotMatchPattern", "*test*", "db timeout", true),
             ("MatchesPattern", r"(?<host>db\d+)", "db1 is down", true),

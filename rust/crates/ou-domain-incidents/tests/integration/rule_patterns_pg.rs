@@ -22,10 +22,14 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What a rule asks of a text, a text, and whether the rule is for it. It asks with an operator and
 /// a value; with no operator, the value is a pattern in the columns rules had before conditions.
-const LINES: [(&str, &str, &str, bool); 10] = [
+const LINES: [(&str, &str, &str, bool); 14] = [
     ("MatchesPattern", r"\bapi\b", "Checkout API is down", true),
     ("", r"\bapi\b", "checkout api is down", true),
     ("MatchesPattern", "*api*", "checkout api is down", true),
+    ("MatchesPattern", "api-*-prod", "api-7-prod", true),
+    ("", "api-*-prod", "api-eu-prod", true),
+    ("DoesNotMatchPattern", "api-*-prod", "api-7-prod", false),
+    ("DoesNotMatchPattern", "api-*-prod", "api-7-staging", true),
     (
         "MatchesPattern",
         "*security*",

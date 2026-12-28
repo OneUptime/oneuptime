@@ -14,7 +14,6 @@ use crate::rule_matching::escape_reg_exp;
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::Value;
-use std::sync::Arc;
 
 /// How much of a pattern a refusal quotes (`MAX_QUOTED_PATTERN_LENGTH`): a rule's pattern
 /// column holds 500.
@@ -36,32 +35,45 @@ pub enum NoAnswer {
     NotAsked,
 }
 
-/// `pattern` as every rule reads one, without regard to case: the regular expression it is or,
-/// where it is none, the `*` wildcard of the whole value.
-fn compiled(pattern: &str) -> Result<Arc<JsRegExp>, LinearRefusal> {
-    match linear_regexp(pattern, "i") {
-        Err(LinearRefusal::Syntax(_)) if pattern.contains('*') => {
-            linear_regexp(&wildcard_as_regex(pattern), "i")
-        }
-        compiled => compiled,
-    }
-}
-
 /// A `*` wildcard as a regular expression of the whole value, each `*` a run of any text.
 fn wildcard_as_regex(wildcard: &str) -> String {
     let literals: Vec<String> = wildcard.split('*').map(escape_reg_exp).collect();
     format!("^{}$", literals.join("[\\s\\S]*"))
 }
 
+/// Runs `regex` against `value` for its first match, mapping budget exhaustion to
+/// [`NoAnswer::Stopped`].
+fn first_match(regex: &JsRegExp, value: &str) -> Result<bool, NoAnswer> {
+    regex
+        .match_ranges_up_to(value, 1)
+        .map(|first| !first.is_empty())
+        .map_err(|_| NoAnswer::Stopped)
+}
+
 /// Whether `value` matches `pattern`, in time that grows with the value alone. The first match
-/// answers it, whatever comes after.
+/// answers it, whatever comes after. A pattern is tried as a regular expression first and, when
+/// it contains `*` and is not a regular expression the matcher refuses, as a whole-value `*`
+/// wildcard too (so mid-pattern stars such as `api-*-prod` work like leading stars such as
+/// `*api*`, #21647).
 pub fn ask_pattern(pattern: &str, value: &str) -> Result<bool, NoAnswer> {
-    let asked = in_time(Some(value), || {
-        let regex = compiled(pattern).map_err(|_| NoAnswer::CannotRun)?;
-        let first = regex.match_ranges_up_to(value, 1);
-        first
-            .map(|first| !first.is_empty())
-            .map_err(|_| NoAnswer::Stopped)
+    let asked = in_time(Some(value), || match linear_regexp(pattern, "i") {
+        Ok(regex) => {
+            if first_match(&regex, value)? {
+                return Ok(true);
+            }
+            if pattern.contains('*') {
+                if let Ok(wildcard) = linear_regexp(&wildcard_as_regex(pattern), "i") {
+                    return first_match(&wildcard, value);
+                }
+            }
+            Ok(false)
+        }
+        Err(LinearRefusal::Syntax(_)) if pattern.contains('*') => {
+            let wildcard =
+                linear_regexp(&wildcard_as_regex(pattern), "i").map_err(|_| NoAnswer::CannotRun)?;
+            first_match(&wildcard, value)
+        }
+        Err(_) => Err(NoAnswer::CannotRun),
     });
     let answer = asked.unwrap_or(Err(NoAnswer::NotAsked));
     if matches!(answer, Err(NoAnswer::Stopped | NoAnswer::NotAsked)) {
@@ -334,6 +346,15 @@ mod tests {
             ("aXb", "*.b", false),
             ("one two three", "*one*three", true),
             ("one two three", "*two*one*", false),
+            // A star in the middle is also read as a whole-value wildcard (#21647).
+            ("api-7-prod", "api-*-prod", true),
+            ("api-eu-prod", "api-*-prod", true),
+            ("api-prod", "api-*-prod", true),
+            ("x-api-7-prod", "api-*-prod", false),
+            ("db1 timeout", "db*timeout", true),
+            ("web-01 is down", "web-0* down", true),
+            ("payments api timeout on 3", "payments*timeout*", true),
+            ("prod and more", "prod *", true),
         ] {
             assert_eq!(
                 ask_pattern(pattern, value),
