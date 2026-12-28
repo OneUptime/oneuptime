@@ -956,7 +956,7 @@ async fn complete_admin_consent(
     let user_teams: Option<Value> = sqlx::query_scalar(
         r#"SELECT "miscData"->'availableTeams' FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = 'MicrosoftTeams'
-             AND "deletedAt" IS NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
            LIMIT 1"#,
     )
     .bind(project)

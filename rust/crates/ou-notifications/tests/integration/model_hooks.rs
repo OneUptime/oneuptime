@@ -19,6 +19,7 @@ use ou_testkit::CapturedLog;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -497,5 +498,250 @@ async fn deleting_video_call_connection_revokes_oauth_when_last_connection_goes(
     );
 
     server.abort();
+    Ok(())
+}
+
+/// Strips `#[cfg(test)]` sections from Rust source text using brace depth so a static guard scans
+/// production code without false positives from test fixtures.
+fn strip_cfg_test_sections(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed == "#[cfg(test)]" {
+            i += 1;
+            let mut depth = 0i32;
+            let mut saw_brace = false;
+            while i < lines.len() {
+                let line = lines[i];
+                for ch in line.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        saw_brace = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                i += 1;
+                if saw_brace && depth <= 0 {
+                    break;
+                }
+                if !saw_brace && line.trim_end().ends_with(';') {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push_str(lines[i]);
+        out.push('\n');
+        i += 1;
+    }
+    out
+}
+
+/// Extracts string literals (`r#"..."#` and `"..."`) containing `"WorkspaceUserAuthToken"` that
+/// represent raw SQL `SELECT` or `UPDATE` statements.
+fn workspace_user_auth_token_sql_queries(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut queries = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Raw string literal: r#"..."# (with 1+ `#` delimiters)
+        if bytes[i] == b'r' && i + 1 < bytes.len() && bytes[i + 1] == b'#' {
+            let mut hashes = 0usize;
+            while i + 1 + hashes < bytes.len() && bytes[i + 1 + hashes] == b'#' {
+                hashes += 1;
+            }
+            if i + 1 + hashes < bytes.len() && bytes[i + 1 + hashes] == b'"' {
+                let start = i + 2 + hashes;
+                let mut end_marker = String::with_capacity(hashes + 1);
+                end_marker.push('"');
+                for _ in 0..hashes {
+                    end_marker.push('#');
+                }
+                if let Some(rel) = source[start..].find(&end_marker) {
+                    let lit = &source[start..start + rel];
+                    if is_workspace_user_auth_token_read_or_update(lit) {
+                        queries.push(lit.to_string());
+                    }
+                    i = start + rel + end_marker.len();
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    queries
+}
+
+fn is_workspace_user_auth_token_read_or_update(sql: &str) -> bool {
+    if !sql.contains(r#""WorkspaceUserAuthToken""#) {
+        return false;
+    }
+    let upper = sql.to_ascii_uppercase();
+    (upper.contains("SELECT ") || upper.contains("SELECT\n") || upper.contains("UPDATE "))
+        && !upper.contains("INSERT INTO")
+        && !upper.contains("DELETE FROM")
+}
+
+fn filters_created_by_user_id_is_null(sql: &str) -> bool {
+    let normalized = sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    normalized.contains(r#""createdbyuserid" is null"#)
+}
+
+fn is_cfg_test_submodule(path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == "tests") {
+        return true;
+    }
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let needle = format!("mod {stem};");
+    for candidate in [parent.join("mod.rs"), parent.join("lib.rs")] {
+        let Ok(parent_src) = std::fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let mut saw_cfg_test = false;
+        for line in parent_src.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed == "#[cfg(test)]" {
+                saw_cfg_test = true;
+                continue;
+            }
+            if trimmed.starts_with("#[") {
+                continue;
+            }
+            if trimmed == needle && saw_cfg_test {
+                return true;
+            }
+            saw_cfg_test = false;
+        }
+    }
+    false
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_raw_sql_workspace_user_auth_token_query_filters_created_by_user_id_is_null() -> TestResult
+{
+    // Self-check that the scanner catches unfiltered queries and accepts aliased/unqualified ones.
+    let bad_sample = r####"
+        let _ = sqlx::query(
+            r#"SELECT "userId" FROM "WorkspaceUserAuthToken" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+        );
+    "####;
+    let bad_queries = workspace_user_auth_token_sql_queries(bad_sample);
+    assert_eq!(bad_queries.len(), 1);
+    assert!(!filters_created_by_user_id_is_null(&bad_queries[0]));
+
+    let good_sample = r####"
+        let _ = sqlx::query(
+            r#"SELECT u."userId" FROM "WorkspaceUserAuthToken" u WHERE u."createdByUserId" IS NULL AND u."deletedAt" IS NULL"#
+        );
+    "####;
+    let good_queries = workspace_user_auth_token_sql_queries(good_sample);
+    assert_eq!(good_queries.len(), 1);
+    assert!(filters_created_by_user_id_is_null(&good_queries[0]));
+
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rust_dir = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("could not locate rust workspace root")?;
+    let repo_root = rust_dir
+        .parent()
+        .ok_or("could not locate repository root")?;
+
+    let mut roots = Vec::new();
+    for base in [
+        rust_dir.join("crates"),
+        rust_dir.join("bins"),
+        repo_root.join("ee").join("Rust"),
+    ] {
+        if !base.exists() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&base)? {
+            let src = entry?.path().join("src");
+            if src.is_dir() {
+                roots.push(src);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    for src in roots {
+        collect_rs_files(&src, &mut files)?;
+    }
+    assert!(!files.is_empty(), "expected production Rust source files");
+
+    let mut checked = 0usize;
+    let mut violations = Vec::new();
+    for path in files {
+        if is_cfg_test_submodule(&path) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        // Upgrade migration that cleans up legacy rows where createdByUserId IS NOT NULL.
+        if rel.ends_with("ou-setup/src/migrations_pre17/postgres_access_files.rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path)?;
+        let prod = strip_cfg_test_sections(&content);
+        for query in workspace_user_auth_token_sql_queries(&prod) {
+            // `save_person_link` updates the exact `_id` returned by its own
+            // `SELECT "_id" ... WHERE "createdByUserId" IS NULL` directly above.
+            if rel.ends_with("ou-domain-platform/src/connect_callback.rs")
+                && query.contains(r#"UPDATE "WorkspaceUserAuthToken""#)
+                && query.contains(r#"WHERE "_id" = $1"#)
+            {
+                continue;
+            }
+            checked += 1;
+            if !filters_created_by_user_id_is_null(&query) {
+                violations.push(format!("{rel}: {query}"));
+            }
+        }
+    }
+
+    assert!(
+        checked >= 18,
+        "expected at least 18 production WorkspaceUserAuthToken SQL queries, scanned {checked}"
+    );
+    assert!(
+        violations.is_empty(),
+        "raw SQL queries on WorkspaceUserAuthToken missing \"createdByUserId\" IS NULL:\n{}",
+        violations.join("\n---\n")
+    );
     Ok(())
 }

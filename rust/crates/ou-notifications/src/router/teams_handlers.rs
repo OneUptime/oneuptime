@@ -1145,6 +1145,7 @@ pub(crate) async fn handle_microsoft_bot_messages(
                 "updatedAt" = NOW()
             WHERE "workspaceType" = 'MicrosoftTeams'
               AND "workspaceUserId" = $2
+              AND "createdByUserId" IS NULL
               AND "deletedAt" IS NULL
             "#,
         )

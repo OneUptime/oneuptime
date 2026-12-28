@@ -849,7 +849,8 @@ async fn connected_user_ids(
 ) -> Result<HashSet<String>, PlatformError> {
     let ids: Vec<Option<Uuid>> = sqlx::query_scalar(
         r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = $2 AND "deletedAt" IS NULL"#,
+           WHERE "projectId" = $1 AND "workspaceType" = $2
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(workspace_type)
@@ -1511,5 +1512,58 @@ mod tests {
             global_cache_key(ASK_RUN_NAMESPACE, "p:Slack"),
             "workspace-ask-to-connect-run-p:Slack"
         );
+    }
+
+    #[tokio::test]
+    async fn connected_user_ids_ignores_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Routes', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("wr-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let connected = connected_user_ids(&pool, project, "Slack")
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        assert!(!connected.contains(&typed_user.to_string().to_ascii_lowercase()));
+        assert!(connected.contains(&signed_user.to_string().to_ascii_lowercase()));
+        Ok(())
     }
 }

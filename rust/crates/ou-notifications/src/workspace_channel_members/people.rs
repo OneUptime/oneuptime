@@ -76,7 +76,7 @@ pub(super) async fn connected_account(
     let account: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT "workspaceUserId" FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = $2 AND "userId" = $3
-             AND "deletedAt" IS NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
            LIMIT 1"#,
     )
@@ -103,7 +103,7 @@ pub(super) async fn owners_of_accounts(
     let rows: Vec<(Option<String>, Option<Uuid>)> = sqlx::query_as(
         r#"SELECT "workspaceUserId", "userId" FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceUserId" = ANY($3)
-             AND "deletedAt" IS NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC"#,
     )
     .bind(project_id)
@@ -280,5 +280,71 @@ mod tests {
         };
         assert_eq!(name_in_project(Some(&unnamed), None), "ada@example.com");
         assert_eq!(name_in_project(None, None), "");
+    }
+
+    #[tokio::test]
+    async fn connected_account_and_owners_ignore_links_with_a_creator(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'Chan Members', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("chm-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Slack', 'U_TYPED', '', '{}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Slack', 'U_SIGNED', '', '{}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(
+            connected_account(&pool, project, WorkspaceType::Slack, typed_user).await?,
+            None
+        );
+        assert_eq!(
+            connected_account(&pool, project, WorkspaceType::Slack, signed_user).await?,
+            Some("U_SIGNED".to_owned())
+        );
+
+        let owners = owners_of_accounts(
+            &pool,
+            project,
+            WorkspaceType::Slack,
+            &["U_TYPED".to_owned(), "U_SIGNED".to_owned()],
+        )
+        .await?;
+        assert!(!owners.contains_key("U_TYPED"));
+        assert_eq!(owners.get("U_SIGNED"), Some(&signed_user));
+        Ok(())
     }
 }

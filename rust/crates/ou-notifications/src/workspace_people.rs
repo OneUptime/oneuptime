@@ -92,7 +92,7 @@ pub(crate) async fn account(
         r#"SELECT "workspaceUserId", "miscData"
            FROM "WorkspaceUserAuthToken"
            WHERE "projectId" = $1 AND "userId" = $2 AND "workspaceType" = $3
-             AND "deletedAt" IS NULL
+             AND "createdByUserId" IS NULL AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
            LIMIT 1"#,
     )
@@ -280,5 +280,75 @@ mod tests {
             without_mentions("<@U1> is on call, <@U2> is next", &mentions),
             "@Ana is on call, <@U2> is next"
         );
+    }
+
+    #[tokio::test]
+    async fn account_ignores_links_with_a_creator() -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let typed_user = Uuid::new_v4();
+        let signed_user = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'People', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(project)
+        .bind(format!("wp-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+        for (uid, tag) in [(typed_user, "typed"), (signed_user, "signed")] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, $3, $4, NOW(), NOW(), 1)"#,
+            )
+            .bind(uid)
+            .bind(format!("{tag}@example.com"))
+            .bind(tag)
+            .bind(format!("{tag}-{}", uid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserAuthToken" (
+                   "_id", "projectId", "userId", "workspaceType", "workspaceUserId", "authToken",
+                   "miscData", "createdByUserId", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $2, $3, 'Mattermost', 'mm-typed', '', '{"username":"typed"}'::jsonb, $3, NOW(), NOW(), 1),
+                   ($4, $2, $5, 'Mattermost', 'mm-signed', '', '{"username":"signed"}'::jsonb, NULL, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(typed_user)
+        .bind(Uuid::new_v4())
+        .bind(signed_user)
+        .execute(&pool)
+        .await?;
+
+        let slack = SlackClient::new("http://127.0.0.1:9", false);
+        assert_eq!(
+            account(
+                &pool,
+                &slack,
+                "",
+                &project.to_string(),
+                &typed_user.to_string(),
+                WorkspaceType::Mattermost,
+            )
+            .await,
+            None
+        );
+        let found = account(
+            &pool,
+            &slack,
+            "",
+            &project.to_string(),
+            &signed_user.to_string(),
+            WorkspaceType::Mattermost,
+        )
+        .await;
+        assert_eq!(found.map(|a| a.id), Some("mm-signed".to_owned()));
+        Ok(())
     }
 }
