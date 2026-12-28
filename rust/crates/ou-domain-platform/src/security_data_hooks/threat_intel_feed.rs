@@ -116,6 +116,8 @@ const ADDRESS_FIELDS: [&str; 4] = [
     "listUrl",
     "securityEventConnectionId",
 ];
+/// The credential fields whose rules depend on the feed's source.
+const CREDENTIAL_FIELDS: [&str; 3] = ["apiToken", "basicAuthUsername", "basicAuthPassword"];
 /// Every field whose rules depend on the feed's source.
 const SOURCE_FIELDS: [&str; 8] = [
     "apiRootUrl",
@@ -238,13 +240,8 @@ fn validate_list_url(url: &str) -> Result<(), DbError> {
 }
 
 /// `validateFeed`: the fields a write sets, each as its kind is checked.
-fn validate_feed(data: &PgRow, source: Option<Source>) -> Result<(), DbError> {
+fn validate_feed(data: &PgRow) -> Result<(), DbError> {
     let given = |key: &str| data.get(key).filter(|value| !value.is_null());
-    if let Some(url) = given("apiRootUrl") {
-        if source != Some(Source::CrowdSec) {
-            validate_api_root_url(&text(url))?;
-        }
-    }
     if let Some(id) = given("collectionId") {
         validate_collection_id(&text(id))?;
     }
@@ -337,8 +334,11 @@ impl ThreatIntelFeedHooks {
     ) -> Result<(), DbError> {
         if source == Source::Taxii {
             // A TAXII feed keeps its collection: a write may change it, not clear it.
-            if written.contains_key("apiRootUrl") && !has_value(feed.get("apiRootUrl")) {
-                return Err(bad_data("TAXII API root URL is required."));
+            if let Some(url) = written.get("apiRootUrl") {
+                if url.is_null() {
+                    return Err(bad_data("TAXII API root URL is required."));
+                }
+                validate_api_root_url(&text(url))?;
             }
             if written.contains_key("collectionId") && !has_value(feed.get("collectionId")) {
                 return Err(bad_data("Collection ID is required."));
@@ -497,6 +497,7 @@ impl ThreatIntelFeedHooks {
         }
         let names_source = data.contains_key("feedType")
             || ADDRESS_FIELDS.iter().any(|key| data.contains_key(*key))
+            || CREDENTIAL_FIELDS.iter().any(|key| data.contains_key(*key))
             || data
                 .get("pollIntervalInMinutes")
                 .and_then(Value::as_f64)
@@ -646,7 +647,7 @@ impl ModelHooks for ThreatIntelFeedHooks {
         if truthy(data.get("apiToken")) && truthy(data.get("basicAuthPassword")) {
             return Err(bad_data(ONE_CREDENTIAL));
         }
-        validate_feed(data, Some(source))?;
+        validate_feed(data)?;
         let mut written: PgRow = [
             "apiRootUrl",
             "collectionId",
@@ -687,14 +688,14 @@ impl ModelHooks for ThreatIntelFeedHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        validate_feed(&update_by.data, None)?;
-        self.validate_credential_exclusivity(&ctx, &mut update_by)
-            .await?;
+        validate_feed(&update_by.data)?;
         // Repointing a feed invalidates its poll position: the cursor and page token are a place
         // in one collection, list or connection's timeline, so they are reset once the update is
         // saved (they are OneUptime's to write). So they are for a feed given another confidence:
         // what it has read already is read again.
         let feeds = self.validate_source_on_update(&ctx, &mut update_by).await?;
+        self.validate_credential_exclusivity(&ctx, &mut update_by)
+            .await?;
         // A new key is another bouncer of a CrowdSec feed's Local API, at another place in its
         // decision stream.
         let token_written = !matches!(update_by.data.get("apiToken"), None | Some(Value::Null));

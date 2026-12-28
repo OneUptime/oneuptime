@@ -18,6 +18,7 @@ use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -365,6 +366,442 @@ async fn another_confidence_reads_the_source_from_the_start() -> TestResult {
         assert_eq!(
             place(&pool, id).await?,
             (source.to_string(), None, None, false)
+        );
+    }
+    Ok(())
+}
+
+/// Counts host resolutions while answering one public address, so tests can verify that
+/// credential-only updates do not re-resolve unchanged feed addresses.
+#[derive(Debug)]
+struct CountingPublic {
+    resolves: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl HostResolver for CountingPublic {
+    async fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+        self.resolves.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![IpAddr::from([93, 184, 216, 34])])
+    }
+}
+
+fn service_with_resolver(pool: &PgPool, resolver: Arc<dyn HostResolver>) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    hooks.register(
+        "ThreatIntelFeed",
+        Arc::new(ThreatIntelFeedHooks::with_egress(Egress::with_policy(
+            EgressPolicy::new(false),
+            resolver,
+        ))),
+    )?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: "threat-intel-hooks-test-encryption-secret-0123".to_string(),
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+#[tokio::test]
+async fn credential_only_updates_follow_each_source_s_rules_without_re_resolving_addresses(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let secops = seed_connection(&pool, project, "google-secops").await?;
+    let resolves = Arc::new(AtomicUsize::new(0));
+    let service = service_with_resolver(
+        &pool,
+        Arc::new(CountingPublic {
+            resolves: Arc::clone(&resolves),
+        }),
+    )?;
+    let table = feeds()?;
+    let root = InteractionProps::root();
+    let update =
+        |id: Uuid, data: Value| service.update_one_by_id(table, id, record(data), None, &root);
+
+    let taxii = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "taxii",
+                        "apiRootUrl": "https://taxii.example.com/api1/",
+                        "collectionId": "indicators-1",
+                        "basicAuthUsername": "u",
+                        "basicAuthPassword": "p",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let list = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "list",
+                        "listUrl": "https://lists.example.com/ips.txt",
+                        "basicAuthUsername": "u",
+                        "basicAuthPassword": "p",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let google_secops = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "google-secops",
+                        "securityEventConnectionId": secops.to_string(),
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let crowdsec = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "crowdsec",
+                        "apiRootUrl": "http://crowdsec.example.com:8080",
+                        "apiToken": "bouncer-1",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    // Creating the list and CrowdSec feeds resolved their hostnames once each.
+    assert_eq!(resolves.swap(0, Ordering::SeqCst), 2);
+
+    // CrowdSec: credential-only updates without apiRootUrl still enforce CrowdSec rules.
+    set_place(&pool, crowdsec).await?;
+    for (data, words) in [
+        (
+            json!({ "apiToken": "" }),
+            "Bouncer API key is required: the key `sudo cscli bouncers add oneuptime-threat-intel` prints on the CrowdSec host.",
+        ),
+        (
+            json!({ "apiToken": null }),
+            "Bouncer API key is required: the key `sudo cscli bouncers add oneuptime-threat-intel` prints on the CrowdSec host.",
+        ),
+        (
+            json!({ "basicAuthUsername": "u" }),
+            "Basic auth username is not a CrowdSec feed's: it reads its Local API with a bouncer's key. Leave it empty.",
+        ),
+        (
+            json!({ "basicAuthPassword": "p" }),
+            "Basic auth password is not a CrowdSec feed's: it reads its Local API with a bouncer's key. Leave it empty.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(update(crowdsec, data.clone()).await),
+            words,
+            "crowdsec {data}"
+        );
+    }
+    // Replacing the bouncer key works and resets the poll position without re-resolving apiRootUrl.
+    update(crowdsec, json!({ "apiToken": "bouncer-2" })).await?;
+    assert_eq!(
+        place(&pool, crowdsec).await?,
+        ("crowdsec".to_string(), None, None, false)
+    );
+
+    // List: rejects TAXII apiToken even without listUrl, allows updating/clearing basic auth.
+    set_place(&pool, list).await?;
+    assert_eq!(
+        refusal(update(list, json!({ "apiToken": "t" })).await),
+        "API token is for a TAXII collection. A list feed does not use it: leave it empty."
+    );
+    update(
+        list,
+        json!({ "basicAuthUsername": "u2", "basicAuthPassword": "p2" }),
+    )
+    .await?;
+    assert_eq!(
+        place(&pool, list).await?,
+        (
+            "list".to_string(),
+            Some("2026-12-01T00:00:00.000Z".to_string()),
+            Some("page-2".to_string()),
+            true,
+        )
+    );
+    update(
+        list,
+        json!({ "basicAuthUsername": null, "basicAuthPassword": null }),
+    )
+    .await?;
+    assert_eq!(
+        refusal(update(list, json!({ "apiToken": "t" })).await),
+        "API token is for a TAXII collection. A list feed does not use it: leave it empty."
+    );
+
+    // Google SecOps: rejects TAXII apiToken and basic auth on credential-only updates.
+    for (data, words) in [
+        (
+            json!({ "apiToken": "t" }),
+            "API token is for a TAXII collection. A Google SecOps feed does not use it: leave it empty.",
+        ),
+        (
+            json!({ "basicAuthUsername": "u" }),
+            "Basic auth username is for a TAXII collection or a list behind a sign-in. A Google SecOps feed does not use it: leave it empty.",
+        ),
+        (
+            json!({ "basicAuthPassword": "p" }),
+            "Basic auth password is for a TAXII collection or a list behind a sign-in. A Google SecOps feed does not use it: leave it empty.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(update(google_secops, data.clone()).await),
+            words,
+            "google-secops {data}"
+        );
+    }
+
+    // TAXII: enforces exclusivity and allows switching or clearing credentials without repointing.
+    set_place(&pool, taxii).await?;
+    assert_eq!(
+        refusal(update(taxii, json!({ "apiToken": "t" })).await),
+        "This feed uses basic auth. Clear the basic-auth password in the same update (or use the Update Credentials action, which switches automatically) before setting an API token."
+    );
+    update(taxii, json!({ "apiToken": "t", "basicAuthPassword": null })).await?;
+    assert_eq!(
+        refusal(update(taxii, json!({ "basicAuthPassword": "p2" })).await),
+        "This feed uses an API token. Clear the API token in the same update (or use the Update Credentials action, which switches automatically) before setting a basic-auth password."
+    );
+    update(
+        taxii,
+        json!({
+            "apiToken": null,
+            "basicAuthUsername": "u2",
+            "basicAuthPassword": "p2",
+        }),
+    )
+    .await?;
+    update(
+        taxii,
+        json!({ "apiToken": null, "basicAuthPassword": null }),
+    )
+    .await?;
+    assert_eq!(
+        place(&pool, taxii).await?,
+        (
+            "taxii".to_string(),
+            Some("2026-12-01T00:00:00.000Z".to_string()),
+            Some("page-2".to_string()),
+            true,
+        )
+    );
+
+    assert_eq!(
+        resolves.load(Ordering::SeqCst),
+        0,
+        "credential-only updates must not re-resolve unchanged feed addresses"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn api_root_url_updates_use_each_source_s_own_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let secops = seed_connection(&pool, project, "google-secops").await?;
+    let service = service(&pool)?;
+    let table = feeds()?;
+    let root = InteractionProps::root();
+    let update =
+        |id: Uuid, data: Value| service.update_one_by_id(table, id, record(data), None, &root);
+
+    let crowdsec = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "crowdsec",
+                        "apiRootUrl": "http://93.184.216.34:8080",
+                        "apiToken": "bouncer-1",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let taxii = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "taxii",
+                        "apiRootUrl": "https://taxii.example.com/api1/",
+                        "collectionId": "indicators-1",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let list = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "list",
+                        "listUrl": "https://lists.example.com/ips.txt",
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+    let google_secops = id_of(
+        &service
+            .create(
+                table,
+                feed(
+                    project,
+                    json!({
+                        "feedType": "google-secops",
+                        "securityEventConnectionId": secops.to_string(),
+                    }),
+                ),
+                &root,
+                Vec::new(),
+            )
+            .await?,
+    )?;
+
+    // CrowdSec: invalid apiRootUrl updates report CrowdSec's normalize_lapi_url / egress errors,
+    // never TAXII's validation error.
+    set_place(&pool, crowdsec).await?;
+    for (data, words) in [
+        (
+            json!({ "apiRootUrl": "not-a-url" }),
+            "The Local API URL must be an address such as https://crowdsec.example.com:8080.",
+        ),
+        (
+            json!({ "apiRootUrl": "ftp://93.184.216.34:8080" }),
+            "The Local API URL must use https or http.",
+        ),
+        (
+            json!({ "apiRootUrl": "http://93.184.216.34:8080/?x=1" }),
+            "The Local API URL must not hold a query, a fragment, a user name or a password.",
+        ),
+        (
+            json!({ "apiRootUrl": "http://user:pass@93.184.216.34:8080" }),
+            "The Local API URL must not hold a query, a fragment, a user name or a password.",
+        ),
+        (
+            json!({ "apiRootUrl": "http://127.0.0.1:8080" }),
+            "CrowdSec Local API host 127.0.0.1 is not allowed: loopback address.",
+        ),
+        (
+            json!({ "apiRootUrl": "" }),
+            "Local API URL is required: where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url, such as http://127.0.0.1:8080.",
+        ),
+        (
+            json!({ "apiRootUrl": null }),
+            "Local API URL is required: where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url, such as http://127.0.0.1:8080.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(update(crowdsec, data.clone()).await),
+            words,
+            "crowdsec {data}"
+        );
+    }
+    update(
+        crowdsec,
+        json!({ "apiRootUrl": "http://93.184.216.34:8081/v1/" }),
+    )
+    .await?;
+    assert_eq!(
+        place(&pool, crowdsec).await?,
+        ("crowdsec".to_string(), None, None, false)
+    );
+
+    // TAXII: apiRootUrl updates still validate TAXII URL rules and repoint on change.
+    set_place(&pool, taxii).await?;
+    for (data, words) in [
+        (
+            json!({ "apiRootUrl": "not-a-url" }),
+            "TAXII API root must be a valid URL, e.g. https://taxii.example.com/api1/",
+        ),
+        (
+            json!({ "apiRootUrl": "ftp://taxii.example.com/api1/" }),
+            "TAXII API root must be an http(s) URL.",
+        ),
+        (
+            json!({ "apiRootUrl": "https://taxii.example.com/api1/?x=1" }),
+            "TAXII API root must not carry a query string or fragment.",
+        ),
+        (
+            json!({ "apiRootUrl": "" }),
+            "TAXII API root must be a valid URL, e.g. https://taxii.example.com/api1/",
+        ),
+        (
+            json!({ "apiRootUrl": null }),
+            "TAXII API root URL is required.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(update(taxii, data.clone()).await),
+            words,
+            "taxii {data}"
+        );
+    }
+    update(
+        taxii,
+        json!({ "apiRootUrl": "https://taxii.example.com/api2/" }),
+    )
+    .await?;
+    assert_eq!(
+        place(&pool, taxii).await?,
+        ("taxii".to_string(), None, None, false)
+    );
+
+    // List and Google SecOps: setting apiRootUrl (valid or invalid URL) is refused as TAXII-only.
+    for bad_url in ["not-a-url", "https://taxii.example.com/api1/"] {
+        assert_eq!(
+            refusal(update(list, json!({ "apiRootUrl": bad_url })).await),
+            "TAXII API root URL is for a TAXII collection. A list feed does not use it: leave it empty.",
+            "list {bad_url}"
+        );
+        assert_eq!(
+            refusal(update(google_secops, json!({ "apiRootUrl": bad_url })).await),
+            "TAXII API root URL is for a TAXII collection. A Google SecOps feed does not use it: leave it empty.",
+            "google-secops {bad_url}"
         );
     }
     Ok(())
