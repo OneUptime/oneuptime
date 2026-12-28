@@ -290,6 +290,19 @@ async fn validate_online_license_key(
         &candidate,
         inputs.db_token == candidate_inputs.db_token,
     ) {
+        if is_refresh {
+            state
+                .store
+                .apply_client_sync(&LicenseSyncUpdate {
+                    current_user_count,
+                    user_count_updated_at,
+                    instances: Some(instances),
+                    ..LicenseSyncUpdate::default()
+                })
+                .await
+                .map_err(pg_error_response)?;
+            state.provider.invalidate();
+        }
         return Err(thrown(
             StatusCode::BAD_REQUEST,
             "OneUptime returned a license that would downgrade the license this installation already holds. Nothing was changed and the installed license was kept.",
@@ -1472,12 +1485,16 @@ pub async fn run_report_user_count(
         instances: returned_instances,
     };
 
-    // Never-downgrade guard: if the returned license terms downgrade the installed license,
-    // keep the installed license terms AND still persist usage figures (count, timestamp, instances).
-    let current_inputs = store
+    // Never-downgrade guard: compare the server's returned license terms strictly against the
+    // stored GlobalConfig database columns (ignoring declarative env/file overrides, matching
+    // Node's `LicenseInputsUtil.fromGlobalConfig`). If the returned terms downgrade the stored
+    // license, keep the installed terms AND still persist usage figures (count, timestamp, instances).
+    let mut current_inputs = store
         .load_license_inputs_at(now)
         .await
         .map_err(lic_err_str)?;
+    current_inputs.token_file_path = None;
+    current_inputs.env_token = None;
     let mut candidate_inputs = current_inputs.clone();
     if let Some(tok) = returned_token {
         candidate_inputs.db_token = Some(tok);
