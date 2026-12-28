@@ -419,6 +419,17 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
     /// from their own.
     async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars);
 
+    /// Fallible delivery for [`AccountMailer::send_asked_from`]: reports
+    /// delivery failures so resend endpoints can release their cooldown fence
+    /// and answer 503 instead of claiming the email went out.
+    async fn try_send_asked_from(
+        &self,
+        mail: AccountMail,
+        _origin: RequestOriginEmailVars,
+    ) -> Result<(), AccountMailError> {
+        self.try_send(mail).await
+    }
+
     /// Tells an account's owner what was done with their account.
     async fn send_security(&self, mail: AccountSecurityMail);
 
@@ -521,6 +532,19 @@ impl AccountMailer for InMemoryAccountMailer {
         self.send(mail).await;
     }
 
+    async fn try_send_asked_from(
+        &self,
+        mail: AccountMail,
+        origin: RequestOriginEmailVars,
+    ) -> Result<(), AccountMailError> {
+        if let Some(error) = self.fail_next_error.lock().clone() {
+            return Err(error);
+        }
+        self.origins.lock().push(origin);
+        self.outbox.lock().push(mail);
+        Ok(())
+    }
+
     async fn send_security(&self, mail: AccountSecurityMail) {
         self.security_outbox.lock().push(mail);
     }
@@ -620,7 +644,24 @@ mod tests {
             mailer.try_send(sample_mail()).await,
             Err(AccountMailError::DeliveryFailed("SMTP refused".to_string()))
         );
+        assert_eq!(
+            mailer
+                .try_send_asked_from(sample_mail(), RequestOriginEmailVars::default())
+                .await,
+            Err(AccountMailError::DeliveryFailed("SMTP refused".to_string()))
+        );
         assert_eq!(mailer.sent().len(), 1);
+        assert!(mailer.origins().is_empty());
+
+        mailer.set_try_send_error(None);
+        assert_eq!(
+            mailer
+                .try_send_asked_from(sample_mail(), RequestOriginEmailVars::default())
+                .await,
+            Ok(())
+        );
+        assert_eq!(mailer.sent().len(), 2);
+        assert_eq!(mailer.origins().len(), 1);
 
         let ext = ExtendedAccountMail {
             kind: ExtendedAccountMailKind::StatusPagePasswordChanged,

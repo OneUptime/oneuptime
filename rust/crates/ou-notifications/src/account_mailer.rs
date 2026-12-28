@@ -575,19 +575,37 @@ impl NotificationAccountMailer {
     /// Sends the email `mail` with its `envelope`. A failure is logged, without the link
     /// it may carry: a link is a credential.
     async fn deliver(&self, mail: &AccountMail, envelope: EmailEnvelope) {
+        let _ = self.try_deliver(mail, envelope).await;
+    }
+
+    /// Sends the email `mail` with its `envelope`, logging failures without
+    /// the credential link and returning the delivery error to the caller.
+    async fn try_deliver(
+        &self,
+        mail: &AccountMail,
+        envelope: EmailEnvelope,
+    ) -> Result<(), AccountMailError> {
         let template = envelope.template_type.clone().unwrap_or_default();
         let email = OutgoingEmail {
             to_email: mail.to.clone(),
             envelope,
             ..OutgoingEmail::default()
         };
-        let sent = self
+        if let Err(error) = self
             .mail_service
             .send(&email, &EmailSendOptions::default())
-            .await;
-        if let Err(error) = sent {
-            tracing::warn!(kind = ?mail.kind, %template, %error, "Failed to deliver account email");
+            .await
+        {
+            // Never log `mail.link` (it carries a credential token).
+            tracing::warn!(
+                kind = ?mail.kind,
+                %template,
+                %error,
+                "Failed to deliver account email"
+            );
+            return Err(map_mail_send_error(error));
         }
+        Ok(())
     }
 }
 
@@ -681,6 +699,16 @@ impl AccountMailer for NotificationAccountMailer {
         self.deliver(&mail, envelope).await;
     }
 
+    async fn try_send_asked_from(
+        &self,
+        mail: AccountMail,
+        origin: RequestOriginEmailVars,
+    ) -> Result<(), AccountMailError> {
+        let mut envelope = self.account_envelope(&mail);
+        insert_origin_vars(&mut envelope.vars, &origin);
+        self.try_deliver(&mail, envelope).await
+    }
+
     async fn send_security(&self, mail: AccountSecurityMail) {
         let OutgoingEmail {
             to_email, envelope, ..
@@ -699,27 +727,7 @@ impl AccountMailer for NotificationAccountMailer {
 
     async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
         let envelope = self.account_envelope(&mail);
-        let template = envelope.template_type.clone().unwrap_or_default();
-        let email = OutgoingEmail {
-            to_email: mail.to.clone(),
-            envelope,
-            ..OutgoingEmail::default()
-        };
-        if let Err(error) = self
-            .mail_service
-            .send(&email, &EmailSendOptions::default())
-            .await
-        {
-            // Never log `mail.link` (it carries a credential token).
-            tracing::warn!(
-                kind = ?mail.kind,
-                %template,
-                %error,
-                "Failed to deliver account email"
-            );
-            return Err(map_mail_send_error(error));
-        }
-        Ok(())
+        self.try_deliver(&mail, envelope).await
     }
 
     async fn is_email_configured(&self) -> Option<bool> {

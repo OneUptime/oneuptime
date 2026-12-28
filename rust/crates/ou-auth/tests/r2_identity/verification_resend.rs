@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
-use ou_auth::account_mail::AccountMailKind;
+use ou_auth::account_mail::{AccountMailError, AccountMailKind};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::passkeys::{ChallengeStore, FailingChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
@@ -631,6 +631,45 @@ async fn a_fence_that_cannot_be_released_runs_out_on_its_own() -> TestResult {
     Ok(())
 }
 
+async fn a_failed_mail_delivery_returns_503_removes_the_link_and_releases_the_fence() -> TestResult
+{
+    let app = App::cloud()?;
+    let ada = unverified(&app, "ada@example.com").await?;
+    let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
+    let before = app
+        .store
+        .email_verification_send_times(&ada, Utc::now() - Duration::days(3), 20)
+        .await?;
+    app.mailer
+        .set_try_send_error(Some(AccountMailError::DeliveryFailed(
+            "SMTP refused connection".to_string(),
+        )));
+
+    let unavailable = "Unable to send a verification email right now. Please try again shortly.";
+    // Twice in a row: neither burns the cooldown fence or leaves an unsent token behind.
+    for _ in 0..2 {
+        assert_eq!(
+            resend(&app, with_link(&expired)).await?,
+            (StatusCode::SERVICE_UNAVAILABLE, thrown(unavailable))
+        );
+    }
+    assert!(app.outbox().await?.is_empty());
+    let after_failure = app
+        .store
+        .email_verification_send_times(&ada, Utc::now() - Duration::days(3), 20)
+        .await?;
+    assert_eq!(after_failure.len(), before.len());
+
+    // Once mail recovers, the immediate retry succeeds without waiting out a cooldown.
+    app.mailer.set_try_send_error(None);
+    assert_eq!(
+        resend(&app, with_link(&expired)).await?,
+        reply(true, false, 60)
+    );
+    assert_eq!(app.outbox().await?.len(), 1);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     an_expired_link_asks_for_another_once_a_minute,
     an_email_sent_twenty_seconds_ago_is_waited_for,
@@ -645,4 +684,5 @@ ou_auth::twin_tests!(
     a_fence_that_cannot_be_claimed_sends_nothing,
     an_email_that_did_not_go_is_not_waited_for,
     a_fence_that_cannot_be_released_runs_out_on_its_own,
+    a_failed_mail_delivery_returns_503_removes_the_link_and_releases_the_fence,
 );
