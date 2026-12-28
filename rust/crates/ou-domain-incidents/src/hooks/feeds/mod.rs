@@ -221,6 +221,19 @@ pub(super) async fn tell_state_changed(
     )
 }
 
+/// Whether a state change's feed and chat messages must be posted through the follow-up queue
+/// rather than awaited inside the create (typed `CreateBy::defer_state_change_feed`, or root
+/// `miscDataProps.deferStateChangeFeed`).
+pub(super) fn defers_state_change_feed(on_create: &OnCreate) -> bool {
+    on_create.create_by.defer_state_change_feed
+        || (on_create.create_by.props.is_root
+            && on_create
+                .create_by
+                .misc_data_props
+                .get("deferStateChangeFeed")
+                == Some(&json!(true)))
+}
+
 async fn try_tell_state_changed(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
@@ -245,12 +258,7 @@ async fn try_tell_state_changed(
     if is_told {
         return Ok(posted_as);
     }
-    let defers = change.props.is_root
-        && on_create
-            .create_by
-            .misc_data_props
-            .get("deferStateChangeFeed")
-            == Some(&json!(true));
+    let defers = defers_state_change_feed(on_create);
     match (pool, change.record.event_type.table()) {
         (Some(pool), Some(table)) if defers => {
             let record = &change.record;

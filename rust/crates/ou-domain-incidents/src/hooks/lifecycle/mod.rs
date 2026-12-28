@@ -522,6 +522,7 @@ async fn is_incident_resolved(pool: &PgPool, project_id: Uuid, incident_id: Uuid
 /// 2. Stops its reminders, or starts them again.
 ///
 /// A step that fails is `left`, and keeps no other from being done.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_alert_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -529,6 +530,7 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     alert_id: Uuid,
     new_state_id: Uuid,
     grading: &ResolveGrading,
+    defer_state_change_feed: bool,
     left: &StepsLeft,
 ) {
     let failed = |what: &str, error: &DomainError| {
@@ -543,7 +545,14 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     let is_resolved = is_resolved_among(&alert_states, &new_state_id.to_string());
     if grading.is_resolving(&alert_states, is_resolved) {
         let alert = (project_id, alert_id);
-        let resolved = resolve_incidents_of(ctx, pool, &alert_states, alert, left);
+        let resolved = resolve_incidents_of(
+            ctx,
+            pool,
+            &alert_states,
+            alert,
+            defer_state_change_feed,
+            left,
+        );
         if let Err(error) = resolved.await {
             failed("to resolve the incidents", &error.into());
         }

@@ -438,6 +438,7 @@ pub(crate) async fn resolve_incidents_of(
     pool: &PgPool,
     alert_states: &[StateDefinition],
     (project_id, alert_id): (Uuid, Uuid),
+    defer_state_change_feed: bool,
     left: &StepsLeft,
 ) -> Result<(), DbError> {
     let incidents: Vec<(Uuid, Uuid, bool, Vec<Uuid>)> = sqlx::query_as(
@@ -489,9 +490,10 @@ pub(crate) async fn resolve_incidents_of(
                 json!(tells_subscribers),
             ),
         ]);
-        let root = InteractionProps::root();
         let timelines = table("IncidentStateTimeline")?;
-        let Err(error) = ctx.service.create(timelines, row, &root, Vec::new()).await else {
+        let mut create = CreateBy::new(row, InteractionProps::root());
+        create.defer_state_change_feed = defer_state_change_feed;
+        let Err(error) = ctx.service.create_with(timelines, create).await else {
             continue;
         };
         // An alert that was resolved at the same time may have resolved it.

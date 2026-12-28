@@ -230,6 +230,7 @@ impl ModelHooks for TimelineHooks {
                             rec_uuid,
                             state_uuid,
                             &grading,
+                            feeds::defers_state_change_feed(on_create),
                             steps.left(),
                         )
                         .await;
