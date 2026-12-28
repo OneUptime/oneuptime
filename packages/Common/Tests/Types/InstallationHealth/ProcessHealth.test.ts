@@ -856,7 +856,7 @@ describe("what a process writes, read strictly", () => {
     expect(
       ProcessHealthUtil.readView(JSON.parse(JSON.stringify(view()))),
     ).toEqual(view());
-    // A report of a release before 18.8.0 does not say what share of its container's memory was used.
+    // A report of a release before 19.0.0 does not say what share of its container's memory was used.
     expect(
       ProcessHealthUtil.readView({
         ...view(),
@@ -1137,7 +1137,7 @@ describe("processes on different versions", () => {
     const [spec] = specsOf(
       fleetOf({
         views: [
-          view({ ...APP, version: "18.8.0", startedAt: at(12) }),
+          view({ ...APP, version: "19.0.0", startedAt: at(12) }),
           view({ ...WORKER, version: "18.7.6", startedAt: at(3 * 24 * 60) }),
         ],
       }),
@@ -1146,7 +1146,7 @@ describe("processes on different versions", () => {
     expect(spec!.words).toBe(PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS);
     expect(spec!.values).toEqual({
       versions:
-        "18.7.6: worker (oneuptime-worker-1); 18.8.0: app (oneuptime-app-1)",
+        "18.7.6: worker (oneuptime-worker-1); 19.0.0: app (oneuptime-app-1)",
     });
   });
 

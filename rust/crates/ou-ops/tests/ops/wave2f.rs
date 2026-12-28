@@ -1932,9 +1932,9 @@ async fn kubernetes_doctor_checks_the_gateway_otlp_grpc_port_in_the_cluster_and_
 /// REGRESSION (#18515): of an installation that still ran on Node.js the doctor said only that it
 /// could not run oneuptime in the app pod.
 #[tokio::test]
-async fn kubernetes_doctor_says_what_checks_a_release_from_before_18_8() -> TestResult {
+async fn kubernetes_doctor_says_what_checks_a_release_from_before_19_0() -> TestResult {
     let not_there = "error: Internal error occurred: error executing command in container: OCI runtime exec failed: exec failed: unable to start container process: exec: \"oneuptime\": executable file not found in $PATH: unknown\n";
-    let title = "The app pod ou-app-0 runs an image from before 18.8.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are";
+    let title = "The app pod ou-app-0 runs an image from before 19.0.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are";
     for (image, version) in [
         (
             "registry.example.com:5000/oneuptime/app:enterprise-18.7.2",

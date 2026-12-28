@@ -907,7 +907,7 @@ pub const PROCESS_EVENT_LOOP_BLOCKED_MS: u64 = 1000;
 pub const PROCESS_MIXED_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// The first release whose server is Rust.
-const FIRST_RUST_RELEASE: &str = "18.8.0";
+const FIRST_RUST_RELEASE: &str = "19.0.0";
 /// The most hosts a finding names for one role.
 const HOSTS_NAMED_AT_MOST: usize = 5;
 
@@ -2524,8 +2524,8 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(
             found[0].sentence.ends_with(
-                "18.7.6: worker (oneuptime-worker-1); 18.8.0: app (oneuptime-app-1). Those from \
-                 before 18.8.0 run the scheduled jobs until they stop. After 15 minutes the \
+                "18.7.6: worker (oneuptime-worker-1); 19.0.0: app (oneuptime-app-1). Those from \
+                 before 19.0.0 run the scheduled jobs until they stop. After 15 minutes the \
                  newer ones run them as well, and each scheduled workflow runs twice."
             ),
             "{}",

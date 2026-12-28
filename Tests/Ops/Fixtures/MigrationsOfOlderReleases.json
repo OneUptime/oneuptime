@@ -409,7 +409,7 @@
       "breaking": []
     },
     {
-      "version": "18.8.0",
+      "version": "19.0.0",
       "brought": [
         "1809352000000-AddPostmortemMentionedByUserIds.ts",
         "1809353779000-AddEnterpriseLicenseCustomerAccess.ts"

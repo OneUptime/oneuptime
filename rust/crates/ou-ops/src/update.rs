@@ -5,7 +5,7 @@
 //! and at what the pull needs, optionally backs up first, moves the checkout,
 //! merges `config.example.env` into `config.env` while preserving renamed keys
 //! and pinning `enterprise-` tags when requested, loads/pulls images, lets a
-//! release from before 18.8 finish its queued jobs, starts the new release
+//! release from before 19.0 finish its queued jobs, starts the new release
 //! beside the one that serves, and waits until OneUptime answers.
 
 use std::collections::HashSet;
@@ -1110,7 +1110,7 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     }
     // With what the checks wrote into config.env.
     let reloaded = Install::load(&install.folder, context.process.clone());
-    // A release from before 18.8 keeps jobs in queues that this server does not all read.
+    // A release from before 19.0 keeps jobs in queues that this server does not all read.
     let is_node = |version: &str| parse_version(version).map(|one| one < FIRST_RUST_RELEASE);
     let leaves_node =
         is_node(&current_version) != Some(false) && is_node(&target.version) != Some(true);

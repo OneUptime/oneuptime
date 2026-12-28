@@ -146,7 +146,7 @@ const goingBackTo = (version, unreadable, from) => {
     cwd: "/x",
     from: from
       ? { version: from, ref: from }
-      : { version: "18.8.0", ref: "HEAD" },
+      : { version: "19.0.0", ref: "HEAD" },
     to: { version: version, ref: version },
   });
 };
@@ -212,7 +212,7 @@ describe("going back from today's release, by the migrations the releases had (#
   });
 });
 
-describe("what the migrations of the releases before 18.8 take away (typeorm_migrations_take_away.json)", () => {
+describe("what the migrations of the releases before 19.0 take away (typeorm_migrations_take_away.json)", () => {
   const TYPE_CHANGE = "changes a column's type";
   // What each of them takes away by the SQL it ran, which the server runs for older databases.
   const bySql = new Map(

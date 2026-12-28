@@ -56,7 +56,7 @@ pub enum CrossplaneCodegenError {
 /// Configuration for generating `Crossplane/provider-oneuptime`.
 #[derive(Debug, Clone)]
 pub struct CrossplaneGenerateOptions {
-    /// Release version string (e.g. `"18.8.0"`).
+    /// Release version string (e.g. `"19.0.0"`).
     pub version: String,
     /// Relative path from Crossplane output dir to generated Terraform provider (`replace` directive).
     pub terraform_provider_rel_path: String,
@@ -67,7 +67,7 @@ pub struct CrossplaneGenerateOptions {
 impl Default for CrossplaneGenerateOptions {
     fn default() -> Self {
         Self {
-            version: "18.8.0".to_string(),
+            version: "19.0.0".to_string(),
             terraform_provider_rel_path: "../../Terraform/terraform-provider-oneuptime".to_string(),
             name_overrides: BTreeMap::new(),
         }

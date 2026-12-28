@@ -42,7 +42,7 @@ import {
  *     or `docker compose restart` says nothing;
  *   - process-heap-pressure: a process that used more than
  *     PROCESS_MEMORY_PRESSURE_PERCENT of its container's memory limit - or,
- *     run by Node.js as the releases before 18.8.0 are, of its heap's - in
+ *     run by Node.js as the releases before 19.0.0 are, of its heap's - in
  *     each of its last PROCESS_SAMPLES_KEPT reports;
  *   - process-event-loop-blocked: one whose event loop was blocked
  *     PROCESS_EVENT_LOOP_BLOCKED_MS or more in each of its last
@@ -175,7 +175,7 @@ export interface ProcessSample {
   heapPercent: number | null;
   /*
    * The memory it held, as a percent of its container's limit: null where
-   * the container has none, absent from a process of a release before 18.8.0.
+   * the container has none, absent from a process of a release before 19.0.0.
    */
   memoryPercent?: number | null | undefined;
   // The longest the event loop was blocked since the report before, in ms.
@@ -385,7 +385,7 @@ export const PROCESS_MEMORY_PRESSURE_WORDS: string = translationKey(
   "The {{role}} process on {{host}} used more than 90% of its container's memory limit ({{used}} of {{limit}}) in each of its last three reports. At the limit, the system ends the process, and it starts again.",
 );
 
-// The same of a process of a release before 18.8.0, which has a heap of its own.
+// The same of a process of a release before 19.0.0, which has a heap of its own.
 export const PROCESS_HEAP_PRESSURE_WORDS: string = translationKey(
   "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
 );
@@ -491,7 +491,7 @@ export const PROCESS_MIXED_VERSIONS_WORDS: string = translationKey(
 );
 
 // The first release whose server is Rust: the ones before it are Node.js.
-const FIRST_RUST_RELEASE: string = "18.8.0";
+const FIRST_RUST_RELEASE: string = "19.0.0";
 
 /*
  * The same while Node.js servers run beside Rust ones: these leave the
@@ -499,7 +499,7 @@ const FIRST_RUST_RELEASE: string = "18.8.0";
  * (#17073, LEFT_TO_NODE_AT_MOST in bullmq_cutover.rs).
  */
 export const PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS: string = translationKey(
-  "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}. Those from before 18.8.0 run the scheduled jobs until they stop. After 15 minutes the newer ones run them as well, and each scheduled workflow runs twice.",
+  "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}. Those from before 19.0.0 run the scheduled jobs until they stop. After 15 minutes the newer ones run them as well, and each scheduled workflow runs twice.",
 );
 
 // How to bring every process to one release, by install.
