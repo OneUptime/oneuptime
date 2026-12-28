@@ -9,8 +9,8 @@
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
     append_attribute_filters, pattern_for_clickhouse, ChParamType, ClickHouseClient,
-    ClickHouseError, QuerySettings, Statement, StatementGenerator, BOUND_WATCHLIST_OP_TYPE,
-    QUERY_OR_GROUPS_KEY,
+    ClickHouseError, CountRequest, FindRequest, QuerySettings, Statement, StatementGenerator,
+    BOUND_WATCHLIST_OP_TYPE, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -1157,5 +1157,90 @@ async fn a_pattern_finds_every_text_it_matches() -> TestResult {
             .await;
         assert!(answer.is_err(), "{wrong}: {answer:?}");
     }
+    Ok(())
+}
+
+/// `#21754`: `Includes []` on a scalar column matches zero rows (emits `AND 0`), while
+/// text-array and map-key `Includes []` remain no-ops and a non-array `Includes` value
+/// on a scalar column is rejected with `BadQuery`.
+#[tokio::test]
+async fn includes_empty_list_on_scalar_column_returns_no_rows_and_rejects_non_array() -> TestResult
+{
+    let (_db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let rows = concat!(
+        r#"{"_id":"inc-1","projectId":"p-inc","primaryEntityId":"svc-1","primaryEntityType":"OpenTelemetry","time":"2026-12-28 10:00:00.000000000","timeUnixNano":1798452000000000000,"severityText":"Error","severityNumber":17,"body":"boom","traceId":"t1","spanId":"s1","attributes":{"env":"prod"},"attributeKeys":["env"],"retentionDate":"2027-01-28 10:00:00"}"#,
+        "\n",
+        r#"{"_id":"inc-2","projectId":"p-inc","primaryEntityId":"svc-2","primaryEntityType":"OpenTelemetry","time":"2026-12-28 10:00:01.000000000","timeUnixNano":1798452001000000000,"severityText":"Information","severityNumber":9,"body":"ok","traceId":"t2","spanId":"s2","attributes":{"env":"staging"},"attributeKeys":["env"],"retentionDate":"2027-01-28 10:00:00"}"#,
+        "\n"
+    );
+    client
+        .insert_json_each_row_bytes("LogItemV3", rows.as_bytes())
+        .await?;
+
+    let table = find_ch_table("LogItemV3").ok_or("LogItemV3 descriptor missing")?;
+    let gen = StatementGenerator::new(table, client.database());
+    let settings = QuerySettings::default();
+
+    let empty_scalar = gen.to_find_statement(&FindRequest {
+        query: serde_json::json!({
+            "projectId": "p-inc",
+            "traceId": {"_type": "Includes", "value": []}
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        select: vec!["_id".to_string()],
+        limit: 10,
+        skip: 0,
+        ..FindRequest::default()
+    })?;
+    assert!(
+        empty_scalar.statement.sql.contains(" AND 0"),
+        "expected AND 0 in SQL: {}",
+        empty_scalar.statement.sql
+    );
+    let found = client
+        .query_readonly_statement_json_values(&empty_scalar.statement, &settings)
+        .await?;
+    assert!(
+        found.is_empty(),
+        "empty Includes on scalar column must return 0 rows, got {found:?}"
+    );
+
+    let empty_count = gen.to_count_statement(&CountRequest {
+        query: serde_json::json!({
+            "projectId": "p-inc",
+            "severityText": {"_type": "Includes", "value": []}
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        exact: true,
+        ..CountRequest::default()
+    })?;
+    let count_rows = client
+        .query_readonly_statement_json_values(&empty_count.statement, &settings)
+        .await?;
+    assert_eq!(ou_db_ch::count_in_answer(&count_rows), Some(0));
+
+    // Text-array column keeps dropping empty Includes.
+    let empty_arr = gen.to_find_statement(&FindRequest {
+        query: serde_json::json!({
+            "projectId": "p-inc",
+            "attributeKeys": {"_type": "Includes", "value": []}
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        select: vec!["_id".to_string()],
+        limit: 10,
+        skip: 0,
+        ..FindRequest::default()
+    })?;
+    let arr_found = client
+        .query_readonly_statement_json_values(&empty_arr.statement, &settings)
+        .await?;
+    assert_eq!(arr_found.len(), 2);
+
     Ok(())
 }

@@ -234,7 +234,10 @@ fn a_rollup_takes_the_filters_that_the_points_take() -> Result<(), Box<dyn std::
             json!({"name": {"_type": "NotEqual", "value": "cpu"}}),
             " AND name != cpu",
         ),
-        (json!({"name": {"_type": "Includes", "value": []}}), ""),
+        (
+            json!({"name": {"_type": "Includes", "value": []}}),
+            " AND 0",
+        ),
         (
             json!({"name": {"_type": "Includes", "value": ["cpu", "mem"]}}),
             " AND name IN ['cpu','mem']",
@@ -280,7 +283,7 @@ fn a_rollup_takes_the_filters_that_the_points_take() -> Result<(), Box<dyn std::
             json!({"_type": "NotEqual", "value": "svc"}),
             " AND primaryEntityId != svc",
         ),
-        (json!({"_type": "Includes", "value": []}), ""),
+        (json!({"_type": "Includes", "value": []}), " AND 0"),
         (
             json!({"_type": "Includes", "value": ["svc", "api"]}),
             " AND primaryEntityId IN ['svc','api']",

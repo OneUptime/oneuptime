@@ -134,23 +134,70 @@ fn parts_of(body: &[u8]) -> Option<(&str, &[u8], bool)> {
     ))
 }
 
-/// Cuts a segment off after its last whole frame; its length then.
+/// Repairs a WAL segment on startup: keeps every undamaged frame (even behind a
+/// corrupted frame, `#21750`), removes damaged frames and any incomplete trailing
+/// bytes, logs what was removed, and returns the segment's repaired byte length.
 pub(crate) fn repair_segment_file(path: &Path) -> Result<u64, ClickHouseError> {
     let data = fs::read(path)?;
     let mut rest = data.as_slice();
-    while let Some((Some(body), after)) = next_frame(rest) {
-        if parts_of(body).is_none() {
-            break;
+    let mut valid_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut damaged_batches = 0usize;
+    let mut offset = 0usize;
+    while let Some((body, after)) = next_frame(rest) {
+        let frame_len = rest.len() - after.len();
+        let is_valid = body.is_some_and(|body| {
+            parts_of(body).is_some_and(|(_, payload, packed)| !packed || unpack(payload).is_ok())
+        });
+        if is_valid {
+            valid_ranges.push((offset, offset + frame_len));
+        } else {
+            damaged_batches = damaged_batches.saturating_add(1);
         }
+        offset += frame_len;
         rest = after;
     }
-    let whole = data.len().saturating_sub(rest.len()) as u64;
-    if !rest.is_empty() {
+    let trimmed_bytes = rest.len();
+    if damaged_batches == 0 && trimmed_bytes == 0 {
+        return Ok(data.len() as u64);
+    }
+    let final_len = if damaged_batches == 0 {
+        let whole = data.len().saturating_sub(trimmed_bytes) as u64;
         let file = OpenOptions::new().write(true).open(path)?;
         file.set_len(whole)?;
         file.sync_data()?;
-    }
-    Ok(whole)
+        whole
+    } else if valid_ranges.is_empty() {
+        let file = OpenOptions::new().write(true).open(path)?;
+        file.set_len(0)?;
+        file.sync_data()?;
+        0
+    } else {
+        let total_valid: usize = valid_ranges.iter().map(|(s, e)| e - s).sum();
+        let mut rebuilt = Vec::with_capacity(total_valid);
+        for (start, end) in valid_ranges {
+            rebuilt.extend_from_slice(&data[start..end]);
+        }
+        let mut tmp_name = path.as_os_str().to_os_string();
+        tmp_name.push(TEMP_SUFFIX);
+        let tmp_path = PathBuf::from(tmp_name);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        file.write_all(&rebuilt)?;
+        file.sync_data()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        rebuilt.len() as u64
+    };
+    tracing::error!(
+        segment = %path.display(),
+        damaged_batches,
+        trimmed_bytes,
+        "repaired write-ahead log segment on startup: skipped damaged batches and trimmed incomplete tail"
+    );
+    Ok(final_len)
 }
 
 /// The records of a segment. One the disk has changed since is left out, and the log says so.
@@ -165,15 +212,24 @@ pub(crate) fn read_segment_records(path: &Path) -> Result<Vec<WalRecord>, ClickH
             changed = changed.saturating_add(1);
             continue;
         };
-        let (table, payload, packed) = parts_of(body)
-            .ok_or_else(|| protocol_err("a batch of the write-ahead log names no table"))?;
+        let Some((table, payload, packed)) = parts_of(body) else {
+            changed = changed.saturating_add(1);
+            continue;
+        };
+        let payload = if packed {
+            match unpack(payload) {
+                Ok(unpacked) => unpacked,
+                Err(_) => {
+                    changed = changed.saturating_add(1);
+                    continue;
+                }
+            }
+        } else {
+            payload.to_vec()
+        };
         records.push(WalRecord {
             table: table.to_string(),
-            payload: if packed {
-                unpack(payload)?
-            } else {
-                payload.to_vec()
-            },
+            payload,
         });
     }
     if changed > 0 {
@@ -448,6 +504,37 @@ mod tests {
         bytes.extend(encode_frame(&numbered(3))?.bytes);
         fs::write(&path, bytes)?;
         assert!(read_segment_records(&path)? == [numbered(1), numbered(3)]);
+        Ok(())
+    }
+
+    /// `#21750`: startup repair steps over a CRC-damaged batch in the middle of a segment
+    /// instead of truncating every undamaged batch behind it, while still trimming an
+    /// incomplete trailing frame.
+    #[test]
+    fn local_disk_wal_open_preserves_undamaged_batches_after_a_corrupted_frame_in_the_middle(
+    ) -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = segment_path(dir.path(), 1);
+        let changed = record("SpanItemV3", rows("SpanItemV3", 100)?);
+        let f1 = encode_frame(&numbered(1))?.bytes;
+        let f3 = encode_frame(&numbered(3))?.bytes;
+        let f4 = encode_frame(&numbered(4))?.bytes;
+        let valid_len = (f1.len() + f3.len() + f4.len()) as u64;
+        let mut bytes = f1;
+        bytes.extend(encode_frame(&changed)?.bytes);
+        if let Some(last) = bytes.last_mut() {
+            *last ^= 0x80;
+        }
+        bytes.extend(f3);
+        bytes.extend(f4);
+        // Append an incomplete trailing frame that startup repair must trim.
+        let torn = encode_frame(&numbered(5))?.bytes;
+        bytes.extend_from_slice(&torn[..torn.len() / 2]);
+        fs::write(&path, bytes)?;
+
+        let log = LocalDiskWal::open(WalConfig::new(dir.path()))?;
+        assert_eq!(fs::metadata(&path)?.len(), valid_len);
+        assert!(held(&log)? == [numbered(1), numbered(3), numbered(4)]);
         Ok(())
     }
 }

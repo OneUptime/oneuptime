@@ -48,9 +48,10 @@ pub use change_events::{
 pub use client::{
     active_wal_inserts, collection_name, de_u64_from_str_or_num, deserialize_clickhouse_json_row,
     is_clickhouse_timeout_response, is_lightweight_delete_refusal,
-    is_permanent_clickhouse_insert_error, is_too_many_partitions_error, BudgetedRows,
-    ClickHouseClient, ClickHouseConfig, ClickHouseError, JsonRowStream, ReleaseTables,
-    RowDeletionKind, RowDeletionStatements, RowsLeft, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
+    is_missing_table_or_database_error, is_permanent_clickhouse_insert_error,
+    is_too_many_partitions_error, BudgetedRows, ClickHouseClient, ClickHouseConfig,
+    ClickHouseError, JsonRowStream, ReleaseTables, RowDeletionKind, RowDeletionStatements,
+    RowsLeft, WalFlushOutcome, WalFlushReport, WalTableHold, DEFAULT_IDLE_CONNECTION_TTL,
     DEFAULT_MAX_OPEN_CONNECTIONS,
 };
 pub use insert_partitions::{

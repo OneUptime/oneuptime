@@ -35,12 +35,14 @@ use crate::client::{clickhouse_error_code_and_type, ClickHouseError};
 /// and each one's name as ClickHouse's log and errors say it
 /// (`ClickhouseInsertRefusalCode`, `CLICKHOUSE_INSERT_REFUSAL_NAMES`), in
 /// the order of what to look at first.
-pub const INSERT_REFUSAL_CODES: [(&str, &str); 5] = [
+pub const INSERT_REFUSAL_CODES: [(&str, &str); 7] = [
     ("243", "NOT_ENOUGH_SPACE"),
     ("242", "TABLE_IS_READ_ONLY"),
     ("999", "KEEPER_EXCEPTION"),
     ("225", "NO_ZOOKEEPER"),
     ("516", "AUTHENTICATION_FAILED"),
+    ("60", "UNKNOWN_TABLE"),
+    ("81", "UNKNOWN_DATABASE"),
 ];
 
 /// What ClickHouse 26, which OneUptime ships, answers a password it does not
@@ -321,6 +323,16 @@ mod tests {
                 .to_string(),
         );
         assert_eq!(refusal_code(&authentication_failed), Some("516"));
+        let missing_table = ClickHouseError::Http(
+            "HTTP 404 Not Found: Code: 60. DB::Exception: Table default.LogItemV3 does not exist. (UNKNOWN_TABLE)"
+                .to_string(),
+        );
+        assert_eq!(refusal_code(&missing_table), Some("60"));
+        let missing_db = ClickHouseError::Http(
+            "HTTP 404 Not Found: Code: 81. DB::Exception: Database oneuptime does not exist. (UNKNOWN_DATABASE)"
+                .to_string(),
+        );
+        assert_eq!(refusal_code(&missing_db), Some("81"));
         assert_eq!(
             refusal_code(&ClickHouseError::Protocol("closed".to_string())),
             None

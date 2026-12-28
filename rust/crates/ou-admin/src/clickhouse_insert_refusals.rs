@@ -452,5 +452,24 @@ mod tests {
             r#"{"code":"243","at":"2026-12-18T10:00:00.000Z"}"#
         )
         .is_some());
+
+        // Missing table (60) and missing database (81) are reported to OneUptime Health (#21749).
+        let missing = insert_refusal_findings(
+            &[
+                InsertRefusal {
+                    kept_since: Some(refusal("x", "60", "2026-12-18T09:55:00Z").at),
+                    ..refusal("LogItemV3", "60", "2026-12-18T10:00:00Z")
+                },
+                refusal("SpanItemV3", "81", "2026-12-18T10:01:00Z"),
+            ],
+            InstallKind::Kubernetes,
+        );
+        assert_eq!(missing.len(), 2);
+        assert_eq!(missing[0].id, "clickhouse-inserts-refused-60-kept");
+        assert!(missing[0].sentence.contains("UNKNOWN_TABLE"));
+        assert!(missing[0].sentence.contains("Log"));
+        assert_eq!(missing[1].id, "clickhouse-inserts-refused-81");
+        assert!(missing[1].sentence.contains("UNKNOWN_DATABASE"));
+        assert!(missing[1].sentence.contains("Span"));
     }
 }
