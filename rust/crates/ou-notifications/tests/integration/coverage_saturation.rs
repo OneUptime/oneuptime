@@ -385,6 +385,7 @@ async fn messaging_push_error_and_validation_branches() -> TestResult {
         "mailto:ops@example.com",
         &[],
         true,
+        "normal",
     )
     .await
     .is_err());

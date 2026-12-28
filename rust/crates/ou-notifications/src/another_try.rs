@@ -161,9 +161,11 @@ impl TelephonyError {
             };
         };
         match provider.as_str() {
-            // The codes of SNPP (RFC 1861): 421 is a gateway that is not available, 554 a failure
-            // of its own, and 502 stands for an answer that is none.
-            "Snpp" => AnotherTry::soon_if(matches!(status_code, 421 | 502 | 554)),
+            // The codes of SNPP (RFC 1861): 4xx are transient gateway/busy conditions, 554 a
+            // failure of its own, and 502 stands for an answer that is none.
+            "Snpp" => AnotherTry::soon_if(
+                (400..=499).contains(status_code) || matches!(status_code, 502 | 554),
+            ),
             "Twilio" if twilio_error_code(message) == Some(TWILIO_QUEUE_IS_FULL) => {
                 AnotherTry::Soon
             }
@@ -472,7 +474,15 @@ mod tests {
             }
             .another_try()
         };
-        for (code, expected) in [(421, Soon), (554, Soon), (500, Never), (550, Never)] {
+        for (code, expected) in [
+            (400, Soon),
+            (421, Soon),
+            (499, Soon),
+            (502, Soon),
+            (554, Soon),
+            (500, Never),
+            (550, Never),
+        ] {
             assert_eq!(provider("Snpp", code, ""), expected, "SNPP {code}");
         }
         assert_eq!(provider("Twilio", 400, r#"{"code": 21611}"#), Soon);

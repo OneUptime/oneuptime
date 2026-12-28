@@ -154,12 +154,19 @@ impl TakenMessage {
     pub fn sms(taken: ProviderDispatchResult, is_awaited: bool) -> Self {
         let is_on_its_way = is_awaited && taken.provider == TelephonyProviderKind::Twilio;
         let line = taken_line(&taken, false);
+        // SNPP gateways answer with a status sentence ("Message Sent Successfully"), not a
+        // per-message ID; keep it in the log message, not in `providerMessageId`.
+        let provider_id = if taken.provider == TelephonyProviderKind::Snpp {
+            None
+        } else {
+            taken.external_id
+        };
         Self {
             log_status: if is_on_its_way { "Sending" } else { "Sent" },
             log_message: line.clone(),
             page_status: "Sent",
             page_message: line,
-            provider_id: taken.external_id,
+            provider_id,
         }
     }
 
@@ -355,7 +362,8 @@ mod tests {
             assert_eq!((stands.log_status, stands.page_status), (status, "Sent"));
             assert_eq!(stands.log_message, line);
             assert_eq!(stands.page_message, line);
-            assert_eq!(stands.provider_id.as_deref(), id);
+            let expected_id = if provider == Snpp { None } else { id };
+            assert_eq!(stands.provider_id.as_deref(), expected_id);
         }
     }
 

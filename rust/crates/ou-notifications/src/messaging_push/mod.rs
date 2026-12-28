@@ -6,6 +6,7 @@
 use crate::email_providers::encode_uri_component;
 use crate::no_answer::not_reached;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
+use crate::whatsapp_templates::collapse_whatsapp_whitespace;
 use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use crate::rules::is_js_truthy;
@@ -703,7 +704,11 @@ impl WhatsAppClient {
         ordered_param_names: &[String],
         variables: &HashMap<String, String>,
     ) -> Result<String, MessagingError> {
-        let fitted = fit_whatsapp_template_variables(template_text, variables);
+        let cleaned: HashMap<String, String> = variables
+            .iter()
+            .map(|(k, v)| (k.clone(), collapse_whatsapp_whitespace(v)))
+            .collect();
+        let fitted = fit_whatsapp_template_variables(template_text, &cleaned);
         let parameters: Vec<Value> = ordered_param_names
             .iter()
             .filter_map(|name| {
@@ -772,14 +777,29 @@ impl WhatsAppClient {
         if !answer.status.is_success() {
             let trimmed_token = access_token.trim();
             let encoded_token = encode_uri_component(trimmed_token);
-            return Err(ProviderRefusal {
+            let secrets = [trimmed_token, encoded_token.as_str()];
+            let mut err = ProviderRefusal {
                 provider: "WhatsApp",
                 reason_fields: &["/error/message"],
-                secrets: &[trimmed_token, encoded_token.as_str()],
+                secrets: &secrets,
                 code: meta_error_code(&answer.body),
                 scrub_push_tokens: false,
             }
-            .read(&answer));
+            .read(&answer);
+            if let MessagingError::Provider { message, .. } = &mut err {
+                if let Some(details) = reason_in_json(&answer.body, &["/error/error_data/details"])
+                {
+                    let details = scrubbed_provider_text(&details, &secrets);
+                    if !details.is_empty() && !message.contains(&details) {
+                        if message.is_empty() {
+                            *message = details;
+                        } else {
+                            *message = format!("{message}: {details}");
+                        }
+                    }
+                }
+            }
+            return Err(err);
         }
         let parsed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
         Ok(parsed
@@ -796,6 +816,7 @@ mod telegram_client_error_unit_tests {
     use axum::http::StatusCode;
     use axum::routing::any;
     use axum::{Json, Router};
+    use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -909,6 +930,111 @@ mod telegram_client_error_unit_tests {
 
         srv.abort();
         fail_srv.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn whatsapp_client_collapses_param_whitespace_and_includes_error_data_details(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let captured: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let captured_srv = Arc::clone(&captured);
+        let secret_token = "EAAG_WHATSAPP_SECRET_TOKEN_21682";
+
+        let app = Router::new().route(
+            "/v23.0/phone-ok/messages",
+            any(move |Json(body): Json<Value>| {
+                let captured = Arc::clone(&captured_srv);
+                async move {
+                    if let Ok(mut guard) = captured.lock() {
+                        guard.push(body);
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "messages": [{ "id": "wamid.ok.1" }] })),
+                    )
+                }
+            }),
+        ).route(
+            "/v23.0/phone-err/messages",
+            any(move || async move {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": {
+                            "message": "(#100) Invalid parameter",
+                            "code": 100,
+                            "error_data": {
+                                "details": format!("Param text invalid for token {secret_token}")
+                            }
+                        }
+                    })),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = WhatsAppClient::new(&base);
+        let vars = HashMap::from([
+            (
+                "incident_title".to_owned(),
+                "Alarm: disk full\n/var\t98%\r\n/tmp     97%".to_owned(),
+            ),
+            ("project_name".to_owned(), "  \n\t ".to_owned()),
+        ]);
+        let msg_id = client
+            .send_template_message(
+                secret_token,
+                "phone-ok",
+                "+14155550101",
+                "oneuptime_created_incident",
+                "en",
+                "{{incident_title}} in {{project_name}}",
+                &["incident_title".to_owned(), "project_name".to_owned()],
+                &vars,
+            )
+            .await?;
+        assert_eq!(msg_id, "wamid.ok.1");
+        let sent = captured
+            .lock()
+            .map_err(|_| "lock poisoned")?
+            .first()
+            .cloned()
+            .ok_or("no captured whatsapp payload")?;
+        let params = sent
+            .pointer("/template/components/0/parameters")
+            .and_then(Value::as_array)
+            .ok_or("missing parameters")?;
+        assert_eq!(params[0]["text"], "Alarm: disk full /var 98% /tmp 97%");
+        assert_eq!(params[1]["text"], "");
+
+        // Error response includes error_data.details and scrubs access token.
+        let err = client
+            .send_template_message(
+                secret_token,
+                "phone-err",
+                "+14155550101",
+                "oneuptime_created_incident",
+                "en",
+                "{{incident_title}}",
+                &["incident_title".to_owned()],
+                &vars,
+            )
+            .await
+            .err()
+            .ok_or("expected whatsapp 400 error")?;
+        let rendered = err.to_string();
+        assert!(rendered.contains("(#100) Invalid parameter"), "{rendered}");
+        assert!(
+            rendered.contains("Param text invalid for token"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(secret_token), "{rendered}");
+
+        srv.abort();
         Ok(())
     }
 }

@@ -242,6 +242,7 @@ async fn send_to_browser(base: &str) -> Sent {
         "mailto:a@example.com",
         key.as_ref(),
         false,
+        "high",
     )
     .await
     .map_err(why)?;

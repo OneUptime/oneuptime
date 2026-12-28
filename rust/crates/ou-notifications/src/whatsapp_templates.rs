@@ -584,6 +584,31 @@ pub fn build_whatsapp_template_message<const N: usize>(
     build_whatsapp_template_from_map(id, provided)
 }
 
+/// Puts a WhatsApp template text value on one line with single spaces between words.
+/// Meta Cloud API refuses template text parameters containing newlines, tabs, or more than
+/// four consecutive spaces (`#100 Invalid parameter`).
+pub fn collapse_whatsapp_whitespace(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// Puts a WhatsApp template parameter value on one line with single spaces between words,
+/// returning `"-"` when empty (Meta refuses empty non-auth body parameters).
+pub fn sanitize_whatsapp_template_param(raw: &str) -> String {
+    let collapsed = collapse_whatsapp_whitespace(raw);
+    if collapsed.is_empty() {
+        "-".to_owned()
+    } else {
+        collapsed
+    }
+}
+
 /// Builds a Meta-compliant [`BuiltWhatsAppTemplateMessage`] from a map of named variables.
 pub fn build_whatsapp_template_from_map(
     id: WhatsAppTemplateId,
@@ -596,8 +621,7 @@ pub fn build_whatsapp_template_from_map(
         ordered_param_names.push(param.to_owned());
         let value = provided
             .get(param)
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
+            .map(|s| sanitize_whatsapp_template_param(s))
             .unwrap_or_else(|| "-".to_owned());
         variables.insert(param.to_owned(), value);
     }
@@ -851,5 +875,39 @@ mod tests {
         assert!(unclosed.is_empty());
         let empty_name = extract_whatsapp_placeholders("Hello {{   }} world {{ok}}");
         assert_eq!(empty_name, vec!["ok"]);
+    }
+
+    #[test]
+    fn whatsapp_template_parameters_collapse_newlines_tabs_and_multiple_spaces() {
+        let msg = build_on_call_whatsapp_page(
+            WhatsAppTemplateId::IncidentCreated,
+            "#INC-99",
+            "Alarm: disk full on db-1\n/var\t98%\r\n/tmp     97%",
+            "Acme\t\tProd   Ops",
+            "https://ack.example.com/inc/99",
+            "https://app.example.com/dashboard/p/incidents/99",
+        );
+        assert_eq!(
+            msg.variables.get("incident_title").map(String::as_str),
+            Some("Alarm: disk full on db-1 /var 98% /tmp 97%")
+        );
+        assert_eq!(
+            msg.variables.get("project_name").map(String::as_str),
+            Some("Acme Prod Ops")
+        );
+        assert_eq!(
+            msg.variables.get("acknowledge_url").map(String::as_str),
+            Some("https://ack.example.com/inc/99")
+        );
+        for (name, val) in &msg.variables {
+            assert!(!val.contains('\n'), "{name} contained newline: {val:?}");
+            assert!(!val.contains('\r'), "{name} contained CR: {val:?}");
+            assert!(!val.contains('\t'), "{name} contained tab: {val:?}");
+            assert!(
+                !val.contains("     "),
+                "{name} contained 5+ spaces: {val:?}"
+            );
+        }
+        assert_eq!(sanitize_whatsapp_template_param("  \n\t  "), "-");
     }
 }

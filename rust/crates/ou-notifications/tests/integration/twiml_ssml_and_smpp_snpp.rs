@@ -22,6 +22,7 @@ use ou_notifications::{
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -774,7 +775,10 @@ async fn an_snpp_account_s_multi_line_and_timeout_settings_are_honoured() -> Tes
         .err()
         .map(|err| err.to_string())
         .unwrap_or_default();
-    assert!(refused.contains("SNPP DATA rejected (500)"), "{refused}");
+    assert!(
+        refused.contains("SNPP DATA rejected: 500 Command Not Implemented"),
+        "{refused}"
+    );
 
     let (port, _) = fake_snpp(None, 354, Duration::from_secs(3)).await?;
     let started = std::time::Instant::now();
@@ -1209,5 +1213,98 @@ async fn twilio_make_call_does_not_retry_fallback_on_non_twiml_errors_like_inval
         1,
         "21211 invalid phone must fail immediately without speech fallback retries"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn snpp_strips_plus_accepts_2xx_preserves_reason_and_retries_4xx() -> TestResult {
+    // 1. Digits-only gateway: rejects '+' with 550 Error, Invalid Pager ID;
+    //    answers LOGI with 230 and SEND with 251; first PAGE attempt returns transient 421.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let seen_pages: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept_pages = Arc::clone(&seen_pages);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = Arc::clone(&attempts);
+    let srv = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let kept = Arc::clone(&kept_pages);
+            let count = attempts_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let _ = reader.get_mut().write_all(b"220 SNPP Ready\r\n").await;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    let upper = trimmed.to_ascii_uppercase();
+                    if upper.starts_with("LOGI ") {
+                        let _ = reader.get_mut().write_all(b"230 User logged in\r\n").await;
+                    } else if let Some(pager) = trimmed.strip_prefix("PAGE ") {
+                        if let Ok(mut guard) = kept.lock() {
+                            guard.push(pager.to_owned());
+                        }
+                        if count == 1 {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(b"421 Gateway busy, try again\r\n")
+                                .await;
+                            break;
+                        }
+                        if pager.chars().all(|c| c.is_ascii_digit()) {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(b"250 Pager ID Accepted\r\n")
+                                .await;
+                        } else {
+                            let _ = reader
+                                .get_mut()
+                                .write_all(b"550 Error, Invalid Pager ID\r\n")
+                                .await;
+                        }
+                    } else if upper.starts_with("MESS ") {
+                        let _ = reader.get_mut().write_all(b"250 Message OK\r\n").await;
+                    } else if upper == "SEND" {
+                        let _ = reader.get_mut().write_all(b"251 Message queued\r\n").await;
+                    } else if upper == "QUIT" {
+                        let _ = reader.get_mut().write_all(b"221 Bye\r\n").await;
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let dispatcher = loopback_dispatcher();
+    let cfg = snpp_account(port, SnppSettings::default());
+
+    let res = dispatcher
+        .dispatch(&cfg, "+14155550201", "Disk full", false)
+        .await?;
+    assert_eq!(res.status_code, 251);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "421 must be retried");
+    assert_eq!(
+        lines_of(&seen_pages),
+        vec!["14155550201", "14155550201"],
+        "leading '+' must be stripped on PAGE"
+    );
+
+    // 2. Permanent 550 preserves the gateway's reason text verbatim.
+    let rej = dispatcher
+        .dispatch(&cfg, "not-digits", "Disk full", false)
+        .await;
+    let err = rej.err().ok_or("expected 550 error")?;
+    assert_eq!(
+        err.to_string(),
+        "SNPP PAGE rejected: 550 Error, Invalid Pager ID"
+    );
+
+    srv.abort();
     Ok(())
 }

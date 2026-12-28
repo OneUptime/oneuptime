@@ -28,7 +28,7 @@ use crate::messaging_push::{
     expo_device_gone_message, is_expo_push_token, parse_unified_push_subscription,
     scrub_expo_push_tokens, send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient,
     ExpoPushTarget, MessagingError, PushDeliveryLevel, PushEndpointOutcome,
-    EXPO_DEVICE_NOT_REGISTERED,
+    EXPO_DEVICE_NOT_REGISTERED, PUSH_NOTIFICATION_CATEGORIES,
 };
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
@@ -615,6 +615,22 @@ pub struct DevicePushMessage<'a> {
     pub require_interaction: bool,
 }
 
+impl DevicePushMessage<'_> {
+    /// RFC 8030 `Urgency` header for browser Web Push and UnifiedPush:
+    /// `"high"` for on-call pages (regardless of the device's critical-alert setting)
+    /// and critical alerts, `"normal"` for all other notifications.
+    pub fn web_push_urgency(&self) -> &'static str {
+        let is_on_call_page = self
+            .category_id
+            .is_some_and(|cat| PUSH_NOTIFICATION_CATEGORIES.contains(&cat));
+        if is_on_call_page || self.level == PushDeliveryLevel::Critical {
+            "high"
+        } else {
+            "normal"
+        }
+    }
+}
+
 /// The shortest part of a device's address that is taken for the secret in it.
 const SHORTEST_ADDRESS_SECRET: usize = 12;
 
@@ -736,6 +752,7 @@ async fn send_through_its_service(
                 vapid_subject,
                 &vapid.pkcs8_der,
                 enforce_web_push_allowlist,
+                msg.web_push_urgency(),
             )
             .await
             {
@@ -910,10 +927,7 @@ async fn send_unified_push_to_device(
             );
         }
     };
-    let urgency = match msg.level {
-        PushDeliveryLevel::Critical => "high",
-        PushDeliveryLevel::Standard => "normal",
-    };
+    let urgency = msg.web_push_urgency();
     match send_unified_push(
         unified_push_ssrf_policy,
         &sub,
