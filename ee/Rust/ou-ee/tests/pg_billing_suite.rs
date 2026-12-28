@@ -862,7 +862,8 @@ async fn seats_reconciliation_guards_empty_plans_marketplace_cas_atomic_pm_and_s
             .reconcile_drifted_seats(
                 Some(&stripe_provider),
                 &SubscriptionPlans::default(),
-                &semaphore
+                &semaphore,
+                &ou_workers::execution::JobDeadline::none(),
             )
             .await?,
         0
@@ -870,7 +871,12 @@ async fn seats_reconciliation_guards_empty_plans_marketplace_cas_atomic_pm_and_s
     assert!(mock.take_calls().is_empty());
     assert_eq!(
         store
-            .reconcile_drifted_seats(None, &SubscriptionPlans::default(), &semaphore)
+            .reconcile_drifted_seats(
+                None,
+                &SubscriptionPlans::default(),
+                &semaphore,
+                &ou_workers::execution::JobDeadline::none(),
+            )
             .await?,
         1
     );

@@ -315,7 +315,9 @@ pub async fn verify_telemetry_leak(
 
     match verdict.status {
         FixProductionStatus::Verified => {
-            mark_fixed(pool, service, fix, &baseline, &shipped, run.now).await;
+            mark_fixed(pool, service, fix, &baseline, &shipped, run.now)
+                .await
+                .map_err(AiError::Internal)?;
         }
         FixProductionStatus::Regressed | FixProductionStatus::Unverifiable => {
             note_verdict(pool, service, fix, &baseline, &verdict).await;
@@ -902,13 +904,13 @@ async fn read_kept_rules(
     pool: &PgPool,
     project_id: Uuid,
     rule_ids: &[String],
-) -> Vec<ResolutionRule> {
+) -> Result<Vec<ResolutionRule>, sqlx::Error> {
     let uuids: Vec<Uuid> = rule_ids
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
     if uuids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let log_rules: Vec<(Uuid, Option<String>)> = sqlx::query_as(
         r#"SELECT "_id", "name" FROM "LogScrubRule"
@@ -917,8 +919,7 @@ async fn read_kept_rules(
     .bind(project_id)
     .bind(&uuids)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
     let trace_rules: Vec<(Uuid, Option<String>)> = sqlx::query_as(
         r#"SELECT "_id", "name" FROM "TraceScrubRule"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
@@ -926,8 +927,7 @@ async fn read_kept_rules(
     .bind(project_id)
     .bind(&uuids)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut rules = Vec::with_capacity(log_rules.len() + trace_rules.len());
     for (id, name) in log_rules {
@@ -944,7 +944,7 @@ async fn read_kept_rules(
             name: name.unwrap_or_default(),
         });
     }
-    rules
+    Ok(rules)
 }
 
 async fn mark_fixed(
@@ -954,7 +954,7 @@ async fn mark_fixed(
     baseline: &TelemetryLeakFixBaseline,
     shipped: &ShippedFix,
     verified_at: DateTime<Utc>,
-) {
+) -> Result<(), String> {
     let task_id = baseline
         .task_id
         .as_deref()
@@ -966,7 +966,9 @@ async fn mark_fixed(
         shipped.deployed_commit_sha.as_deref(),
         Some(shipped.deployed_at),
     );
-    let kept_rules = read_kept_rules(pool, fix.project_id, &rule_ids_of(&baseline.stores)).await;
+    let kept_rules = read_kept_rules(pool, fix.project_id, &rule_ids_of(&baseline.stores))
+        .await
+        .map_err(|err| err.to_string())?;
     mark_fixed_in_code(
         pool,
         service,
@@ -978,6 +980,7 @@ async fn mark_fixed(
         &finding_ids_of(baseline),
     )
     .await;
+    Ok(())
 }
 
 async fn note_shipped(
@@ -1390,4 +1393,21 @@ async fn read_coming_back(
     )
     .await?;
     Ok(Some(found.versions.into_iter().next()))
+}
+
+#[cfg(test)]
+mod failed_read_tests {
+    use super::*;
+
+    /// Regression for #21808 (Site 3): `read_kept_rules` propagates DB read failures as `Err`
+    /// instead of returning an empty rule list.
+    #[tokio::test]
+    async fn read_kept_rules_returns_err_on_db_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let res = read_kept_rules(&dead_pool, Uuid::new_v4(), &[Uuid::new_v4().to_string()]).await;
+        assert!(res.is_err(), "failed DB read must return Err, got {res:?}");
+        Ok(())
+    }
 }

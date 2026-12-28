@@ -119,6 +119,7 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
     let mail = deps.effective_mail_service();
     let dashboard_base = deps.public_base_url();
     let mut notified: usize = 0;
+    let mut failed_projects: Vec<String> = Vec::new();
 
     for project_id in project_ids {
         let project_row = match sqlx::query(
@@ -131,7 +132,16 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
         .await
         {
             Ok(Some(r)) => r,
-            _ => continue,
+            Ok(None) => continue,
+            Err(err) => {
+                tracing::error!(
+                    %project_id,
+                    error = %err,
+                    "NotifyOwnersOfStoppedApiKeysAndScim: failed reading project"
+                );
+                failed_projects.push(format!("{project_id}: {err}"));
+                continue;
+            }
         };
         let plan_id: Option<String> = project_row.try_get("paymentProviderPlanId").ok().flatten();
         let Some(plan_id) = plan_id.as_deref().filter(|s| !s.is_empty()) else {
@@ -151,34 +161,67 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
         }
 
         let api_keys_count: i64 = if !api_key_allowed {
-            sqlx::query_scalar(
+            match sqlx::query_scalar(
                 r#"SELECT COUNT(*)::bigint FROM "ApiKey"
                    WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "expiresAt" > now()"#,
             )
             .bind(project_id)
             .fetch_one(&deps.pool)
             .await
-            .unwrap_or(0)
+            {
+                Ok(cnt) => cnt,
+                Err(err) => {
+                    tracing::error!(
+                        %project_id,
+                        error = %err,
+                        "NotifyOwnersOfStoppedApiKeysAndScim: failed counting API keys"
+                    );
+                    failed_projects.push(format!("{project_id}: {err}"));
+                    continue;
+                }
+            }
         } else {
             0
         };
         let scim_count: i64 = if !scim_allowed {
-            let p: i64 = sqlx::query_scalar(
+            let p: i64 = match sqlx::query_scalar(
                 r#"SELECT COUNT(*)::bigint FROM "ProjectSCIM"
                    WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(project_id)
             .fetch_one(&deps.pool)
             .await
-            .unwrap_or(0);
-            let sp: i64 = sqlx::query_scalar(
+            {
+                Ok(cnt) => cnt,
+                Err(err) => {
+                    tracing::error!(
+                        %project_id,
+                        error = %err,
+                        "NotifyOwnersOfStoppedApiKeysAndScim: failed counting ProjectSCIM"
+                    );
+                    failed_projects.push(format!("{project_id}: {err}"));
+                    continue;
+                }
+            };
+            let sp: i64 = match sqlx::query_scalar(
                 r#"SELECT COUNT(*)::bigint FROM "StatusPageSCIM"
                    WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(project_id)
             .fetch_one(&deps.pool)
             .await
-            .unwrap_or(0);
+            {
+                Ok(cnt) => cnt,
+                Err(err) => {
+                    tracing::error!(
+                        %project_id,
+                        error = %err,
+                        "NotifyOwnersOfStoppedApiKeysAndScim: failed counting StatusPageSCIM"
+                    );
+                    failed_projects.push(format!("{project_id}: {err}"));
+                    continue;
+                }
+            };
             p + sp
         } else {
             0
@@ -190,7 +233,16 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
 
         let owner_emails = match load_project_owner_emails(&deps.pool, project_id).await {
             Ok(emails) if !emails.is_empty() => emails,
-            _ => continue,
+            Ok(_) => continue,
+            Err(err) => {
+                tracing::error!(
+                    %project_id,
+                    error = %err,
+                    "NotifyOwnersOfStoppedApiKeysAndScim: failed loading project owner emails"
+                );
+                failed_projects.push(format!("{project_id}: {err}"));
+                continue;
+            }
         };
 
         let claimed_at = Utc::now();
@@ -210,7 +262,15 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
         .await
         {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(err) => {
+                tracing::error!(
+                    %project_id,
+                    error = %err,
+                    "NotifyOwnersOfStoppedApiKeysAndScim: failed claiming project cutoff notice"
+                );
+                failed_projects.push(format!("{project_id}: {err}"));
+                continue;
+            }
         };
         if claimed.is_none() {
             continue;
@@ -297,6 +357,13 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
     }
 
     tracing::info!("NotifyOwnersOfStoppedApiKeysAndScim: notified {notified} project(s).");
+    if !failed_projects.is_empty() {
+        return Err(format!(
+            "NotifyOwnersOfStoppedApiKeysAndScim: {} project(s) could not be read or claimed: {}",
+            failed_projects.len(),
+            failed_projects.join("; ")
+        ));
+    }
     Ok(())
 }
 

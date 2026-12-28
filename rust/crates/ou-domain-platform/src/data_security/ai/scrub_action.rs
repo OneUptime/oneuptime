@@ -1332,9 +1332,9 @@ async fn is_finding_there(
     project_id: Uuid,
     data_store_id: Uuid,
     finding_id: &str,
-) -> bool {
+) -> Result<bool, DbError> {
     let Ok(fid) = Uuid::parse_str(finding_id) else {
-        return false;
+        return Ok(false);
     };
     sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS(
@@ -1347,7 +1347,7 @@ async fn is_finding_there(
     .bind(data_store_id)
     .fetch_one(pool)
     .await
-    .unwrap_or(false)
+    .map_err(|err| DbError::Database(err.to_string()))
 }
 
 async fn delete_scrub_rule(
@@ -1553,7 +1553,7 @@ pub async fn apply_scrub_telemetry(
     let apply_result: Result<(), DbError> = async {
         if plan.rules.is_none() {
             for place in &plan.places {
-                if !is_finding_there(pool, project_id, store_id, &place.finding_id).await {
+                if !is_finding_there(pool, project_id, store_id, &place.finding_id).await? {
                     continue;
                 }
                 let coverage = scrub_coverage(pool, project_id)
@@ -1600,7 +1600,7 @@ pub async fn apply_scrub_telemetry(
             let mut places = Vec::new();
             for fid in &rule.finding_ids {
                 if let Some(place) = plan.places.iter().find(|p| &p.finding_id == fid) {
-                    if is_finding_there(pool, project_id, store_id, fid).await {
+                    if is_finding_there(pool, project_id, store_id, fid).await? {
                         places.push(place);
                     }
                 }
@@ -1890,5 +1890,29 @@ pub async fn undo_scrub_telemetry(
         )
         .as_str()
         .to_string())
+    }
+}
+
+#[cfg(test)]
+mod failed_read_tests {
+    use super::*;
+
+    /// Regression for #21808 (Site 3): `is_finding_there` propagates DB read failures as `Err`
+    /// instead of returning `false` and skipping the scrub rule.
+    #[tokio::test]
+    async fn is_finding_there_returns_err_on_db_failure() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let res = is_finding_there(
+            &dead_pool,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &Uuid::new_v4().to_string(),
+        )
+        .await;
+        assert!(matches!(res, Err(DbError::Database(_))), "{res:?}");
+        Ok(())
     }
 }

@@ -316,3 +316,86 @@ async fn pre17_access_billing_cursor_pagination_and_billing_switches(
     mask_webhook_addresses_in_logs(&dead_pool).await?;
     Ok(())
 }
+
+/// Regression for #21808 (Site 4): `AddScheduledMaintenanceTemplateOwnerPermissions` EXISTS
+/// queries propagate DB failures as `Err` (never `Ok(true)`), and
+/// `NotifyOwnersOfStoppedApiKeysAndScim` returns `Err` when a per-project read/claim fails
+/// instead of silently marking the migration done.
+#[tokio::test]
+async fn pre17_access_billing_repairs_return_err_on_failed_reads(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dead_pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(25))
+        .connect_lazy("postgres://127.0.0.1:1/unused")?;
+    assert!(team_permission_exists(
+        &dead_pool,
+        Uuid::new_v4(),
+        "CreateScheduledMaintenanceTemplateOwnerTeam",
+        false
+    )
+    .await
+    .is_err());
+    assert!(api_key_permission_exists(
+        &dead_pool,
+        Uuid::new_v4(),
+        "CreateScheduledMaintenanceTemplateOwnerTeam",
+        false
+    )
+    .await
+    .is_err());
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId")
+           VALUES ($1, 1, 'Cutoff Test', $2, 'plan_free')"#,
+    )
+    .bind(project_id)
+    .bind(format!("cutoff-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let api_key_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "apiKey", "expiresAt")
+           VALUES ($1, 1, $2, 'Active Key', $3, 'secret-val', NOW() + INTERVAL '30 days')"#,
+    )
+    .bind(api_key_id)
+    .bind(project_id)
+    .bind(format!("active-key-{}", api_key_id.simple()))
+    .execute(&pool)
+    .await?;
+    // Break the per-project owner lookup while the initial UNION and Project SELECT still succeed.
+    sqlx::query(r#"DROP TABLE "TeamPermission" CASCADE"#)
+        .execute(&pool)
+        .await?;
+
+    let mut env = EnvSource::new();
+    env.set("BILLING_ENABLED", "true");
+    env.set(
+        "SUBSCRIPTION_PLAN_FREE",
+        "Free,plan_free,plan_free_y,0,0,1,0",
+    );
+    env.set(
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "Growth,plan_growth,plan_growth_y,10,100,2,0",
+    );
+    env.set(
+        "SUBSCRIPTION_PLAN_SCALE",
+        "Scale,plan_scale,plan_scale_y,20,200,3,0",
+    );
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let deps = ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(8))).with_env(env);
+    let Err(err) = notify_owners_of_stopped_api_keys_and_scim(&deps).await else {
+        return Err("failed per-project read must return Err so the migration retries".into());
+    };
+    assert!(
+        err.contains("could not be read or claimed"),
+        "unexpected error: {err}"
+    );
+    Ok(())
+}

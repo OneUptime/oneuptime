@@ -3686,7 +3686,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     assert_eq!(filled_plan.as_deref(), Some("raw-plan-id"));
     // reconcile_drifted_seats with empty plans + Some(provider) (drifted=0 or synced):
     let _ = store
-        .reconcile_drifted_seats(Some(&err_prov), &SubscriptionPlans::default(), &semaphore)
+        .reconcile_drifted_seats(
+            Some(&err_prov),
+            &SubscriptionPlans::default(),
+            &semaphore,
+            &JobDeadline::none(),
+        )
         .await;
     // send_overdue_subscription_emails with failing mailer:
     let u_ov = Uuid::new_v4();
@@ -4636,11 +4641,21 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     //     daily report (a pass carried on, one that is done, a new one, without a cache, no PAYG
     //     auth, an unknown product, a row another report claims first, another run's lock):
     let _ = store
-        .reconcile_drifted_seats(Some(&split_prov), &SubscriptionPlans::default(), &semaphore)
+        .reconcile_drifted_seats(
+            Some(&split_prov),
+            &SubscriptionPlans::default(),
+            &semaphore,
+            &JobDeadline::none(),
+        )
         .await?;
     assert_eq!(
         store
-            .reconcile_drifted_seats(Some(&split_prov), &SubscriptionPlans::default(), &semaphore)
+            .reconcile_drifted_seats(
+                Some(&split_prov),
+                &SubscriptionPlans::default(),
+                &semaphore,
+                &JobDeadline::none(),
+            )
             .await?,
         0
     );

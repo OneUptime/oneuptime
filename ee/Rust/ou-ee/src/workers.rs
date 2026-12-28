@@ -807,6 +807,7 @@ impl EnterpriseJobExecutor {
                             self.ctx.billing_provider.as_deref(),
                             plans,
                             &self.ctx.semaphore,
+                            &ctx.deadline,
                         )
                         .await
                         .map_err(HandlerError::Failed)?;

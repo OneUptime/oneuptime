@@ -114,14 +114,15 @@ impl LiveWorkspaceMessaging {
     }
 
     /// A playbook step's approval as it stands now (`SecurityPlaybookApprovalReader.read`), for
-    /// its message to be worded for each reader. `None` for a run, step or case that is not there.
+    /// its message to be worded for each reader. `Ok(None)` for a run, step or case that is not
+    /// there; `Err` when PostgreSQL could not be read (`#21808`).
     async fn playbook_approval_ask(
         &self,
         project_id: Uuid,
         run_id: Uuid,
         step_index: u32,
-    ) -> Option<ApprovalAsk> {
-        let row = sqlx::query(
+    ) -> Result<Option<ApprovalAsk>, sqlx::Error> {
+        let Some(row) = sqlx::query(
             r#"SELECT "securityCaseId", "securityPlaybookId", "securityAutomaticResponsePolicyId",
                       "trigger", "status", "steps", "stepResults", "triggeredByUserId",
                       "playbookName"
@@ -131,8 +132,10 @@ impl LiveWorkspaceMessaging {
         .bind(run_id)
         .bind(project_id)
         .fetch_optional(&self.records.pool)
-        .await
-        .ok()??;
+        .await?
+        else {
+            return Ok(None);
+        };
         let status: String = row
             .try_get::<Option<String>, _>("status")
             .ok()
@@ -158,7 +161,7 @@ impl LiveWorkspaceMessaging {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let approval = read_run_approval(
+        let Some(approval) = read_run_approval(
             &StoredRun {
                 project_id,
                 run_id,
@@ -185,16 +188,20 @@ impl LiveWorkspaceMessaging {
                 playbook_name: &playbook_name,
             },
             step_index,
-        )?;
-        let case = sqlx::query(
+        ) else {
+            return Ok(None);
+        };
+        let Some(case) = sqlx::query(
             r#"SELECT "caseNumberWithPrefix", "title", "entities" FROM "SecurityCase"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(approval.round.security_case_id)
         .bind(project_id)
         .fetch_optional(&self.records.pool)
-        .await
-        .ok()??;
+        .await?
+        else {
+            return Ok(None);
+        };
         let case_number: String = case
             .try_get::<Option<String>, _>("caseNumberWithPrefix")
             .ok()
@@ -258,7 +265,7 @@ impl LiveWorkspaceMessaging {
         )
         .await;
         let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
-        Some(ApprovalAsk {
+        Ok(Some(ApprovalAsk {
             approval,
             case_number,
             case_title,
@@ -269,7 +276,7 @@ impl LiveWorkspaceMessaging {
             source,
             evidence,
             undo_action,
-        })
+        }))
     }
 
     /// The step's targets as its result stores them, with the name of whoever undid one.
@@ -666,17 +673,34 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
+        self.try_post_playbook_approval(approval).await.unwrap_or(0)
+    }
+
+    async fn try_post_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+    ) -> Result<usize, String> {
         let (Ok(project_id), Ok(run_id)) = (
             Uuid::try_parse(&approval.project_id),
             Uuid::try_parse(&approval.run_id),
         ) else {
-            return 0;
+            return Ok(0);
         };
-        let Some(ask) = self
-            .playbook_approval_ask(project_id, run_id, approval.step_index)
-            .await
-        else {
-            return 0;
+        let ask = match until_it_works("reading a playbook's approval for the chats", || {
+            self.playbook_approval_ask(project_id, run_id, approval.step_index)
+        })
+        .await
+        {
+            Ok(Some(ask)) => ask,
+            Ok(None) => return Ok(0),
+            Err(why) => {
+                tracing::error!(
+                    run_id = %approval.run_id,
+                    %why,
+                    "a security playbook's approval could not be read for the chats"
+                );
+                return Err(why.to_string());
+            }
         };
         let record = WorkspaceRecord::new(
             &approval.project_id,
@@ -709,14 +733,14 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             )
         });
         match posted.await {
-            Ok(places) => places.len(),
+            Ok(places) => Ok(places.len()),
             Err(why) => {
                 tracing::error!(
                     run_id = %approval.run_id,
                     %why,
                     "a security playbook's approval was not asked for in the chats"
                 );
-                0
+                Err(why.to_string())
             }
         }
     }
@@ -732,9 +756,22 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         ) else {
             return None;
         };
-        let ask = self
-            .playbook_approval_ask(project_id, run_id, approval.step_index)
-            .await?;
+        let ask = match until_it_works("reading a playbook's approval to render", || {
+            self.playbook_approval_ask(project_id, run_id, approval.step_index)
+        })
+        .await
+        {
+            Ok(Some(ask)) => ask,
+            Ok(None) => return None,
+            Err(why) => {
+                tracing::error!(
+                    run_id = %approval.run_id,
+                    %why,
+                    "a security playbook's approval could not be read to render"
+                );
+                return None;
+            }
+        };
         let message_key = format!(
             "{}{}",
             playbook_approvals_key(&approval.run_id),
@@ -803,12 +840,21 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             // drawn last.
             let _lock = self.records.lock(&key).await;
             // A step that still waits says what it said: nothing is drawn again.
-            let Some(ask) = self
-                .playbook_approval_ask(pid, run_uuid, step_index)
-                .await
-                .filter(|ask| !ask.is_waiting())
-            else {
-                continue;
+            let ask = match until_it_works("reading a playbook's approval to refresh", || {
+                self.playbook_approval_ask(pid, run_uuid, step_index)
+            })
+            .await
+            {
+                Ok(Some(ask)) if !ask.is_waiting() => ask,
+                Ok(_) => continue,
+                Err(why) => {
+                    tracing::error!(
+                        run_id,
+                        %why,
+                        "a security playbook's approval could not be read to refresh"
+                    );
+                    continue;
+                }
             };
             let kept = match find(&self.records.pool, pid, &key, None).await {
                 Ok(kept) => kept,
@@ -1165,7 +1211,7 @@ mod workspace_messaging_unit_tests {
             .await?;
             let ask = live
                 .playbook_approval_ask(project_id, run_id, 0)
-                .await
+                .await?
                 .ok_or("no approval was read")?;
             assert_eq!(ask.notification_text(ApprovalWords::in_english()), said);
         }
@@ -1228,6 +1274,26 @@ mod workspace_messaging_unit_tests {
             &[Uuid::new_v4().to_string()],
         )
         .await;
+        Ok(())
+    }
+
+    /// Regression for #21808 (Site 2): `playbook_approval_ask` distinguishes a failed database
+    /// read (`Err`) from a missing run (`Ok(None)`).
+    #[tokio::test]
+    async fn playbook_approval_ask_returns_err_on_db_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(dead_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let live = LiveWorkspaceMessaging::new(dead_pool, service, "https://oneuptime.test");
+        let res = live
+            .playbook_approval_ask(Uuid::new_v4(), Uuid::new_v4(), 0)
+            .await;
+        assert!(res.is_err(), "failed DB read must return Err, not Ok(None)");
         Ok(())
     }
 }

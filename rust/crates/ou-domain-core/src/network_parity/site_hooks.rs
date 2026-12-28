@@ -168,11 +168,13 @@ impl ParentSite {
     }
 
     /// Whether this site is the site `id` or is below it.
-    async fn is_at_or_below(&self, pool: &PgPool, id: Uuid) -> bool {
+    async fn is_at_or_below(&self, pool: &PgPool, id: Uuid) -> Result<bool, DbError> {
         let id_text = id.to_string();
         let is_on_path = |level: &str| level.eq_ignore_ascii_case(&id_text);
-        self.path.split('/').any(is_on_path)
-            || is_site_descendant_via_parent_walk(pool, self.id, id).await
+        if self.path.split('/').any(is_on_path) {
+            return Ok(true);
+        }
+        is_site_descendant_via_parent_walk(pool, self.id, id).await
     }
 }
 
@@ -447,7 +449,7 @@ impl ModelHooks for NetworkSiteHooks {
             for site in &sites {
                 if let Some(parent) = &parent {
                     parent.check(site.id, site.project_id, site.height(pool).await?)?;
-                    if parent.is_at_or_below(pool, site.id).await {
+                    if parent.is_at_or_below(pool, site.id).await? {
                         return Err(refused(
                             "Cannot move a site under itself or one of its own descendants.",
                         ));
@@ -513,14 +515,14 @@ async fn is_site_descendant_via_parent_walk(
     pool: &PgPool,
     candidate: Uuid,
     ancestor: Uuid,
-) -> bool {
+) -> Result<bool, DbError> {
     let mut cur = Some(candidate);
     for _ in 0..=(MAX_NETWORK_SITE_DEPTH + 4) {
         let Some(id) = cur else {
-            return false;
+            return Ok(false);
         };
         if id == ancestor {
-            return true;
+            return Ok(true);
         }
         cur = sqlx::query_scalar::<_, Option<Uuid>>(
             r#"SELECT "parentSiteId" FROM "NetworkSite" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -528,11 +530,10 @@ async fn is_site_descendant_via_parent_walk(
         .bind(id)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten()
+        .map_err(|err| DbError::Database(err.to_string()))?
         .flatten();
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -635,6 +636,19 @@ mod tests {
             why(types.check(PROJECT, Some(DATA_CENTER), Some(Some(REGION)))),
             None
         );
+        Ok(())
+    }
+
+    /// Regression for #21808 (Site 1): `is_site_descendant_via_parent_walk` returns `Err` when the
+    /// database read fails instead of answering `false`.
+    #[tokio::test]
+    async fn is_site_descendant_via_parent_walk_returns_err_on_db_failure() -> TestResult {
+        let dead_pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(25))
+            .connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let res =
+            is_site_descendant_via_parent_walk(&dead_pool, Uuid::new_v4(), Uuid::new_v4()).await;
+        assert!(matches!(res, Err(DbError::Database(_))), "{res:?}");
         Ok(())
     }
 }

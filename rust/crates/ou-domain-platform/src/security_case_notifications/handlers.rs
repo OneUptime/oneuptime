@@ -1110,11 +1110,16 @@ impl<'a> Notifier<'a> {
             .await;
         if !self.notice.is_in_channels() {
             // The approval with its buttons, kept so every copy says later who decided.
-            self.deps
+            // Mark posted in channels only once the approval read and post succeeded (#21808).
+            if self
+                .deps
                 .workspace_messaging
-                .post_playbook_approval(&approval)
-                .await;
-            self.notice.note_in_channels(self.pool()).await;
+                .try_post_playbook_approval(&approval)
+                .await
+                .is_ok()
+            {
+                self.notice.note_in_channels(self.pool()).await;
+            }
         }
         let feed = |count: &str| {
             feed_line(
