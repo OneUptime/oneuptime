@@ -2907,3 +2907,399 @@ async fn r3_t6_11_session_replay_chunks_bounded_inside_clickhouse() -> TestResul
 
     Ok(())
 }
+
+async fn wait_for_blocked_waiter(pool: &PgPool, blocker_pid: i32) -> TestResult {
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let blocked: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM pg_stat_activity
+                   WHERE datname = current_database()
+                     AND pid <> $1
+                     AND wait_event_type = 'Lock'
+                     AND array_position(pg_blocking_pids(pid), $1) IS NOT NULL
+               )"#,
+        )
+        .bind(blocker_pid)
+        .fetch_one(pool)
+        .await?;
+        if blocked {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for unmerge transaction to block on FOR UPDATE".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn exception_unmerge_reauthorizes_and_locks_concurrently_changed_survivor() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let mock_ch = MockClickHouse::start(|_| (200, String::new())).await?;
+    let ch_client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(mock_ch.url.clone()))?;
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("unmerge-toctou-jwt-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let u_edit_a = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        "11110000-0000-4000-8000-000000000299",
+        vec![
+            perm("ReadTelemetryException", &[], false),
+            perm("EditTelemetryException", &[LABEL_A], false),
+        ],
+    )?;
+    let router = build_live_router(ch_client, resolver, pool.clone(), false);
+
+    let insert_exc = |id: String,
+                      svc: &'static str,
+                      fp: &'static str,
+                      cnt: i32,
+                      merged_into: Option<String>,
+                      first_offset_hrs: i64,
+                      last_offset_hrs: i64,
+                      first_rel: &'static str,
+                      last_rel: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let now = Utc::now();
+            sqlx::query(
+                r#"INSERT INTO "TelemetryException"
+                    ("_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
+                     "fingerprint", "message", "exceptionType", "occuranceCount",
+                     "firstSeenAt", "lastSeenAt", "firstSeenInRelease", "lastSeenInRelease",
+                     "mergedIntoTelemetryExceptionId")
+                   VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3::uuid, $4, 'msg', 'Err', $5,
+                           $6, $7, $8, $9, $10::uuid)"#,
+            )
+            .bind(&id)
+            .bind(TEST_TENANT_ID)
+            .bind(svc)
+            .bind(fp)
+            .bind(cnt)
+            .bind(now - Duration::hours(first_offset_hrs))
+            .bind(now - Duration::hours(last_offset_hrs))
+            .bind(first_rel)
+            .bind(last_rel)
+            .bind(merged_into)
+            .execute(&pool)
+            .await?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+    };
+
+    // Case A: merged row moves concurrently from editable SVC_A survivor to forbidden SVC_B survivor.
+    let surv_a = Uuid::new_v4().to_string();
+    let surv_b = Uuid::new_v4().to_string();
+    let child_a = Uuid::new_v4().to_string();
+    insert_exc(
+        surv_a.clone(),
+        SVC_A,
+        "fp-toctou-sa",
+        10,
+        None,
+        5,
+        1,
+        "1.0",
+        "2.0",
+    )
+    .await?;
+    insert_exc(
+        surv_b.clone(),
+        SVC_B,
+        "fp-toctou-sb",
+        10,
+        None,
+        5,
+        1,
+        "1.0",
+        "2.0",
+    )
+    .await?;
+    insert_exc(
+        child_a.clone(),
+        SVC_A,
+        "fp-toctou-ca",
+        3,
+        Some(surv_a.clone()),
+        4,
+        2,
+        "1.2",
+        "1.8",
+    )
+    .await?;
+
+    let mut tx_a = pool.begin().await?;
+    let pid_a: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx_a)
+        .await?;
+    let _: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "TelemetryException" WHERE "_id" = $1::uuid FOR UPDATE"#,
+    )
+    .bind(&child_a)
+    .fetch_one(&mut *tx_a)
+    .await?;
+
+    let router_a = router.clone();
+    let auth_a = u_edit_a.clone();
+    let path_a = format!("/telemetry-exception/unmerge/{child_a}");
+    let req_a = tokio::spawn(async move {
+        let hdrs = [
+            ("authorization", auth_a.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ];
+        send_json(&router_a, Method::POST, &path_a, &hdrs, Some(json!({})))
+            .await
+            .map_err(|e| e.to_string())
+    });
+
+    wait_for_blocked_waiter(&pool, pid_a).await?;
+    sqlx::query(
+        r#"UPDATE "TelemetryException"
+           SET "mergedIntoTelemetryExceptionId" = $1::uuid
+           WHERE "_id" = $2::uuid"#,
+    )
+    .bind(&surv_b)
+    .bind(&child_a)
+    .execute(&mut *tx_a)
+    .await?;
+    tx_a.commit().await?;
+
+    let (status_a, body_a) = req_a.await?.map_err(std::io::Error::other)?;
+    assert_eq!(
+        status_a,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "must re-authorize new survivor and refuse forbidden SVC_B survivor: {body_a}"
+    );
+    let (b_count,): (i32,) = sqlx::query_as(
+        r#"SELECT "occuranceCount" FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&surv_b)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(b_count, 10, "forbidden SVC_B survivor must not be mutated");
+    let child_a_target: Option<String> = sqlx::query_scalar(
+        r#"SELECT "mergedIntoTelemetryExceptionId"::text FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&child_a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        child_a_target.as_deref(),
+        Some(surv_b.as_str()),
+        "merged row must remain untouched when new survivor authorization fails"
+    );
+
+    // Case B: merged row moves concurrently to another editable SVC_A survivor -> retries,
+    // locks new survivor, decrements count, and recomputes seen bounds from remaining members.
+    let surv_a2 = Uuid::new_v4().to_string();
+    let rem_a2 = Uuid::new_v4().to_string();
+    let child_b = Uuid::new_v4().to_string();
+    insert_exc(
+        surv_a2.clone(),
+        SVC_A,
+        "fp-toctou-sa2",
+        12,
+        None,
+        3,
+        2,
+        "1.5",
+        "2.0",
+    )
+    .await?;
+    insert_exc(
+        rem_a2.clone(),
+        SVC_A,
+        "fp-toctou-rem",
+        4,
+        Some(surv_a2.clone()),
+        10,
+        1,
+        "0.7",
+        "3.0",
+    )
+    .await?;
+    insert_exc(
+        child_b.clone(),
+        SVC_A,
+        "fp-toctou-cb",
+        3,
+        Some(surv_a.clone()),
+        8,
+        2,
+        "1.0",
+        "2.1",
+    )
+    .await?;
+
+    let mut tx_b = pool.begin().await?;
+    let pid_b: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx_b)
+        .await?;
+    let _: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "TelemetryException" WHERE "_id" = $1::uuid FOR UPDATE"#,
+    )
+    .bind(&child_b)
+    .fetch_one(&mut *tx_b)
+    .await?;
+
+    let router_b = router.clone();
+    let auth_b = u_edit_a.clone();
+    let path_b = format!("/telemetry-exception/unmerge/{child_b}");
+    let req_b = tokio::spawn(async move {
+        let hdrs = [
+            ("authorization", auth_b.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ];
+        send_json(&router_b, Method::POST, &path_b, &hdrs, Some(json!({})))
+            .await
+            .map_err(|e| e.to_string())
+    });
+
+    wait_for_blocked_waiter(&pool, pid_b).await?;
+    sqlx::query(
+        r#"UPDATE "TelemetryException"
+           SET "mergedIntoTelemetryExceptionId" = $1::uuid
+           WHERE "_id" = $2::uuid"#,
+    )
+    .bind(&surv_a2)
+    .bind(&child_b)
+    .execute(&mut *tx_b)
+    .await?;
+    tx_b.commit().await?;
+
+    let (status_b, body_b) = req_b.await?.map_err(std::io::Error::other)?;
+    assert_eq!(
+        status_b,
+        StatusCode::OK,
+        "editable retry must succeed: {body_b}"
+    );
+    let parsed_b: Value = serde_json::from_str(&body_b)?;
+    assert_eq!(parsed_b["outcome"], "unmerged");
+    assert_eq!(
+        parsed_b["unmergedFromTelemetryExceptionId"].as_str(),
+        Some(surv_a2.as_str())
+    );
+    let (sa2_count, sa2_first_rel, sa2_last_rel): (i32, Option<String>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "occuranceCount", "firstSeenInRelease", "lastSeenInRelease"
+               FROM "TelemetryException"
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&surv_a2)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        sa2_count, 9,
+        "new editable survivor count must be decremented under lock"
+    );
+    assert_eq!(sa2_first_rel.as_deref(), Some("0.7"));
+    assert_eq!(sa2_last_rel.as_deref(), Some("3.0"));
+    let child_b_target: Option<String> = sqlx::query_scalar(
+        r#"SELECT "mergedIntoTelemetryExceptionId"::text FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&child_b)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(child_b_target, None);
+
+    // Case C: survivor is soft-deleted between pre-check and FOR UPDATE -> child is detached
+    // without mutating the soft-deleted survivor row.
+    let surv_del = Uuid::new_v4().to_string();
+    let child_c = Uuid::new_v4().to_string();
+    insert_exc(
+        surv_del.clone(),
+        SVC_A,
+        "fp-toctou-sdel",
+        10,
+        None,
+        5,
+        1,
+        "1.0",
+        "2.0",
+    )
+    .await?;
+    insert_exc(
+        child_c.clone(),
+        SVC_A,
+        "fp-toctou-cc",
+        3,
+        Some(surv_del.clone()),
+        4,
+        2,
+        "1.2",
+        "1.8",
+    )
+    .await?;
+
+    let mut tx_c = pool.begin().await?;
+    let pid_c: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx_c)
+        .await?;
+    let _: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "TelemetryException" WHERE "_id" = $1::uuid FOR UPDATE"#,
+    )
+    .bind(&child_c)
+    .fetch_one(&mut *tx_c)
+    .await?;
+
+    let router_c = router.clone();
+    let auth_c = u_edit_a.clone();
+    let path_c = format!("/telemetry-exception/unmerge/{child_c}");
+    let req_c = tokio::spawn(async move {
+        let hdrs = [
+            ("authorization", auth_c.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ];
+        send_json(&router_c, Method::POST, &path_c, &hdrs, Some(json!({})))
+            .await
+            .map_err(|e| e.to_string())
+    });
+
+    wait_for_blocked_waiter(&pool, pid_c).await?;
+    sqlx::query(
+        r#"UPDATE "TelemetryException"
+           SET "deletedAt" = NOW()
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&surv_del)
+    .execute(&mut *tx_c)
+    .await?;
+    tx_c.commit().await?;
+
+    let (status_c, body_c) = req_c.await?.map_err(std::io::Error::other)?;
+    assert_eq!(
+        status_c,
+        StatusCode::OK,
+        "soft-deleted survivor detach: {body_c}"
+    );
+    let (del_count,): (i32,) = sqlx::query_as(
+        r#"SELECT "occuranceCount" FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&surv_del)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        del_count, 10,
+        "soft-deleted survivor row must not be mutated"
+    );
+    let child_c_target: Option<String> = sqlx::query_scalar(
+        r#"SELECT "mergedIntoTelemetryExceptionId"::text FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&child_c)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(child_c_target, None);
+
+    Ok(())
+}
