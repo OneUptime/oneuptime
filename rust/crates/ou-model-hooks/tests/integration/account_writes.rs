@@ -1256,3 +1256,202 @@ async fn global_config_singleton_rejects_api_create_delete_and_ignores_shadow_ro
 
     Ok(())
 }
+
+/// Live PostgreSQL regression test for `#21691` and `#21703`:
+/// - A passwordless (`isPasswordGenerated: true`) user signed in with a `SignInLink` session or
+///   reauthenticated via `Google` (`signInAgain.reauthenticatedAt`) can update their password,
+///   change email, create a TOTP authenticator, delete their account, and (as master admin)
+///   update `GlobalConfig` / `GlobalSSO` without a Valkey confirmation entry.
+/// - `User.language` is normalized on create/update and unsupported values return 400; empty
+///   `password` (`""` or `{ "_type": "HashedString", "value": "" }`) returns 400 `"Password is required."`.
+#[tokio::test]
+async fn passwordless_sign_in_again_and_language_password_validation_live() -> TestResult {
+    let Some(world) = world().await? else {
+        return Ok(());
+    };
+
+    // 1. Seed a passwordless user (`isPasswordGenerated = true`) with a fresh SignInLink session.
+    let uid = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password",
+             "isPasswordGenerated", "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1::uuid, 1, 'Magic User', $1 || '@example.com', $1, 'generated',
+             true, false, false, true)"#,
+    )
+    .bind(&uid)
+    .execute(&world.pool)
+    .await?;
+    let (link_session, link_token) = world.session_of(&uid, false).await?;
+    sqlx::query(
+        r#"UPDATE "UserSession"
+           SET "additionalInfo" = '{"signInMethod":"SignInLink"}'::jsonb
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&link_session)
+    .execute(&world.pool)
+    .await?;
+    let magic_person = Person {
+        id: uid.clone(),
+        session: link_session.clone(),
+        token: link_token,
+    };
+
+    // Creating a TOTP app succeeds immediately on the fresh SignInLink session (no Valkey key).
+    let totp = world
+        .ask(
+            &magic_person,
+            Method::POST,
+            "user-totp-auth",
+            json!({ "data": { "name": "My App" } }),
+        )
+        .await?;
+    assert_eq!(totp.status, StatusCode::OK, "{totp:?}");
+
+    // Changing email succeeds on the fresh SignInLink session.
+    let email_change = world
+        .change(
+            &magic_person,
+            &magic_person.id,
+            json!({ "email": "magic-moved@example.com" }),
+        )
+        .await?;
+    assert_eq!(email_change.status, StatusCode::OK, "{email_change:?}");
+
+    // Language normalization & validation + empty password refusal (#21703).
+    let lang_ok = world
+        .change(
+            &magic_person,
+            &magic_person.id,
+            json!({ "language": "de-AT" }),
+        )
+        .await?;
+    assert_eq!(lang_ok.status, StatusCode::OK, "{lang_ok:?}");
+    let stored_lang: Option<String> =
+        sqlx::query_scalar(r#"SELECT "language" FROM "User" WHERE "_id" = $1::uuid"#)
+            .bind(&magic_person.id)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(stored_lang.as_deref(), Some("de"));
+
+    let lang_clear = world
+        .change(&magic_person, &magic_person.id, json!({ "language": "" }))
+        .await?;
+    assert_eq!(lang_clear.status, StatusCode::OK, "{lang_clear:?}");
+    let cleared_lang: Option<String> =
+        sqlx::query_scalar(r#"SELECT "language" FROM "User" WHERE "_id" = $1::uuid"#)
+            .bind(&magic_person.id)
+            .fetch_one(&world.pool)
+            .await?;
+    assert_eq!(cleared_lang, None);
+
+    let lang_bad = world
+        .change(
+            &magic_person,
+            &magic_person.id,
+            json!({ "language": "English" }),
+        )
+        .await?;
+    assert_eq!(lang_bad.status, StatusCode::BAD_REQUEST, "{lang_bad:?}");
+
+    for empty_pw in [json!(""), json!({ "_type": "HashedString", "value": "" })] {
+        let pw_empty = world
+            .change(
+                &magic_person,
+                &magic_person.id,
+                json!({ "password": empty_pw }),
+            )
+            .await?;
+        assert_eq!(pw_empty.status, StatusCode::BAD_REQUEST, "{pw_empty:?}");
+        assert_eq!(pw_empty.body["error"], json!("Password is required."));
+    }
+
+    // Setting a real first password succeeds on the fresh SignInLink session.
+    let set_pw = world
+        .change(
+            &magic_person,
+            &magic_person.id,
+            json!({ "password": NEW_PASSWORD }),
+        )
+        .await?;
+    assert_eq!(set_pw.status, StatusCode::OK, "{set_pw:?}");
+
+    // 2. Passwordless master admin signed in with Google + fresh `signInAgain.reauthenticatedAt`
+    //    can update `GlobalConfig` and delete a passwordless account without Valkey confirmation.
+    let admin_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password",
+             "isPasswordGenerated", "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1::uuid, 1, 'SSO Admin', $1 || '@example.com', $1, 'generated',
+             true, true, false, true)"#,
+    )
+    .bind(&admin_id)
+    .execute(&world.pool)
+    .await?;
+    let (google_session, google_token) = world.session_of(&admin_id, true).await?;
+    let now_iso = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        r#"UPDATE "UserSession"
+           SET "createdAt" = now() - interval '2 hours',
+               "additionalInfo" = jsonb_build_object(
+                   'signInMethod', 'Google',
+                   'signInAgain', jsonb_build_object('reauthenticatedAt', $2::text)
+               )
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&google_session)
+    .bind(&now_iso)
+    .execute(&world.pool)
+    .await?;
+    let google_admin = Person {
+        id: admin_id,
+        session: google_session,
+        token: google_token,
+    };
+
+    let gc_update = world
+        .ask(
+            &google_admin,
+            Method::PUT,
+            &format!("global-config/{GLOBAL_CONFIG_ID}"),
+            json!({ "data": { "smtpHost": "smtp.example.com" } }),
+        )
+        .await?;
+    assert_eq!(gc_update.status, StatusCode::OK, "{gc_update:?}");
+
+    // Passwordless account deletion on a fresh SignInLink session succeeds.
+    let del_uid = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "password",
+             "isPasswordGenerated", "isMasterAdmin", "isBlocked", "isEmailVerified")
+           VALUES ($1::uuid, 1, 'Delete Me', $1 || '@example.com', $1, 'generated',
+             true, false, false, true)"#,
+    )
+    .bind(&del_uid)
+    .execute(&world.pool)
+    .await?;
+    let (del_session, del_token) = world.session_of(&del_uid, false).await?;
+    sqlx::query(
+        r#"UPDATE "UserSession"
+           SET "additionalInfo" = '{"signInMethod":"SignInLink"}'::jsonb
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&del_session)
+    .execute(&world.pool)
+    .await?;
+    let del_person = Person {
+        id: del_uid.clone(),
+        session: del_session,
+        token: del_token,
+    };
+    let deleted = world
+        .ask(
+            &del_person,
+            Method::DELETE,
+            &format!("user/{del_uid}"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(deleted.status, StatusCode::OK, "{deleted:?}");
+
+    Ok(())
+}

@@ -430,6 +430,7 @@ impl GlobalConfigHooks {
     /// are not asked.
     async fn confirmed_when(
         &self,
+        ctx: HookContext<'_>,
         needs_it: bool,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
@@ -438,6 +439,7 @@ impl GlobalConfigHooks {
         }
         assert_reauthenticated(
             self.cache.as_deref(),
+            Some(ctx.service),
             props,
             ReauthenticationPurpose::AdminChange,
         )

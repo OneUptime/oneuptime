@@ -98,6 +98,7 @@ impl ModelHooks for GlobalConfigHooks {
         validate_config_write(ctx, &mut create_by.data, &props, None).await?;
         settle(&PgRow::new(), &mut create_by.data, &self.webhook_addresses).await?;
         self.confirmed_when(
+            ctx,
             touches_any(&create_by.data, EMAIL_SETTINGS_COLUMNS)
                 || turns_master_api_key_on(&create_by.data)
                 || turns_master_admin_two_factor_off(&create_by.data),
@@ -133,6 +134,7 @@ impl ModelHooks for GlobalConfigHooks {
         // After what refuses the write whoever asks, so nobody confirms for a change that
         // cannot happen.
         self.confirmed_when(
+            ctx,
             touches_any(&update_by.data, EMAIL_SETTINGS_COLUMNS)
                 || turns_master_api_key_on(&update_by.data)
                 || turns_master_admin_two_factor_off(&update_by.data),

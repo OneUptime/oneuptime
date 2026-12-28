@@ -286,7 +286,14 @@ async fn webauthn_verify_registration_is_non_fatal_when_backup_codes_fail() -> T
         .to_string();
     let auth_header = format!("Bearer {cookie}");
     let sessions = app.store.list_user_sessions(&user_id).await?;
-    app.store.mark_session_reauthenticated(&sessions[0].id);
+    app.state
+        .challenges
+        .set(
+            &ou_auth::reauthentication::reauthentication_confirmed_key(&sessions[0].id),
+            json!({ "userId": user_id, "confirmedAt": Utc::now().timestamp_millis() }).to_string(),
+            std::time::Duration::from_secs(600),
+        )
+        .await?;
 
     let req = Request::builder()
         .method(Method::POST)
