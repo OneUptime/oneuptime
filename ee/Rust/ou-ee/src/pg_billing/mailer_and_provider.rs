@@ -350,6 +350,26 @@ impl SaasBillingMarketingSink {
             analytics,
         }
     }
+
+    async fn customer_has_paid_plan(&self, customer_id: &str) -> bool {
+        let plan_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT "paymentProviderPlanId"
+               FROM "Project"
+               WHERE "paymentProviderCustomerId" = $1
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(customer_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        plan_id
+            .as_deref()
+            .and_then(|id| self.plans.by_id(id))
+            .is_some_and(|plan| plan.name() != "Free")
+    }
 }
 
 #[async_trait]
@@ -379,17 +399,22 @@ impl MarketingEventSink for SaasBillingMarketingSink {
                     return;
                 }
                 let paid_invoices = match self.stripe.as_deref() {
-                    Some(stripe) => match stripe.list_paid_invoices(&customer_id).await {
-                        Ok(list) => list,
-                        Err(err) => {
-                            tracing::error!(
-                                event_id = %event.id,
-                                error = %err,
-                                "MarketingEvent: could not read Stripe invoices for first_payment"
-                            );
+                    Some(stripe) => {
+                        if !self.customer_has_paid_plan(&customer_id).await {
                             return;
                         }
-                    },
+                        match stripe.list_paid_invoices(&customer_id).await {
+                            Ok(list) => list,
+                            Err(err) => {
+                                tracing::error!(
+                                    event_id = %event.id,
+                                    error = %err,
+                                    "MarketingEvent: could not read Stripe invoices for first_payment"
+                                );
+                                return;
+                            }
+                        }
+                    }
                     None => Vec::new(),
                 };
                 let paid_ts = obj["status_transitions"]["paid_at"]
