@@ -483,52 +483,71 @@ pub(in super::super) async fn teams_refresh_chats(
     }
 
     if !renamed.is_empty() {
-        let tenant_rows: Vec<(Uuid, Value)> = sqlx::query_as(
-            r#"SELECT "_id", COALESCE("miscData", '{}'::jsonb)
+        let tenant_row_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
                FROM "WorkspaceProjectAuthToken"
                WHERE "workspaceType" = 'MicrosoftTeams'
                  AND "workspaceProjectId" = $1
-                 AND "deletedAt" IS NULL"#,
+                 AND "deletedAt" IS NULL
+               ORDER BY "_id" ASC"#,
         )
         .bind(&auth.workspace_project_id)
         .fetch_all(pool)
         .await
         .unwrap_or_default();
-        for (row_id, row_misc) in tenant_rows {
-            let mut misc_obj = match row_misc {
-                Value::Object(m) => m,
-                _ => Map::new(),
-            };
-            let mut row_chats = available_chats_map(Some(&Value::Object(misc_obj.clone())));
-            let mut changed = false;
-            for (chat_id, (new_name, new_topic)) in &renamed {
-                if let Some(Value::Object(entry)) = row_chats.get_mut(chat_id) {
-                    entry.insert("name".to_owned(), Value::String(new_name.clone()));
-                    match new_topic {
-                        Some(t) => {
-                            entry.insert("topic".to_owned(), Value::String(t.clone()));
-                        }
-                        None => {
-                            entry.remove("topic");
-                        }
-                    }
-                    changed = true;
-                }
-            }
-            if changed {
-                misc_obj.insert("availableChats".to_owned(), Value::Object(row_chats));
-                if let Err(err) = sqlx::query(
-                    r#"UPDATE "WorkspaceProjectAuthToken"
-                       SET "miscData" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        for row_id in tenant_row_ids {
+            let write: Result<(), sqlx::Error> = async {
+                let mut tx = pool.begin().await?;
+                let locked: Option<Value> = sqlx::query_scalar(
+                    r#"SELECT COALESCE("miscData", '{}'::jsonb)
+                       FROM "WorkspaceProjectAuthToken"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL
+                       FOR UPDATE"#,
                 )
-                .bind(Value::Object(misc_obj))
                 .bind(row_id)
-                .execute(pool)
-                .await
-                {
-                    tracing::warn!(%row_id, %err, "Failed persisting refreshed Microsoft Teams chat names.");
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some(row_misc) = locked else {
+                    return Ok(());
+                };
+                let mut misc_obj = match row_misc {
+                    Value::Object(m) => m,
+                    _ => Map::new(),
+                };
+                let mut row_chats = available_chats_map(Some(&Value::Object(misc_obj.clone())));
+                let mut changed = false;
+                for (chat_id, (new_name, new_topic)) in &renamed {
+                    if let Some(Value::Object(entry)) = row_chats.get_mut(chat_id) {
+                        entry.insert("name".to_owned(), Value::String(new_name.clone()));
+                        match new_topic {
+                            Some(t) => {
+                                entry.insert("topic".to_owned(), Value::String(t.clone()));
+                            }
+                            None => {
+                                entry.remove("topic");
+                            }
+                        }
+                        changed = true;
+                    }
                 }
+                if changed {
+                    misc_obj.insert("availableChats".to_owned(), Value::Object(row_chats));
+                    sqlx::query(
+                        r#"UPDATE "WorkspaceProjectAuthToken"
+                           SET "miscData" = $1, "updatedAt" = NOW()
+                           WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(Value::Object(misc_obj))
+                    .bind(row_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(err) = write {
+                tracing::warn!(%row_id, %err, "Failed persisting refreshed Microsoft Teams chat names.");
             }
         }
     }

@@ -118,6 +118,8 @@ struct FakeBotConnector {
     teams: Mutex<HashMap<String, (String, String)>>,
     /// Recorded GET /v3/teams/{id} requests: (team_id, authorization_header)
     team_detail_calls: Mutex<Vec<(String, Option<String>)>>,
+    /// Optional delay before answering GET /v3/teams/{id} to overlap concurrent requests.
+    delay: Duration,
 }
 
 async fn get_team_details(
@@ -125,6 +127,9 @@ async fn get_team_details(
     Path(team_id): Path<String>,
     headers: HeaderMap,
 ) -> (StatusCode, Json<Value>) {
+    if !fake.delay.is_zero() {
+        tokio::time::sleep(fake.delay).await;
+    }
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -926,6 +931,232 @@ async fn slack_enterprise_grid_events_ask_to_connect_user_groups_and_commands() 
     assert!(
         told.starts_with("This Slack workspace is connected to more than one OneUptime project, and your Slack account isn't connected in any of them yet."),
         "{told}"
+    );
+    Ok(())
+}
+
+/// Issue #21686: concurrent Microsoft Teams `installationUpdate` and chat capture activities
+/// targeting the same tenant serialize their `miscData` writes with row locks (`SELECT ... FOR
+/// UPDATE`) after Bot Connector HTTP fetches complete, so no installed team or chat is lost.
+#[tokio::test]
+async fn concurrent_teams_installs_and_chats_preserve_all_entries() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ));
+
+    let tenant_id = "tenant-teams-21686-race";
+    let project_id = Uuid::new_v4();
+    seed_project(&pool, project_id, "Race Project").await?;
+    seed_workspace_auth(
+        &service,
+        project_id,
+        "MicrosoftTeams",
+        tenant_id,
+        "graph-token-race",
+        json!({ "teamId": tenant_id }),
+    )
+    .await?;
+
+    let connector = Arc::new(FakeBotConnector {
+        delay: Duration::from_millis(20),
+        ..FakeBotConnector::default()
+    });
+    for i in 0..25usize {
+        connector.teams.lock().insert(
+            format!("19:team-{i}@thread.tacv2"),
+            (format!("graph-team-{i}"), format!("Team {i}")),
+        );
+    }
+    let service_url = start_fake_bot_connector(Arc::clone(&connector)).await?;
+
+    let keys = Arc::new(bot_keys().await?);
+    let mut verifier = BotFrameworkTokenVerifier::new(
+        MicrosoftTeamsCloud::Commercial,
+        BOT_APP_ID,
+        Some(keys.openid.base_url.clone()),
+    );
+    verifier.enforce_trusted_service_url = false;
+    let teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    let app = router(
+        NotificationRouterState {
+            bot_verifier: Some(Arc::new(verifier)),
+            teams_client: Some(Arc::new(teams_client)),
+            teams_bot_token: Some(BOT_TOKEN.to_owned()),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None),
+    );
+
+    // 1. Fire 20 parallel team installs (hitting delayed Bot Connector) + 10 parallel chat captures.
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..20usize {
+        let app = app.clone();
+        let keys = Arc::clone(&keys);
+        let service_url = service_url.clone();
+        set.spawn(async move {
+            post_bot_activity(
+                &app,
+                &keys,
+                &service_url,
+                json!({
+                    "type": "installationUpdate",
+                    "action": "add",
+                    "channelId": "msteams",
+                    "serviceUrl": service_url,
+                    "conversation": { "id": format!("19:team-{i}@thread.tacv2"), "tenantId": tenant_id },
+                    "channelData": {
+                        "tenant": { "id": tenant_id },
+                        "team": { "id": format!("19:team-{i}@thread.tacv2"), "name": format!("Team {i}") }
+                    }
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        });
+    }
+    for j in 0..10usize {
+        let app = app.clone();
+        let keys = Arc::clone(&keys);
+        let service_url = service_url.clone();
+        set.spawn(async move {
+            post_bot_activity(
+                &app,
+                &keys,
+                &service_url,
+                json!({
+                    "type": "installationUpdate",
+                    "action": "add",
+                    "channelId": "msteams",
+                    "serviceUrl": service_url,
+                    "from": { "name": format!("User {j}") },
+                    "conversation": {
+                        "id": format!("19:chat-{j}@unq.gbl.spaces"),
+                        "conversationType": "groupChat",
+                        "name": format!("Incident Room {j}"),
+                        "tenantId": tenant_id
+                    },
+                    "channelData": { "tenant": { "id": tenant_id } }
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        assert_eq!(res??, StatusCode::OK);
+    }
+
+    let misc = read_misc_data(&pool, project_id, "MicrosoftTeams").await?;
+    let installed = misc["installedTeams"]
+        .as_object()
+        .ok_or("missing installedTeams object")?;
+    assert_eq!(
+        installed.len(),
+        20,
+        "all 20 concurrently installed teams must be preserved; got {}",
+        installed.len()
+    );
+    for i in 0..20usize {
+        assert!(
+            installed.contains_key(&format!("graph-team-{i}")),
+            "missing graph-team-{i} from installedTeams"
+        );
+    }
+    let chats = misc["availableChats"]
+        .as_object()
+        .ok_or("missing availableChats object")?;
+    assert_eq!(
+        chats.len(),
+        10,
+        "all 10 concurrently captured chats must be preserved; got {}",
+        chats.len()
+    );
+    for j in 0..10usize {
+        assert!(
+            chats.contains_key(&format!("19:chat-{j}@unq.gbl.spaces")),
+            "missing chat-{j} from availableChats"
+        );
+    }
+    assert_eq!(misc["serviceUrl"], json!(service_url));
+
+    // 2. Simultaneously remove teams 0..10 and install teams 20..25 -> exact final set is 10..25.
+    let mut mixed = tokio::task::JoinSet::new();
+    for i in 0..10usize {
+        let app = app.clone();
+        let keys = Arc::clone(&keys);
+        let service_url = service_url.clone();
+        mixed.spawn(async move {
+            post_bot_activity(
+                &app,
+                &keys,
+                &service_url,
+                json!({
+                    "type": "installationUpdate",
+                    "action": "remove",
+                    "channelId": "msteams",
+                    "serviceUrl": service_url,
+                    "conversation": { "id": format!("19:team-{i}@thread.tacv2"), "tenantId": tenant_id },
+                    "channelData": {
+                        "tenant": { "id": tenant_id },
+                        "team": { "id": format!("19:team-{i}@thread.tacv2") }
+                    }
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        });
+    }
+    for i in 20..25usize {
+        let app = app.clone();
+        let keys = Arc::clone(&keys);
+        let service_url = service_url.clone();
+        mixed.spawn(async move {
+            post_bot_activity(
+                &app,
+                &keys,
+                &service_url,
+                json!({
+                    "type": "installationUpdate",
+                    "action": "add",
+                    "channelId": "msteams",
+                    "serviceUrl": service_url,
+                    "conversation": { "id": format!("19:team-{i}@thread.tacv2"), "tenantId": tenant_id },
+                    "channelData": {
+                        "tenant": { "id": tenant_id },
+                        "team": { "id": format!("19:team-{i}@thread.tacv2"), "name": format!("Team {i}") }
+                    }
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        });
+    }
+    while let Some(res) = mixed.join_next().await {
+        assert_eq!(res??, StatusCode::OK);
+    }
+
+    let misc_after = read_misc_data(&pool, project_id, "MicrosoftTeams").await?;
+    let installed_after = misc_after["installedTeams"]
+        .as_object()
+        .ok_or("missing installedTeams object after mixed updates")?;
+    assert_eq!(installed_after.len(), 15);
+    for i in 0..10usize {
+        assert!(!installed_after.contains_key(&format!("graph-team-{i}")));
+    }
+    for i in 10..25usize {
+        assert!(installed_after.contains_key(&format!("graph-team-{i}")));
+    }
+    assert_eq!(
+        misc_after["availableChats"]
+            .as_object()
+            .map(serde_json::Map::len),
+        Some(10),
+        "availableChats must remain intact across team installs/removals"
     );
     Ok(())
 }

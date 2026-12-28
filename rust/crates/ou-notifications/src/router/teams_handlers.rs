@@ -347,14 +347,16 @@ fn is_same_installed_team(
     !tid.is_empty() && (entry_thread == tid || entry_id == tid)
 }
 
-/// Loads all active Microsoft Teams `WorkspaceProjectAuthToken` rows for `tenant_id`.
+/// Loads all active Microsoft Teams `WorkspaceProjectAuthToken` rows for `tenant_id`
+/// in deterministic `_id` order so concurrent row locks never deadlock.
 async fn tenant_teams_auth_rows(pool: &PgPool, tenant_id: &str) -> Vec<(Uuid, Value)> {
     let rows = match sqlx::query(
         r#"SELECT "_id", "miscData"
            FROM "WorkspaceProjectAuthToken"
            WHERE "workspaceType" = 'MicrosoftTeams'
              AND "workspaceProjectId" = $1
-             AND "deletedAt" IS NULL"#,
+             AND "deletedAt" IS NULL
+           ORDER BY "_id" ASC"#,
     )
     .bind(tenant_id)
     .fetch_all(pool)
@@ -377,6 +379,50 @@ async fn tenant_teams_auth_rows(pool: &PgPool, tenant_id: &str) -> Vec<(Uuid, Va
             Some((id, misc))
         })
         .collect()
+}
+
+/// Applies `mutate` to `WorkspaceProjectAuthToken.miscData` inside a short
+/// `SELECT ... FOR UPDATE` transaction so concurrent installs, removals, and
+/// chat captures on the same tenant never overwrite one another's changes (#21686).
+async fn update_auth_token_misc_data<F>(
+    pool: &PgPool,
+    row_id: Uuid,
+    mutate: F,
+) -> Result<bool, sqlx::Error>
+where
+    F: FnOnce(&mut Map<String, Value>) -> bool,
+{
+    let mut tx = pool.begin().await?;
+    let locked: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "miscData"
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           FOR UPDATE"#,
+    )
+    .bind(row_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(current) = locked else {
+        return Ok(false);
+    };
+    let mut misc = match current {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    if !mutate(&mut misc) {
+        return Ok(false);
+    }
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "miscData" = $1, "updatedAt" = NOW()
+           WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Value::Object(misc))
+    .bind(row_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Captures a Microsoft Teams team from a Bot Framework activity into
@@ -473,86 +519,77 @@ async fn capture_team_from_bot_activity(
     }
 
     let added_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    for (row_id, misc_value) in rows {
-        let mut misc = match misc_value {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        };
-        let mut installed = match misc.get("installedTeams") {
-            Some(Value::Object(map)) => map.clone(),
-            _ => Map::new(),
-        };
+    for (row_id, _) in rows {
+        let write = update_auth_token_misc_data(pool, row_id, |misc| {
+            let mut installed = match misc.get("installedTeams") {
+                Some(Value::Object(map)) => map.clone(),
+                _ => Map::new(),
+            };
 
-        let matching_keys: Vec<String> = installed
-            .iter()
-            .filter(|(_, entry)| {
-                is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
+            let matching_keys: Vec<String> = installed
+                .iter()
+                .filter(|(_, entry)| {
+                    is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
 
-        let mut preserved_graph_id: Option<String> = None;
-        let mut preserved_name: Option<String> = None;
-        let mut preserved_service_url: Option<String> = None;
-        for key in matching_keys {
-            if let Some(existing) = installed.remove(&key) {
-                let read = |field: &str| {
-                    existing
-                        .get(field)
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                };
-                if preserved_graph_id.is_none() {
-                    preserved_graph_id = read("graphTeamId");
-                }
-                if preserved_name.is_none() {
-                    preserved_name = read("name");
-                }
-                if preserved_service_url.is_none() {
-                    preserved_service_url = read("serviceUrl");
+            let mut preserved_graph_id: Option<String> = None;
+            let mut preserved_name: Option<String> = None;
+            let mut preserved_service_url: Option<String> = None;
+            for key in matching_keys {
+                if let Some(existing) = installed.remove(&key) {
+                    let read = |field: &str| {
+                        existing
+                            .get(field)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    };
+                    if preserved_graph_id.is_none() {
+                        preserved_graph_id = read("graphTeamId");
+                    }
+                    if preserved_name.is_none() {
+                        preserved_name = read("name");
+                    }
+                    if preserved_service_url.is_none() {
+                        preserved_service_url = read("serviceUrl");
+                    }
                 }
             }
-        }
 
-        let final_graph_id = graph_team_id.clone().or(preserved_graph_id);
-        let final_name = team_name.clone().or(preserved_name);
-        let final_service_url = clean_service_url.clone().or(preserved_service_url);
-        let record_id = final_graph_id
-            .clone()
-            .unwrap_or_else(|| teams_thread_id.clone());
+            let final_graph_id = graph_team_id.clone().or(preserved_graph_id);
+            let final_name = team_name.clone().or(preserved_name);
+            let final_service_url = clean_service_url.clone().or(preserved_service_url);
+            let record_id = final_graph_id
+                .clone()
+                .unwrap_or_else(|| teams_thread_id.clone());
 
-        let mut record = Map::new();
-        record.insert("id".into(), Value::String(record_id.clone()));
-        record.insert(
-            "teamsThreadId".into(),
-            Value::String(teams_thread_id.clone()),
-        );
-        if let Some(gid) = final_graph_id {
-            record.insert("graphTeamId".into(), Value::String(gid));
-        }
-        if let Some(name) = final_name {
-            record.insert("name".into(), Value::String(name));
-        }
-        if let Some(surl) = final_service_url {
-            record.insert("serviceUrl".into(), Value::String(surl));
-        }
-        record.insert("addedAt".into(), Value::String(added_at.clone()));
+            let mut record = Map::new();
+            record.insert("id".into(), Value::String(record_id.clone()));
+            record.insert(
+                "teamsThreadId".into(),
+                Value::String(teams_thread_id.clone()),
+            );
+            if let Some(gid) = final_graph_id {
+                record.insert("graphTeamId".into(), Value::String(gid));
+            }
+            if let Some(name) = final_name {
+                record.insert("name".into(), Value::String(name));
+            }
+            if let Some(surl) = final_service_url {
+                record.insert("serviceUrl".into(), Value::String(surl));
+            }
+            record.insert("addedAt".into(), Value::String(added_at.clone()));
 
-        installed.insert(record_id, Value::Object(record));
-        misc.insert("installedTeams".into(), Value::Object(installed));
+            installed.insert(record_id, Value::Object(record));
+            misc.insert("installedTeams".into(), Value::Object(installed));
+            true
+        })
+        .await;
 
-        if let Err(error) = sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "miscData" = $1, "updatedAt" = NOW()
-               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Value::Object(misc))
-        .bind(row_id)
-        .execute(pool)
-        .await
-        {
+        if let Err(error) = write {
             tracing::warn!(%tenant_id, %row_id, %error, "Could not save Microsoft Teams installedTeams.");
         }
     }
@@ -570,32 +607,24 @@ async fn remove_team_from_bot_activity(pool: &PgPool, tenant_id: &str, activity:
         return;
     };
     let rows = tenant_teams_auth_rows(pool, tenant_id).await;
-    for (row_id, misc_value) in rows {
-        let mut misc = match misc_value {
-            Value::Object(map) => map,
-            _ => continue,
-        };
-        let Some(Value::Object(mut installed)) = misc.get("installedTeams").cloned() else {
-            continue;
-        };
-        let before_len = installed.len();
-        installed.retain(|_, entry| {
-            !is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
-        });
-        if installed.len() == before_len {
-            continue;
-        }
-        misc.insert("installedTeams".into(), Value::Object(installed));
-        if let Err(error) = sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "miscData" = $1, "updatedAt" = NOW()
-               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Value::Object(misc))
-        .bind(row_id)
-        .execute(pool)
-        .await
-        {
+    for (row_id, _) in rows {
+        let write = update_auth_token_misc_data(pool, row_id, |misc| {
+            let Some(Value::Object(mut installed)) = misc.get("installedTeams").cloned() else {
+                return false;
+            };
+            let before_len = installed.len();
+            installed.retain(|_, entry| {
+                !is_same_installed_team(entry, &teams_thread_id, graph_team_id.as_deref())
+            });
+            if installed.len() == before_len {
+                return false;
+            }
+            misc.insert("installedTeams".into(), Value::Object(installed));
+            true
+        })
+        .await;
+
+        if let Err(error) = write {
             tracing::warn!(%tenant_id, %row_id, %error, "Could not remove team from Microsoft Teams installedTeams.");
         }
     }
@@ -695,30 +724,24 @@ async fn capture_chat_from_bot_activity(
     let known_elsewhere = rows
         .iter()
         .find_map(|(_, misc)| stored_chat(misc, chat_id).cloned());
-    for (row_id, misc) in rows {
-        let stored = stored_chat(&misc, chat_id).or(known_elsewhere.as_ref());
-        let chat = heard.on_top_of(stored, &now);
-        let mut misc = match misc {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        };
-        let mut chats = match misc.remove("availableChats") {
-            Some(Value::Object(map)) => map,
-            _ => Map::new(),
-        };
-        chats.insert(chat_id.to_owned(), Value::Object(chat));
-        misc.insert("availableChats".into(), Value::Object(chats));
+    for (row_id, _) in rows {
+        let write = update_auth_token_misc_data(pool, row_id, |misc| {
+            let mut chats = match misc.remove("availableChats") {
+                Some(Value::Object(map)) => map,
+                _ => Map::new(),
+            };
+            let stored = chats
+                .get(chat_id)
+                .and_then(Value::as_object)
+                .or(known_elsewhere.as_ref());
+            let chat = heard.on_top_of(stored, &now);
+            chats.insert(chat_id.to_owned(), Value::Object(chat));
+            misc.insert("availableChats".into(), Value::Object(chats));
+            true
+        })
+        .await;
 
-        if let Err(error) = sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "miscData" = $1, "updatedAt" = NOW()
-               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Value::Object(misc))
-        .bind(row_id)
-        .execute(pool)
-        .await
-        {
+        if let Err(error) = write {
             tracing::warn!(%tenant_id, %row_id, %error, "Could not save Microsoft Teams availableChats.");
         }
     }
@@ -812,28 +835,20 @@ async fn remove_chat_from_bot_activity(pool: &PgPool, tenant_id: &str, activity:
         return;
     }
     let rows = tenant_teams_auth_rows(pool, tenant_id).await;
-    for (row_id, misc_value) in rows {
-        let mut misc = match misc_value {
-            Value::Object(map) => map,
-            _ => continue,
-        };
-        let Some(Value::Object(mut available)) = misc.get("availableChats").cloned() else {
-            continue;
-        };
-        if available.remove(chat_id).is_none() {
-            continue;
-        }
-        misc.insert("availableChats".into(), Value::Object(available));
-        if let Err(error) = sqlx::query(
-            r#"UPDATE "WorkspaceProjectAuthToken"
-               SET "miscData" = $1, "updatedAt" = NOW()
-               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(Value::Object(misc))
-        .bind(row_id)
-        .execute(pool)
-        .await
-        {
+    for (row_id, _) in rows {
+        let write = update_auth_token_misc_data(pool, row_id, |misc| {
+            let Some(Value::Object(mut available)) = misc.get("availableChats").cloned() else {
+                return false;
+            };
+            if available.remove(chat_id).is_none() {
+                return false;
+            }
+            misc.insert("availableChats".into(), Value::Object(available));
+            true
+        })
+        .await;
+
+        if let Err(error) = write {
             tracing::warn!(%tenant_id, %row_id, %error, "Could not remove chat from Microsoft Teams availableChats.");
         }
     }

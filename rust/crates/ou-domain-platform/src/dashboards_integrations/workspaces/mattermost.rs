@@ -699,44 +699,67 @@ pub(in super::super) async fn mattermost_connected_teams(
         {
             match fetch_mattermost_teams(&server_url, &access_token).await {
                 Ok(live_teams) => {
-                    let prev_active = read_stored_teams_array(&misc, "teams");
-                    let prev_removed = read_stored_teams_array(&misc, "removedTeams");
-                    let removed = merge_removed_teams(&prev_active, &prev_removed, &live_teams);
-                    let mut misc_obj = misc.as_object().cloned().unwrap_or_default();
-                    misc_obj.insert(
-                        "teams".to_owned(),
-                        Value::Array(
-                            live_teams
-                                .iter()
-                                .map(MattermostTeamInfo::to_stored_json)
-                                .collect(),
-                        ),
-                    );
-                    misc_obj.insert(
-                        "removedTeams".to_owned(),
-                        Value::Array(
-                            removed
-                                .iter()
-                                .map(MattermostTeamInfo::to_stored_json)
-                                .collect(),
-                        ),
-                    );
-                    misc_obj.insert(
-                        "teamsReadAt".to_owned(),
-                        Value::String(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    );
-                    misc = Value::Object(misc_obj);
-                    if let Err(err) = sqlx::query(
-                        r#"UPDATE "WorkspaceProjectAuthToken"
-                           SET "miscData" = $1, "updatedAt" = NOW()
-                           WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(&misc)
-                    .bind(row_id)
-                    .execute(pool)
-                    .await
-                    {
-                        tracing::warn!(%row_id, %err, "Failed persisting refreshed Mattermost teams.");
+                    let teams_read_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+                    let write: Result<Option<Value>, sqlx::Error> = async {
+                        let mut tx = pool.begin().await?;
+                        let locked: Option<Value> = sqlx::query_scalar(
+                            r#"SELECT COALESCE("miscData", '{}'::jsonb)
+                               FROM "WorkspaceProjectAuthToken"
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL
+                               FOR UPDATE"#,
+                        )
+                        .bind(row_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        let Some(fresh_misc) = locked else {
+                            return Ok(None);
+                        };
+                        let prev_active = read_stored_teams_array(&fresh_misc, "teams");
+                        let prev_removed = read_stored_teams_array(&fresh_misc, "removedTeams");
+                        let removed = merge_removed_teams(&prev_active, &prev_removed, &live_teams);
+                        let mut misc_obj = fresh_misc.as_object().cloned().unwrap_or_default();
+                        misc_obj.insert(
+                            "teams".to_owned(),
+                            Value::Array(
+                                live_teams
+                                    .iter()
+                                    .map(MattermostTeamInfo::to_stored_json)
+                                    .collect(),
+                            ),
+                        );
+                        misc_obj.insert(
+                            "removedTeams".to_owned(),
+                            Value::Array(
+                                removed
+                                    .iter()
+                                    .map(MattermostTeamInfo::to_stored_json)
+                                    .collect(),
+                            ),
+                        );
+                        misc_obj.insert(
+                            "teamsReadAt".to_owned(),
+                            Value::String(teams_read_at.clone()),
+                        );
+                        let updated = Value::Object(misc_obj);
+                        sqlx::query(
+                            r#"UPDATE "WorkspaceProjectAuthToken"
+                               SET "miscData" = $1, "updatedAt" = NOW()
+                               WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(&updated)
+                        .bind(row_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        tx.commit().await?;
+                        Ok(Some(updated))
+                    }
+                    .await;
+                    match write {
+                        Ok(Some(updated)) => misc = updated,
+                        Ok(None) => {}
+                        Err(err) => {
+                            tracing::warn!(%row_id, %err, "Failed persisting refreshed Mattermost teams.");
+                        }
                     }
                 }
                 Err(err) if force_refresh => {
