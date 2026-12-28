@@ -2,17 +2,19 @@
 //! of AWS requests (Node's `DataObservability/DataCheckRestart.ts` and
 //! `CloudConnection/Aws/AwsApi.ts` at `9d77202ce4e`).
 
-use crate::data_observability::js::{clamp_utf16, js_trim};
+use crate::data_observability::js::clamp_utf16;
 use chrono::{DateTime, Utc};
 use ou_http_kit::aws_sigv4::{sign_aws_request, AwsSignInput};
-use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use serde_json::Value;
 use std::future::Future;
 use std::time::Duration;
 
 pub use ou_data_source_reader::http::{
-    as_sentence, busy_of_exchange, failed_answer_error, is_request_id, read_body_text,
-    read_error_code, read_request_id_header, redact_answer, retry_after_ms, unreached_error,
+    as_sentence, aws_error_code_of, busy_of_exchange, classify_aws_answer,
+    classify_bigquery_answer, classify_databricks_answer, classify_snowflake_answer,
+    failed_answer_error, is_request_id, read_body_text, read_error_code, read_google_error,
+    read_request_id_header, redact_answer, retry_after_ms, rpc_error_detail, unreached_error,
     DataSourceBusy, DataSourceHttpRetry, EngineError, EngineErrorInner, FailedAnswer,
     HttpRetryExchange, HttpRetryVerdict,
 };
@@ -159,80 +161,6 @@ pub struct AwsCredentials {
     pub session_token: Option<String>,
 }
 
-const AWS_THROTTLE_CODES: &[&str] = &[
-    "Throttling",
-    "ThrottlingException",
-    "ThrottledException",
-    "RequestThrottledException",
-    "TooManyRequestsException",
-    "ProvisionedThroughputExceededException",
-    "TransactionInProgressException",
-    "RequestLimitExceeded",
-    "BandwidthLimitExceeded",
-    "LimitExceededException",
-    "RequestThrottled",
-    "SlowDown",
-    "PriorRequestNotComplete",
-    "EC2ThrottledException",
-];
-
-const AWS_TRANSIENT_CODES: &[&str] = &[
-    "RequestTimeout",
-    "RequestTimeoutException",
-    "InternalError",
-    "InternalFailure",
-    "InternalServerError",
-    "InternalServerException",
-    "ServiceUnavailable",
-    "ServiceUnavailableException",
-    "IDPCommunicationError",
-];
-
-/// Extracts AWS error code from JSON (`__type` / `code` / `Code`) or XML (`<Code>...</Code>`).
-pub fn aws_error_code_of(body: &str) -> String {
-    let trimmed = js_trim(body);
-    if trimmed.starts_with('{') {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-            for key in ["__type", "code", "Code"] {
-                if let Some(raw) = map.get(key).and_then(Value::as_str) {
-                    let short = raw.rsplit('#').next().unwrap_or(raw).trim();
-                    if !short.is_empty() {
-                        return short.to_string();
-                    }
-                }
-            }
-        }
-    }
-    if let Some(start) = trimmed.find("<Code>") {
-        let after = start + 6;
-        if let Some(end) = trimmed[after..].find("</Code>") {
-            return trimmed[after..after + end].trim().to_string();
-        }
-    }
-    String::new()
-}
-
-/// Classifies an AWS HTTP response for retry (`classifyAwsAnswer`).
-pub fn classify_aws_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    if response.status < 400 {
-        return None;
-    }
-    let code = aws_error_code_of(&response.body_text);
-    let wait_in_ms = response
-        .header("x-amz-retry-after")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|ms| *ms > 0);
-    if response.status == 429 || AWS_THROTTLE_CODES.iter().any(|c| *c == code) {
-        return Some(HttpRetryVerdict::throttled().with_wait_in_ms(wait_in_ms));
-    }
-    if matches!(response.status, 500 | 502 | 503 | 504)
-        || AWS_TRANSIENT_CODES.iter().any(|c| *c == code)
-    {
-        return Some(HttpRetryVerdict::unavailable().with_wait_in_ms(wait_in_ms));
-    }
-    None
-}
-
 /// AWS regional endpoint host (`service.region.amazonaws.com[.cn]`).
 pub fn aws_host(service: &str, region: &str) -> String {
     let domain = if region.starts_with("cn-") {
@@ -283,6 +211,7 @@ pub fn sign_aws_json_request(
 mod tests {
     use super::*;
     use ou_security_connectors::testing::with_header;
+    use ou_security_connectors::transport::HttpResponse;
     use std::collections::BTreeMap;
 
     #[tokio::test]

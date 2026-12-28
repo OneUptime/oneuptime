@@ -11,9 +11,12 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::Method;
+use ou_data_source_reader::http::{classify_bigquery_answer, DataSourceHttpRetry};
 use ou_http_kit::SsrfPolicy;
+use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::PrivateKeyDer;
+use std::sync::Arc;
 use uuid::Uuid;
 
 const BIGQUERY_API_ORIGIN: &str = "https://bigquery.googleapis.com";
@@ -223,7 +226,8 @@ struct BigQueryApiClient {
     account: ServiceAccountKey,
     api_origin: String,
     token_url: String,
-    http: GuardedHttpClient,
+    retry: DataSourceHttpRetry,
+    request_timeout: Duration,
     token: Option<(String, i64)>,
 }
 
@@ -236,18 +240,23 @@ impl BigQueryApiClient {
         policy: &SsrfPolicy,
     ) -> Result<Self, String> {
         let account = parse_service_account(&connection.service_account_json)?;
+        let request_timeout = Duration::from_millis(QUERY_WAIT_MS + 15_000);
+        let transport = Arc::new(GuardedHttpClient::new(trusted_cas, policy, request_timeout));
         Ok(Self {
             connection,
             account,
             api_origin: api_origin.trim_end_matches('/').to_string(),
             token_url,
-            http: GuardedHttpClient::new(
-                trusted_cas,
-                policy,
-                Duration::from_millis(QUERY_WAIT_MS + 15_000),
-            ),
+            retry: DataSourceHttpRetry::new(transport, classify_bigquery_answer, "BigQuery"),
+            request_timeout,
             token: None,
         })
+    }
+
+    #[cfg(test)]
+    fn without_sleep(mut self) -> Self {
+        self.retry = self.retry.without_sleep();
+        self
     }
 
     async fn access_token(&mut self) -> Result<String, String> {
@@ -263,24 +272,24 @@ impl BigQueryApiClient {
             .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
             .append_pair("assertion", &assertion)
             .finish();
-        let headers = vec![
-            (
-                "Content-Type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            ),
-            ("Accept".to_string(), "application/json".to_string()),
-        ];
-        let resp = self
-            .http
-            .send(
-                Method::POST,
-                &self.token_url,
-                &headers,
-                Some(form.into_bytes()),
-                None,
-            )
+        let token_url = self.token_url.clone();
+        let timeout = self.request_timeout;
+        let exchange = self
+            .retry
+            .exchange(true, true, move |_attempt| {
+                let token_url = token_url.clone();
+                let form = form.clone();
+                async move {
+                    let mut req = HttpRequest::new(Method::POST, token_url, timeout)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("Accept", "application/json");
+                    req.body = Some(HttpBody::Text(form));
+                    Ok(req)
+                }
+            })
             .await
-            .map_err(|e| format!("Google BigQuery OAuth2 sign-in failed: {e}"))?;
+            .map_err(|e| format!("Google BigQuery OAuth2 sign-in failed: {}", e.message))?;
+        let resp = exchange.response;
         if resp.status >= 400 {
             return Err(format!(
                 "Google BigQuery OAuth2 sign-in returned HTTP {}: {}",
@@ -314,12 +323,35 @@ impl BigQueryApiClient {
         operation: &str,
     ) -> Result<Map<String, Value>, String> {
         let token = self.access_token().await?;
-        let headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
-        let resp = self
-            .http
-            .send_json(method, url, &headers, body, None)
+        let url_owned = url.to_string();
+        let payload = body.map(Value::to_string);
+        let timeout = self.request_timeout;
+        let exchange = self
+            .retry
+            .exchange(true, true, move |_attempt| {
+                let method = method.clone();
+                let url = url_owned.clone();
+                let token = token.clone();
+                let payload = payload.clone();
+                async move {
+                    let mut req = HttpRequest::new(method, url, timeout)
+                        .header("Accept", "application/json")
+                        .header("Authorization", format!("Bearer {token}"));
+                    if let Some(json_text) = payload {
+                        req = req.header("Content-Type", "application/json");
+                        req.body = Some(HttpBody::Text(json_text));
+                    }
+                    Ok(req)
+                }
+            })
             .await
-            .map_err(|e| format!("BigQuery could not be reached while {operation}: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "BigQuery could not be reached while {operation}: {}",
+                    e.message
+                )
+            })?;
+        let resp = exchange.response;
         if (300..400).contains(&resp.status) {
             return Err(format!(
                 "BigQuery returned HTTP {} redirect while {operation}; redirects are not followed.",
@@ -545,6 +577,10 @@ async fn collect_bigquery_at(
     let ds_ref = format!("`{}.{}`", connection.project_id, connection.dataset);
     let dataset = connection.dataset.clone();
     let mut api = BigQueryApiClient::new(connection, api_origin, token_url, trusted_cas, policy)?;
+    #[cfg(test)]
+    {
+        api = api.without_sleep();
+    }
     let collected_at = Utc::now();
     let mut warnings = Vec::new();
     let mut tables = Vec::new();
@@ -728,7 +764,8 @@ mod tests {
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
         )
-        .map_err(|e| format!("init failed: {e}"))?;
+        .map_err(|e| format!("init failed: {e}"))?
+        .without_sleep();
 
         let err_json = client
             .request(Method::GET, &format!("{origin}/json-err"), None, "querying")
@@ -829,7 +866,8 @@ mod tests {
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
         )
-        .map_err(|e| format!("init failed: {e}"))?;
+        .map_err(|e| format!("init failed: {e}"))?
+        .without_sleep();
 
         let rows = client
             .query(
@@ -845,6 +883,133 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("k"), Some(&json!("first")));
         assert_eq!(rows[1].get("k"), Some(&json!("second")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retries_oauth_503_and_rate_limit_keeping_request_id_without_retrying_quota(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let token_hits = Arc::new(AtomicUsize::new(0));
+        let token_hits_bg = Arc::clone(&token_hits);
+        let seen_ids: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_ids_bg = Arc::clone(&seen_ids);
+        let quota_hits = Arc::new(AtomicUsize::new(0));
+        let quota_hits_bg = Arc::clone(&quota_hits);
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(move || {
+                    let hits = Arc::clone(&token_hits_bg);
+                    async move {
+                        if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "oauth busy").into_response()
+                        } else {
+                            Json(json!({ "access_token": "bq-tok", "expires_in": 3600 }))
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/bigquery/v2/projects/{project}/queries",
+                post(move |Json(body): Json<Value>| {
+                    let ids = Arc::clone(&seen_ids_bg);
+                    let quota = Arc::clone(&quota_hits_bg);
+                    async move {
+                        let sql = body
+                            .get("query")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if sql.contains("QUOTA") {
+                            quota.fetch_add(1, Ordering::SeqCst);
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({
+                                    "error": {
+                                        "message": "Quota exceeded",
+                                        "errors": [{ "reason": "quotaExceeded" }]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        let req_id = body
+                            .get("requestId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let attempt = {
+                            let mut guard = ids.lock().ok();
+                            if let Some(ref mut list) = guard {
+                                list.push(req_id);
+                                list.len()
+                            } else {
+                                1
+                            }
+                        };
+                        match attempt {
+                            1 => (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({
+                                    "error": {
+                                        "message": "Rate limited",
+                                        "errors": [{ "reason": "rateLimitExceeded" }]
+                                    }
+                                })),
+                            )
+                                .into_response(),
+                            2 => (StatusCode::SERVICE_UNAVAILABLE, "transient 503").into_response(),
+                            _ => Json(json!({
+                                "jobComplete": true,
+                                "schema": { "fields": [{ "name": "ok" }] },
+                                "rows": [{ "f": [{ "v": "1" }] }]
+                            }))
+                            .into_response(),
+                        }
+                    }
+                }),
+            );
+
+        let addr = serve(app).await?;
+        let origin = format!("http://{addr}");
+        let mut client = BigQueryApiClient::new(
+            test_connection()?,
+            origin.clone(),
+            format!("{origin}/token"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .map_err(|e| format!("init failed: {e}"))?
+        .without_sleep();
+
+        let rows = client
+            .query("SELECT 1", &[], None, "retry check")
+            .await
+            .map_err(|e| format!("expected retry to succeed: {e}"))?;
+        assert_eq!(token_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("ok"), Some(&json!("1")));
+
+        let recorded = seen_ids.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(
+            recorded.len(),
+            3,
+            "expected 3 tries (403 rateLimit, 503, 200)"
+        );
+        assert!(!recorded[0].is_empty());
+        assert_eq!(recorded[0], recorded[1]);
+        assert_eq!(recorded[0], recorded[2]);
+
+        // 403 quotaExceeded must NOT be retried.
+        let err = client
+            .query("SELECT QUOTA", &[], None, "quota check")
+            .await
+            .err()
+            .ok_or("expected 403 quota error")?;
+        assert!(err.contains("HTTP 403"));
+        assert_eq!(quota_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

@@ -3,9 +3,10 @@
 
 use crate::data_observability::asset_facts::{data_table_key, DataAssetColumn};
 use crate::data_observability::check_planner::CheckLimits;
+pub use crate::data_observability::engines::http::classify_snowflake_answer;
 use crate::data_observability::engines::http::{
     busy_of_exchange, failed_answer_error, is_request_id, read_body_text, read_error_code,
-    unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer, HttpRetryVerdict,
+    unreached_error, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
 use crate::data_observability::engines::{
     json_map_to_row, read_count_cell, read_count_json, read_f64_json, read_lineage_row,
@@ -35,7 +36,7 @@ use ou_data_source_reader::snowflake::{
     get_snowflake_host, read_snowflake_connection, SnowflakeConnection,
 };
 use ou_database_agent::rows::Row;
-use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::PrivateKeyDer;
 use serde_json::{json, Map, Value};
@@ -117,16 +118,6 @@ pub fn build_snowflake_token(
         "{signing_input}.{}",
         URL_SAFE_NO_PAD.encode(&signature)
     ))
-}
-
-/// Classifies a Snowflake HTTP response for retry (`classifySnowflakeAnswer`).
-pub fn classify_snowflake_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    match response.status {
-        429 => Some(HttpRetryVerdict::throttled()),
-        503 => Some(HttpRetryVerdict::unavailable().with_undone(true)),
-        500 | 502 | 504 => Some(HttpRetryVerdict::unavailable()),
-        _ => None,
-    }
 }
 
 /// Describes a Snowflake statement for failure messages (`describeSnowflakeStatement`).
@@ -1199,6 +1190,7 @@ mod tests {
     use super::*;
     use aws_lc_rs::rsa::KeySize;
     use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use ou_security_connectors::transport::HttpResponse;
     use std::collections::BTreeMap;
 
     fn test_pem() -> Result<String, &'static str> {

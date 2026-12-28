@@ -3,9 +3,10 @@
 
 use crate::data_observability::check_planner::CheckLimits;
 use crate::data_observability::engines::athena::describe_scan_limit;
+pub use crate::data_observability::engines::http::classify_bigquery_answer;
 use crate::data_observability::engines::http::{
-    busy_of_exchange, failed_answer_error, read_body_text, read_error_code, unreached_error,
-    DataSourceBusy, DataSourceHttpRetry, EngineError, FailedAnswer, HttpRetryVerdict,
+    busy_of_exchange, failed_answer_error, read_body_text, read_error_code, read_google_error,
+    unreached_error, DataSourceBusy, DataSourceHttpRetry, EngineError, FailedAnswer,
 };
 use crate::data_observability::engines::snowflake::read_spend_row;
 use crate::data_observability::engines::{
@@ -26,7 +27,7 @@ use chrono::Utc;
 use http::Method;
 use ou_database_agent::rows::Row;
 use ou_security_connectors::google::{describe_sign_in_failure, ServiceAccount};
-use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
+use ou_security_connectors::transport::{ConnectorTransport, HttpRequest};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -40,8 +41,6 @@ const QUERY_WAIT_MS: u64 = 30_000;
 const QUERY_MAX_ROWS: usize = 10_000;
 const MAX_CALLS: usize = 30;
 const BIGQUERY_LONGEST_JOB_IN_SECONDS: u64 = 6 * 60 * 60;
-
-const RATE_LIMIT_REASONS: &[&str] = &["rateLimitExceeded", "userRateLimitExceeded"];
 
 /// Query job failure reasons BigQuery's error reference says to retry with a new job ID.
 pub const BIGQUERY_BUSY_JOB_REASONS: &[&str] = &[
@@ -135,53 +134,6 @@ pub fn build_bigquery_connection_string(connection: &BigQueryConnection) -> Stri
         "serviceAccountJson": connection.service_account_json,
     })
     .to_string()
-}
-
-fn read_google_error(response: &HttpResponse) -> (String, String, String) {
-    let parsed = serde_json::from_str::<Value>(&response.body_text).ok();
-    let error = parsed
-        .as_ref()
-        .and_then(|v| v.get("error"))
-        .and_then(Value::as_object);
-    let first = error
-        .and_then(|e| e.get("errors"))
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object);
-    let reason = first
-        .and_then(|f| f.get("reason"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    let status = error
-        .and_then(|e| e.get("status"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    let message = error
-        .and_then(|e| e.get("message"))
-        .and_then(Value::as_str)
-        .or_else(|| first.and_then(|f| f.get("message")).and_then(Value::as_str))
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    (reason, status, message)
-}
-
-/// Classifies a BigQuery HTTP response for retry (`classifyBigQueryAnswer`).
-pub fn classify_bigquery_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
-    if response.status == 429
-        || (response.status == 403
-            && RATE_LIMIT_REASONS.contains(&read_google_error(response).0.as_str()))
-    {
-        return Some(HttpRetryVerdict::throttled());
-    }
-    if matches!(response.status, 500 | 502 | 503 | 504) {
-        return Some(HttpRetryVerdict::unavailable());
-    }
-    None
 }
 
 /// Parses BigQuery REST API rows (`readBigQueryRows`).
@@ -984,6 +936,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
     use ou_security_connectors::testing::{answer, timed_out, FakeApi};
+    use ou_security_connectors::transport::HttpResponse;
     use std::collections::BTreeMap;
 
     #[test]

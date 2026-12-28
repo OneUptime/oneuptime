@@ -245,6 +245,7 @@ impl GuardedHttpClient {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn send_json(
         &self,
         method: Method,

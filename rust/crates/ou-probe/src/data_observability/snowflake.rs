@@ -13,13 +13,16 @@ use aws_lc_rs::rsa::PublicKeyComponents;
 use aws_lc_rs::signature::{KeyPair as _, RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use http::Method;
+use ou_data_source_reader::http::{classify_snowflake_answer, DataSourceHttpRetry};
 use ou_data_source_reader::snowflake::SnowflakeConnection;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
+use ou_security_connectors::transport::{HttpBody, HttpRequest};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::PrivateKeyDer;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 const SNOWFLAKE_STATEMENT_TIMEOUT_SECS: u64 = 30;
@@ -169,7 +172,8 @@ fn read_snowflake_column_type(data_type: Option<&Value>) -> (String, bool) {
 struct SnowflakeApiClient {
     connection: SnowflakeConnection,
     base_url: String,
-    http: GuardedHttpClient,
+    retry: DataSourceHttpRetry,
+    request_timeout: Duration,
     token: Option<(String, i64)>,
     poll_wait: Duration,
 }
@@ -182,17 +186,22 @@ impl SnowflakeApiClient {
         policy: &SsrfPolicy,
         poll_wait: Duration,
     ) -> Self {
+        let request_timeout = Duration::from_secs(SNOWFLAKE_STATEMENT_TIMEOUT_SECS + 15);
+        let transport = Arc::new(GuardedHttpClient::new(trusted_cas, policy, request_timeout));
         Self {
             connection,
             base_url: base_url.trim_end_matches('/').to_string(),
-            http: GuardedHttpClient::new(
-                trusted_cas,
-                policy,
-                Duration::from_secs(SNOWFLAKE_STATEMENT_TIMEOUT_SECS + 15),
-            ),
+            retry: DataSourceHttpRetry::new(transport, classify_snowflake_answer, "Snowflake"),
+            request_timeout,
             token: None,
             poll_wait,
         }
+    }
+
+    #[cfg(test)]
+    fn without_sleep(mut self) -> Self {
+        self.retry = self.retry.without_sleep();
+        self
     }
 
     fn bearer_token(&mut self) -> Result<String, String> {
@@ -214,20 +223,55 @@ impl SnowflakeApiClient {
         body: Option<&Value>,
         operation: &str,
     ) -> Result<(u16, Map<String, Value>), String> {
-        let token = self.bearer_token()?;
-        let url = format!("{}{path}", self.base_url);
-        let headers = vec![
-            ("Authorization".to_string(), format!("Bearer {token}")),
-            (
-                "X-Snowflake-Authorization-Token-Type".to_string(),
-                "KEYPAIR_JWT".to_string(),
-            ),
-        ];
-        let resp = self
-            .http
-            .send_json(method, &url, &headers, body, None)
+        self.send_api_with_retry_flag(method, path, body, operation, false)
             .await
-            .map_err(|e| format!("Snowflake could not be reached while {operation}: {e}"))?;
+    }
+
+    async fn send_api_with_retry_flag(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        operation: &str,
+        append_retry_param: bool,
+    ) -> Result<(u16, Map<String, Value>), String> {
+        let token = self.bearer_token()?;
+        let base_url = self.base_url.clone();
+        let path_owned = path.to_string();
+        let timeout = self.request_timeout;
+        let payload = body.map(Value::to_string);
+        let exchange = self
+            .retry
+            .exchange(true, true, move |attempt| {
+                let method = method.clone();
+                let token = token.clone();
+                let payload = payload.clone();
+                let url = if append_retry_param && attempt > 1 {
+                    let sep = if path_owned.contains('?') { '&' } else { '?' };
+                    format!("{base_url}{path_owned}{sep}retry=true")
+                } else {
+                    format!("{base_url}{path_owned}")
+                };
+                async move {
+                    let mut req = HttpRequest::new(method, url, timeout)
+                        .header("Accept", "application/json")
+                        .header("Authorization", format!("Bearer {token}"))
+                        .header("X-Snowflake-Authorization-Token-Type", "KEYPAIR_JWT");
+                    if let Some(json_text) = payload {
+                        req = req.header("Content-Type", "application/json");
+                        req.body = Some(HttpBody::Text(json_text));
+                    }
+                    Ok(req)
+                }
+            })
+            .await
+            .map_err(|e| {
+                format!(
+                    "Snowflake could not be reached while {operation}: {}",
+                    e.message
+                )
+            })?;
+        let resp = exchange.response;
         if (300..400).contains(&resp.status) {
             return Err(format!(
                 "Snowflake returned HTTP {} redirect while {operation}; redirects are not followed.",
@@ -289,11 +333,12 @@ impl SnowflakeApiClient {
 
         let req_id = Uuid::new_v4();
         let (mut status, mut body) = self
-            .send_api(
+            .send_api_with_retry_flag(
                 Method::POST,
                 &format!("/api/v2/statements?requestId={req_id}"),
                 Some(&Value::Object(payload)),
                 operation,
+                true,
             )
             .await?;
 
@@ -408,6 +453,10 @@ async fn collect_snowflake_at(
     } = *ctx;
     let database = connection.database.clone();
     let mut api = SnowflakeApiClient::new(connection, base_url, trusted_cas, policy, poll_wait);
+    #[cfg(test)]
+    if poll_wait.is_zero() {
+        api = api.without_sleep();
+    }
     let collected_at = Utc::now();
     let mut warnings = Vec::new();
     let db_ident = snowflake_identifier(&database);
@@ -770,7 +819,8 @@ mod tests {
             &TrustedCas::default(),
             &default_data_observability_ssrf_policy(),
             Duration::ZERO,
-        );
+        )
+        .without_sleep();
 
         let err_json = client
             .send_api(Method::GET, "/json-err", None, "testing 422")
@@ -801,6 +851,105 @@ mod tests {
             .err()
             .ok_or("expected non-json error")?;
         assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_retries_transient_503_and_429_with_same_request_id_and_retry_flag(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_queries: Arc<std::sync::Mutex<Vec<HashMap<String, String>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen_queries);
+        let timeout_hits = Arc::new(AtomicUsize::new(0));
+        let timeout_hits_bg = Arc::clone(&timeout_hits);
+
+        let app = Router::new()
+            .route(
+                "/api/v2/statements",
+                post(move |Query(q): Query<HashMap<String, String>>| {
+                    let seen = Arc::clone(&seen_bg);
+                    async move {
+                        let attempt = {
+                            let mut guard = seen.lock().ok();
+                            if let Some(ref mut v) = guard {
+                                v.push(q);
+                                v.len()
+                            } else {
+                                1
+                            }
+                        };
+                        match attempt {
+                            1 => (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({ "message": "busy" })),
+                            )
+                                .into_response(),
+                            2 => (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(axum::http::header::RETRY_AFTER, "1")],
+                                Json(json!({ "message": "rate limited" })),
+                            )
+                                .into_response(),
+                            _ => Json(json!({
+                                "resultSetMetaData": { "rowType": [{ "name": "NAME" }] },
+                                "data": [["ORDERS"]]
+                            }))
+                            .into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/timeout-408",
+                get(move || {
+                    let hits = Arc::clone(&timeout_hits_bg);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::REQUEST_TIMEOUT,
+                            Json(json!({ "message": "statement timed out" })),
+                        )
+                    }
+                }),
+            );
+
+        let addr = serve(app).await?;
+        let mut client = SnowflakeApiClient::new(
+            test_connection()?,
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        )
+        .without_sleep();
+
+        let rows = client
+            .query("SHOW TABLES IN DATABASE ANALYTICS", &[], "listing tables")
+            .await
+            .map_err(|e| format!("expected retry to succeed: {e}"))?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("name"), Some(&json!("ORDERS")));
+
+        let recorded = seen_queries.lock().map_err(|_| "lock poisoned")?.clone();
+        assert_eq!(recorded.len(), 3, "expected 3 tries (503, 429, 200)");
+        let first_id = recorded[0]
+            .get("requestId")
+            .cloned()
+            .ok_or("missing requestId")?;
+        assert_eq!(recorded[0].get("retry"), None);
+        assert_eq!(recorded[1].get("requestId"), Some(&first_id));
+        assert_eq!(recorded[1].get("retry").map(String::as_str), Some("true"));
+        assert_eq!(recorded[2].get("requestId"), Some(&first_id));
+        assert_eq!(recorded[2].get("retry").map(String::as_str), Some("true"));
+
+        // 408 (statement timeout) must never be retried.
+        let err = client
+            .send_api(Method::GET, "/timeout-408", None, "testing 408")
+            .await
+            .err()
+            .ok_or("expected 408 error")?;
+        assert!(err.contains("HTTP 408"));
+        assert_eq!(timeout_hits.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

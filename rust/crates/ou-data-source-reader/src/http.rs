@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use ou_config::js::substring;
 use ou_security_connectors::transport::{ConnectorTransport, HttpRequest, HttpResponse};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -782,6 +782,195 @@ impl DataSourceHttpRetry {
         self.waited_in_ms = self.waited_in_ms.saturating_add(wait);
         Some(wait)
     }
+}
+
+/// Classifies a Snowflake SQL API HTTP response for retry (`classifySnowflakeAnswer`).
+pub fn classify_snowflake_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    match response.status {
+        429 => Some(HttpRetryVerdict::throttled()),
+        503 => Some(HttpRetryVerdict::unavailable().with_undone(true)),
+        500 | 502 | 504 => Some(HttpRetryVerdict::unavailable()),
+        _ => None,
+    }
+}
+
+fn read_duration_ms(value: Option<&Value>) -> Option<u64> {
+    let text = value?.as_str()?.trim();
+    let secs = text.strip_suffix('s')?.parse::<f64>().ok()?;
+    (secs.is_finite() && secs > 0.0).then_some((secs * 1000.0).round() as u64)
+}
+
+/// Finds a protobuf `details` entry whose `@type` ends with `.<ty>` (Databricks / Google RPC).
+pub fn rpc_error_detail<'a>(
+    body: &'a Map<String, Value>,
+    ty: &str,
+) -> Option<&'a Map<String, Value>> {
+    let suffix = format!(".{ty}");
+    body.get("details")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|entry| {
+            entry
+                .get("@type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.trim().ends_with(&suffix))
+        })
+}
+
+/// Classifies a Databricks REST API HTTP response for retry (`classifyDatabricksAnswer`).
+pub fn classify_databricks_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    let body = serde_json::from_str::<Value>(&response.body_text)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let error_code = body
+        .get("error_code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let retry_delay_ms =
+        rpc_error_detail(&body, "RetryInfo").and_then(|d| read_duration_ms(d.get("retry_delay")));
+
+    if response.status == 503 {
+        return Some(
+            HttpRetryVerdict::unavailable()
+                .with_undone(!error_code.is_empty())
+                .with_wait_in_ms(retry_delay_ms),
+        );
+    }
+    if response.status == 429 {
+        let says_how_long = retry_delay_ms.is_some()
+            || retry_after_ms(response, Utc::now().timestamp_millis()).is_some();
+        if error_code.is_empty() || says_how_long {
+            return Some(HttpRetryVerdict::throttled().with_wait_in_ms(retry_delay_ms));
+        }
+    }
+    None
+}
+
+const BIGQUERY_RATE_LIMIT_REASONS: &[&str] = &["rateLimitExceeded", "userRateLimitExceeded"];
+
+/// Extracts `(reason, status, message)` from a Google API JSON error response.
+pub fn read_google_error(response: &HttpResponse) -> (String, String, String) {
+    let parsed = serde_json::from_str::<Value>(&response.body_text).ok();
+    let error = parsed
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(Value::as_object);
+    let first = error
+        .and_then(|e| e.get("errors"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_object);
+    let reason = first
+        .and_then(|f| f.get("reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let status = error
+        .and_then(|e| e.get("status"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| first.and_then(|f| f.get("message")).and_then(Value::as_str))
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    (reason, status, message)
+}
+
+/// Classifies a BigQuery HTTP response for retry (`classifyBigQueryAnswer`).
+pub fn classify_bigquery_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    if response.status == 429
+        || (response.status == 403
+            && BIGQUERY_RATE_LIMIT_REASONS.contains(&read_google_error(response).0.as_str()))
+    {
+        return Some(HttpRetryVerdict::throttled());
+    }
+    if matches!(response.status, 500 | 502 | 503 | 504) {
+        return Some(HttpRetryVerdict::unavailable());
+    }
+    None
+}
+
+const AWS_THROTTLE_CODES: &[&str] = &[
+    "Throttling",
+    "ThrottlingException",
+    "ThrottledException",
+    "RequestThrottledException",
+    "TooManyRequestsException",
+    "ProvisionedThroughputExceededException",
+    "TransactionInProgressException",
+    "RequestLimitExceeded",
+    "BandwidthLimitExceeded",
+    "LimitExceededException",
+    "RequestThrottled",
+    "SlowDown",
+    "PriorRequestNotComplete",
+    "EC2ThrottledException",
+];
+
+const AWS_TRANSIENT_CODES: &[&str] = &[
+    "RequestTimeout",
+    "RequestTimeoutException",
+    "InternalError",
+    "InternalFailure",
+    "InternalServerError",
+    "InternalServerException",
+    "ServiceUnavailable",
+    "ServiceUnavailableException",
+    "IDPCommunicationError",
+];
+
+/// Extracts AWS error code from JSON (`__type` / `code` / `Code`) or XML (`<Code>...</Code>`).
+pub fn aws_error_code_of(body: &str) -> String {
+    let trimmed = body.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            for key in ["__type", "code", "Code"] {
+                if let Some(raw) = map.get(key).and_then(Value::as_str) {
+                    let short = raw.rsplit('#').next().unwrap_or(raw).trim();
+                    if !short.is_empty() {
+                        return short.to_string();
+                    }
+                }
+            }
+        }
+    }
+    if let Some(start) = trimmed.find("<Code>") {
+        let after = start + 6;
+        if let Some(end) = trimmed[after..].find("</Code>") {
+            return trimmed[after..after + end].trim().to_string();
+        }
+    }
+    String::new()
+}
+
+/// Classifies an AWS HTTP response for retry (`classifyAwsAnswer`).
+pub fn classify_aws_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    if response.status < 400 {
+        return None;
+    }
+    let code = aws_error_code_of(&response.body_text);
+    let wait_in_ms = response
+        .header("x-amz-retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0);
+    if response.status == 429 || AWS_THROTTLE_CODES.iter().any(|c| *c == code) {
+        return Some(HttpRetryVerdict::throttled().with_wait_in_ms(wait_in_ms));
+    }
+    if matches!(response.status, 500 | 502 | 503 | 504)
+        || AWS_TRANSIENT_CODES.iter().any(|c| *c == code)
+    {
+        return Some(HttpRetryVerdict::unavailable().with_wait_in_ms(wait_in_ms));
+    }
+    None
 }
 
 #[cfg(test)]
