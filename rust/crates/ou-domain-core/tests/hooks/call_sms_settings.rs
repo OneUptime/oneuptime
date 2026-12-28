@@ -501,3 +501,100 @@ async fn a_provider_that_goes_takes_its_numbers_out_of_their_policies() -> TestR
     assert_eq!(numbers_of(&api, policy).await?, (0, None, None));
     Ok(())
 }
+
+#[tokio::test]
+async fn aws_and_azure_configs_auto_generate_and_keep_delivery_report_secrets() -> TestResult {
+    let api = or_skip!(started().await?);
+
+    // 1. AWS End User Messaging created without webhookVerifyToken gets a 64-char hex secret.
+    let aws = ok(api
+        .create(
+            PATH,
+            json!({
+                "name": "AWS SMS",
+                "providerType": "AWS End User Messaging",
+                "usedFor": "SMS only",
+                "providerConfig": {
+                    "region": "us-east-1",
+                    "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+                    "originationIdentity": "+14155550100",
+                },
+                "providerSecrets": r#"{"secretAccessKey":"aws-secret"}"#,
+            }),
+        )
+        .await?);
+    let aws_id = id_of(&aws);
+    let aws_saved = api.saved(TABLE, &aws_id).await?;
+    let aws_secrets: Value =
+        serde_json::from_str(aws_saved["providerSecrets"].as_str().unwrap_or("{}"))?;
+    let aws_token = aws_secrets["webhookVerifyToken"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(aws_token.len(), 64, "{aws_secrets}");
+
+    // Updating unrelated settings preserves the auto-generated webhookVerifyToken.
+    ok(api
+        .update(
+            PATH,
+            &aws_id,
+            json!({
+                "providerConfig": {
+                    "region": "us-west-2",
+                    "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+                    "originationIdentity": "+14155550100",
+                }
+            }),
+        )
+        .await?);
+    let aws_after = api.saved(TABLE, &aws_id).await?;
+    let aws_secrets_after: Value =
+        serde_json::from_str(aws_after["providerSecrets"].as_str().unwrap_or("{}"))?;
+    assert_eq!(aws_secrets_after["webhookVerifyToken"], aws_token);
+
+    // 2. Azure Communication Services created without webhookSecret gets a 64-char hex secret,
+    //    and moving its endpoint does not demand re-entering the inbound webhookSecret (#21683).
+    let azure = ok(api
+        .create(
+            PATH,
+            json!({
+                "name": "Azure SMS",
+                "providerType": "Azure Communication Services",
+                "usedFor": "SMS only",
+                "providerConfig": {
+                    "endpoint": "https://first.communication.azure.com",
+                    "fromNumber": "+14155550100",
+                },
+                "providerSecrets": r#"{"accessKey":"azure-key"}"#,
+            }),
+        )
+        .await?);
+    let azure_id = id_of(&azure);
+    let azure_saved = api.saved(TABLE, &azure_id).await?;
+    let azure_secrets: Value =
+        serde_json::from_str(azure_saved["providerSecrets"].as_str().unwrap_or("{}"))?;
+    let azure_token = azure_secrets["webhookSecret"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(azure_token.len(), 64, "{azure_secrets}");
+
+    ok(api
+        .update(
+            PATH,
+            &azure_id,
+            json!({
+                "providerConfig": {
+                    "endpoint": "https://second.communication.azure.com",
+                    "fromNumber": "+14155550100",
+                },
+                "providerSecrets": r#"{"accessKey":"azure-key-2"}"#,
+            }),
+        )
+        .await?);
+    let azure_after = api.saved(TABLE, &azure_id).await?;
+    let azure_secrets_after: Value =
+        serde_json::from_str(azure_after["providerSecrets"].as_str().unwrap_or("{}"))?;
+    assert_eq!(azure_secrets_after["webhookSecret"], azure_token);
+    Ok(())
+}

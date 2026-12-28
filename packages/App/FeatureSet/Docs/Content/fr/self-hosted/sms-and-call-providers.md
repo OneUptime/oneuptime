@@ -122,9 +122,11 @@ Les fournisseurs cloud et locaux renvoient de manière asynchrone le statut de l
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicable | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
 
 L'Admin Dashboard lit ces rapports pour le fournisseur propre au serveur. Quand cinq SMS en moins d'une heure, vers trois numéros ou plus, n'ont pas été livrés alors que le fournisseur les avait acceptés, il indique que les SMS échouent, jusqu'à ce qu'un SMS du même numéro soit livré. Les appels qui n'ont pas pu être établis comptent de la même façon. Pour Twilio, le code d'erreur compte aussi : voir [Tester séparément la livraison et les callbacks](/docs/self-hosted/twilio-integration#4-tester-séparément-la-livraison-et-les-callbacks).
 

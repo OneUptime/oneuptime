@@ -92,7 +92,9 @@ impl ProviderSettings {
                 .or_else(|| self.setting("publicKey")),
             TelephonyProviderKind::Vonage => self.secret("signatureSecret"),
             TelephonyProviderKind::Plivo => self.secret("authToken"),
-            TelephonyProviderKind::AwsEndUserMessaging => self.secret("webhookVerifyToken"),
+            TelephonyProviderKind::AwsEndUserMessaging | TelephonyProviderKind::AmazonSns => {
+                self.secret("webhookVerifyToken")
+            }
             TelephonyProviderKind::AzureAcs => self.secret("webhookSecret"),
             TelephonyProviderKind::SipVoiceGateway => {
                 self.first_secret(&["gatewaySecret", "sharedSecret"])

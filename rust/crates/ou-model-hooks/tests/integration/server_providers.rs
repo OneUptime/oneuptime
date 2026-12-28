@@ -477,3 +477,58 @@ async fn a_gateway_saved_without_a_secret_is_given_one_and_keeps_it() -> TestRes
     assert_eq!(server.saved("call").await?.2, secrets);
     Ok(())
 }
+
+#[tokio::test]
+async fn aws_and_azure_server_providers_auto_generate_and_keep_delivery_report_secrets(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+
+    // AWS End User Messaging saved without webhookVerifyToken gets a 64-char hex token and keeps it.
+    let aws = json!({"region": "us-east-1", "accessKeyId": "AKIAIOSFODNN7EXAMPLE"});
+    server
+        .save(
+            "sms",
+            "AWS End User Messaging",
+            aws.clone(),
+            json!({"secretAccessKey": "aws-sec"}),
+        )
+        .await?;
+    let (_, _, aws_secrets) = server.saved("sms").await?;
+    let aws_token = aws_secrets["AWS End User Messaging"]["webhookVerifyToken"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(aws_token.len(), 64, "{aws_secrets}");
+    server
+        .save("sms", "AWS End User Messaging", aws, json!({}))
+        .await?;
+    assert_eq!(
+        server.saved("sms").await?.2["AWS End User Messaging"]["webhookVerifyToken"],
+        aws_token
+    );
+
+    // Azure Communication Services saved without webhookSecret gets a 64-char hex secret and keeps it.
+    let azure = json!({"endpoint": "https://gateway.corp.example", "fromNumber": "+14155550100"});
+    server
+        .save(
+            "sms",
+            "Azure Communication Services",
+            azure.clone(),
+            json!({"accessKey": "az-key"}),
+        )
+        .await?;
+    let (_, _, az_secrets) = server.saved("sms").await?;
+    let az_token = az_secrets["Azure Communication Services"]["webhookSecret"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(az_token.len(), 64, "{az_secrets}");
+    server
+        .save("sms", "Azure Communication Services", azure, json!({}))
+        .await?;
+    assert_eq!(
+        server.saved("sms").await?.2["Azure Communication Services"]["webhookSecret"],
+        az_token
+    );
+    Ok(())
+}

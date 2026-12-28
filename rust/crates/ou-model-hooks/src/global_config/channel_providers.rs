@@ -151,6 +151,22 @@ async fn settle_chosen(
     if is_gateway && text_of(&own_secrets, "secret").is_empty() {
         own_secrets.insert("secret".to_string(), generate_gateway_secret().into());
     }
+    if ["AWS End User Messaging", "Amazon SNS"].contains(&provider)
+        && text_of(&own_secrets, "webhookVerifyToken").is_empty()
+    {
+        own_secrets.insert(
+            "webhookVerifyToken".to_string(),
+            generate_gateway_secret().into(),
+        );
+    }
+    if provider == "Azure Communication Services"
+        && text_of(&own_secrets, "webhookSecret").is_empty()
+    {
+        own_secrets.insert(
+            "webhookSecret".to_string(),
+            generate_gateway_secret().into(),
+        );
+    }
     for address in addresses(provider, &own) {
         webhooks.check_an_admins(&address).await?;
     }

@@ -42,7 +42,9 @@ fn environment_secrets(
 ) -> &[String] {
     let secrets = &state.alt_callback_secrets;
     match provider {
-        TelephonyProviderKind::AwsEndUserMessaging => &secrets.aws_webhook_verify_tokens,
+        TelephonyProviderKind::AwsEndUserMessaging | TelephonyProviderKind::AmazonSns => {
+            &secrets.aws_webhook_verify_tokens
+        }
         TelephonyProviderKind::Telnyx => &secrets.telnyx_public_keys,
         TelephonyProviderKind::Vonage => &secrets.vonage_signature_secrets,
         TelephonyProviderKind::Plivo => &secrets.plivo_auth_tokens,
@@ -181,7 +183,8 @@ fn secrets_unread(
 
 /// The accounts whose secret `token` is (`findAwsWebhookTokenMatches`,
 /// `findAzureEventGridTokenMatches`): `None` for the installation's own, and the project of each
-/// project's account that has it.
+/// project's account that has it. For AWS SMS callbacks, checks both `AWS End User Messaging` and
+/// `Amazon SNS` configurations (#21683).
 async fn accounts_of_callback_token(
     state: &NotificationRouterState,
     token: &str,
@@ -191,22 +194,35 @@ async fn accounts_of_callback_token(
     if token.is_empty() {
         return Ok(Vec::new());
     }
+    let kinds: &[TelephonyProviderKind] = match provider {
+        TelephonyProviderKind::AwsEndUserMessaging => &[
+            TelephonyProviderKind::AwsEndUserMessaging,
+            TelephonyProviderKind::AmazonSns,
+        ],
+        _ => std::slice::from_ref(&provider),
+    };
     let is_token = |secret: &String| constant_time_str_eq(secret, token);
     let mut accounts = Vec::new();
-    if installation_secrets(state, provider, false)
-        .await?
-        .iter()
-        .any(is_token)
-    {
-        accounts.push(None);
-    }
-    if let Some(store) = &state.data_store {
-        let configs = store
-            .list_call_sms_configs_by_provider(None, provider_kind_db_name(provider))
-            .await?;
-        for config in configs {
-            if webhook_secret(&config).as_ref().is_some_and(is_token) {
-                accounts.push(Some(config.project_id));
+    for &kind in kinds {
+        if installation_secrets(state, kind, false)
+            .await?
+            .iter()
+            .any(is_token)
+            && !accounts.contains(&None)
+        {
+            accounts.push(None);
+        }
+        if let Some(store) = &state.data_store {
+            let configs = store
+                .list_call_sms_configs_by_provider(None, provider_kind_db_name(kind))
+                .await?;
+            for config in configs {
+                if webhook_secret(&config).as_ref().is_some_and(is_token) {
+                    let owner = Some(config.project_id);
+                    if !accounts.contains(&owner) {
+                        accounts.push(owner);
+                    }
+                }
             }
         }
     }

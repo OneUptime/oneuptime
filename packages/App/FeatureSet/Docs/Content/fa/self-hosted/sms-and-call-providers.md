@@ -122,9 +122,11 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
 | Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
 | Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
-| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | درگاه صوتی SIP | کاربرد ندارد | `/notification/call/sip-status-callback/<id>/<token>` |
+
+For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
 
 داشبورد مدیریت این گزارش‌ها را برای ارائه‌دهندهٔ خود سرور می‌خواند. وقتی در یک ساعت پنج پیامک به سه شماره یا بیشتر تحویل نشوند، با اینکه ارائه‌دهنده آن‌ها را پذیرفته است، می‌گوید پیامک ناموفق است، تا وقتی پیامکی از همان شماره تحویل شود. تماس‌هایی که برقرار نشدند هم به همین شکل حساب می‌شوند. برای Twilio کد خطا هم به حساب می‌آید: [تحویل و فراخوان‌های بازگشتی را جداگانه آزمایش کنید](/docs/self-hosted/twilio-integration#۴-تحویل-و-فراخوانهای-بازگشتی-را-جداگانه-آزمایش-کنید) را ببینید.
 
