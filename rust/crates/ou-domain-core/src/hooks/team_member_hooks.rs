@@ -309,6 +309,20 @@ pub(super) fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
     }
 }
 
+/// Cleans an invited person's name (`TeamMemberService.toInviteeName`): trims outer whitespace,
+/// keeps at most 100 characters, trims any trailing whitespace left by the cut, and returns
+/// `None` when nothing remains.
+fn to_invitee_name(val: Option<&Value>) -> Option<String> {
+    let raw = match val? {
+        Value::String(s) => s.as_str(),
+        Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    let cut: String = raw.trim().chars().take(100).collect();
+    let cleaned = cut.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
 /// Whether the Free plan's one person holds a membership in `project`: it is on that plan, and the
 /// caller is no server admin, whom no plan holds.
 fn is_held_to_free_plan(project: &PgRow, props: &InteractionProps) -> bool {
@@ -406,16 +420,20 @@ impl ModelHooks for TeamMemberHooks {
         let invited_email = named_address(&create_by);
 
         let invited_name = extract_wrapped_text(create_by.misc_data_props.get("name"));
-        if let Some(ref name) = invited_name {
-            if !create_by
-                .data
-                .get("inviteeName")
-                .is_some_and(|v| !v.is_null() && v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            {
+        let explicit_invitee_name = to_invitee_name(create_by.data.get("inviteeName"));
+        let fallback_invitee_name = to_invitee_name(create_by.misc_data_props.get("name"));
+        match explicit_invitee_name.or(fallback_invitee_name) {
+            Some(clean) => {
                 create_by
                     .data
-                    .insert("inviteeName".to_string(), Value::String(name.clone()));
+                    .insert("inviteeName".to_string(), Value::String(clean));
             }
+            None if create_by.data.contains_key("inviteeName") => {
+                create_by
+                    .data
+                    .insert("inviteeName".to_string(), Value::Null);
+            }
+            None => {}
         }
 
         let invited_phone = read_invited_phone(&create_by)?;
@@ -657,6 +675,11 @@ impl ModelHooks for TeamMemberHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("inviteeName") {
+            let cleaned = to_invitee_name(update_by.data.get("inviteeName"))
+                .map_or(Value::Null, Value::String);
+            update_by.data.insert("inviteeName".to_string(), cleaned);
+        }
         // What the write sets the flag to, read as the write binds it.
         let accepts = update_by
             .data

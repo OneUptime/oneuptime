@@ -146,6 +146,8 @@ where
         let projects = Vec::from_iter(tenant_id.clone());
         let columns = update.columns.to_vec();
         boxed(|| service.tell_of_written_rows(table, &projects, columns)).await;
+        let direct_columns = update.columns.to_vec();
+        boxed(|| service.tell_direct_listener(table, &projects, direct_columns, false)).await;
     }
     if let Some(change) = awaited.and_then(|awaited| awaited.take()) {
         boxed(|| service.start_awaited_workflows(&change)).await;
@@ -240,13 +242,23 @@ impl PgService {
         };
         for &id in ids {
             let create_by = CreateBy::new(PgRow::new(), unhooked_root());
-            if let Err(error) = self.announce_create(table, id, create_by).await {
-                tracing::error!(
-                    table = table_name,
-                    record_id = %id,
-                    %error,
-                    "The workflows that wait for a new record could not be started"
-                );
+            match self.announce_create(table, id, create_by).await {
+                Ok(Some(persisted)) => {
+                    if let Some(tenant) = Self::tenant_of_row(table, &persisted) {
+                        let projects = [tenant];
+                        boxed(|| self.tell_direct_listener(table, &projects, Vec::new(), false))
+                            .await;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::error!(
+                        table = table_name,
+                        record_id = %id,
+                        %error,
+                        "The workflows that wait for a new record could not be started"
+                    );
+                }
             }
         }
     }
@@ -278,6 +290,7 @@ impl PgService {
         if !projects.is_empty() {
             let projects: Vec<String> = projects.into_iter().cloned().collect();
             boxed(|| self.tell_of_written_rows(table, &projects, columns.to_vec())).await;
+            boxed(|| self.tell_direct_listener(table, &projects, columns.to_vec(), false)).await;
         }
         if !is_told {
             return;
@@ -362,6 +375,7 @@ impl PgService {
         if !ids.is_empty() {
             let projects = [project_id.to_string()];
             boxed(|| self.tell_of_deleted_rows(table, &projects)).await;
+            boxed(|| self.tell_direct_listener(table, &projects, Vec::new(), true)).await;
         }
         let delete = DatabaseRequestType::Delete;
         for id in ids {

@@ -24,4 +24,11 @@ pub struct RowsWritten<'a> {
 pub trait WrittenRowsListener: Send + Sync {
     /// `written` is committed. The write waits for this and cannot fail because of it.
     async fn rows_written(&self, written: RowsWritten<'_>);
+
+    /// `written` is committed by a plain-SQL write that bypassed model hooks
+    /// (`announce_insert`, `announce_update`, `announce_delete`, `make_update`). Defaults to a
+    /// no-op because [`Self::rows_written`] already receives both hooked and unhooked writes;
+    /// listeners whose table also registers `ModelHooks` can implement this to react to plain-SQL
+    /// writes without duplicating what the hooks already ran.
+    async fn direct_rows_written(&self, _written: RowsWritten<'_>) {}
 }

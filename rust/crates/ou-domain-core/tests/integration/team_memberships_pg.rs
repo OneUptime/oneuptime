@@ -675,3 +675,160 @@ async fn an_invitation_takes_no_name_from_a_project_of_ones_own() -> TestResult 
     create().await?;
     Ok(())
 }
+
+/// Invitee names are trimmed, cut to 100 characters, trimmed again, and blank names become null
+/// on both create and update (#21702).
+#[tokio::test]
+async fn invitee_name_is_trimmed_cut_to_100_chars_and_blank_becomes_null() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool, CoreHookDeps::default(), Vec::new())?;
+    let ours = project_and_team(&pool).await?;
+    let person = user(&pool).await?;
+    let email: String = sqlx::query_scalar(r#"SELECT "email" FROM "User" WHERE "_id" = $1"#)
+        .bind(person)
+        .fetch_one(&pool)
+        .await?;
+
+    // 1. Existing user invited with a 130-char miscDataProps.name saves the first 100 chars.
+    let long_name = format!("  {}  ", "a".repeat(130));
+    let mut create_by = ou_db_pg::CreateBy::new(
+        object(json!({
+            "projectId": ours.0,
+            "teamId": ours.1,
+            "hasAcceptedInvitation": false,
+        })),
+        InteractionProps::root(),
+    );
+    create_by
+        .misc_data_props
+        .insert("email".to_string(), json!(email));
+    create_by
+        .misc_data_props
+        .insert("name".to_string(), json!(long_name));
+    let created = service.create_with(memberships()?, create_by).await?.record;
+    let membership_id: Uuid = created["_id"].as_str().ok_or("missing _id")?.parse()?;
+    assert_eq!(created["inviteeName"], json!("a".repeat(100)));
+
+    // 2. Updating inviteeName trims outer spaces.
+    service
+        .update_by(
+            memberships()?,
+            UpdateBy::by_id(
+                membership_id,
+                object(json!({ "inviteeName": "  Dee  " })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let stored: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE "_id" = $1"#)
+            .bind(membership_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored.as_deref(), Some("Dee"));
+
+    // 3. Updating inviteeName to spaces stores NULL.
+    service
+        .update_by(
+            memberships()?,
+            UpdateBy::by_id(
+                membership_id,
+                object(json!({ "inviteeName": "   " })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let stored: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE "_id" = $1"#)
+            .bind(membership_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, None);
+
+    // 4. Updating inviteeName past 100 chars cuts to 100 and trims trailing space after the cut.
+    let cut_with_space = format!("{}   extra", "b".repeat(99));
+    service
+        .update_by(
+            memberships()?,
+            UpdateBy::by_id(
+                membership_id,
+                object(json!({ "inviteeName": cut_with_space })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    let stored: Option<String> =
+        sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE "_id" = $1"#)
+            .bind(membership_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored.as_deref(), Some("b".repeat(99).as_str()));
+    Ok(())
+}
+
+/// Plain-SQL `TeamMember` writes announced via `announce_insert` / `announce_update` (as SSO
+/// sign-in provisioning and pending invitation acceptance do in `ou-auth`) trigger the public
+/// note approver reconciler without duplicating notifications on hooked `PgService` writes
+/// (#21702).
+#[tokio::test]
+async fn plain_sql_team_member_writes_follow_up_waiting_public_notes() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let approvers = Arc::new(Approvers::default());
+    let relay = PublicNoteApproverReconcilerRelay::default();
+    assert!(relay.fill(approvers.clone()));
+    let service = service(
+        &pool,
+        CoreHookDeps {
+            public_note_approver_reconciler: relay,
+            ..CoreHookDeps::default()
+        },
+        Vec::new(),
+    )?;
+    let ours = project_and_team(&pool).await?;
+    let (ada, bo) = (user(&pool).await?, user(&pool).await?);
+
+    // 1. Plain-SQL INSERT + announce_insert (SSO first sign-in putting someone in a team).
+    let sso_membership = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation", "invitationAcceptedAt")
+           VALUES ($1, 1, $2, $3, $4, true, now())"#,
+    )
+    .bind(sso_membership)
+    .bind(ours.0)
+    .bind(ours.1)
+    .bind(ada)
+    .execute(&pool)
+    .await?;
+    service
+        .announce_insert("TeamMember", &[sso_membership])
+        .await;
+    assert_eq!(approvers.told_since(), [[ours.0]]);
+
+    // 2. Plain-SQL UPDATE + announce_update (SSO accepting a pending project invitation).
+    let pending = add(&service, ours, bo, false).await?;
+    assert_eq!(approvers.told_since(), Vec::<Vec<Uuid>>::new());
+    sqlx::query(
+        r#"UPDATE "TeamMember"
+           SET "hasAcceptedInvitation" = true, "invitationAcceptedAt" = now()
+           WHERE "_id" = $1"#,
+    )
+    .bind(pending)
+    .execute(&pool)
+    .await?;
+    service
+        .announce_update(
+            "TeamMember",
+            &[pending],
+            &["hasAcceptedInvitation", "invitationAcceptedAt"],
+        )
+        .await;
+    assert_eq!(approvers.told_since(), [[ours.0]]);
+
+    // 3. Unrelated direct update (inviteeName only) does not wake the reconciler.
+    service
+        .announce_update("TeamMember", &[pending], &["inviteeName"])
+        .await;
+    assert_eq!(approvers.told_since(), Vec::<Vec<Uuid>>::new());
+    Ok(())
+}
