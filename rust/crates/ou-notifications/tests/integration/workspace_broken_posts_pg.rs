@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -55,6 +56,10 @@ pub(crate) struct Workspaces {
     refusals: Vec<(Vec<String>, u16, Value)>,
     /// How many more requests to a path are asked to come back a second later.
     pub(crate) too_many: HashMap<&'static str, usize>,
+    /// Override `Retry-After` seconds on 429 responses (defaults to `1`).
+    pub(crate) retry_after_secs: Option<u64>,
+    /// Optional delay before answering `/api/conversations.list` (for coalescing tests).
+    pub(crate) list_delay: Duration,
     /// The channels Slack lists, by their ids and names.
     pub(crate) slack_channels: Vec<(String, String)>,
     /// The Slack channels that were deleted, by their ids.
@@ -108,9 +113,10 @@ async fn answer(
         .filter(|times| **times > 0)
         .map(|times| *times -= 1);
     if too_many.is_some() {
+        let retry_after = shared.lock().retry_after_secs.unwrap_or(1).to_string();
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            [("retry-after", "1")],
+            [("retry-after", retry_after)],
             Json(json!({ "ok": false, "error": "ratelimited" })),
         )
             .into_response();
@@ -134,6 +140,10 @@ async fn answer(
     };
     match (method.as_str(), path.as_str()) {
         ("POST", "/api/conversations.list") => {
+            let delay = shared.lock().list_delay;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             let number = |key: &str| body[key].as_str().and_then(|n| n.parse::<usize>().ok());
             let from = number("cursor").unwrap_or_default();
             let to = from + number("limit").unwrap_or(100);

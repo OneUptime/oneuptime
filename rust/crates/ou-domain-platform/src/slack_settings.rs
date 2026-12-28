@@ -403,6 +403,7 @@ async fn keep_channels(
     }
     let mut fields = Map::new();
     fields.insert("channelCache".into(), Value::Object(cache));
+    fields.insert("missingChannelCache".into(), json!({}));
     set_misc_data(pool, &connection, fields).await
 }
 
@@ -624,6 +625,7 @@ pub(crate) async fn replace_channel_cache(
         .collect();
     let mut fields = Map::new();
     fields.insert("channelCache".into(), Value::Object(stored));
+    fields.insert("missingChannelCache".into(), json!({}));
     if let Err(error) = set_misc_data(pool, &connection, fields).await {
         return unavailable(&error);
     }

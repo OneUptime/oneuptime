@@ -432,6 +432,86 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         }
         Ok(())
     }
+
+    /// Saving a Slack notification rule forgets cached missing channel names for the project so
+    /// any newly added or fixed channel is looked up fresh (#21685).
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let is_slack = extract_str(created.get(WORKSPACE_TYPE))
+            .or_else(|| extract_str(on_create.create_by.data.get(WORKSPACE_TYPE)))
+            .is_some_and(|w| w.eq_ignore_ascii_case("Slack"));
+        if is_slack {
+            if let Some(project_id) = project_id_of(&created, &on_create.create_by.props) {
+                clear_missing_slack_channels_for_project(ctx.service, &project_id).await;
+            }
+        }
+        Ok(created)
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(project_id) =
+            project_id_of(&on_update.update_by.query, &on_update.update_by.props)
+                .or_else(|| project_id_of(&on_update.update_by.data, &on_update.update_by.props))
+        {
+            clear_missing_slack_channels_for_project(ctx.service, &project_id).await;
+        }
+        Ok(())
+    }
+}
+
+/// Clears `miscData.missingChannelCache` on active Slack connections of `project_id` (#21685).
+async fn clear_missing_slack_channels_for_project(service: &PgService, project_id: &str) {
+    let Some(auth_table) = find_table("WorkspaceProjectAuthToken") else {
+        return;
+    };
+    let mut query = Map::new();
+    query.insert("projectId".to_string(), json!(project_id));
+    query.insert("workspaceType".to_string(), json!("Slack"));
+    let select = select_of(&["_id", "miscData"]);
+    let Ok(found) = service
+        .find_by(
+            auth_table,
+            query,
+            Some(&select),
+            None,
+            0,
+            10,
+            &root_props(),
+            false,
+        )
+        .await
+    else {
+        return;
+    };
+    for row in found.rows {
+        let Some(row_id) = row
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let Some(mut misc) = row.get("miscData").and_then(Value::as_object).cloned() else {
+            continue;
+        };
+        if misc.remove("missingChannelCache").is_none() {
+            continue;
+        }
+        let mut update = Map::new();
+        update.insert("miscData".to_string(), Value::Object(misc));
+        let _ = service
+            .update_one_by_id(auth_table, row_id, update, None, &root_props())
+            .await;
+    }
 }
 
 // ============================================================================

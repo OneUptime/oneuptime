@@ -26,6 +26,16 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 tokio::task_local! {
     /// Until when somebody waits for what comes of a task's requests: see [`answered_within`].
     static WAITED_FOR_UNTIL: Instant;
+    /// Maximum inline retry wait allowed inside the current task before handing off to a
+    /// delayed job (#21685).
+    static MAX_INLINE_WAIT: Duration;
+}
+
+/// Runs `sending` while capping how long inline retries may sleep: any `Retry-After` or backoff
+/// longer than `max_wait` returns the error immediately so the caller can defer the work to a
+/// delayed job (`WorkspacePostsOwed`) instead of holding a worker slot (#21685).
+pub(crate) async fn without_long_waits<F: Future>(max_wait: Duration, sending: F) -> F::Output {
+    MAX_INLINE_WAIT.scope(max_wait, sending).await
 }
 
 /// What comes of `sending`, or `None` when that takes longer than `time`. What it sends is sent
@@ -348,7 +358,8 @@ impl Tries {
         }
         .min(self.longest_wait);
         let is_in_time = began.elapsed().saturating_add(wait) <= self.begins_within;
-        (is_in_time && is_waited_for(failure, wait)).then_some(wait)
+        let within_inline_cap = MAX_INLINE_WAIT.try_with(|cap| wait <= *cap).unwrap_or(true);
+        (is_in_time && is_waited_for(failure, wait) && within_inline_cap).then_some(wait)
     }
 
     /// The same for a request that was `sent` like this. `None` also when it was answered for good.

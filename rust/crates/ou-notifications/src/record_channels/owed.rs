@@ -58,6 +58,13 @@ const REASONS: [(WorkspaceInviteReason, &str); 3] = [
 pub(crate) enum Owed {
     /// A message about a record.
     Message(Box<WorkspaceMessage>),
+    /// A message whose remaining destinations were deferred after a workspace rate limit,
+    /// skipping channels already posted to (`skip_channel_ids`) (#21685).
+    RetryAfter {
+        message: Box<WorkspaceMessage>,
+        skip_channel_ids: Vec<(WorkspaceType, String)>,
+        retries: u32,
+    },
     /// Messages about the many records one change moved.
     Together(WorkspaceMessagesOfMany),
     /// A record's last message, in the channels that a rule archives then.
@@ -163,6 +170,20 @@ impl Owed {
     pub(crate) fn to_json(&self) -> Value {
         match self {
             Self::Message(message) => message_json::to_json(message),
+            Self::RetryAfter {
+                message,
+                skip_channel_ids,
+                retries,
+            } => json!({
+                "retryAfter": {
+                    "message": message_json::to_json(message),
+                    "skipChannelIds": skip_channel_ids
+                        .iter()
+                        .map(|(ws, cid)| json!([ws.as_str(), cid]))
+                        .collect::<Vec<_>>(),
+                    "retries": retries,
+                }
+            }),
             Self::Together(told) => json!({ "together": together_json(told) }),
             Self::Archive { record, markdown } => {
                 json!({ "archive": record_json(record), "markdown": markdown })
@@ -191,6 +212,31 @@ impl Owed {
     /// What [`Self::to_json`] wrote; none when it does not say what is asked for.
     pub(crate) fn from_json(json: &Value) -> Option<Self> {
         let text = |key: &str| json.get(key).and_then(Value::as_str);
+        if let Some(retry) = json.get("retryAfter") {
+            let message = message_json::from_json(retry.get("message")?)?;
+            let skip_channel_ids = retry
+                .get("skipChannelIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|pair| {
+                    let arr = pair.as_array()?;
+                    let ws = WorkspaceType::from_value(arr.first()?.as_str()?)?;
+                    let cid = arr.get(1)?.as_str()?.to_owned();
+                    Some((ws, cid))
+                })
+                .collect();
+            let retries = retry
+                .get("retries")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            return Some(Self::RetryAfter {
+                message: Box::new(message),
+                skip_channel_ids,
+                retries,
+            });
+        }
         if let Some(told) = json.get("together") {
             return together_of(told).map(Self::Together);
         }
@@ -226,7 +272,7 @@ impl Owed {
     /// The record it is asked for; none for messages about many.
     fn record(&self) -> Option<&WorkspaceRecord> {
         match self {
-            Self::Message(message) => Some(&message.record),
+            Self::Message(message) | Self::RetryAfter { message, .. } => Some(&message.record),
             Self::Together(_) => None,
             Self::Archive { record, .. }
             | Self::Invite { record, .. }
@@ -247,7 +293,9 @@ impl Owed {
     /// The lines it may join while something waits in them.
     fn lines(&self) -> Vec<String> {
         match self {
-            Self::Message(message) => held::lines_of(&message.record),
+            Self::Message(message) | Self::RetryAfter { message, .. } => {
+                held::lines_of(&message.record)
+            }
             _ => self.record().map(held::owed_line).into_iter().collect(),
         }
     }
@@ -309,6 +357,33 @@ impl RecordChannels {
             "what was asked for in a chat cannot be done yet: a job does it as soon as it can"
         );
         self.leave_to_job(owed.left_to_job());
+    }
+
+    /// Schedules `owed` on `WorkspacePostsOwed` after `delay` (e.g. a Slack `Retry-After`
+    /// window) without sleeping inside the current worker slot (#21685).
+    pub(crate) fn owe_after(&self, owed: &Owed, delay: Duration, why: &Unread) {
+        tracing::warn!(
+            record_id = owed.record().map(|record| record.id.as_str()),
+            delay_secs = delay.as_secs(),
+            %why,
+            "deferring rate-limited workspace post to WorkspacePostsOwed"
+        );
+        let mut left = owed.left_to_job();
+        left.job.delay = delay;
+        // Use a dedicated delayed job so this retry honours `Retry-After` without getting
+        // immediately drained by an active line running right now.
+        let key = format!("workspace-posts-retry:{}", Uuid::new_v4());
+        left.lines.clear();
+        left.job.idempotency_key = Some(key.clone());
+        if let Some(data) = left
+            .job
+            .payload
+            .get_mut("data")
+            .and_then(Value::as_object_mut)
+        {
+            data.insert("line".into(), json!(key));
+        }
+        self.leave_to_job(left);
     }
 
     /// Whether `owed` waits behind what is to be done for its record first, to be done in its
@@ -500,6 +575,14 @@ impl RecordChannels {
     async fn do_owed(&self, owed: &Owed) -> Option<(Owed, Unread)> {
         let done = match owed {
             Owed::Message(message) => self.post_held(message).await,
+            Owed::RetryAfter {
+                message,
+                skip_channel_ids,
+                retries,
+            } => self
+                .post_retry(message, skip_channel_ids, *retries)
+                .await
+                .map(|_| ()),
             Owed::Together(told) => {
                 let (rest, why) = self.tell_together(told).await?;
                 return Some((Owed::Together(rest), why));
@@ -524,7 +607,9 @@ impl RecordChannels {
             "what was asked for in a chat could not be done in all its job's runs"
         );
         match owed {
-            Owed::Message(message) => self.note_not_sent(message, why).await,
+            Owed::Message(message) | Owed::RetryAfter { message, .. } => {
+                self.note_not_sent(message, why).await
+            }
             Owed::Together(told) => {
                 for one in &told.messages {
                     self.note_not_sent(&one.message, why).await;
@@ -631,6 +716,11 @@ mod tests {
                 record("a"),
                 "Acknowledged.",
             ))),
+            Owed::RetryAfter {
+                message: Box::new(WorkspaceMessage::new(record("a"), "Deferred.")),
+                skip_channel_ids: vec![(WorkspaceType::Slack, "C_OPS".to_owned())],
+                retries: 2,
+            },
             Owed::Together(told.clone()),
             Owed::Together(WorkspaceMessagesOfMany {
                 except_where_heard: None,

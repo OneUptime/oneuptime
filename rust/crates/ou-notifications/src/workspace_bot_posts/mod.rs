@@ -401,6 +401,9 @@ pub struct BotPostResponse {
     /// How the post went, for the connection it was made with and the rules it was for: none
     /// when it was not made (`WorkspacePostOutcome`).
     pub(crate) outcome: Option<PostOutcome>,
+    /// When Slack asked to wait longer than the inline retry cap (`429 Retry-After`), the
+    /// delay to re-queue remaining destinations in `WorkspacePostsOwed` (#21685).
+    pub(crate) retry_after: Option<Duration>,
 }
 
 /// Why a post was not made at all, in words a person can act on, and what the workspace's
@@ -512,6 +515,13 @@ impl BotPostResponse {
             refusals,
             is_posted: !self.threads.is_empty(),
         })
+    }
+
+    fn note_rate_limit(&mut self, wait: Duration) {
+        self.retry_after = Some(match self.retry_after {
+            Some(existing) => existing.max(wait),
+            None => wait,
+        });
     }
 
     fn posted(&mut self, channel: &Channel, parts: &PostedParts, is_thread_gone: bool) {
@@ -1436,12 +1446,31 @@ impl WorkspaceBotPosts {
         post: &BotPost<'_>,
         posts: &mut WorkspaceChannelPosts<'_>,
     ) -> Result<BotPostResponse, NotPosted> {
+        // Never sleep through a long Slack `Retry-After` inside a worker slot (#21685):
+        // post to all known channels first and let `RecordChannels` defer rate-limited ones.
+        crate::tries::without_long_waits(Duration::from_secs(5), async {
+            self.post_in_slack_inner(project_id, auth, post, posts)
+                .await
+        })
+        .await
+    }
+
+    async fn post_in_slack_inner(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+        post: &BotPost<'_>,
+        posts: &mut WorkspaceChannelPosts<'_>,
+    ) -> Result<BotPostResponse, NotPosted> {
         let token = auth.auth_token.as_str();
         let organization = self.slack_organization(project_id, auth).await;
         let names = self.slack_channel_names(project_id, auth);
         let mut response = BotPostResponse::default();
         // Each with the name the connection kept it under, when it was not looked for now.
         let mut channels: Vec<(Channel, Option<&str>)> = Vec::new();
+        let mut uncached_names: Vec<&str> = Vec::new();
+        // Resolve cached and recently-missing names first so known channels always post even
+        // when an uncached lookup hits Slack's rate limit (#21685).
         for channel_name in post.channel_names {
             let name = channel_name.strip_prefix('#').unwrap_or(channel_name);
             if let Some(reason) = slack_workspace_not_added_for(organization.as_ref(), post.team_id)
@@ -1456,17 +1485,31 @@ impl WorkspaceBotPosts {
                 );
                 continue;
             }
-            match names
-                .find(name, post.team_id, organization.as_ref())
-                .await
-                .map_err(slack_did_not_answer)?
-            {
-                Some(found) => {
+            if let Some(found) = names.kept(name, post.team_id) {
+                channels.push((found.into(), Some(name)));
+            } else if names.is_known_missing(name, post.team_id) {
+                posts.record_channel_not_found(None);
+                response.refused(
+                    "",
+                    name,
+                    channel_not_found_reason(WorkspaceType::Slack, name),
+                    Some(PostRefusal::of_channel("channel_not_found")),
+                );
+            } else {
+                uncached_names.push(name);
+            }
+        }
+        for name in uncached_names {
+            if response.retry_after.is_some() {
+                break;
+            }
+            match names.find(name, post.team_id, organization.as_ref()).await {
+                Ok(Some(found)) => {
                     let kept_as = found.was_kept.then_some(name);
                     channels.push((found.into(), kept_as));
                 }
                 // The rule's channel takes none of its posts (#12939).
-                None => {
+                Ok(None) => {
                     posts.record_channel_not_found(None);
                     response.refused(
                         "",
@@ -1475,9 +1518,19 @@ impl WorkspaceBotPosts {
                         Some(PostRefusal::of_channel("channel_not_found")),
                     );
                 }
+                Err(err) => {
+                    if let Some(wait) = err.rate_limit_retry_after() {
+                        response.note_rate_limit(wait);
+                        continue;
+                    }
+                    return Err(slack_did_not_answer(err));
+                }
             }
         }
         for channel_id in post.channel_ids {
+            if post.except_channel_ids.contains(channel_id) {
+                continue;
+            }
             // A channel Slack will not name is posted in all the same, under its id.
             let channel = match self.slack.conversations_info(token, channel_id).await {
                 Ok(info) => Channel::new(&info.id, &info.name),
@@ -1558,6 +1611,10 @@ impl WorkspaceBotPosts {
                 }
                 Err(err) => {
                     attempt.end(DeliveryOutcome::Failed);
+                    if let Some(wait) = err.rate_limit_retry_after() {
+                        response.note_rate_limit(wait);
+                        continue;
+                    }
                     let team_id = channel.team_id.as_deref().or(post.team_id);
                     let is_not_added = matches!(
                         &err,
