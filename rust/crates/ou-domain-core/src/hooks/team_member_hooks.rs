@@ -537,6 +537,22 @@ impl ModelHooks for TeamMemberHooks {
                         is_new_account = created_id.is_some();
                         target_user_id = created_id;
                     }
+                    Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => {
+                        // Another concurrent invitation just created the account for this email:
+                        // look it up so the advisory-locked membership limit decides cleanly.
+                        let raced =
+                            Invitee::read(&ctx, &create_by.data, Some(email.as_str())).await?;
+                        if let Some(uid) = raced.user_id {
+                            target_user_id = Some(uid);
+                        } else {
+                            if let Some(planned) = invitation {
+                                self.take_back(planned).await;
+                            }
+                            return Err(DbError::BadData(
+                                TEAM_MEMBER_ALREADY_INVITED_MESSAGE.to_string(),
+                            ));
+                        }
+                    }
                     Err(err) => {
                         if let Some(planned) = invitation {
                             self.take_back(planned).await;
@@ -557,6 +573,18 @@ impl ModelHooks for TeamMemberHooks {
                 .data
                 .insert("userId".to_string(), Value::String(uid.clone()));
             create_by.data.remove("user");
+        }
+        if let (Some(tid), Some(uid)) = (
+            team_id
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            target_user_id
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s.trim()).ok()),
+        ) {
+            create_by
+                .limits
+                .push(Arc::new(UniqueTeamMemberLimit::new(tid, uid)));
         }
 
         let is_accepted = is_accepted(&create_by);
@@ -1366,4 +1394,48 @@ async fn create_placeholder_invited_user(
     Ok(created_user
         .get("_id")
         .and_then(ou_db_pg::relation_id::read))
+}
+
+/// Advisory-locked transactional uniqueness check for `(teamId, userId)` on `TeamMember` (#21704).
+#[derive(Debug)]
+struct UniqueTeamMemberLimit {
+    team_id: Uuid,
+    user_id: Uuid,
+    lock_key: String,
+}
+
+impl UniqueTeamMemberLimit {
+    fn new(team_id: Uuid, user_id: Uuid) -> Self {
+        Self {
+            team_id,
+            user_id,
+            lock_key: format!("team-member:{team_id}:{user_id}"),
+        }
+    }
+}
+
+#[async_trait]
+impl ou_db_pg::hooks::create_limit::CreateLimit for UniqueTeamMemberLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut sqlx::PgConnection) -> Result<(), DbError> {
+        let exists: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "TeamMember"
+               WHERE "teamId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(self.team_id)
+        .bind(self.user_id)
+        .fetch_optional(connection)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if exists.is_some() {
+            return Err(DbError::BadData(
+                TEAM_MEMBER_ALREADY_INVITED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
+    }
 }

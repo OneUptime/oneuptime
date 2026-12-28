@@ -832,3 +832,154 @@ async fn plain_sql_team_member_writes_follow_up_waiting_public_notes() -> TestRe
     assert_eq!(approvers.told_since(), Vec::<Vec<Uuid>>::new());
     Ok(())
 }
+
+/// Concurrent creates of `TeamMember` (existing user or brand-new email) and `TeamPermission`
+/// serialize under transaction-scoped advisory locks and create exactly one row (#21704).
+#[tokio::test]
+async fn concurrent_team_member_and_team_permission_creates_make_one_row() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let svc = Arc::new(service(&pool, CoreHookDeps::default(), Vec::new())?);
+    let ours = project_and_team(&pool).await?;
+    let existing_person = user(&pool).await?;
+
+    // 1. 8 concurrent TeamMember creates for the same existing user and team -> 1 row.
+    let tm_table = memberships()?;
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = Arc::clone(&svc);
+        let barrier = Arc::clone(&barrier);
+        set.spawn(async move {
+            barrier.wait().await;
+            svc.create(
+                tm_table,
+                object(json!({
+                    "projectId": ours.0,
+                    "teamId": ours.1,
+                    "userId": existing_person,
+                    "hasAcceptedInvitation": true,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+        });
+    }
+    let mut ok_count = 0usize;
+    let mut dup_count = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => ok_count += 1,
+            Err(DbError::BadData(ref msg))
+                if msg == ou_domain_core::hooks::TEAM_MEMBER_ALREADY_INVITED_MESSAGE =>
+            {
+                dup_count += 1;
+            }
+            Err(other) => return Err(format!("unexpected team member error: {other:?}").into()),
+        }
+    }
+    assert_eq!((ok_count, dup_count), (1, 7));
+    let rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember"
+           WHERE "teamId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(ours.1)
+    .bind(existing_person)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rows, 1);
+
+    // 2. 8 concurrent TeamMember invites for the same brand-new email -> 1 User & 1 TeamMember.
+    let new_email = "concurrent-invitee@acme.test";
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = Arc::clone(&svc);
+        let barrier = Arc::clone(&barrier);
+        set.spawn(async move {
+            barrier.wait().await;
+            let mut create_by = ou_db_pg::CreateBy::new(
+                object(json!({
+                    "projectId": ours.0,
+                    "teamId": ours.1,
+                    "hasAcceptedInvitation": false,
+                })),
+                InteractionProps::root(),
+            );
+            create_by
+                .misc_data_props
+                .insert("email".to_string(), json!(new_email));
+            svc.create_with(tm_table, create_by).await
+        });
+    }
+    let mut inv_ok = 0usize;
+    let mut inv_dup = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => inv_ok += 1,
+            Err(DbError::BadData(ref msg))
+                if msg == ou_domain_core::hooks::TEAM_MEMBER_ALREADY_INVITED_MESSAGE =>
+            {
+                inv_dup += 1;
+            }
+            Err(other) => {
+                return Err(format!("unexpected new-email invite error: {other:?}").into())
+            }
+        }
+    }
+    assert_eq!((inv_ok, inv_dup), (1, 7));
+    let user_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "User" WHERE lower(btrim("email")) = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(new_email)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(user_rows, 1);
+
+    // 3. 8 concurrent TeamPermission creates for the same (teamId, permission) -> 1 row.
+    let tp_table = find_table("TeamPermission").ok_or("TeamPermission table")?;
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = Arc::clone(&svc);
+        let barrier = Arc::clone(&barrier);
+        set.spawn(async move {
+            barrier.wait().await;
+            svc.create(
+                tp_table,
+                object(json!({
+                    "projectId": ours.0,
+                    "teamId": ours.1,
+                    "permission": "ReadProjectMonitor",
+                    "isBlockPermission": false,
+                })),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+        });
+    }
+    let mut tp_ok = 0usize;
+    let mut tp_dup = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => tp_ok += 1,
+            Err(DbError::BadData(ref msg))
+                if msg == "This permission is already assigned to this team." =>
+            {
+                tp_dup += 1;
+            }
+            Err(other) => return Err(format!("unexpected team permission error: {other:?}").into()),
+        }
+    }
+    assert_eq!((tp_ok, tp_dup), (1, 7));
+    let tp_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamPermission"
+           WHERE "teamId" = $1 AND "permission" = 'ReadProjectMonitor' AND "deletedAt" IS NULL"#,
+    )
+    .bind(ours.1)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tp_rows, 1);
+    Ok(())
+}

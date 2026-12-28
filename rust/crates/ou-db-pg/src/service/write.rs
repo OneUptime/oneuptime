@@ -574,7 +574,7 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         branches: &[ScopedQueryBranch],
-        update_by: Cow<'u, UpdateBy>,
+        mut update_by: Cow<'u, UpdateBy>,
     ) -> Result<UpdateToWrite<'u>, DbError> {
         let props = &update_by.props;
         let mut patch = update_by.data.clone();
@@ -616,8 +616,8 @@ impl PgService {
             update_by.list_changes.as_ref(),
         )
         .await?;
-        let name = if props.ignore_hooks {
-            None
+        let (name, unique_limits) = if props.ignore_hooks {
+            (None, HashMap::new())
         } else {
             boxed(|| {
                 self.check_unique_constraints_on_update(
@@ -629,6 +629,13 @@ impl PgService {
             })
             .await?
         };
+        if !unique_limits.is_empty() {
+            let update_limits = &mut update_by.to_mut().limits;
+            for (row_id, row_limits) in unique_limits {
+                update_limits.entry(row_id).or_default().extend(row_limits);
+            }
+        }
+        let props = &update_by.props;
         // A rule OneUptime switched off because every record a list of it was limited to was
         // deleted stays off until the list says something again (Node's
         // `RuleEmptiedLimits.refuseSwitchOnWhileEmptied`).

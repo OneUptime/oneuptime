@@ -795,3 +795,129 @@ async fn uppercase_and_padded_uuids_enforce_unique_rules_and_tenant_relation_liv
 
     Ok(())
 }
+
+/// Sixteen simultaneous `@UniqueColumnBy` creates for the same `Label` name in one project create
+/// exactly one row and refuse the other fifteen with `NameTaken`; two simultaneous renames onto
+/// the same target name likewise let only one through (#21704).
+#[tokio::test]
+async fn sixteen_concurrent_label_creates_with_same_name_make_one_row() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Race Proj', $2)"#,
+    )
+    .bind(pid)
+    .bind(format!("race-proj-{}", pid.simple()))
+    .execute(&pool)
+    .await?;
+
+    let svc = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let labels = find_pg_table("Label").ok_or("no Label table")?;
+    let owner = person(&pid.to_string(), "ProjectOwner");
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let svc = Arc::clone(&svc);
+        let owner = owner.clone();
+        let barrier = Arc::clone(&barrier);
+        let pid_str = pid.to_string();
+        set.spawn(async move {
+            barrier.wait().await;
+            svc.create(
+                labels,
+                row(json!({
+                    "projectId": pid_str,
+                    "name": "Critical",
+                    "color": "#ef4444",
+                })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+        });
+    }
+
+    let mut ok_count = 0usize;
+    let mut taken_count = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => ok_count += 1,
+            Err(DbError::NameTaken { ref message, .. })
+                if message == "Label with the same name already exists." =>
+            {
+                taken_count += 1;
+            }
+            Err(other) => {
+                return Err(format!("unexpected concurrent create error: {other:?}").into())
+            }
+        }
+    }
+    assert_eq!(ok_count, 1);
+    assert_eq!(taken_count, 15);
+
+    let db_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Label" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(pid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(db_count, 1);
+
+    // Concurrent renames of two distinct labels to the same new name also serialize cleanly.
+    let first = svc
+        .create(
+            labels,
+            row(json!({ "projectId": pid.to_string(), "name": "Alpha", "color": "#111111" })),
+            &owner,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let second = svc
+        .create(
+            labels,
+            row(json!({ "projectId": pid.to_string(), "name": "Beta", "color": "#222222" })),
+            &owner,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let id1 = first["_id"].as_str().ok_or("id1")?.to_string();
+    let id2 = second["_id"].as_str().ok_or("id2")?.to_string();
+
+    let upd_barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mut upd_set = tokio::task::JoinSet::new();
+    for id in [id1, id2] {
+        let svc = Arc::clone(&svc);
+        let owner = owner.clone();
+        let barrier = Arc::clone(&upd_barrier);
+        upd_set.spawn(async move {
+            barrier.wait().await;
+            svc.update_by(
+                labels,
+                UpdateBy::new(
+                    row(json!({ "_id": id })),
+                    row(json!({ "name": "Gamma" })),
+                    owner,
+                ),
+            )
+            .await
+        });
+    }
+    let mut upd_ok = 0usize;
+    let mut upd_taken = 0usize;
+    while let Some(res) = upd_set.join_next().await {
+        match res? {
+            Ok(1) => upd_ok += 1,
+            Err(DbError::NameTaken { .. }) => upd_taken += 1,
+            other => return Err(format!("unexpected concurrent update result: {other:?}").into()),
+        }
+    }
+    assert_eq!((upd_ok, upd_taken), (1, 1));
+    Ok(())
+}

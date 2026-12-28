@@ -2,8 +2,9 @@
 
 use super::required_names::NameHolder;
 use super::*;
+use crate::hooks::create_limit::CreateLimit;
 use crate::metadata::{find_column, find_table};
-use crate::props::{DbError, InteractionProps};
+use crate::props::{DbError, InteractionProps, TakenBy};
 use crate::query::{quote_ident, quote_table_ident};
 use crate::relation_id;
 use crate::unique_constraints::{
@@ -11,9 +12,12 @@ use crate::unique_constraints::{
     unique_columns_together_specs, unique_when_required_spec, UniqueColumnBySpec,
     FREE_NAME_ATTEMPTS, REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL,
 };
+use async_trait::async_trait;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use sqlx::PgConnection;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 enum UniqueBind {
@@ -27,20 +31,226 @@ fn is_uuid_column(table: &PgTableDescriptor, column: &str) -> bool {
 
 struct UniqueConflictQuery<'a> {
     table: &'static PgTableDescriptor,
-    column: &'a str,
+    column: &'static str,
     target_raw: &'a str,
     target_norm: &'a str,
     is_text_like: bool,
-    scope_vals: &'a [(&'a str, Option<String>)],
+    scope_vals: &'a [(&'static str, Option<String>)],
     exclude_id: Option<Uuid>,
     has_archived: bool,
+}
+
+/// Builds the exact `NameTaken` or `ValueTaken` refusal for a `@UniqueColumnBy` conflict.
+fn unique_column_conflict_error(
+    table: &'static PgTableDescriptor,
+    column: &str,
+    archived_conflict: bool,
+    taken_by: TakenBy,
+) -> DbError {
+    let singular = table.singular_name;
+    if column == "name" {
+        let msg = if archived_conflict {
+            format!(
+                "{singular} with the same name already exists, and it is archived. Unarchive it, or choose another name."
+            )
+        } else {
+            format!("{singular} with the same name already exists.")
+        };
+        return DbError::NameTaken {
+            message: msg,
+            key_columns: vec![column.to_string()],
+            constraint: None,
+            taken_by: Some(Box::new(taken_by)),
+        };
+    }
+    let msg = if archived_conflict {
+        format!(
+            "{singular} with the same {column} already exists, and it is archived. Unarchive it, or choose another {column}."
+        )
+    } else {
+        format!("{singular} with the same {column} already exists.")
+    };
+    DbError::ValueTaken {
+        message: msg,
+        key_columns: vec![column.to_string()],
+        constraint: None,
+        field: Some(column.to_string()),
+        taken_by: Some(Box::new(taken_by)),
+    }
+}
+
+/// Runs the PostgreSQL `@UniqueColumnBy` conflict lookup on `database` (pool or tx connection).
+async fn find_unique_column_conflict_on(
+    database: impl sqlx::PgExecutor<'_>,
+    query: &UniqueConflictQuery<'_>,
+) -> Result<Option<(bool, Option<String>)>, DbError> {
+    let UniqueConflictQuery {
+        table,
+        column,
+        target_raw,
+        target_norm,
+        is_text_like,
+        scope_vals,
+        exclude_id,
+        has_archived,
+    } = *query;
+    let tbl = quote_table_ident(table.table_name)?;
+    let col_q = quote_ident(column)?;
+    let mut sql = if has_archived {
+        format!(
+            r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#
+        )
+    } else {
+        format!(r#"SELECT false, "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#)
+    };
+    let mut binds: Vec<UniqueBind> = Vec::new();
+    let idx = binds.len() + 1;
+    if is_text_like {
+        sql.push_str(&format!(" AND lower(btrim({col_q}::text)) = ${idx}"));
+        binds.push(UniqueBind::Text(target_norm.to_string()));
+    } else if is_uuid_column(table, column) {
+        let Ok(target_uuid) = Uuid::parse_str(target_raw.trim()) else {
+            return Ok(None);
+        };
+        sql.push_str(&format!(" AND {col_q} = ${idx}"));
+        binds.push(UniqueBind::Uuid(target_uuid));
+    } else {
+        sql.push_str(&format!(" AND {col_q}::text = ${idx}"));
+        binds.push(UniqueBind::Text(target_raw.trim().to_string()));
+    }
+    for (sc, val) in scope_vals {
+        let sc_q = quote_ident(sc)?;
+        match val {
+            Some(v) if is_uuid_column(table, sc) => {
+                let Ok(sc_uuid) = Uuid::parse_str(v.trim()) else {
+                    return Ok(None);
+                };
+                let i = binds.len() + 1;
+                sql.push_str(&format!(" AND {sc_q} = ${i}"));
+                binds.push(UniqueBind::Uuid(sc_uuid));
+            }
+            Some(v) => {
+                let i = binds.len() + 1;
+                sql.push_str(&format!(" AND {sc_q}::text = ${i}"));
+                binds.push(UniqueBind::Text(v.clone()));
+            }
+            None => {
+                sql.push_str(&format!(" AND {sc_q} IS NULL"));
+            }
+        }
+    }
+    if let Some(ex) = exclude_id {
+        let i = binds.len() + 1;
+        sql.push_str(&format!(r#" AND "_id" != ${i}"#));
+        binds.push(UniqueBind::Uuid(ex));
+    }
+    sql.push_str(" ORDER BY 1 ASC LIMIT 1");
+    let mut q = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql));
+    for b in binds {
+        q = match b {
+            UniqueBind::Text(text) => q.bind(text),
+            UniqueBind::Uuid(id) => q.bind(id),
+        };
+    }
+    let row = q
+        .fetch_optional(database)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    Ok(row.map(|(archived, id)| (archived, Some(id))))
+}
+
+/// Advisory-locked transactional check for `@UniqueColumnBy`, preventing concurrent writes from
+/// both passing the uniqueness lookup and inserting duplicate names/values (#21704).
+#[derive(Debug, Clone)]
+struct UniqueColumnByLimit {
+    table: &'static PgTableDescriptor,
+    column: &'static str,
+    target_raw: String,
+    target_norm: String,
+    is_text_like: bool,
+    scope_vals: Vec<(&'static str, Option<String>)>,
+    exclude_id: Option<Uuid>,
+    has_archived: bool,
+    lock_key: String,
+}
+
+impl UniqueColumnByLimit {
+    fn from_query(query: &UniqueConflictQuery<'_>) -> Self {
+        let scope_key = query
+            .scope_vals
+            .iter()
+            .map(|(sc, val)| {
+                let norm = val
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                format!("{sc}={norm}")
+            })
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        let value_key = if query.is_text_like {
+            query.target_norm.to_string()
+        } else {
+            query.target_raw.trim().to_ascii_lowercase()
+        };
+        let lock_key = format!(
+            "unique-col:{}:{}:{scope_key}:{value_key}",
+            query.table.table_name, query.column
+        );
+        Self {
+            table: query.table,
+            column: query.column,
+            target_raw: query.target_raw.to_string(),
+            target_norm: query.target_norm.to_string(),
+            is_text_like: query.is_text_like,
+            scope_vals: query.scope_vals.to_vec(),
+            exclude_id: query.exclude_id,
+            has_archived: query.has_archived,
+            lock_key,
+        }
+    }
+}
+
+#[async_trait]
+impl CreateLimit for UniqueColumnByLimit {
+    fn lock_key(&self) -> &str {
+        &self.lock_key
+    }
+
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let query = UniqueConflictQuery {
+            table: self.table,
+            column: self.column,
+            target_raw: &self.target_raw,
+            target_norm: &self.target_norm,
+            is_text_like: self.is_text_like,
+            scope_vals: &self.scope_vals,
+            exclude_id: self.exclude_id,
+            has_archived: self.has_archived,
+        };
+        if let Some((archived_conflict, _)) =
+            find_unique_column_conflict_on(connection, &query).await?
+        {
+            return Err(unique_column_conflict_error(
+                self.table,
+                self.column,
+                archived_conflict,
+                TakenBy {
+                    is_archived: archived_conflict,
+                    id: None,
+                },
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl PgService {
     /// Enforces `@UniqueColumnBy` and `@UniqueColumnsTogether` for a create or one row of an
     /// update, and on a create `@UniqueNameWhenRequired` (`Project.requireUniqueNames`):
-    /// `check_unique_constraints_on_update` looks at a rename's rows together. Returns the name
-    /// that the create is to hold until its record is written, where the project requires it.
+    /// `check_unique_constraints_on_update` looks at a rename's rows together. Returns the
+    /// required name (where the project requires unique names) together with transactional
+    /// advisory-lock limits for every checked `@UniqueColumnBy` value.
     pub(super) async fn check_unique_constraints_for_row(
         &self,
         table: &'static PgTableDescriptor,
@@ -48,9 +258,9 @@ impl PgService {
         props: &InteractionProps,
         exclude_id: Option<Uuid>,
         unique_by_columns: Option<&[&str]>,
-    ) -> Result<Option<RequiredName>, DbError> {
-        let singular = table.singular_name;
+    ) -> Result<(Option<RequiredName>, Vec<Arc<dyn CreateLimit>>), DbError> {
         let has_archived = find_column(table, "isArchived").is_some();
+        let mut unique_limits: Vec<Arc<dyn CreateLimit>> = Vec::new();
 
         // 1. @UniqueColumnBy: every column of a create; an update's changes, as
         //    `check_unique_constraints_on_update` picks them.
@@ -73,7 +283,7 @@ impl PgService {
             let target_norm = target_text.trim().to_lowercase();
             let is_text_like = is_text_unique_column(col_desc);
 
-            let mut scope_vals: Vec<(&str, Option<String>)> = Vec::new();
+            let mut scope_vals: Vec<(&'static str, Option<String>)> = Vec::new();
             for scope_col in spec.scope_columns {
                 if find_column(table, scope_col).is_none() {
                     continue;
@@ -82,56 +292,30 @@ impl PgService {
                 scope_vals.push((scope_col, val));
             }
 
-            if let Some((archived_conflict, holder_id)) = self
-                .find_unique_column_conflict(&UniqueConflictQuery {
-                    table,
-                    column: spec.column,
-                    target_raw: &target_text,
-                    target_norm: &target_norm,
-                    is_text_like,
-                    scope_vals: &scope_vals,
-                    exclude_id,
-                    has_archived,
-                })
-                .await?
+            let query = UniqueConflictQuery {
+                table,
+                column: spec.column,
+                target_raw: &target_text,
+                target_norm: &target_norm,
+                is_text_like,
+                scope_vals: &scope_vals,
+                exclude_id,
+                has_archived,
+            };
+            if let Some((archived_conflict, holder_id)) =
+                self.find_unique_column_conflict(&query).await?
             {
-                if spec.column == "name" {
-                    let msg = if archived_conflict {
-                        format!(
-                            "{singular} with the same name already exists, and it is archived. Unarchive it, or choose another name."
-                        )
-                    } else {
-                        format!("{singular} with the same name already exists.")
-                    };
-                    return Err(DbError::NameTaken {
-                        message: msg,
-                        key_columns: vec![spec.column.to_string()],
-                        constraint: None,
-                        taken_by: Some(Box::new(
-                            self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
-                                .await,
-                        )),
-                    });
-                }
-                let msg = if archived_conflict {
-                    format!(
-                        "{singular} with the same {} already exists, and it is archived. Unarchive it, or choose another {}.",
-                        spec.column, spec.column
-                    )
-                } else {
-                    format!("{singular} with the same {} already exists.", spec.column)
-                };
-                return Err(DbError::ValueTaken {
-                    message: msg,
-                    key_columns: vec![spec.column.to_string()],
-                    constraint: None,
-                    field: Some(spec.column.to_string()),
-                    taken_by: Some(Box::new(
-                        self.taken_by(table, holder_id.as_deref(), archived_conflict, props)
-                            .await,
-                    )),
-                });
+                let taken_by = self
+                    .taken_by(table, holder_id.as_deref(), archived_conflict, props)
+                    .await;
+                return Err(unique_column_conflict_error(
+                    table,
+                    spec.column,
+                    archived_conflict,
+                    taken_by,
+                ));
             }
+            unique_limits.push(Arc::new(UniqueColumnByLimit::from_query(&query)));
         }
 
         // 2. @UniqueColumnsTogether
@@ -181,13 +365,13 @@ impl PgService {
                 if let Some(name) = name {
                     if self.project_requires_unique_names(&project_id).await? {
                         self.refuse_taken_required_name(&name, props).await?;
-                        return Ok(Some(name));
+                        return Ok((Some(name), unique_limits));
                     }
                 }
             }
         }
 
-        Ok(None)
+        Ok((None, unique_limits))
     }
 
     /// Refuses `name` when another record of its kind in the project has it, naming that record
@@ -277,16 +461,23 @@ impl PgService {
     }
 
     /// Holds the rows of an update to every unique rule of `table` that it touches. Returns the
-    /// name that it is to hold until the row it renames is written, where the project requires it.
+    /// name that it is to hold until the row it renames is written (where the project requires
+    /// it), together with per-row transactional advisory-lock limits for `@UniqueColumnBy`.
     pub(super) async fn check_unique_constraints_on_update(
         &self,
         table: &'static PgTableDescriptor,
         row_ids: &[Uuid],
         written_scalars: &PgRow,
         props: &InteractionProps,
-    ) -> Result<Option<RequiredName>, DbError> {
+    ) -> Result<
+        (
+            Option<RequiredName>,
+            HashMap<Uuid, Vec<Arc<dyn CreateLimit>>>,
+        ),
+        DbError,
+    > {
         if row_ids.is_empty() || written_scalars.is_empty() {
-            return Ok(None);
+            return Ok((None, HashMap::new()));
         }
         // @UniqueColumnBy, as Node's `checkUniqueColumnByOnUpdate` holds it: OneUptime's own
         // writes are trusted, a column the table's hooks hold unique themselves is left to them
@@ -315,7 +506,7 @@ impl PgService {
             && unique_when_required_spec(table.table_name)
                 .is_some_and(|spec| written_name(written_scalars, spec.column).is_some());
         if unique_by_written.is_empty() && !touches_together && !touches_when_required {
-            return Ok(None);
+            return Ok((None, HashMap::new()));
         }
 
         let mut needed_cols: BTreeSet<String> = BTreeSet::new();
@@ -386,28 +577,36 @@ impl PgService {
             }
         }
 
+        let mut per_row_limits: HashMap<Uuid, Vec<Arc<dyn CreateLimit>>> = HashMap::new();
         for ((row_id, snapshot), columns) in rows.into_iter().zip(changed_columns) {
             let mut merged = snapshot;
             for (k, v) in written_scalars {
                 merged.insert(k.clone(), v.clone());
             }
             // Only validate constraints whose columns are touched by this update
-            self.check_unique_constraints_for_row(
-                table,
-                &merged,
-                props,
-                Some(row_id),
-                Some(&columns),
-            )
-            .await?;
+            let (_, row_limits) = self
+                .check_unique_constraints_for_row(
+                    table,
+                    &merged,
+                    props,
+                    Some(row_id),
+                    Some(&columns),
+                )
+                .await?;
+            if !row_limits.is_empty() {
+                per_row_limits.entry(row_id).or_default().extend(row_limits);
+            }
         }
-        Ok(name)
+        Ok((name, per_row_limits))
     }
 
     async fn find_unique_column_conflict(
         &self,
         query: &UniqueConflictQuery<'_>,
     ) -> Result<Option<(bool, Option<String>)>, DbError> {
+        if let Some(pool) = self.executor.primary_pool() {
+            return find_unique_column_conflict_on(pool, query).await;
+        }
         let UniqueConflictQuery {
             table,
             column,
@@ -418,71 +617,6 @@ impl PgService {
             exclude_id,
             has_archived,
         } = *query;
-        if let Some(pool) = self.executor.primary_pool() {
-            let tbl = quote_table_ident(table.table_name)?;
-            let col_q = quote_ident(column)?;
-            let mut sql = if has_archived {
-                format!(
-                    r#"SELECT COALESCE("isArchived", false), "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#
-                )
-            } else {
-                format!(r#"SELECT false, "_id"::text FROM {tbl} WHERE "deletedAt" IS NULL"#)
-            };
-            let mut binds: Vec<UniqueBind> = Vec::new();
-            let idx = binds.len() + 1;
-            if is_text_like {
-                sql.push_str(&format!(" AND lower(btrim({col_q}::text)) = ${idx}"));
-                binds.push(UniqueBind::Text(target_norm.to_string()));
-            } else if is_uuid_column(table, column) {
-                let Ok(target_uuid) = Uuid::parse_str(target_raw.trim()) else {
-                    return Ok(None);
-                };
-                sql.push_str(&format!(" AND {col_q} = ${idx}"));
-                binds.push(UniqueBind::Uuid(target_uuid));
-            } else {
-                sql.push_str(&format!(" AND {col_q}::text = ${idx}"));
-                binds.push(UniqueBind::Text(target_raw.trim().to_string()));
-            }
-            for (sc, val) in scope_vals {
-                let sc_q = quote_ident(sc)?;
-                match val {
-                    Some(v) if is_uuid_column(table, sc) => {
-                        let Ok(sc_uuid) = Uuid::parse_str(v.trim()) else {
-                            return Ok(None);
-                        };
-                        let i = binds.len() + 1;
-                        sql.push_str(&format!(" AND {sc_q} = ${i}"));
-                        binds.push(UniqueBind::Uuid(sc_uuid));
-                    }
-                    Some(v) => {
-                        let i = binds.len() + 1;
-                        sql.push_str(&format!(" AND {sc_q}::text = ${i}"));
-                        binds.push(UniqueBind::Text(v.clone()));
-                    }
-                    None => {
-                        sql.push_str(&format!(" AND {sc_q} IS NULL"));
-                    }
-                }
-            }
-            if let Some(ex) = exclude_id {
-                let i = binds.len() + 1;
-                sql.push_str(&format!(r#" AND "_id" != ${i}"#));
-                binds.push(UniqueBind::Uuid(ex));
-            }
-            sql.push_str(" ORDER BY 1 ASC LIMIT 1");
-            let mut q = sqlx::query_as::<_, (bool, String)>(sqlx::AssertSqlSafe(sql));
-            for b in binds {
-                q = match b {
-                    UniqueBind::Text(text) => q.bind(text),
-                    UniqueBind::Uuid(id) => q.bind(id),
-                };
-            }
-            let row = q
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row.map(|(archived, id)| (archived, Some(id))));
-        }
 
         // In-memory fallback
         let mut scope_query = Map::new();

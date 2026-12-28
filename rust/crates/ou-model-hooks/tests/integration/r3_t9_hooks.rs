@@ -1212,3 +1212,200 @@ async fn r3_t9_08_network_device_role_calendar_feed_and_footer_link_hooks() -> T
 
     Ok(())
 }
+
+/// Concurrent creates of `StatusPageHeaderLink` (cap 3), `StatusPagePrivateUser` (unique per
+/// page and email), and `ApiKeyPermission` (unique per key and permission) serialize under
+/// transaction-scoped advisory locks (#21704).
+#[tokio::test]
+async fn concurrent_header_links_private_users_and_api_key_permissions_respect_limits() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let svc = Arc::new(service(&pool)?);
+
+    let project_id = Uuid::new_v4().to_string();
+    let user_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1::uuid, 1, 'Lock Test Project', $2)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("lock-proj-{}", &project_id[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isEmailVerified")
+           VALUES ($1::uuid, 1, 'Owner', $2, $3, true)"#,
+    )
+    .bind(&user_id)
+    .bind(format!("owner-{}@example.com", &user_id[..8]))
+    .bind(format!("owner-{}", &user_id[..8]))
+    .execute(&pool)
+    .await?;
+    let owner = project_owner(&user_id, &project_id);
+
+    let page = create_row(
+        &svc,
+        "StatusPage",
+        json!({ "projectId": project_id, "name": "Race Status Page" }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let page_id = id_of(&page)?;
+
+    // 1. 12 concurrent StatusPageHeaderLink creates -> exactly 3 succeed, 9 refused.
+    let header_table = find_table("StatusPageHeaderLink").ok_or("StatusPageHeaderLink")?;
+    let barrier = Arc::new(tokio::sync::Barrier::new(12));
+    let mut set = tokio::task::JoinSet::new();
+    for idx in 0..12 {
+        let svc = Arc::clone(&svc);
+        let owner = owner.clone();
+        let barrier = Arc::clone(&barrier);
+        let project_id = project_id.clone();
+        let page_id = page_id.clone();
+        set.spawn(async move {
+            barrier.wait().await;
+            let data = json!({
+                "projectId": project_id,
+                "statusPageId": page_id,
+                "title": format!("Link {idx}"),
+                "link": format!("https://example.com/h/{idx}"),
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            svc.create(header_table, data, &owner, Vec::new()).await
+        });
+    }
+    let mut header_ok = 0usize;
+    let mut header_refused = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => header_ok += 1,
+            Err(DbError::BadData(ref msg))
+                if msg == "This status page cannot have more than 3 header links" =>
+            {
+                header_refused += 1;
+            }
+            Err(other) => return Err(format!("unexpected header link error: {other:?}").into()),
+        }
+    }
+    assert_eq!((header_ok, header_refused), (3, 9));
+    let header_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPageHeaderLink"
+           WHERE "statusPageId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&page_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(header_rows, 3);
+
+    // 2. 8 concurrent StatusPagePrivateUser creates with the same email -> 1 row.
+    let private_user_table = find_table("StatusPagePrivateUser").ok_or("StatusPagePrivateUser")?;
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = Arc::clone(&svc);
+        let owner = owner.clone();
+        let barrier = Arc::clone(&barrier);
+        let project_id = project_id.clone();
+        let page_id = page_id.clone();
+        set.spawn(async move {
+            barrier.wait().await;
+            let data = json!({
+                "projectId": project_id,
+                "statusPageId": page_id,
+                "email": "Reader@Example.com",
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            svc.create(private_user_table, data, &owner, Vec::new())
+                .await
+        });
+    }
+    let mut reader_ok = 0usize;
+    let mut reader_refused = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => reader_ok += 1,
+            Err(DbError::BadData(ref msg))
+                if msg == "This user is already invited to this status page." =>
+            {
+                reader_refused += 1;
+            }
+            Err(other) => return Err(format!("unexpected private user error: {other:?}").into()),
+        }
+    }
+    assert_eq!((reader_ok, reader_refused), (1, 7));
+    let reader_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPagePrivateUser"
+           WHERE "statusPageId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&page_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reader_rows, 1);
+
+    // 3. 8 concurrent ApiKeyPermission creates for the same (apiKeyId, permission) -> 1 row.
+    let api_key_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "apiKey", "expiresAt")
+           VALUES ($1::uuid, 1, $2::uuid, 'Race Key', $3, $4, now() + interval '30 days')"#,
+    )
+    .bind(&api_key_id)
+    .bind(&project_id)
+    .bind(format!("race-key-{}", &api_key_id[..8]))
+    .bind(Uuid::new_v4().to_string())
+    .execute(&pool)
+    .await?;
+    let akp_table = find_table("ApiKeyPermission").ok_or("ApiKeyPermission")?;
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let svc = Arc::clone(&svc);
+        let owner = owner.clone();
+        let barrier = Arc::clone(&barrier);
+        let project_id = project_id.clone();
+        let api_key_id = api_key_id.clone();
+        set.spawn(async move {
+            barrier.wait().await;
+            let data = json!({
+                "projectId": project_id,
+                "apiKeyId": api_key_id,
+                "permission": "ReadProjectMonitor",
+                "isBlockPermission": false,
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            svc.create(akp_table, data, &owner, Vec::new()).await
+        });
+    }
+    let mut akp_ok = 0usize;
+    let mut akp_refused = 0usize;
+    while let Some(res) = set.join_next().await {
+        match res? {
+            Ok(_) => akp_ok += 1,
+            Err(DbError::ValueTaken { ref message, .. })
+                if message
+                    == ou_model_hooks::api_key_permission::PERMISSION_ALREADY_ASSIGNED_MESSAGE =>
+            {
+                akp_refused += 1;
+            }
+            Err(other) => {
+                return Err(format!("unexpected api key permission error: {other:?}").into())
+            }
+        }
+    }
+    assert_eq!((akp_ok, akp_refused), (1, 7));
+    let akp_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ApiKeyPermission"
+           WHERE "apiKeyId" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&api_key_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(akp_rows, 1);
+
+    Ok(())
+}
