@@ -408,14 +408,61 @@ fn could_not_open(term: &str, error: &CodeHostHttpError) -> AiError {
     ))
 }
 
+/// Whether a failure from creating a pull/merge request on GitLab, Forgejo or Gitea is a
+/// transient hiccup (rate limit, 5xx, or dropped connection) worth retrying (#21730).
+fn is_transient_open_error(error: &CodeHostHttpError) -> bool {
+    match error.kind {
+        CodeHostHttpErrorKind::RateLimited => true,
+        CodeHostHttpErrorKind::Unavailable => {
+            matches!(error.status, None | Some(500 | 502 | 503 | 504))
+        }
+        _ => false,
+    }
+}
+
+/// Checks whether an open pull/merge request already exists for `request`'s head/base branch.
+async fn find_existing_open_on_code_host(
+    api: &mut CodeHostConnectionApi,
+    request: &FixPullRequestRequest,
+) -> Result<Option<CodeHostOpenedPullRequest>, CodeHostHttpError> {
+    let found = match (&api.gitlab, &api.forgejo) {
+        (Some(gitlab), _) => {
+            gitlab
+                .find_open_merge_request(
+                    &api.gitlab_project,
+                    &request.head_ref_name,
+                    &request.base_ref_name,
+                )
+                .await
+        }
+        (None, Some(forgejo)) => {
+            forgejo
+                .find_open_pull_request(
+                    &api.owner,
+                    &api.name,
+                    &request.head_ref_name,
+                    &request.base_ref_name,
+                )
+                .await
+        }
+        (None, None) => Ok(None),
+    };
+    api.settle(found).await
+}
+
 /// Opens it on GitLab, Forgejo or Gitea through the repository's connection; one open for
-/// the branch already (a conflict) is answered as the one it opened (`open`).
+/// the branch already (a conflict) is answered as the one it opened (`open`). Retries transient
+/// 429/5xx/connection failures up to 3 times, checking for an already-open PR before each retry
+/// so a hiccup after pushing never loses the fix or opens two pull requests (#21730).
 async fn open_on_code_host(
     code_hosts: &CodeHosts,
     kind: CodeRepositoryType,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
 ) -> Result<OpenedFix, AiError> {
+    const MAX_OPEN_RETRIES: u32 = 3;
+    const MAX_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
     let term = kind.pull_request_term();
     let Some(mut api) = code_hosts.connection_api(&repository.id).await? else {
         return Err(AiError::BadData(format!(
@@ -423,68 +470,68 @@ async fn open_on_code_host(
             kind.as_str()
         )));
     };
-    let created = match (&api.gitlab, &api.forgejo) {
-        (Some(gitlab), _) => {
-            gitlab
-                .create_merge_request(
-                    &api.gitlab_project,
-                    &request.head_ref_name,
-                    &request.base_ref_name,
-                    &request.title,
-                    &request.body,
-                )
-                .await
-        }
-        (None, Some(forgejo)) => {
-            forgejo
-                .create_pull_request(
-                    &api.owner,
-                    &api.name,
-                    &request.head_ref_name,
-                    &request.base_ref_name,
-                    &request.title,
-                    &request.body,
-                )
-                .await
-        }
-        (None, None) => {
-            return Err(AiError::BadData(format!(
-                "OneUptime cannot open a {term} on this repository's server."
-            )));
-        }
-    };
-    let (opened, is_new): (CodeHostOpenedPullRequest, bool) = match api.settle(created).await {
-        Ok(opened) => (opened, true),
-        Err(error) if error.kind == CodeHostHttpErrorKind::Conflict => {
-            let found = match (&api.gitlab, &api.forgejo) {
-                (Some(gitlab), _) => {
-                    gitlab
-                        .find_open_merge_request(
-                            &api.gitlab_project,
-                            &request.head_ref_name,
-                            &request.base_ref_name,
-                        )
-                        .await
-                }
-                (None, Some(forgejo)) => {
-                    forgejo
-                        .find_open_pull_request(
-                            &api.owner,
-                            &api.name,
-                            &request.head_ref_name,
-                            &request.base_ref_name,
-                        )
-                        .await
-                }
-                (None, None) => Ok(None),
-            };
-            match api.settle(found).await {
-                Ok(Some(existing)) => (existing, false),
-                Ok(None) => return Err(could_not_open(term, &error)),
-                Err(found_error) => return Err(AiError::BadData(found_error.message)),
+    if api.gitlab.is_none() && api.forgejo.is_none() {
+        return Err(AiError::BadData(format!(
+            "OneUptime cannot open a {term} on this repository's server."
+        )));
+    }
+
+    let mut attempt = 0u32;
+    let (opened, is_new): (CodeHostOpenedPullRequest, bool) = loop {
+        if attempt > 0 {
+            if let Ok(Some(existing)) = find_existing_open_on_code_host(&mut api, request).await {
+                break (existing, false);
             }
         }
-        Err(error) => return Err(could_not_open(term, &error)),
+        let created = match (&api.gitlab, &api.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .create_merge_request(
+                        &api.gitlab_project,
+                        &request.head_ref_name,
+                        &request.base_ref_name,
+                        &request.title,
+                        &request.body,
+                    )
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .create_pull_request(
+                        &api.owner,
+                        &api.name,
+                        &request.head_ref_name,
+                        &request.base_ref_name,
+                        &request.title,
+                        &request.body,
+                    )
+                    .await
+            }
+            (None, None) => {
+                return Err(AiError::BadData(format!(
+                    "OneUptime cannot open a {term} on this repository's server."
+                )));
+            }
+        };
+        match api.settle(created).await {
+            Ok(opened) => break (opened, true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::Conflict => {
+                match find_existing_open_on_code_host(&mut api, request).await {
+                    Ok(Some(existing)) => break (existing, false),
+                    Ok(None) => return Err(could_not_open(term, &error)),
+                    Err(found_error) => return Err(AiError::BadData(found_error.message)),
+                }
+            }
+            Err(error) if is_transient_open_error(&error) && attempt < MAX_OPEN_RETRIES => {
+                let wait = error
+                    .retry_after
+                    .unwrap_or_else(|| ou_code_host::hosts::http::back_off_delay(attempt))
+                    .min(MAX_RETRY_WAIT);
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(could_not_open(term, &error)),
+        }
     };
     let html_url = if opened.html_url.is_empty() {
         api.pull_request_url(opened.number)
@@ -727,5 +774,199 @@ mod tests {
             host_not_served_message(CodeRepositoryType::Forgejo),
             "This OneUptime server cannot open a pull request on Forgejo yet, so it opened none and recorded none for this task."
         );
+    }
+
+    #[tokio::test]
+    async fn open_on_code_host_retries_429_and_503_without_duplicating_prs_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::{BTreeMap, VecDeque};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use async_trait::async_trait;
+        use ou_code_host::hosts::http::{
+            CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
+        };
+        use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+        use parking_lot::Mutex;
+
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let db = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+
+        let project_id = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let repo_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'RetryPR', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("retry-pr-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        let conn_table =
+            find_table("CodeRepositoryConnection").ok_or("CodeRepositoryConnection missing")?;
+        db.create(
+            conn_table,
+            json!({
+                "_id": conn_id.to_string(),
+                "projectId": project_id.to_string(),
+                "provider": "GitLab",
+                "hostUrl": "https://gitlab.example.test",
+                "accountLogin": "oneuptime-bot",
+                "credentials": json!({"token": "glpat-retry", "username": "oneuptime-bot"}).to_string(),
+                "isReachableFromServer": true
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" (
+                   "_id", "version", "projectId", "name", "slug", "repositoryHostedAt",
+                   "organizationName", "repositoryName", "mainBranchName",
+                   "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId"
+               ) VALUES ($1, 1, $2, 'api', 'api', 'GitLab', 'acme', 'api', 'main', $3, 'https://gitlab.example.test/acme/api', '42')"#,
+        )
+        .bind(repo_id)
+        .bind(project_id)
+        .bind(conn_id)
+        .execute(&pool)
+        .await?;
+
+        #[derive(Debug)]
+        struct ScriptedTransport {
+            posts: AtomicUsize,
+            gets: AtomicUsize,
+            post_answers: Mutex<VecDeque<Result<CodeHostHttpResponse, CodeHostHttpError>>>,
+            get_answers: Mutex<VecDeque<Result<CodeHostHttpResponse, CodeHostHttpError>>>,
+        }
+
+        #[async_trait]
+        impl CodeHostTransport for ScriptedTransport {
+            async fn send(
+                &self,
+                request: CodeHostHttpRequest,
+            ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+                match request.method {
+                    CodeHostHttpMethod::Post => {
+                        self.posts.fetch_add(1, Ordering::SeqCst);
+                        self.post_answers.lock().pop_front().unwrap_or_else(|| {
+                            Ok(CodeHostHttpResponse::new(500, "{}".into(), BTreeMap::new()))
+                        })
+                    }
+                    CodeHostHttpMethod::Get => {
+                        self.gets.fetch_add(1, Ordering::SeqCst);
+                        self.get_answers.lock().pop_front().unwrap_or_else(|| {
+                            Ok(CodeHostHttpResponse::new(200, "[]".into(), BTreeMap::new()))
+                        })
+                    }
+                    _ => Ok(CodeHostHttpResponse::new(200, "{}".into(), BTreeMap::new())),
+                }
+            }
+        }
+
+        let repo_record = CodeFixRepositoryRecord {
+            id: repo_id.to_string(),
+            project_id: project_id.to_string(),
+            name: "api".to_string(),
+            organization_name: "acme".to_string(),
+            repository_name: "api".to_string(),
+            main_branch_name: "main".to_string(),
+            repository_hosted_at: "GitLab".to_string(),
+            github_app_installation_id: None,
+            gitlab_project_id: Some("42".to_string()),
+            max_open_fix_pull_requests: None,
+            setup_command: None,
+            build_command: None,
+            test_command: None,
+            secret_token: None,
+            repository_url: Some("https://gitlab.example.test/acme/api".to_string()),
+            connection_provider: Some("GitLab".to_string()),
+            connection_host_url: Some("https://gitlab.example.test".to_string()),
+            connection_credentials: None,
+        };
+        let req = FixPullRequestRequest {
+            code_repository_id: repo_id.to_string(),
+            head_ref_name: "oneuptime-task-1-deadbeef".to_string(),
+            base_ref_name: "main".to_string(),
+            title: "Fix bug".to_string(),
+            body: "Details".to_string(),
+            runner_verification_status: None,
+            runner_verification_summary: None,
+            reproduction: None,
+            changed_files: Vec::new(),
+        };
+
+        // 1. 429 with Retry-After: 0 -> checks existing open MR (empty), retries POST, succeeds!
+        let mut h429 = BTreeMap::new();
+        h429.insert("retry-after".to_string(), "0".to_string());
+        let transport1 = Arc::new(ScriptedTransport {
+            posts: AtomicUsize::new(0),
+            gets: AtomicUsize::new(0),
+            post_answers: Mutex::new(VecDeque::from([
+                Ok(CodeHostHttpResponse::new(429, "{}".into(), h429)),
+                Ok(CodeHostHttpResponse::new(
+                    201,
+                    json!({"id": 900, "iid": 77, "web_url": "https://gitlab.example.test/acme/api/-/merge_requests/77"}).to_string(),
+                    BTreeMap::new(),
+                )),
+            ])),
+            get_answers: Mutex::new(VecDeque::from([Ok(CodeHostHttpResponse::new(
+                200,
+                "[]".into(),
+                BTreeMap::new(),
+            ))])),
+        });
+        let hosts1 = CodeHosts::new(Arc::clone(&db), transport1.clone());
+        let opened1 = open_on_code_host(&hosts1, CodeRepositoryType::GitLab, &repo_record, &req)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(opened1.pull_request.number, 77);
+        assert!(opened1.pull_request.is_new);
+        assert_eq!(transport1.posts.load(Ordering::SeqCst), 2);
+        assert!(transport1.gets.load(Ordering::SeqCst) >= 1);
+
+        // 2. 503 with Retry-After: 0 where the MR WAS created -> pre-retry GET finds it,
+        //    so no duplicate POST is sent!
+        let mut h503 = BTreeMap::new();
+        h503.insert("retry-after".to_string(), "0".to_string());
+        let transport2 = Arc::new(ScriptedTransport {
+            posts: AtomicUsize::new(0),
+            gets: AtomicUsize::new(0),
+            post_answers: Mutex::new(VecDeque::from([Ok(CodeHostHttpResponse::new(
+                503,
+                "{}".into(),
+                h503,
+            ))])),
+            get_answers: Mutex::new(VecDeque::from([Ok(CodeHostHttpResponse::new(
+                200,
+                json!([{
+                    "id": 901,
+                    "iid": 78,
+                    "state": "opened",
+                    "source_project_id": 42,
+                    "target_project_id": 42,
+                    "source_branch": "oneuptime-task-1-deadbeef",
+                    "target_branch": "main",
+                    "web_url": "https://gitlab.example.test/acme/api/-/merge_requests/78"
+                }])
+                .to_string(),
+                BTreeMap::new(),
+            ))])),
+        });
+        let hosts2 = CodeHosts::new(Arc::clone(&db), transport2.clone());
+        let opened2 = open_on_code_host(&hosts2, CodeRepositoryType::GitLab, &repo_record, &req)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(opened2.pull_request.number, 78);
+        assert!(!opened2.pull_request.is_new);
+        assert_eq!(transport2.posts.load(Ordering::SeqCst), 1);
+        Ok(())
     }
 }

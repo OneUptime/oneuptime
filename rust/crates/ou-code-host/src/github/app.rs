@@ -217,10 +217,11 @@ pub struct PullRequestReview<'a> {
     pub comments: &'a [ReviewComment],
 }
 
-/// What GitHub answered one request: its status, and its body (JSON when it is).
+/// What GitHub answered one request: its status, `Retry-After` header (when present), and body.
 #[derive(Debug)]
 struct Answer {
     status: u16,
+    retry_after: Option<String>,
     body: Value,
 }
 
@@ -449,6 +450,12 @@ impl GitHubApp {
                 GitHubAppError::Failed(format!("{doing} GitHub could not be reached: {error}"))
             })?;
         let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let text = read_bounded_response_text(response, GITHUB_MAX_RESPONSE_BYTES)
             .await
             .map_err(|error| match error {
@@ -460,7 +467,11 @@ impl GitHubApp {
                 )),
             })?;
         let body = serde_json::from_str(&text).unwrap_or(Value::Null);
-        Ok(Answer { status, body })
+        Ok(Answer {
+            status,
+            retry_after,
+            body,
+        })
     }
 
     /// An installation token as `request` asks it (`getInstallationAccessToken`).
@@ -663,52 +674,106 @@ impl GitHubApp {
             encode(request.repository_name)
         );
         let doing = "OneUptime asked GitHub to open the pull request, and";
-        let answer = self
-            .send(
-                self.http()?
-                    .post(format!("{repository_api}/pulls"))
-                    .bearer_auth(&token)
-                    .json(&json!({
-                        "base": request.base_branch_name,
-                        "head": request.head_branch_name,
-                        "title": request.title,
-                        "body": request.body,
-                        "draft": false,
-                    })),
-                doing,
-            )
-            .await?;
-        if answer.is_success() {
-            return read_opened_pull_request(&answer.body, request.title, true);
-        }
-        let description = answer.describe();
-        if answer.status == 422 && description.to_lowercase().contains("already exists") {
-            let head = format!("{}:{}", request.organization_name, request.head_branch_name);
-            let open = self
+        const MAX_OPEN_RETRIES: u32 = 3;
+        let head = format!("{}:{}", request.organization_name, request.head_branch_name);
+
+        let mut attempt = 0u32;
+        loop {
+            if attempt > 0 {
+                // Before retrying a transient failure, check whether the earlier request actually
+                // opened the pull request so we never create two pull requests for one branch.
+                if let Ok(open) = self
+                    .send(
+                        self.http()?
+                            .get(format!("{repository_api}/pulls"))
+                            .bearer_auth(&token)
+                            .query(&[
+                                ("head", head.as_str()),
+                                ("base", request.base_branch_name),
+                                ("state", "open"),
+                            ]),
+                        doing,
+                    )
+                    .await
+                {
+                    if let Some(first) = open
+                        .is_success()
+                        .then_some(&open.body)
+                        .and_then(Value::as_array)
+                        .and_then(|pull_requests| pull_requests.first())
+                    {
+                        return read_opened_pull_request(first, request.title, false);
+                    }
+                }
+            }
+
+            let sent = self
                 .send(
                     self.http()?
-                        .get(format!("{repository_api}/pulls"))
+                        .post(format!("{repository_api}/pulls"))
                         .bearer_auth(&token)
-                        .query(&[
-                            ("head", head.as_str()),
-                            ("base", request.base_branch_name),
-                            ("state", "open"),
-                        ]),
+                        .json(&json!({
+                            "base": request.base_branch_name,
+                            "head": request.head_branch_name,
+                            "title": request.title,
+                            "body": request.body,
+                            "draft": false,
+                        })),
                     doing,
                 )
-                .await?;
-            if let Some(first) = open
-                .is_success()
-                .then_some(&open.body)
-                .and_then(Value::as_array)
-                .and_then(|pull_requests| pull_requests.first())
-            {
-                return read_opened_pull_request(first, request.title, false);
+                .await;
+
+            match sent {
+                Ok(answer) if answer.is_success() => {
+                    return read_opened_pull_request(&answer.body, request.title, true);
+                }
+                Ok(answer) => {
+                    let is_transient = matches!(answer.status, 429 | 500 | 502 | 503 | 504);
+                    if is_transient && attempt < MAX_OPEN_RETRIES {
+                        let wait =
+                            crate::hosts::api::parse_retry_after(answer.retry_after.as_ref())
+                                .unwrap_or_else(|| crate::hosts::http::back_off_delay(attempt));
+                        tokio::time::sleep(wait).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    let description = answer.describe();
+                    if answer.status == 422 && description.to_lowercase().contains("already exists")
+                    {
+                        let open = self
+                            .send(
+                                self.http()?
+                                    .get(format!("{repository_api}/pulls"))
+                                    .bearer_auth(&token)
+                                    .query(&[
+                                        ("head", head.as_str()),
+                                        ("base", request.base_branch_name),
+                                        ("state", "open"),
+                                    ]),
+                                doing,
+                            )
+                            .await?;
+                        if let Some(first) = open
+                            .is_success()
+                            .then_some(&open.body)
+                            .and_then(Value::as_array)
+                            .and_then(|pull_requests| pull_requests.first())
+                        {
+                            return read_opened_pull_request(first, request.title, false);
+                        }
+                    }
+                    return Err(GitHubAppError::Failed(format!(
+                        "GitHub did not open the pull request. {description}"
+                    )));
+                }
+                Err(err) if attempt < MAX_OPEN_RETRIES => {
+                    tokio::time::sleep(crate::hosts::http::back_off_delay(attempt)).await;
+                    attempt += 1;
+                    let _ = err;
+                }
+                Err(err) => return Err(err),
             }
         }
-        Err(GitHubAppError::Failed(format!(
-            "GitHub did not open the pull request. {description}"
-        )))
     }
 
     /// Posts a review on a pull request, as a comment - it approves nothing and asks for no

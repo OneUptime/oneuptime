@@ -1292,3 +1292,115 @@ async fn installation_access_token_mints_for_whole_installation_with_or_without_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn open_fix_pull_request_retries_429_and_avoids_duplicate_pr_on_503() -> TestResult {
+    use axum::routing::{get, post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. First POST /pulls returns 429 with Retry-After: 0; pre-retry GET /pulls returns [];
+    //    second POST /pulls succeeds with 201.
+    let posts1 = Arc::new(AtomicUsize::new(0));
+    let posts1_bg = Arc::clone(&posts1);
+    let router1 = axum::Router::new()
+        .route(
+            "/app/installations/4242/access_tokens",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    json!({"token": "ghs_tok", "expires_at": "2099-01-01T00:00:00Z"}).to_string(),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/web/pulls",
+            get(|| async { (axum::http::StatusCode::OK, "[]".to_string()) }).post(move || {
+                let posts = Arc::clone(&posts1_bg);
+                async move {
+                    if posts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "0")],
+                            json!({"message": "rate limited"}).to_string(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::CREATED,
+                            [(axum::http::header::RETRY_AFTER, "0")],
+                            json!({
+                                "id": 5001,
+                                "number": 44,
+                                "html_url": "https://github.com/acme/web/pull/44",
+                                "title": "Fix it"
+                            })
+                            .to_string(),
+                        )
+                    }
+                }
+            }),
+        );
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr1 = listener1.local_addr()?;
+    let srv1 = tokio::spawn(async move {
+        let _ = axum::serve(listener1, router1).await;
+    });
+    let (app1, _) = app_of(&format!("http://{addr1}"))?;
+    let opened1 = app1.open_fix_pull_request(&fix_pull_request()).await?;
+    assert_eq!(opened1.number, 44);
+    assert!(opened1.is_new);
+    assert_eq!(posts1.load(Ordering::SeqCst), 2);
+    srv1.abort();
+
+    // 2. First POST /pulls returns 503 with Retry-After: 0 after GitHub created the PR;
+    //    pre-retry GET /pulls finds the open PR and returns it without a second POST.
+    let posts2 = Arc::new(AtomicUsize::new(0));
+    let posts2_bg = Arc::clone(&posts2);
+    let router2 = axum::Router::new()
+        .route(
+            "/app/installations/4242/access_tokens",
+            post(|| async {
+                (
+                    axum::http::StatusCode::CREATED,
+                    json!({"token": "ghs_tok", "expires_at": "2099-01-01T00:00:00Z"}).to_string(),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/web/pulls",
+            get(|| async {
+                (
+                    axum::http::StatusCode::OK,
+                    json!([{
+                        "id": 5002,
+                        "number": 45,
+                        "html_url": "https://github.com/acme/web/pull/45",
+                        "title": "Fix it"
+                    }])
+                    .to_string(),
+                )
+            })
+            .post(move || {
+                let posts = Arc::clone(&posts2_bg);
+                async move {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        json!({"message": "temporarily unavailable"}).to_string(),
+                    )
+                }
+            }),
+        );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr2 = listener2.local_addr()?;
+    let srv2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, router2).await;
+    });
+    let (app2, _) = app_of(&format!("http://{addr2}"))?;
+    let opened2 = app2.open_fix_pull_request(&fix_pull_request()).await?;
+    assert_eq!(opened2.number, 45);
+    assert!(!opened2.is_new);
+    assert_eq!(posts2.load(Ordering::SeqCst), 1);
+    srv2.abort();
+    Ok(())
+}

@@ -76,7 +76,10 @@ pub struct LlmToolCall {
 }
 
 /// Tool schema definition sent to `/api/ai-agent-data/llm-completion`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Serializes both `parameters` (Rust server) and `inputSchema` (Node 18.7.6 server) so a newer
+/// Runner works against servers that have not been updated yet (#21731).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmToolDefinition {
     /// Tool name.
@@ -84,11 +87,30 @@ pub struct LlmToolDefinition {
     /// Short description.
     pub description: String,
     /// JSON Schema parameters.
+    #[serde(alias = "inputSchema")]
     pub parameters: Value,
 }
 
+impl Serialize for LlmToolDefinition {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("description", &self.description)?;
+        map.serialize_entry("parameters", &self.parameters)?;
+        map.serialize_entry("inputSchema", &self.parameters)?;
+        map.end()
+    }
+}
+
 /// Response from server-mediated `/api/ai-agent-data/llm-completion`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Reads both the Rust server's top-level `{ content, toolCalls }` shape and the Node 18.7.6
+/// server's nested `{ message: { content, toolCalls } }` shape (#21731).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmCompletionResponse {
     /// Assistant message text.
@@ -104,6 +126,54 @@ pub struct LlmCompletionResponse {
     /// server can tell (`contextWindowTokens`, Node's `LLMContextWindow`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLlmCompletionMessage {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<LlmToolCall>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLlmCompletionResponse {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<LlmToolCall>>,
+    #[serde(default)]
+    message: Option<WireLlmCompletionMessage>,
+    #[serde(default)]
+    limits: Option<Value>,
+    #[serde(default)]
+    context_window_tokens: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for LlmCompletionResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = WireLlmCompletionResponse::deserialize(deserializer)?;
+        let has_top_content = wire.content.is_some();
+        let has_top_tools = wire.tool_calls.is_some();
+        if !has_top_content && !has_top_tools && wire.message.is_none() {
+            return Err(serde::de::Error::missing_field("content"));
+        }
+        let (msg_content, msg_tool_calls) = match wire.message {
+            Some(msg) => (msg.content, Some(msg.tool_calls)),
+            None => (None, None),
+        };
+        Ok(Self {
+            content: wire.content.or(msg_content).unwrap_or_default(),
+            tool_calls: wire.tool_calls.or(msg_tool_calls).unwrap_or_default(),
+            limits: wire.limits,
+            context_window_tokens: wire.context_window_tokens,
+        })
+    }
 }
 
 /// The size a conversation is kept under when the server cannot tell the model's window

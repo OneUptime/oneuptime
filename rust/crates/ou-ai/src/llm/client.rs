@@ -158,12 +158,23 @@ impl LLMClient {
             Some(key) => match self.served_models.get(key) {
                 Some(model) => model,
                 None => {
-                    let model = self
-                        .fetch_openai_compatible_served_model(
-                            cfg,
-                            request.include_provider_error_details,
-                        )
-                        .await?;
+                    let model = match request.request_retries {
+                        None => {
+                            self.fetch_openai_compatible_served_model(
+                                cfg,
+                                request.include_provider_error_details,
+                            )
+                            .await?
+                        }
+                        Some(retries) => {
+                            self.fetch_openai_compatible_served_model_with_retries(
+                                cfg,
+                                request.include_provider_error_details,
+                                Some(retries),
+                            )
+                            .await?
+                        }
+                    };
                     self.served_models.store(key.clone(), model.clone());
                     model
                 }
@@ -241,10 +252,11 @@ impl LLMClient {
             let call = ProviderCall {
                 policy: &policy,
                 attempt: &attempt_cfg,
+                method: Method::POST,
                 endpoint: &endpoint,
                 resolved_ips: &resolved_ips,
                 headers: &headers,
-                body: Bytes::from(body.to_string()),
+                body: Some(Bytes::from(body.to_string())),
             };
             let started_at = Instant::now();
             let response = self
@@ -384,6 +396,20 @@ impl LLMClient {
         config: &LLMProviderConfig,
         include_provider_error_details: bool,
     ) -> Result<String, LlmError> {
+        self.fetch_openai_compatible_served_model_with_retries(
+            config,
+            include_provider_error_details,
+            None,
+        )
+        .await
+    }
+
+    async fn fetch_openai_compatible_served_model_with_retries(
+        &self,
+        config: &LLMProviderConfig,
+        include_provider_error_details: bool,
+        request_retries: Option<u32>,
+    ) -> Result<String, LlmError> {
         let base = config
             .base_url
             .as_deref()
@@ -458,18 +484,21 @@ impl LLMClient {
                 .max_answer_bytes
                 .min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
         };
+        let retries = request_retries.unwrap_or(DEFAULT_REQUEST_ATTEMPTS - 1);
+        let call = ProviderCall {
+            policy: &policy,
+            attempt: &attempt_cfg,
+            method: Method::GET,
+            endpoint: &models_url,
+            resolved_ips: &resolved_ips,
+            headers: &headers,
+            body: None,
+        };
         let started_at = Instant::now();
-        let response = send_pinned_request(
-            &policy,
-            &attempt_cfg,
-            Method::GET,
-            &models_url,
-            resolved_ips,
-            headers.clone(),
-            None,
-        )
-        .await
-        .map_err(|error| no_answer(config.llm_type, error, timeout));
+        let response = self
+            .send_with_retries(&call, retries, retry_deadline(timeout))
+            .await
+            .map_err(|error| no_answer(config.llm_type, error, timeout));
         // Test LLM Provider shows the model list request too.
         report_exchange(
             "GET",
@@ -529,11 +558,11 @@ impl LLMClient {
             let outcome = send_pinned_request(
                 call.policy,
                 call.attempt,
-                Method::POST,
+                call.method.clone(),
                 call.endpoint,
                 call.resolved_ips.to_vec(),
                 call.headers.clone(),
-                Some(call.body.clone()),
+                call.body.clone(),
             )
             .await;
             let retry_after = match &outcome {

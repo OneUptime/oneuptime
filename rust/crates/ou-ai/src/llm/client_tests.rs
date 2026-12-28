@@ -1,9 +1,11 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
 use ou_http_kit::AllowlistEntry;
+use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::*;
@@ -145,6 +147,56 @@ async fn fetch_openai_compatible_served_model_covers_config_ssrf_success_empty_r
         Err(LlmError::ProviderHttp { status: 401, .. })
     ));
 
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn fetch_openai_compatible_served_model_retries_503_and_429() -> TestResult {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+    let router = Router::new().route(
+        "/flaky/v1/models",
+        get(move || {
+            let attempts = Arc::clone(&attempts_bg);
+            async move {
+                match attempts.fetch_add(1, Ordering::SeqCst) {
+                    0 => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        "busy".to_string(),
+                    ),
+                    1 => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        "slow down".to_string(),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        json!({"data": [{"id": "qwen2.5-coder"}]}).to_string(),
+                    ),
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let allow = AllowlistEntry::parse("127.0.0.1").ok_or("allowlist parse")?;
+    let client = LLMClient::new()
+        .with_block_private_addresses(false)
+        .with_extra_allowlist(vec![allow]);
+    let model = client
+        .fetch_openai_compatible_served_model(
+            &oai_compat_config(Some(&format!("http://{addr}/flaky/v1"))),
+            true,
+        )
+        .await?;
+    assert_eq!(model, "qwen2.5-coder");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
     server.abort();
     Ok(())
 }

@@ -245,6 +245,7 @@ impl CodeHostApiClient {
                     return Err(CodeHostHttpError {
                         kind: error.kind,
                         status: error.status,
+                        retry_after: error.retry_after,
                         message: self.clean(&error.message),
                     });
                 }
@@ -329,7 +330,13 @@ impl CodeHostApiClient {
                 format!("{provider} refused the request (HTTP {status}){suffix}."),
             ),
         };
-        CodeHostHttpError::new(kind, message).with_status(status)
+        let mut err = CodeHostHttpError::new(kind, message).with_status(status);
+        if matches!(status, 429 | 503) {
+            if let Some(delay) = parse_retry_after(response.headers.get("retry-after")) {
+                err = err.with_retry_after(delay);
+            }
+        }
+        err
     }
 
     /// The server's own words for a failure: GitLab's `{ message }` (a text, a list, or an
@@ -453,6 +460,27 @@ fn js_join_part(value: &Value) -> String {
         Value::Null => String::new(),
         other => js_string(other),
     }
+}
+
+/// Parses a `Retry-After` header value (whole seconds or RFC 2822 / RFC 3339 date) into a
+/// bounded wait duration (at most 60 seconds).
+pub(crate) fn parse_retry_after(raw: Option<&String>) -> Option<Duration> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    const MAX_WAIT: Duration = Duration::from_secs(60);
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        let secs = text.parse::<u64>().unwrap_or(60);
+        return Some(Duration::from_secs(secs).min(MAX_WAIT));
+    }
+    let parsed = chrono::DateTime::parse_from_rfc2822(text)
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(text))
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let delta = parsed.signed_duration_since(chrono::Utc::now());
+    let secs = u64::try_from(delta.num_seconds()).ok()?;
+    Some(Duration::from_secs(secs).min(MAX_WAIT))
 }
 
 #[cfg(test)]
