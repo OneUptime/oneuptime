@@ -943,6 +943,25 @@ impl ColumnWithholdingPlan {
         }
     }
 
+    fn record_withholding(
+        &mut self,
+        name: &str,
+        labels: Option<std::collections::BTreeSet<Uuid>>,
+        teams: Option<std::collections::BTreeSet<Uuid>>,
+        props: &InteractionProps,
+    ) {
+        if let Some(labels) = labels {
+            self.columns_kept_to_labels
+                .insert(name.to_string(), labels.into_iter().collect());
+        }
+        if let Some(teams) = teams {
+            let caller = props.user_id.as_deref();
+            let caller = caller.and_then(|id| Uuid::parse_str(id.trim()).ok());
+            self.columns_kept_to_owners
+                .insert(name.to_string(), (caller, teams.into_iter().collect()));
+        }
+    }
+
     /// Leaves `column` out of the records the caller reads by other grants than those that read it:
     /// the ones carrying none of their labels, and the ones nobody of theirs owns (Node's
     /// `AccessControlPermission.getColumnsKeptToLabels` and `OwnedScopePermission
@@ -962,18 +981,26 @@ impl ColumnWithholdingPlan {
                 kept_columns::read_where_owned(table, column, props, held),
             ),
         };
-        if let Some(labels) = labels {
-            self.columns_kept_to_labels
-                .insert(column.name.to_string(), labels.into_iter().collect());
-        }
-        if let Some(teams) = teams {
-            let caller = props.user_id.as_deref();
-            let caller = caller.and_then(|id| Uuid::parse_str(id.trim()).ok());
-            self.columns_kept_to_owners.insert(
-                column.name.to_string(),
-                (caller, teams.into_iter().collect()),
-            );
-        }
+        self.record_withholding(column.name, labels, teams, props);
+    }
+
+    /// Same as [`Self::hold_to_readers`] for a relation (`#21314`): leaves a selected relation out
+    /// of rows the caller reads only by wider grants than those that read the relation.
+    fn hold_relation_to_readers(
+        &mut self,
+        table: &PgTableDescriptor,
+        rel: &PgRelationDescriptor,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) {
+        let (labels, teams) = match kept_columns::kept_to_labels_relation(table, rel, props, held) {
+            Some(grant) => (Some(grant.label_ids), grant.owned_team_ids),
+            None => (
+                None,
+                kept_columns::read_where_owned_relation(table, rel, props, held),
+            ),
+        };
+        self.record_withholding(rel.property_name, labels, teams, props);
     }
 
     /// Strips withheld columns from `row` given the row's label IDs and owner user/team IDs.
@@ -984,13 +1011,33 @@ impl ColumnWithholdingPlan {
         row_owner_user_ids: &[Uuid],
         row_owner_team_ids: &[Uuid],
     ) {
+        self.apply_to_row_with_owned(
+            row,
+            row_label_ids,
+            row_owner_user_ids,
+            row_owner_team_ids,
+            false,
+        );
+    }
+
+    /// Strips withheld columns from `row`, treating `row_is_owned` rows (such as unattributed or
+    /// project-scoped `@OwnedThrough` rows) as satisfying any `Owned`-scoped grant.
+    pub fn apply_to_row_with_owned(
+        &self,
+        row: &mut Map<String, Value>,
+        row_label_ids: &[Uuid],
+        row_owner_user_ids: &[Uuid],
+        row_owner_team_ids: &[Uuid],
+        row_is_owned: bool,
+    ) {
         for (col, allowed_labels) in &self.columns_kept_to_labels {
             let label_ok = row_label_ids.iter().any(|id| allowed_labels.contains(id));
             let owner_ok = self
                 .columns_kept_to_owners
                 .get(col)
                 .is_some_and(|(uid, tids)| {
-                    uid.is_some_and(|u| row_owner_user_ids.contains(&u))
+                    row_is_owned
+                        || uid.is_some_and(|u| row_owner_user_ids.contains(&u))
                         || tids.iter().any(|t| row_owner_team_ids.contains(t))
                 });
             if !label_ok && !owner_ok {
@@ -1001,7 +1048,8 @@ impl ColumnWithholdingPlan {
             if self.columns_kept_to_labels.contains_key(col) {
                 continue;
             }
-            let owner_ok = uid.is_some_and(|u| row_owner_user_ids.contains(&u))
+            let owner_ok = row_is_owned
+                || uid.is_some_and(|u| row_owner_user_ids.contains(&u))
                 || tids.iter().any(|t| row_owner_team_ids.contains(t));
             if !owner_ok {
                 row.remove(col);

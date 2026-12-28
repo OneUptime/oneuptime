@@ -852,7 +852,7 @@ impl PgService {
 
     async fn apply_withholding(
         &self,
-        table: &PgTableDescriptor,
+        table: &'static PgTableDescriptor,
         rows: &mut [PgRow],
         row_ids: &[Uuid],
         plan: &ColumnWithholdingPlan,
@@ -873,20 +873,26 @@ impl PgService {
             }
         }
 
-        let owner_tables = OwnerTableRegistry::get(table.table_name)
-            .filter(|_| !plan.columns_kept_to_owners.is_empty());
-        let owners_by_row = match owner_tables {
-            Some(entry) => {
-                self.executor
-                    .read_owners(
-                        entry.owner_user_table,
-                        entry.owner_team_table,
-                        entry.fk_column,
-                        row_ids,
-                    )
-                    .await?
-            }
-            None => HashMap::new(),
+        let (owners_by_row, always_owned) = if plan.columns_kept_to_owners.is_empty() {
+            (HashMap::new(), HashSet::new())
+        } else if let Some(entry) = OwnerTableRegistry::get(table.table_name) {
+            let owners = self
+                .executor
+                .read_owners(
+                    entry.owner_user_table,
+                    entry.owner_team_table,
+                    entry.fk_column,
+                    row_ids,
+                )
+                .await?;
+            (owners, HashSet::new())
+        } else if let Some(model) = crate::owned_scope::owned_through(table.table_name) {
+            let resolved = self
+                .read_owned_through_owners(table, rows, row_ids, model)
+                .await?;
+            (resolved.by_row, resolved.always_owned)
+        } else {
+            (HashMap::new(), HashSet::new())
         };
 
         for row in rows {
@@ -899,9 +905,189 @@ impl PgService {
                 .and_then(|id| owners_by_row.get(&id))
                 .map(|(u, t)| (u.as_slice(), t.as_slice()))
                 .unwrap_or((&[], &[]));
-            plan.apply_to_row(row, row_labels, ou, ot);
+            let row_is_owned = rid.is_some_and(|id| always_owned.contains(&id));
+            plan.apply_to_row_with_owned(row, row_labels, ou, ot, row_is_owned);
         }
         Ok(())
+    }
+
+    async fn read_owned_through_owners(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &[PgRow],
+        row_ids: &[Uuid],
+        model: &crate::owned_scope::OwnedThrough,
+    ) -> Result<ResolvedRowOwners, DbError> {
+        let mut parents_by_row: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        let mut always_owned: HashSet<Uuid> = HashSet::new();
+
+        if model.is_list {
+            if let Some((rel, jt)) =
+                find_relation(table, model.key).and_then(|rel| Some((rel, rel.join_table?)))
+            {
+                let (src_col, dst_col) = join_table_columns(table, rel);
+                for (src, dst) in self
+                    .executor
+                    .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
+                    .await?
+                {
+                    parents_by_row.entry(src).or_default().push(dst);
+                }
+            }
+            if model.includes_unattributed {
+                for &rid in row_ids {
+                    if parents_by_row.get(&rid).is_none_or(Vec::is_empty) {
+                        always_owned.insert(rid);
+                    }
+                }
+            }
+        } else {
+            let mut key_cols: Vec<&'static str> = model.keys().collect();
+            if let Some(says_kind) = model.says_kind {
+                key_cols.push(says_kind.column);
+            }
+            if model.includes_project_scope {
+                if let Some(tenant_col) = table.tenant_column {
+                    key_cols.push(tenant_col);
+                }
+            }
+            let all_present = rows.iter().all(|row| {
+                row.contains_key("_id") && key_cols.iter().all(|col| row.contains_key(*col))
+            });
+            let fetched_rows: Vec<PgRow>;
+            let source_rows: &[PgRow] = if all_present {
+                rows
+            } else {
+                let mut select = Map::new();
+                select.insert("_id".to_string(), Value::Bool(true));
+                for &col in &key_cols {
+                    select.insert(col.to_string(), Value::Bool(true));
+                }
+                let mut query = Map::new();
+                query.insert(
+                    "_id".to_string(),
+                    json!({
+                        "_type": "Includes",
+                        "value": row_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                    }),
+                );
+                let mut root = InteractionProps::root();
+                root.ignore_hooks = true;
+                let limit = u32::try_from(row_ids.len()).unwrap_or(u32::MAX).max(1);
+                fetched_rows = self
+                    .find_by(table, query, Some(&select), None, 0, limit, &root, true)
+                    .await?
+                    .rows;
+                &fetched_rows
+            };
+
+            for row in source_rows {
+                let Some(rid) = row.get("_id").and_then(|v| extract_uuid(v).ok()) else {
+                    continue;
+                };
+                if let Some(says_kind) = model.says_kind {
+                    if row
+                        .get(says_kind.column)
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| says_kind.without_owners.contains(&kind))
+                    {
+                        always_owned.insert(rid);
+                        continue;
+                    }
+                }
+                let mut named_ids = Vec::new();
+                for key in model.keys() {
+                    if let Some(id) = row.get(key).and_then(|v| extract_uuid(v).ok()) {
+                        named_ids.push(id);
+                    }
+                }
+                if named_ids.is_empty() {
+                    if model.includes_unattributed {
+                        always_owned.insert(rid);
+                    }
+                    continue;
+                }
+                if model.includes_project_scope {
+                    let project_id = table
+                        .tenant_column
+                        .and_then(|col| row.get(col))
+                        .and_then(|v| extract_uuid(v).ok());
+                    if project_id.is_some_and(|pid| named_ids.contains(&pid)) {
+                        always_owned.insert(rid);
+                        continue;
+                    }
+                }
+                parents_by_row.insert(rid, named_ids);
+            }
+        }
+
+        let mut all_parent_ids: Vec<Uuid> = Vec::new();
+        let mut seen_parents: HashSet<Uuid> = HashSet::new();
+        for ids in parents_by_row.values() {
+            for &id in ids {
+                if seen_parents.insert(id) {
+                    all_parent_ids.push(id);
+                }
+            }
+        }
+        let mut owners_by_row: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+        if all_parent_ids.is_empty() {
+            return Ok(ResolvedRowOwners {
+                by_row: owners_by_row,
+                always_owned,
+            });
+        }
+
+        let mut parent_owners: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+        for parent_table in model.parents {
+            let Some(entry) = OwnerTableRegistry::get(parent_table) else {
+                continue;
+            };
+            let found = self
+                .executor
+                .read_owners(
+                    entry.owner_user_table,
+                    entry.owner_team_table,
+                    entry.fk_column,
+                    &all_parent_ids,
+                )
+                .await?;
+            for (pid, (users, teams)) in found {
+                let target = parent_owners.entry(pid).or_default();
+                for u in users {
+                    if !target.0.contains(&u) {
+                        target.0.push(u);
+                    }
+                }
+                for t in teams {
+                    if !target.1.contains(&t) {
+                        target.1.push(t);
+                    }
+                }
+            }
+        }
+
+        for (rid, pids) in parents_by_row {
+            let target = owners_by_row.entry(rid).or_default();
+            for pid in pids {
+                if let Some((users, teams)) = parent_owners.get(&pid) {
+                    for &u in users {
+                        if !target.0.contains(&u) {
+                            target.0.push(u);
+                        }
+                    }
+                    for &t in teams {
+                        if !target.1.contains(&t) {
+                            target.1.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ResolvedRowOwners {
+            by_row: owners_by_row,
+            always_owned,
+        })
     }
 
     async fn should_use_replica(
@@ -1023,4 +1209,9 @@ impl PgService {
                 .await;
         }
     }
+}
+
+struct ResolvedRowOwners {
+    by_row: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>,
+    always_owned: HashSet<Uuid>,
 }

@@ -4596,3 +4596,129 @@ fn only_a_read_of_one_project_is_left_without_what_its_caller_may_not_read(
     }
     Ok(())
 }
+
+/// Relations read on narrower label or owner grants than their table (`#11429`, `#21314`) are
+/// recorded in `ColumnWithholdingPlan` when selected and narrow `LinkedTo` / direct filters.
+#[test]
+fn a_relation_kept_to_labels_or_owners_is_withheld_and_narrows_linked_to_queries(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let probe = find_table("Probe").ok_or("Probe")?;
+    let team_id = "22222222-2222-4222-8222-222222222222";
+    let read = DatabaseRequestType::Read;
+
+    let label_props = user_with_perms(
+        P1,
+        vec![
+            UserPermission::allow("ReadProjectMonitor"),
+            UserPermission::allow("ReadProjectProbe")
+                .with_labels([L1])
+                .with_scope(PermissionScope::Labels),
+            UserPermission::allow("ReadProjectLabel"),
+            UserPermission::allow("ProjectOwner")
+                .with_labels([L1])
+                .with_scope(PermissionScope::Labels),
+        ],
+    );
+    let select = object(json!({
+        "name": true,
+        "labels": { "name": true },
+        "createdByUser": { "_id": true, "name": true },
+    }));
+    let selected = rbac.check_query_permissions(
+        probe,
+        &Map::new(),
+        Some(&select),
+        None,
+        &label_props,
+        read,
+        None,
+    )?;
+    let l1_id = uuid(L1)?;
+    let team_uuid = uuid(team_id)?;
+    assert_eq!(
+        selected.withholding.columns_kept_to_labels,
+        HashMap::from([
+            ("labels".to_string(), vec![l1_id]),
+            ("createdByUser".to_string(), vec![l1_id]),
+        ])
+    );
+
+    let linked_labels = object(json!({
+        "linkedTo": {
+            "_type": "LinkedTo",
+            "match": "AnyOf",
+            "relations": { "labels": [L2] },
+        }
+    }));
+    let linked_creator = object(json!({
+        "linkedTo": {
+            "_type": "LinkedTo",
+            "match": "AnyOf",
+            "relations": { "createdByUser": [U1] },
+        }
+    }));
+    for query in [&linked_labels, &linked_creator] {
+        let filtered =
+            rbac.check_query_permissions(probe, query, None, None, &label_props, read, None)?;
+        assert!(
+            filtered
+                .branches
+                .iter()
+                .all(|b| b.scope_predicates.iter().any(|p| matches!(
+                    p,
+                    ScopePredicate::HasAnyLabel { label_ids, .. } if label_ids == &[l1_id]
+                ))),
+            "{:?}",
+            filtered.branches
+        );
+    }
+
+    let sso = find_table("StatusPageSSO").ok_or("StatusPageSSO")?;
+    let owned_props = user_with_perms(
+        P1,
+        vec![
+            UserPermission::allow("Viewer"),
+            UserPermission::allow("ReadStatusPageSSO")
+                .with_scope(PermissionScope::Owned)
+                .with_team(team_id, None::<String>),
+        ],
+    );
+    let select_creator = object(json!({
+        "name": true,
+        "createdByUser": { "_id": true, "name": true },
+    }));
+    let selected_owned = rbac.check_query_permissions(
+        sso,
+        &Map::new(),
+        Some(&select_creator),
+        None,
+        &owned_props,
+        read,
+        None,
+    )?;
+    assert_eq!(
+        selected_owned.withholding.columns_kept_to_owners,
+        HashMap::from([(
+            "createdByUser".to_string(),
+            (Some(uuid(U1)?), vec![team_uuid]),
+        )])
+    );
+
+    let filtered_owner =
+        rbac.check_query_permissions(sso, &linked_creator, None, None, &owned_props, read, None)?;
+    assert!(
+        filtered_owner.branches.iter().all(|b| {
+            b.scope_predicates.iter().any(|p| {
+                matches!(
+                    p,
+                    ScopePredicate::InOwnedRecords { column, grant_team_ids, .. }
+                        if column == "statusPageId" && grant_team_ids == &[team_uuid]
+                )
+            })
+        }),
+        "{:?}",
+        filtered_owner.branches
+    );
+    Ok(())
+}

@@ -640,6 +640,7 @@ impl RbacEngine {
                 if !held.reads_column(table, &perms) {
                     return Err(self.deny(props, column_select_refusal(rel.property_name, &perms)));
                 }
+                plan.hold_relation_to_readers(table, rel, props, held);
                 continue;
             }
             let Some(col) = find_column(table, key) else {
