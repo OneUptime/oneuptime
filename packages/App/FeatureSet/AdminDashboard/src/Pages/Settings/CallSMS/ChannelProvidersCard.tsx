@@ -6,9 +6,18 @@ import {
 } from "../../../Utils/SetByEnvironment";
 import { UseSavedProvidersResult } from "./SavedProviders";
 import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard";
-import React, { FunctionComponent, ReactElement, useState } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -31,10 +40,12 @@ import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton
 import CallAndSmsProviderConfigEditor from "Common/UI/Components/CallAndSMS/CallAndSmsProviderConfigEditor";
 import {
   extractInitialProviderFormValues,
+  getDeliveryReportSecretFieldKey,
   getProviderSummaryText,
   isProviderTitleProductName,
   splitProviderFormValues,
 } from "Common/UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
+import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -183,6 +194,51 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
   >({});
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string>("");
+  const [savedDeliveryReportSecret, setSavedDeliveryReportSecret] =
+    useState<string>("");
+
+  useEffect(() => {
+    if (
+      editingKind !== TwilioMessageKind.SMS ||
+      !getDeliveryReportSecretFieldKey(selectedProvider)
+    ) {
+      setSavedDeliveryReportSecret("");
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    const loadCallbackSecret: () => Promise<void> = async (): Promise<void> => {
+      try {
+        const url: URL = URL.fromURL(NOTIFICATION_URL).addRoute(
+          new Route("/server-provider/delivery-callback-url"),
+        );
+        url.addQueryParam("provider", selectedProvider);
+
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.get<JSONObject>({ url });
+
+        if (isCancelled || response instanceof HTTPErrorResponse) {
+          return;
+        }
+
+        const secret: unknown = response.data?.["secret"];
+        setSavedDeliveryReportSecret(
+          typeof secret === "string" ? secret.trim() : "",
+        );
+      } catch {
+        if (!isCancelled) {
+          setSavedDeliveryReportSecret("");
+        }
+      }
+    };
+
+    void loadCallbackSecret();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [editingKind, selectedProvider]);
 
   const channels: Array<Channel> = [
     {
@@ -370,6 +426,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
           <CallAndSmsProviderConfigEditor
             channel={editing.kind}
             isEditing={true}
+            savedDeliveryReportSecret={savedDeliveryReportSecret}
             providerType={selectedProvider}
             values={formValues}
             onProviderTypeChange={(provider: CallAndSmsProviderType) => {

@@ -109,6 +109,15 @@ pub(super) fn settle_settings(
     {
         secrets.insert("secret".to_string(), json!(random_hex_secret_32()));
     }
+    if is_aws && row_str(secrets, "webhookVerifyToken").is_empty() {
+        secrets.insert(
+            "webhookVerifyToken".to_string(),
+            json!(random_hex_secret_32()),
+        );
+    }
+    if provider == "Azure Communication Services" && row_str(secrets, "webhookSecret").is_empty() {
+        secrets.insert("webhookSecret".to_string(), json!(random_hex_secret_32()));
+    }
     let kinds = [
         (Sent::Sms, used_for != CALLS_ONLY),
         (Sent::Calls, used_for != SMS_ONLY),

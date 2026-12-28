@@ -1,9 +1,12 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   CallAndSmsProviderFieldSpec,
+  buildDeliveryReportCallbackUrl,
   extractInitialProviderFormValues,
   getCallProviderCardOptions,
   getChangedProviderSecrets,
+  getDeliveryReportCallbackPathPrefix,
+  getDeliveryReportSecretFieldKey,
   getProviderFieldSpecs,
   getProviderSummaryText,
   getProvidersByCategory,
@@ -274,5 +277,165 @@ describe("an edit of a provider's saved settings", () => {
         [removeStoredFieldName("password")]: true,
       }),
     ).toEqual({ ...hidden, authToken: "t", password: null });
+  });
+});
+
+describe("AWS and Azure SMS delivery report secret and callback URL", () => {
+  test("AWS End User Messaging, Amazon SNS, and Azure expose optional Delivery Report Secret fields routed to secrets", () => {
+    const awsSpecs: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+      CallAndSmsProviderType.AwsEndUserMessaging,
+      TwilioMessageKind.SMS,
+    );
+    const snsSpecs: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+      CallAndSmsProviderType.AmazonSns,
+      TwilioMessageKind.SMS,
+    );
+    const azureSpecs: Array<CallAndSmsProviderFieldSpec> =
+      getProviderFieldSpecs(
+        CallAndSmsProviderType.AzureCommunicationServices,
+        TwilioMessageKind.SMS,
+      );
+
+    expect(
+      awsSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookVerifyToken";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    expect(
+      snsSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookVerifyToken";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    expect(
+      azureSpecs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "webhookSecret";
+      }),
+    ).toMatchObject({
+      title: "Delivery Report Secret",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    });
+
+    const awsSplit: {
+      providerConfig: Record<string, unknown>;
+      providerSecrets: Record<string, unknown>;
+    } = splitProviderFormValues(CallAndSmsProviderType.AwsEndUserMessaging, {
+      region: "us-east-1",
+      originationIdentity: "+14155550100",
+      webhookVerifyToken: "aws-secret-token",
+    });
+    expect(awsSplit.providerConfig["webhookVerifyToken"]).toBeUndefined();
+    expect(awsSplit.providerSecrets["webhookVerifyToken"]).toBe(
+      "aws-secret-token",
+    );
+
+    const azureSplit: {
+      providerConfig: Record<string, unknown>;
+      providerSecrets: Record<string, unknown>;
+    } = splitProviderFormValues(
+      CallAndSmsProviderType.AzureCommunicationServices,
+      {
+        endpoint: "https://acme.communication.azure.com",
+        fromNumber: "+14155550100",
+        webhookSecret: "azure-secret-token",
+      },
+    );
+    expect(azureSplit.providerConfig["webhookSecret"]).toBeUndefined();
+    expect(azureSplit.providerSecrets["webhookSecret"]).toBe(
+      "azure-secret-token",
+    );
+  });
+
+  test("builds finished AWS and Azure SMS delivery callback URLs with the token alone", () => {
+    expect(
+      getDeliveryReportSecretFieldKey(
+        CallAndSmsProviderType.AwsEndUserMessaging,
+      ),
+    ).toBe("webhookVerifyToken");
+    expect(
+      getDeliveryReportSecretFieldKey(CallAndSmsProviderType.AmazonSns),
+    ).toBe("webhookVerifyToken");
+    expect(
+      getDeliveryReportSecretFieldKey(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe("webhookSecret");
+    expect(getDeliveryReportSecretFieldKey(CallAndSmsProviderType.Telnyx)).toBe(
+      null,
+    );
+
+    expect(
+      getDeliveryReportCallbackPathPrefix(
+        CallAndSmsProviderType.AwsEndUserMessaging,
+      ),
+    ).toBe("/sms/aws-status-callback");
+    expect(
+      getDeliveryReportCallbackPathPrefix(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe("/sms/azure-acs-events");
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification/",
+        providerType: CallAndSmsProviderType.AwsEndUserMessaging,
+        secret: "aws-tok-123",
+      }),
+    ).toBe(
+      "https://status.example.com/notification/sms/aws-status-callback/aws-tok-123",
+    );
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification",
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        secret: "az-sec-456",
+      }),
+    ).toBe(
+      "https://status.example.com/notification/sms/azure-acs-events/az-sec-456",
+    );
+
+    expect(
+      buildDeliveryReportCallbackUrl({
+        notificationBaseUrl: "https://status.example.com/notification",
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        secret: "   ",
+      }),
+    ).toBeNull();
+  });
+
+  test("moving Azure endpoint does not null out the inbound delivery report webhookSecret", () => {
+    const changed: Record<string, unknown> = getChangedProviderSecrets({
+      providerType: CallAndSmsProviderType.AzureCommunicationServices,
+      savedConfig: {
+        endpoint: "https://old.communication.azure.com",
+        fromNumber: "+14155550100",
+      },
+      values: {
+        endpoint: "https://new.communication.azure.com",
+        fromNumber: "+14155550100",
+        accessKey: "new-access-key",
+      },
+      kind: TwilioMessageKind.Call,
+    });
+
+    expect(changed).toEqual({ accessKey: "new-access-key" });
+    expect(changed).not.toHaveProperty("webhookSecret");
   });
 });

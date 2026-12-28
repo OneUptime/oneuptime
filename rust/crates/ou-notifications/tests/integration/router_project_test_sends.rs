@@ -2,8 +2,8 @@
 //! against a real PostgreSQL and a local server in Twilio's place: which number a test goes out
 //! from, what the person who sent it is told, what the project's log keeps, and who may send one.
 use crate::router_support::{
-    counted_fields, failed_projects, post_json_with_headers, router, OwnLedger, TestAuthFixture,
-    TestResult,
+    counted_fields, failed_projects, get_with_headers, post_json, post_json_with_headers, router,
+    OwnLedger, TestAuthFixture, TestResult,
 };
 use crate::support::{Answer, FakeServer};
 use axum::http::StatusCode;
@@ -378,5 +378,215 @@ async fn a_test_is_counted_on_the_project_s_own_account() -> TestResult {
     );
     let failed = failed_projects(&read, DeliveryChannel::Sms, DeliveryConfig::Project);
     assert_eq!(failed, 1);
+    Ok(())
+}
+
+/// Authorized project admins and master admins can retrieve the finished AWS / Azure SMS delivery
+/// report callback URL with its secret, viewers/outsiders are refused, and callbacks POSTed to the
+/// returned path succeed with 200 OK instead of 403 (#21683).
+#[tokio::test]
+async fn delivery_callback_url_routes_enforce_auth_and_match_aws_and_azure_callbacks() -> TestResult
+{
+    let project = ou_testkit::or_skip!(Project::start(Vec::new()).await?);
+    let aws_id = project
+        .config(json!({
+            "name": "AWS SMS",
+            "providerType": "AWS End User Messaging",
+            "usedFor": "SMS only",
+            "providerConfig": { "region": "us-east-1", "originationIdentity": US },
+            "providerSecrets": r#"{"secretAccessKey":"aws-sec","webhookVerifyToken":"aws-verify-tok-1"}"#,
+        }))
+        .await?;
+    let sns_id = project
+        .config(json!({
+            "name": "SNS SMS",
+            "providerType": "Amazon SNS",
+            "usedFor": "SMS only",
+            "providerConfig": { "region": "us-east-1" },
+            "providerSecrets": r#"{"secretAccessKey":"sns-sec","webhookVerifyToken":"sns-verify-tok-2"}"#,
+        }))
+        .await?;
+    let azure_id = project
+        .config(json!({
+            "name": "Azure SMS",
+            "providerType": "Azure Communication Services",
+            "usedFor": "SMS only",
+            "providerConfig": { "endpoint": "https://acme.communication.azure.com", "fromNumber": US },
+            "providerSecrets": r#"{"accessKey":"az-key","webhookSecret":"az-webhook-sec-3"}"#,
+        }))
+        .await?;
+
+    let owner_headers = [
+        (
+            "authorization",
+            format!("Bearer {}", project.auth.owner_token),
+        ),
+        ("tenantid", project.auth.project_id.clone()),
+    ];
+    let owner_refs: Vec<(&str, &str)> = owner_headers
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+    let viewer_headers = [
+        (
+            "authorization",
+            format!("Bearer {}", project.auth.viewer_token),
+        ),
+        ("tenantid", project.auth.project_id.clone()),
+    ];
+    let viewer_refs: Vec<(&str, &str)> = viewer_headers
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+
+    // Viewer cannot read a project's delivery report callback secret.
+    let denied = post_json_with_headers(
+        &project.app,
+        "/api/notification/call-sms-config/delivery-callback-url",
+        &viewer_refs,
+        &json!({ "callSMSConfigId": azure_id }),
+    )
+    .await?;
+    assert_eq!(denied.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Project owner retrieves the finished AWS, SNS, and Azure callback URLs.
+    for (config_id, expected_path, expected_secret) in [
+        (
+            &aws_id,
+            "/sms/aws-status-callback/aws-verify-tok-1",
+            "aws-verify-tok-1",
+        ),
+        (
+            &sns_id,
+            "/sms/aws-status-callback/sns-verify-tok-2",
+            "sns-verify-tok-2",
+        ),
+        (
+            &azure_id,
+            "/sms/azure-acs-events/az-webhook-sec-3",
+            "az-webhook-sec-3",
+        ),
+    ] {
+        let reply = post_json_with_headers(
+            &project.app,
+            "/api/notification/call-sms-config/delivery-callback-url",
+            &owner_refs,
+            &json!({ "callSMSConfigId": config_id }),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        let data = reply.json()?;
+        assert_eq!(data["hasSecret"], true);
+        assert_eq!(data["secret"], expected_secret);
+        assert_eq!(data["callbackPath"], expected_path);
+        assert_eq!(
+            data["callbackUrl"],
+            format!("https://oneuptime.example.com/notification{expected_path}")
+        );
+    }
+
+    // Callbacks posted to the exact returned paths succeed (200 OK instead of 403).
+    let aws_cb = post_json(
+        &project.app,
+        "/api/notification/sms/aws-status-callback/aws-verify-tok-1",
+        &json!({ "eventType": "TEXT_DELIVERED", "originationMessageId": "mid-aws-1" }),
+    )
+    .await?;
+    assert_eq!(aws_cb.status, StatusCode::OK, "{}", aws_cb.text());
+
+    let sns_cb = post_json(
+        &project.app,
+        "/api/notification/sms/aws-status-callback/sns-verify-tok-2",
+        &json!({ "status": "SUCCESS", "messageId": "mid-sns-2" }),
+    )
+    .await?;
+    assert_eq!(sns_cb.status, StatusCode::OK, "{}", sns_cb.text());
+
+    let az_cb = post_json(
+        &project.app,
+        "/api/notification/sms/azure-acs-events/az-webhook-sec-3",
+        &json!([{
+            "eventType": "Microsoft.EventGrid.SubscriptionValidationEvent",
+            "data": { "validationCode": "val-code-123" }
+        }]),
+    )
+    .await?;
+    assert_eq!(az_cb.status, StatusCode::OK, "{}", az_cb.text());
+    assert_eq!(az_cb.json()?["validationResponse"], "val-code-123");
+
+    // The old wrongly documented /sms/azure-acs-events/<id>/<token> path stays 404.
+    let az_bad = post_json(
+        &project.app,
+        "/api/notification/sms/azure-acs-events/extra-id/az-webhook-sec-3",
+        &json!([]),
+    )
+    .await?;
+    assert_eq!(az_bad.status, StatusCode::NOT_FOUND);
+
+    // Master-admin route for server-level provider callback URL rejects non-master-admins
+    // and returns the saved server secret to a master admin.
+    let zero_id = Uuid::nil();
+    let table = find_pg_table("GlobalConfig").ok_or("no GlobalConfig")?;
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let mut row: PgRow = json!({
+        "_id": zero_id,
+        "smsProvider": "Azure Communication Services",
+        "smsProviderConfig": { "Azure Communication Services": {
+            "endpoint": "https://global.communication.azure.com",
+            "fromNumber": US,
+        } },
+        "smsProviderSecrets": serde_json::to_string(&json!({
+            "Azure Communication Services": {
+                "accessKey": "global-az-key",
+                "webhookSecret": "global-az-sec-99",
+            }
+        }))?,
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let _ = project
+        .service
+        .update_one_by_id(table, zero_id, row.clone(), None, &root)
+        .await;
+    let exists: bool =
+        sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "GlobalConfig" WHERE "_id" = $1)"#)
+            .bind(zero_id)
+            .fetch_one(&project.pool)
+            .await?;
+    if !exists {
+        row.insert("version".to_owned(), json!(1));
+        project
+            .service
+            .create(table, row, &root, Vec::new())
+            .await?;
+    }
+
+    let non_master = get_with_headers(
+        &project.app,
+        "/api/notification/server-provider/delivery-callback-url?provider=Azure%20Communication%20Services",
+        &[("authorization", &format!("Bearer {}", project.auth.owner_token))],
+    )
+    .await?;
+    assert_eq!(non_master.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let master = get_with_headers(
+        &project.app,
+        "/api/notification/server-provider/delivery-callback-url?provider=Azure%20Communication%20Services",
+        &[(
+            "authorization",
+            &format!("Bearer {}", project.auth.master_admin_token),
+        )],
+    )
+    .await?;
+    assert_eq!(master.status, StatusCode::OK, "{}", master.text());
+    let master_data = master.json()?;
+    assert_eq!(master_data["hasSecret"], true);
+    assert_eq!(master_data["secret"], "global-az-sec-99");
+    assert_eq!(
+        master_data["callbackPath"],
+        "/sms/azure-acs-events/global-az-sec-99"
+    );
     Ok(())
 }

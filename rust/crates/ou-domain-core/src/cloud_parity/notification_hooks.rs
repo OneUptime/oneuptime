@@ -217,12 +217,15 @@ async fn settled_provider(
         Some(_) => merge_flat_provider_secrets(&kept, &given)?,
     };
     settle_settings(provider, used_for, &mut config, &mut secrets)?;
-    // A gateway's signing secret is never sent, and OneUptime makes one up where nobody enters
-    // one: nobody could enter that one again.
+    // A gateway's signing secret and inbound delivery-report callback tokens are never sent
+    // outbound to the provider's address, and OneUptime makes them up where nobody enters one.
     if provider != GATEWAY {
+        let mut outbound_secrets = secrets.clone();
+        outbound_secrets.remove("webhookVerifyToken");
+        outbound_secrets.remove("webhookSecret");
         let settings = (&stored_config, &config);
         PROJECT_CALL_SMS_CONFIG
-            .check_documents(settings, (&secrets, &given), credential_title)
+            .check_documents(settings, (&outbound_secrets, &given), credential_title)
             .map_err(DbError::BadData)?;
     }
     if written.contains_key("providerConfig") {

@@ -642,6 +642,16 @@ const PROVIDER_FIELDS: Readonly<
       advanced: true,
     },
     {
+      key: "webhookVerifyToken",
+      title: "Delivery Report Secret",
+      exampleValue: "Generated automatically when saved if left blank",
+      inputType: "password",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
+    },
+    {
       key: "voiceId",
       title: "Polly Voice",
       exampleValue: "Joanna",
@@ -714,6 +724,16 @@ const PROVIDER_FIELDS: Readonly<
       isSecret: false,
       required: false,
       advanced: true,
+    },
+    {
+      key: "webhookVerifyToken",
+      title: "Delivery Report Secret",
+      exampleValue: "Generated automatically when saved if left blank",
+      inputType: "password",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
     },
   ],
   [CallAndSmsProviderType.Telnyx]: [
@@ -890,6 +910,16 @@ const PROVIDER_FIELDS: Readonly<
       required: false,
       advanced: true,
       channel: "call",
+    },
+    {
+      key: "webhookSecret",
+      title: "Delivery Report Secret",
+      exampleValue: "Generated automatically when saved if left blank",
+      inputType: "password",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      channel: "sms",
     },
   ],
   [CallAndSmsProviderType.Sinch]: [
@@ -1146,6 +1176,7 @@ export function getChangedProviderSecrets(data: {
   for (const spec of getProviderFieldSpecs(data.providerType)) {
     if (
       spec.isSecret &&
+      !isDeliveryReportSecretKey(spec.key) &&
       isProviderValueBlank(data.values, spec.key) &&
       (!shown.has(spec.key) ||
         data.values[removeStoredFieldName(spec.key)] === true)
@@ -1155,6 +1186,66 @@ export function getChangedProviderSecrets(data: {
   }
 
   return secrets;
+}
+
+const DELIVERY_REPORT_SECRET_KEYS: ReadonlySet<string> = new Set([
+  "webhookVerifyToken",
+  "webhookSecret",
+]);
+
+export function isDeliveryReportSecretKey(key: string): boolean {
+  return DELIVERY_REPORT_SECRET_KEYS.has(key);
+}
+
+export function getDeliveryReportSecretFieldKey(
+  providerType: CallAndSmsProviderType,
+): string | null {
+  switch (providerType) {
+    case CallAndSmsProviderType.AwsEndUserMessaging:
+    case CallAndSmsProviderType.AmazonSns:
+      return "webhookVerifyToken";
+    case CallAndSmsProviderType.AzureCommunicationServices:
+      return "webhookSecret";
+    default:
+      return null;
+  }
+}
+
+export function getDeliveryReportCallbackPathPrefix(
+  providerType: CallAndSmsProviderType,
+): string | null {
+  switch (providerType) {
+    case CallAndSmsProviderType.AwsEndUserMessaging:
+    case CallAndSmsProviderType.AmazonSns:
+      return "/sms/aws-status-callback";
+    case CallAndSmsProviderType.AzureCommunicationServices:
+      return "/sms/azure-acs-events";
+    default:
+      return null;
+  }
+}
+
+export function buildDeliveryReportCallbackUrl(data: {
+  notificationBaseUrl: string;
+  providerType: CallAndSmsProviderType;
+  secret?: string | undefined;
+}): string | null {
+  const prefix: string | null = getDeliveryReportCallbackPathPrefix(
+    data.providerType,
+  );
+  const token: string = String(data.secret ?? "").trim();
+
+  if (!prefix || !token) {
+    return null;
+  }
+
+  const base: string = data.notificationBaseUrl.trim().replace(/\/+$/, "");
+
+  if (!base) {
+    return null;
+  }
+
+  return `${base}${prefix}/${encodeURIComponent(token)}`;
 }
 
 export function extractInitialProviderFormValues(

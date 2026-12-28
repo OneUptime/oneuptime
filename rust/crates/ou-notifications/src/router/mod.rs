@@ -45,6 +45,7 @@ mod amazon_sns;
 mod answers;
 pub mod auth;
 mod callback_gateway_handlers;
+mod delivery_callback_url;
 mod email_event_refusals;
 mod email_handlers;
 pub mod incoming_call;
@@ -655,6 +656,15 @@ fn core_notification_routes(
         .route("/telegram/connect", post(handle_telegram_connect))
         // Master admins only, never a key: which AWS identity the server signs in as.
         .route("/server-aws-identity", get(handle_server_aws_identity))
+        // Authorized lookup of AWS / Azure SMS delivery-report callback URLs (#21683).
+        .route(
+            "/server-provider/delivery-callback-url",
+            get(delivery_callback_url::handle_server_delivery_callback_url),
+        )
+        .route(
+            "/call-sms-config/delivery-callback-url",
+            post(delivery_callback_url::handle_project_delivery_callback_url),
+        )
         .route("/telegram/verify-bot", post(handle_telegram_verify_bot))
         .route(
             "/telegram/register-webhook",
