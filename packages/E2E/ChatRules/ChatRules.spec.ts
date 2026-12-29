@@ -104,7 +104,7 @@ const screenshot: (page: Page, name: string) => Promise<void> = async (
 
 /*
  * A rule's card in the list: the innermost box that holds both its name and
- * the button that edits it.
+ * its Test Rule button.
  */
 const cardOf: (page: Page, name: string) => Locator = (
   page: Page,
@@ -114,7 +114,9 @@ const cardOf: (page: Page, name: string) => Locator = (
     .getByTestId("list-content")
     .locator("div")
     .filter({ hasText: name })
-    .filter({ has: page.getByRole("button", { name: "Edit", exact: true }) })
+    .filter({
+      has: page.getByRole("button", { name: "Test Rule", exact: true }),
+    })
     .last();
 };
 
@@ -130,18 +132,19 @@ const dialogOf: (page: Page) => Locator = (page: Page): Locator => {
   return page.getByRole("dialog");
 };
 
-// The fold that holds the choice, by what its line lists.
-const choiceFold: (page: Page, title?: string) => Locator = (
-  page: Page,
-  title: string = CHOICE,
-): Locator => {
-  return dialogOf(page)
-    .getByTestId("folded-section-header")
-    .filter({ hasText: title });
-};
-
 const choice: (page: Page) => Locator = (page: Page): Locator => {
   return dialogOf(page).getByTestId("notification-rule-description");
+};
+
+/*
+ * The line of the fold that holds the choice. A folded line lists what is
+ * inside and an open one does not, so the fold is told by what it holds.
+ */
+const choiceFold: (page: Page) => Locator = (page: Page): Locator => {
+  return dialogOf(page)
+    .getByTestId("folded-section")
+    .filter({ has: page.getByTestId("notification-rule-description") })
+    .getByTestId("folded-section-header");
 };
 
 const next: (page: Page, name?: string) => Promise<void> = async (
@@ -263,6 +266,7 @@ test.describe("an incident rule, on its Updates step", () => {
     await expect(fold).toHaveAttribute("aria-expanded", "false");
     await expect(choice(page)).toBeHidden();
     // Nothing is set yet, so the line names the choice and no answer.
+    await expect(fold).toContainText(CHOICE);
     await expect(fold).not.toContainText(FULL);
 
     // Under what the rule posts, which is what most people came for.
@@ -365,8 +369,9 @@ test.describe("an incident rule, on its Updates step", () => {
   }) => {
     await page.goto(INCIDENTS_PATH);
     await cardOf(page, "Customer support")
-      .getByRole("button", { name: "Edit", exact: true })
+      .getByRole("button", { name: "More actions", exact: true })
       .click();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
     await expect(dialogOf(page)).toBeVisible();
     await dialogOf(page)
       .getByRole("navigation", { name: "Progress" })
@@ -381,10 +386,11 @@ test.describe("an incident rule, on its Updates step", () => {
     await expect(
       choice(page).getByRole("radio", { name: NONE, exact: true }),
     ).toBeChecked();
-    await choice(page).getByRole("radio", { name: FULL, exact: true }).check();
-    await dialogOf(page)
-      .getByRole("button", { name: "Save Changes", exact: true })
-      .click();
+    await choice(page).getByText(FULL, { exact: true }).click();
+    // An edit is saved from the last step, as every stepped form is.
+    await next(page);
+    await onStep(page, "Video Call");
+    await next(page, "Save Changes");
     await expect(dialogOf(page)).toHaveCount(0);
 
     const { updates }: Recorded = await recorded(page);
@@ -439,6 +445,7 @@ test.describe("a monitor rule, which has no Updates step", () => {
 
     await expect(channelFold).toHaveCount(1);
     await expect(fold).toHaveCount(1);
+    await expect(fold).toContainText(CHOICE);
     await expect(fold).not.toContainText("Channel Name Prefix");
 
     const [channelBox, foldBox, summaryBox]: Array<FrameBox> =
@@ -508,13 +515,18 @@ for (const { language, direction, width } of [
     await newRuleOnDestination(page, {
       path: MONITORS_PATH,
       query: `lang=${language}`,
-      create: words["Create Monitor Notification Rule"]!,
+      // The button's words are put together from the action and the rule's name.
+      create: words["Create {{itemName}}"]!.replace(
+        "{{itemName}}",
+        words["Monitor Notification Rule"]!,
+      ),
       words,
     });
     await expect(page.locator("html")).toHaveAttribute("dir", direction);
 
-    const fold: Locator = choiceFold(page, words[CHOICE]!);
+    const fold: Locator = choiceFold(page);
 
+    await expect(fold).toContainText(words[CHOICE]!);
     await fold.click();
     await choice(page).getByText(words[FIRST_LINES]!, { exact: true }).click();
     await expect(
