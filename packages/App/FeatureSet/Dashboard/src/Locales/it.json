@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} thread più in alto",
   "{{count}} threads above_one": "{{count}} thread più in alto",
   "{{count}} threads below": "{{count}} thread più in basso",
-  "{{count}} threads below_one": "{{count}} thread più in basso"
+  "{{count}} threads below_one": "{{count}} thread più in basso",
+  "Each marker is one site or a group of sites — click to open it.": "Ogni indicatore è un sito o un gruppo di siti — fai clic per aprirlo."
 }

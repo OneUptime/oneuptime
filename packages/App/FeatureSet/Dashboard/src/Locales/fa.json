@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} رشته گفتگو در بالا",
   "{{count}} threads above_one": "{{count}} رشته گفتگو در بالا",
   "{{count}} threads below": "{{count}} رشته گفتگو در پایین",
-  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین"
+  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین",
+  "Each marker is one site or a group of sites — click to open it.": "هر نشانگر یک سایت یا گروهی از سایت‌ها است — برای باز کردنش کلیک کنید."
 }

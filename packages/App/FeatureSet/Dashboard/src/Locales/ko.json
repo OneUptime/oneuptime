@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "위에 스레드 {{count}}개",
   "{{count}} threads above_one": "위에 스레드 {{count}}개",
   "{{count}} threads below": "아래에 스레드 {{count}}개",
-  "{{count}} threads below_one": "아래에 스레드 {{count}}개"
+  "{{count}} threads below_one": "아래에 스레드 {{count}}개",
+  "Each marker is one site or a group of sites — click to open it.": "마커 하나가 사이트 하나 또는 사이트 그룹 하나입니다. 클릭하면 열립니다."
 }

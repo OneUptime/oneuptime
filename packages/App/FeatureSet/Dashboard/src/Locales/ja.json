@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "上のスレッド {{count}} 件",
   "{{count}} threads above_one": "上のスレッド {{count}} 件",
   "{{count}} threads below": "下のスレッド {{count}} 件",
-  "{{count}} threads below_one": "下のスレッド {{count}} 件"
+  "{{count}} threads below_one": "下のスレッド {{count}} 件",
+  "Each marker is one site or a group of sites — click to open it.": "各マーカーは 1 つのサイトまたはサイトのグループを表します — クリックすると開きます。"
 }

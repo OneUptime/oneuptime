@@ -50,6 +50,30 @@ function readCode(...relativeParts: Array<string>): string {
   );
 }
 
+const DIVIDED_BY_THE_ZOOM: RegExp = /\/ zoom\b/;
+
+/*
+ * What the page's map and the Network Map widget are both drawn with
+ * (#22004): the outlines and which of them a frame calls for, and a marker,
+ * its name and its threads.
+ */
+const MAP_GEOMETRY: Array<string> = [
+  "Components",
+  "NetworkSite",
+  "Geo",
+  "useMapGeometry.ts",
+];
+const MAP_BACKDROP: Array<string> = [
+  "Components",
+  "NetworkSite",
+  "MapBackdrop.tsx",
+];
+const MAP_MARKS: Array<string> = [
+  "Components",
+  "NetworkSite",
+  "SiteMapMarks.tsx",
+];
+
 /*
  * ModelDetail builds the API `select` purely from the keys each field
  * declares. The Coordinates row declares only latitude but renders both, so
@@ -775,8 +799,11 @@ describe("SiteGeoMap", () => {
     "SiteGeoMap.tsx",
   );
 
+  const geometry: string = readCode(...MAP_GEOMETRY);
+  const marks: string = readCode(...MAP_MARKS);
+
   test("the async load has a rendered pending state", () => {
-    expect(source).toContain("overviewFeatures === null ?");
+    expect(source).toContain("geometry.outlines === null ?");
     expect(source).toContain('data-testid="site-geo-map-skeleton"');
   });
 
@@ -788,25 +815,29 @@ describe("SiteGeoMap", () => {
    */
   test("the detail tier is fetched only once the map is zoomed in", () => {
     expect(source).toContain(
+      "const geometry: MapGeometry = useMapGeometry(viewport);",
+    );
+    expect(geometry).toContain(
       "const needsDetail: boolean = shouldUseDetailGeometry(viewport);",
     );
-    expect(source).toContain(
-      squash("if (!needsDetail || detailFeatures) { return; }"),
+    // Its lakes with it.
+    for (const tier of ["detail", "detailLakes"]) {
+      expect(geometry).toContain(
+        squash(`useGeometryTier( "${tier}", needsDetail, )`),
+      );
+    }
+    // Neither before they are wanted nor twice.
+    expect(geometry).toContain(
+      squash("if (!isWanted || features) { return undefined; }"),
     );
   });
 
   test("the overview stays on screen while the detail tier loads", () => {
     // An upgrade in place — never a blank map waiting on a 500 KB fetch.
-    expect(source).toContain(
-      squash(
-        "const isDrawingDetail: boolean = Boolean(needsDetail && detailFeatures);",
-      ),
+    expect(geometry).toContain(
+      "const isDetailed: boolean = needsDetail && Boolean(detail?.length);",
     );
-    expect(source).toContain(
-      squash(
-        "const features: Array<GeometryFeature> | null = isDrawingDetail ? detailFeatures : overviewFeatures;",
-      ),
-    );
+    expect(geometry).toContain("outlines: isDetailed ? detail : overview,");
   });
 
   /*
@@ -819,23 +850,25 @@ describe("SiteGeoMap", () => {
   test("the re-frame and popover reset are keyed on pin geometry, not array identity", () => {
     /*
      * The chain that has to hold, link by link: fingerprint -> pins ->
-     * fitted frame -> the effect that applies it. Break any link and the
-     * 60-second poll re-frames the map, because it hands over a new array
-     * every minute whether or not a single site moved.
+     * fitted frame -> the effect that goes back to it. Break any link and
+     * the 60-second poll re-frames the map, because it hands over a new
+     * array every minute whether or not a single site moved.
      */
     expect(source).toContain("return mapPinFingerprint(props.sites);");
     expect(source).toContain(
       squash("return buildPins(sitesRef.current); }, [pinFingerprint]);"),
     );
     expect(source).toContain(
-      squash("return fitViewportToPoints(pins); }, [pins]);"),
+      squash("return fitViewportToMarkers({ points: pins, box: box,"),
     );
+    expect(source).toContain(squash("}); }, [pins, box, props.mode]);"));
 
     const reframe: string = source
-      .split("setViewport(fittedViewport);")[1]!
+      .split("if (!isModeChange) {")[1]!
       .split("]);")[0]!;
-    expect(reframe).toContain("setOpenCluster(null);");
-    expect(reframe).toContain("}, [fittedViewport");
+    expect(reframe).toContain("setMovedViewport(null);");
+    expect(reframe).toContain("setOpenMarkerKey(null);");
+    expect(reframe).toContain("}, [pins, props.mode");
   });
 
   /*
@@ -858,7 +891,9 @@ describe("SiteGeoMap", () => {
   });
 
   test("a drag that ends on a marker does not drill into it", () => {
-    expect(source).toContain(squash("if (suppressClick.current) { return; }"));
+    expect(source).toContain(
+      squash("if (!suppressClick.current) { activate(event.currentTarget); }"),
+    );
   });
 
   /*
@@ -897,20 +932,23 @@ describe("SiteGeoMap", () => {
     );
   });
 
-  test("marker geometry is divided by the zoom", () => {
+  test("what is not geography is sized in screen units", () => {
     /*
-     * Marker sizing moved into the view model when markers stopped being
-     * only proximity clusters, but the conversion still has to happen: a
-     * radius chosen in SCREEN units is meaningless until it is expressed in
-     * the viewBox units the SVG actually draws in.
+     * A radius, a stroke or a font size chosen in SCREEN units is
+     * meaningless until it is expressed in the units of the world the SVG
+     * draws in: divided by how many screen units one of those takes in this
+     * frame and this box.
      */
-    expect(source).toContain(
-      squash("screenLengthToViewportLength( marker.screenRadius, viewport, )"),
-    );
-    expect(source).toContain("strokeWidth={0.6 / zoom}");
-    expect(source).toContain("strokeWidth={(hasCount ? 2.5 : 2) / zoom}");
+    expect(source).toContain("const scale: number = mapScale(viewport, box);");
+    expect(marks).toContain("r={(marker.screenRadius + outset) / scale}");
+    expect(marks).toContain("strokeWidth: (hasCount ? 2.5 : 2) / scale,");
     // The name labels are UI too — they must not grow with the map.
-    expect(source).toContain("fontSize={LABEL_FONT_SIZE / zoom}");
+    expect(marks).toContain("fontSize={LABEL_FONT_SIZE / scale}");
+    expect(readCode(...MAP_BACKDROP)).toContain("strokeWidth={0.6 / scale}");
+    // The zoom is how deep the reader is, and no size of anything.
+    expect(readCode("Components", "NetworkSite", "SiteGeoMap.tsx")).not.toMatch(
+      DIVIDED_BY_THE_ZOOM,
+    );
   });
 
   /*
@@ -919,9 +957,14 @@ describe("SiteGeoMap", () => {
    */
   test("wheel zoom uses a native non-passive listener", () => {
     expect(source).toContain(
-      'element.addEventListener("wheel", onWheel, { passive: false });',
+      'mapElement.addEventListener("wheel", onWheel, { passive: false });',
     );
     expect(source).toContain("event.preventDefault();");
+    /*
+     * Added when the map's box appears: a level without coordinates draws
+     * the empty state first, and its map would never have zoomed.
+     */
+    expect(source).toContain("}, [mapElement, changeViewport]);");
   });
 
   /*
@@ -938,7 +981,7 @@ describe("SiteGeoMap", () => {
   test("markers are drawn from the collision layout, not from raw positions", () => {
     expect(source).toContain(
       squash(
-        "const placedMarkers: Array<PlacedMapMarker> = useMemo(() => { return layoutMapMarkers(markers, zoom); }, [markers, zoom]);",
+        "const placedMarkers: Array<PlacedMapMarker> = useMemo(() => { return layoutMapMarkers(markers, scale); }, [markers, scale]);",
       ),
     );
     expect(source).toContain(
@@ -956,7 +999,7 @@ describe("SiteGeoMap", () => {
    */
   test("labels are placed against the drawn positions", () => {
     expect(source).toContain(
-      squash("return resolveMarkerLabels(placedMarkers, zoom, {"),
+      squash("return resolveMarkerLabels(placedMarkers, scale, {"),
     );
     // Nothing draws off the un-laid-out list any more.
     expect(source).not.toContain(squash("resolveMarkerLabels(markers,"));
@@ -978,7 +1021,7 @@ describe("SiteGeoMap", () => {
     expect(source).toContain(squash("allowLabelThreads: props.isUnitLevel,"));
     // Re-resolved when the level changes, or the names would go stale.
     expect(source).toContain(
-      squash("}, [placedMarkers, zoom, props.isUnitLevel]);"),
+      squash("}, [placedMarkers, scale, props.isUnitLevel, openingFrame]);"),
     );
     // The map is told; it does not decide for itself.
     expect(source).toContain("isUnitLevel: boolean;");
@@ -988,68 +1031,23 @@ describe("SiteGeoMap", () => {
   });
 
   /*
-   * The collision pass reserves a box at an exact offset and hands it back
-   * on the placement. A renderer that computed its own offset instead would
-   * be free to draw the name somewhere that pass never checked — which is
-   * worse than having no collision pass at all, because the overlap would
-   * then look deliberate. So the map must draw at marker + offset / zoom and
-   * nowhere else, and there must be no second copy of the gap constant here
-   * to drift away from the one the pass measured with.
-   */
-  test("names are drawn at the offset the collision pass reserved", () => {
-    expect(source).toContain(
-      squash("x={marker.x + labelPlacement.offsetX / zoom}"),
-    );
-    expect(source).toContain(
-      squash("y={marker.y + labelPlacement.offsetY / zoom}"),
-    );
-    expect(source).toContain(squash("textAnchor={labelPlacement.textAnchor}"));
-    // No re-derived geometry: the gap constant is not even imported.
-    expect(
-      readCode("Components", "NetworkSite", "SiteGeoMap.tsx"),
-    ).not.toContain("LABEL_GAP");
-  });
-
-  /*
-   * The other half of the reservation. The collision pass sizes each box
-   * from LABEL_FONT_SIZE and a per-character width measured at weight 600;
-   * painting the name lighter or smaller than that is safe, but heavier or
-   * larger draws outside the box the pass approved — an overlap that then
-   * looks deliberate. The widget suite pins the same two values.
-   */
-  test("names are painted at the size and weight their box was measured for", () => {
-    const labelText: string = source
-      .split("textAnchor={labelPlacement.textAnchor}")[1]!
-      .split("{marker.label}")[0]!;
-
-    expect(labelText).toContain("fontSize={LABEL_FONT_SIZE / zoom}");
-    expect(labelText).toContain("fontWeight={600}");
-    // The shared constant or nothing — a second literal is how they drift.
-    expect(labelText).not.toContain("fontSize={10");
-  });
-
-  /*
-   * A name moved off its marker without saying so is the same lie a
-   * displaced marker would be. The thread is the whole licence for pushing
-   * it — and a name still sitting against its marker must not get one,
-   * because a thread nobody can see is ink for nothing.
+   * The names are drawn by SiteMapMarks, whose pins are the widget's too
+   * (NetworkMapWidgetInvariants): at the offset, the size and the weight the
+   * collision pass measured. The thread to a name pushed off its marker is a
+   * position line like the marker's own anchor thread is, so it answers to
+   * the same switch (issue #3432) — but only to that switch, or a pushed
+   * name goes back to floating unattached.
    */
   test("a pushed name keeps a thread back to its marker", () => {
-    /*
-     * The thread is a position line like the marker's own anchor thread is,
-     * so it answers to the same switch (issue #3432) — but only to that
-     * switch. Nothing else here may gate it, or a pushed name goes back to
-     * floating unattached.
-     */
-    expect(source).toContain(
-      squash("{layers.positionLines && labelPlacement.leaderLine ? ("),
+    const names: string = source.split("<MarkerName")[1]!.split("/>")[0]!;
+
+    expect(names).toContain("placement={placement}");
+    expect(names).toContain(
+      squash(
+        "threadInk={ layers.positionLines ? labelThreadInk(inkPlan.labelThreads, emphasis) : null }",
+      ),
     );
-    expect(source).toContain(
-      squash("x1={ marker.x + labelPlacement.leaderLine.x1 / zoom }"),
-    );
-    expect(source).toContain(
-      squash("y2={ marker.y + labelPlacement.leaderLine.y2 / zoom }"),
-    );
+    expect(marks).toContain("placement.leaderLine && threadInk ? (");
   });
 
   /*
@@ -1086,10 +1084,15 @@ describe("SiteGeoMap", () => {
       .split('data-testid="site-geo-map-position-lines"')[1]!
       .split("</g>")[0]!;
     expect(leaders).toContain("return marker.needsLeaderLine;");
-    expect(leaders).toContain("x1={marker.anchorX}");
-    expect(leaders).toContain("y1={marker.anchorY}");
-    expect(leaders).toContain("x2={marker.x}");
-    expect(leaders).toContain("y2={marker.y}");
+    expect(leaders).toContain("<MarkerThread marker={marker}");
+
+    const thread: string = marks
+      .split("export const MarkerThread:")[1]!
+      .split("export interface MarkerNameProps")[0]!;
+    expect(thread).toContain("x1={marker.anchorX}");
+    expect(thread).toContain("y1={marker.anchorY}");
+    expect(thread).toContain("x2={marker.x}");
+    expect(thread).toContain("y2={marker.y}");
   });
 
   test("the leader lines are explained, and only when there are some", () => {
@@ -1111,12 +1114,13 @@ describe("SiteGeoMap", () => {
    * here is how they drift apart.
    */
   test("the container square is drawn from the shared factor", () => {
-    expect(source).toContain(
-      "const side: number = radius * CONTAINER_SIDE_FACTOR;",
-    );
-    expect(
+    expect(marks).toContain("marker.screenRadius * CONTAINER_SIDE_FACTOR");
+    for (const code of [
+      marks,
       readCode("Components", "NetworkSite", "SiteGeoMap.tsx"),
-    ).not.toContain("* 1.78");
+    ]) {
+      expect(code).not.toContain("1.78");
+    }
   });
 });
 
@@ -1170,8 +1174,8 @@ describe("SiteGeoMap draws the site links", () => {
     const memo: string = source
       .split("const linkLines: Array<DrawableMapLink> = useMemo(")[1]!
       .split("]);")[0]!;
-    expect(memo).toContain("zoom: zoom,");
-    expect(memo).toContain("[props.links, placedMarkers, zoom");
+    expect(memo).toContain("zoom: scale,");
+    expect(memo).toContain("[props.links, placedMarkers, scale");
   });
 
   /*
@@ -1181,7 +1185,7 @@ describe("SiteGeoMap draws the site links", () => {
    */
   test("a link with no monitor is dashed, never dropped", () => {
     expect(source).toContain(
-      squash("link.hasMonitor ? undefined : `${5 / zoom} ${4 / zoom}`"),
+      squash("link.hasMonitor ? undefined : `${5 / scale} ${4 / scale}`"),
     );
     // No filter, anywhere, on whether a link carries a status.
     expect(code).not.toContain("link.monitorStatus ?");
@@ -1247,7 +1251,7 @@ describe("SiteGeoMap draws the site links", () => {
    */
   test("the lines are drawn at every zoom, gated only on the reader's switch", () => {
     expect(code).toContain(
-      '</g> { } {layers.links ? ( <g data-testid="site-geo-map-links"> {linkLines.map(',
+      '{ } {layers.links ? ( <g data-testid="site-geo-map-links"> {linkLines.map(',
     );
     // Up to the position-line group, which is the next layer on the map.
     const group: string = code
@@ -1258,7 +1262,7 @@ describe("SiteGeoMap draws the site links", () => {
     expect(group).not.toContain("needsDetail");
     expect(group).not.toContain("needsLeaderLine");
     // The hit area is never quietened — a calm line is still a target.
-    expect(group).toContain('stroke="transparent" strokeWidth={12 / zoom}');
+    expect(group).toContain('stroke="transparent" strokeWidth={12 / scale}');
   });
 
   /*
@@ -1285,22 +1289,22 @@ describe("SiteGeoMap draws the site links", () => {
  * heavy as the borders they sit inside, lines drawn over the coarse outlines
  * they do not match, or 111 KB fetched by every viewer who never zooms.
  */
-describe("SiteGeoMap draws the state and province lines", () => {
-  const source: string = readSource(
-    "Components",
-    "NetworkSite",
-    "SiteGeoMap.tsx",
-  );
-  const code: string = readCode("Components", "NetworkSite", "SiteGeoMap.tsx");
+describe("the maps draw the state and province lines, and the lakes", () => {
+  const geometry: string = readCode(...MAP_GEOMETRY);
+  const backdrop: string = readCode(...MAP_BACKDROP);
+
+  // What a layer of the backdrop is drawn as, from its test id to its end.
+  const layerOf: (testId: string) => string = (testId: string): string => {
+    return backdrop.split(`data-testid="${testId}"`)[1]!.split("</g>")[0]!;
+  };
 
   test("the lines are fetched only once the map is zoomed in", () => {
-    expect(source).toContain(
+    expect(geometry).toContain(
       "const needsSubdivisions: boolean = shouldUseSubdivisionGeometry(viewport);",
     );
-    expect(source).toContain(
-      squash("if (!needsSubdivisions || subdivisionFeatures) { return; }"),
+    expect(geometry).toContain(
+      squash('useGeometryTier( "subdivisions", needsSubdivisions, )'),
     );
-    expect(source).toContain('loadGeometryFeatures("subdivisions")');
   });
 
   /*
@@ -1310,10 +1314,8 @@ describe("SiteGeoMap draws the state and province lines", () => {
    * supposed to stop on.
    */
   test("the lines wait for the outlines they belong inside", () => {
-    expect(source).toContain(
-      squash(
-        "const subdivisions: Array<GeometryFeature> = needsSubdivisions && isDrawingDetail && subdivisionFeatures ? subdivisionFeatures : [];",
-      ),
+    expect(geometry).toContain(
+      "subdivisions: (needsSubdivisions && isDetailed && subdivisions) || [],",
     );
   });
 
@@ -1323,10 +1325,21 @@ describe("SiteGeoMap draws the state and province lines", () => {
    * wedges.
    */
   test("the lines are stroked, never filled", () => {
-    const layer: string = source
-      .split('data-testid="site-geo-map-subdivisions"')[1]!
-      .split("</g>")[0]!;
-    expect(layer).toContain('fill="none"');
+    expect(layerOf("site-map-subdivisions")).toContain('fill="none"');
+  });
+
+  /*
+   * A lake is drawn in what the map lies on, so it reads as a hole in the
+   * land: a blue one would be the one color on the map that is no status.
+   */
+  test("a lake is water, and its islands are land", () => {
+    const lakes: string = layerOf("site-map-lakes");
+
+    expect(backdrop).toContain(
+      'const WATER_COLOR: string = "var(--ou-surface-primary, #ffffff)";',
+    );
+    expect(lakes).toContain("fill={WATER_COLOR}");
+    expect(lakes).toContain('fillRule="evenodd"');
   });
 
   /*
@@ -1335,45 +1348,42 @@ describe("SiteGeoMap draws the state and province lines", () => {
    * matter stop being the ones that read.
    */
   test("the lines are quieter than the country borders they sit inside", () => {
-    expect(source).toContain("strokeWidth={0.4 / zoom}");
-    expect(source).toContain("strokeOpacity={0.55}");
-
-    const outlineWidth: number = 0.6;
-    const outlineOpacity: number = 0.8;
-    expect(0.4).toBeLessThan(outlineWidth);
-    expect(0.55).toBeLessThan(outlineOpacity);
+    const land: string = backdrop.split(
+      '<g data-testid="site-map-subdivisions"',
+    )[0]!;
+    expect(land).toContain("strokeWidth={0.6 / scale} strokeOpacity={0.8}");
+    expect(layerOf("site-map-subdivisions")).toContain(
+      "strokeWidth={0.4 / scale} strokeOpacity={0.55}",
+    );
+    expect(layerOf("site-map-lakes")).toContain(
+      "strokeWidth={0.4 / scale} strokeOpacity={0.5}",
+    );
   });
 
   /*
-   * Divided by the zoom, like every other stroke on this map. A line that
-   * scaled with the map would be a hairline at the zoom it appears at and a
-   * grey band at the zoom somebody uses to tell two sites apart.
+   * Paint order: over the land, the lakes last, so that a border through a
+   * lake ends at its shore, and all of it under the links and the markers. A
+   * border drawn on top of a marker reads as a line through that site.
    */
-  test("the lines stay the same weight on screen at every zoom", () => {
-    const layer: string = code
-      .split('data-testid="site-geo-map-subdivisions"')[1]!
-      .split("</g>")[0]!;
-    expect(layer).toContain("/ zoom");
-    expect(layer).not.toMatch(/strokeWidth=\{[\d.]+\}/);
-  });
-
-  /*
-   * Paint order: over the land, under the links and the markers. A border
-   * drawn on top of a marker reads as a line through that site.
-   */
-  test("the lines are painted over the land and under everything else", () => {
-    const land: number = source.indexOf("{(features || []).map(");
-    const lines: number = source.indexOf(
-      'data-testid="site-geo-map-subdivisions"',
+  test("the backdrop is under everything else, its lakes over its borders", () => {
+    const land: number = backdrop.indexOf("fill={LAND_COLOR}");
+    const lines: number = backdrop.indexOf(
+      'data-testid="site-map-subdivisions"',
     );
-    const links: number = source.indexOf('data-testid="site-geo-map-links"');
-    const markers: number = source.indexOf(
-      "placedMarkers.map((marker: PlacedMapMarker)",
-    );
+    const lakes: number = backdrop.indexOf('data-testid="site-map-lakes"');
 
     expect(land).toBeGreaterThan(-1);
     expect(lines).toBeGreaterThan(land);
-    expect(links).toBeGreaterThan(lines);
+    expect(lakes).toBeGreaterThan(lines);
+
+    const map: string = readCode("Components", "NetworkSite", "SiteGeoMap.tsx");
+    const under: number = map.indexOf("<MapBackdrop");
+    const links: number = map.indexOf('data-testid="site-geo-map-links"');
+    const markers: number = map.indexOf(
+      "placedMarkers.map((marker: PlacedMapMarker)",
+    );
+    expect(under).toBeGreaterThan(-1);
+    expect(links).toBeGreaterThan(under);
     expect(markers).toBeGreaterThan(links);
   });
 
@@ -1382,27 +1392,28 @@ describe("SiteGeoMap draws the state and province lines", () => {
    * drill-in on the marker under the pointer, and a <title> on it would put
    * "India" in front of somebody hovering their own site.
    */
-  test("the lines cannot be hovered, clicked or read out", () => {
-    const layer: string = source
-      .split('data-testid="site-geo-map-subdivisions"')[1]!
-      .split("</g>")[0]!;
-    expect(layer).toContain('aria-hidden="true"');
-    expect(layer).toContain('pointerEvents: "none"');
-    expect(layer).not.toContain("<title>");
-    expect(layer).not.toContain("onClick");
+  test("neither can be hovered, clicked or read out", () => {
+    expect(backdrop).toContain(
+      '<g aria-hidden="true" data-testid="site-map-backdrop">',
+    );
+    for (const testId of ["site-map-subdivisions", "site-map-lakes"]) {
+      const layer: string = layerOf(testId);
+      expect(layer).toContain('pointerEvents: "none"');
+      expect(layer).not.toContain("<title>");
+      expect(layer).not.toContain("onClick");
+    }
   });
 
   /*
-   * Backdrop, not data — the same call the outlines make. A failed chunk
-   * fetch must leave the markers on the map rather than take the map down
-   * with it.
+   * Backdrop, not data — whichever outlines they are. A failed chunk fetch
+   * must leave the markers on the map rather than take the map down with it.
    */
   test("a failed fetch still leaves a map", () => {
-    const effect: string = code
-      .split('loadGeometryFeatures("subdivisions")')[1]!
-      .split("}, [needsSubdivisions")[0]!;
+    const effect: string = geometry
+      .split("loadGeometryFeatures(tier)")[1]!
+      .split("}, [tier")[0]!;
     expect(effect).toContain(".catch(() => {");
-    expect(effect).not.toContain("setError");
+    expect(effect).toContain("setFeatures(NO_FEATURES);");
     expect(effect).not.toContain("throw");
   });
 });
@@ -1551,6 +1562,7 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
     "SiteGeoMap.tsx",
   );
   const code: string = readCode("Components", "NetworkSite", "SiteGeoMap.tsx");
+  const marks: string = readCode(...MAP_MARKS);
 
   /*
    * The decisions live in the react-free module so they can be unit-tested
@@ -1568,11 +1580,11 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
       "positionLineInk",
       "labelThreadInk",
       "linkInk",
-      "positionAnchorDot",
       "buildMapAdjacency",
     ]) {
       expect([helper, source.includes(helper)]).toEqual([helper, true]);
     }
+    expect(marks).toContain("positionAnchorDot");
   });
 
   /*
@@ -1597,22 +1609,23 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
    * back exactly the old numbers.
    */
   test("no line layer carries a hard-coded stroke weight any more", () => {
-    const positionLines: string = code
-      .split('data-testid="site-geo-map-position-lines"')[1]!
-      .split("</g>")[0]!;
-    expect(positionLines).toContain("strokeWidth={ink.haloWidth / zoom}");
-    expect(positionLines).toContain("strokeWidth={ink.width / zoom}");
-    expect(positionLines).not.toMatch(/strokeWidth=\{[\d.]+ \/ zoom\}/);
+    expect(code).toContain(
+      squash("ink={positionLineInk( inkPlan.positionLines, emphasis, )}"),
+    );
+    // Both threads are one kind of line, and it has no weight of its own.
+    const line: string = marks
+      .split("const HaloedLine:")[1]!
+      .split("interface ShapeLook")[0]!;
+    expect(line).toContain("strokeWidth={props.ink.haloWidth / props.scale}");
+    expect(line).toContain("strokeWidth={props.ink.width / props.scale}");
+    expect(line).not.toMatch(/strokeWidth=\{[\d.]+ \/ props\.scale\}/);
+    expect(marks.split("<HaloedLine ").length - 1).toBe(2);
 
     const links: string = code
       .split('data-testid="site-geo-map-links"')[1]!
       .split("{ } {layers.positionLines ? (")[0]!;
-    expect(links).toContain("strokeWidth={ink.haloWidth / zoom}");
-    expect(links).toContain("strokeWidth={ink.width / zoom}");
-
-    // The label thread reads the same way, off its own ink.
-    expect(source).toContain("strokeWidth={threadInk.haloWidth / zoom}");
-    expect(source).toContain("strokeWidth={threadInk.width / zoom}");
+    expect(links).toContain("strokeWidth={ink.haloWidth / scale}");
+    expect(links).toContain("strokeWidth={ink.width / scale}");
   });
 
   /*
@@ -1621,13 +1634,13 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
    * the end of a hairline, which reads as a marker of its own.
    */
   test("the anchor dot is sized from its own thread", () => {
-    expect(source).toContain(
+    expect(marks).toContain(
       squash(
         "const dot: { radius: number; haloRadius: number } = positionAnchorDot(ink);",
       ),
     );
-    expect(source).toContain("r={dot.haloRadius / zoom}");
-    expect(source).toContain("r={dot.radius / zoom}");
+    expect(marks).toContain("r={dot.haloRadius / scale}");
+    expect(marks).toContain("r={dot.radius / scale}");
   });
 
   /*
@@ -1635,7 +1648,7 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
    * when it is pointed at — decided by the ink, never re-derived here.
    */
   test("a thread's colour follows its ink", () => {
-    expect(source).toContain(
+    expect(marks).toContain(
       squash(
         "const color: string = ink.isColored ? SITE_HEALTH_COLORS[marker.health] : QUIET_LINE_COLOR;",
       ),
@@ -1651,7 +1664,7 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
     expect(source).toContain("interface HoveredTarget {");
     expect(source).toContain("markerKey: string | null;");
     expect(source).toContain("linkKey: string | null;");
-    expect(source).toContain(squash("markerKey: key, linkKey: null,"));
+    expect(source).toContain(squash("markerKey: marker.key, linkKey: null,"));
   });
 
   /*
@@ -1703,7 +1716,9 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
     expect(markerGroup).toContain('role="button"');
     expect(markerGroup).toContain("tabIndex={0}");
     expect(markerGroup).toContain("aria-label={marker.tooltip}");
-    expect(markerGroup).toContain("opacity={opacityForRole(emphasis)}");
+    expect(markerGroup).toContain(
+      "opacity={opacityForRole(roleOfMarker(marker))}",
+    );
     // No display/visibility gate, and no pointer-events opt-out.
     expect(markerGroup).not.toContain("display:");
     expect(markerGroup).not.toContain("visibility");
@@ -1711,10 +1726,14 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
   });
 
   test("every layer that fades also transitions, so a crossed pointer does not flash", () => {
-    expect(
-      source.split("transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`")
-        .length - 1,
-    ).toBeGreaterThanOrEqual(3);
+    expect(source).toContain(
+      "transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`",
+    );
+    // The links, the threads and the names; a marker has a cursor besides.
+    expect(code.split("style={EMPHASIS_TRANSITION}").length - 1).toBe(3);
+    expect(code).toContain("...EMPHASIS_TRANSITION,");
+    // And nothing fades without it.
+    expect(code.split("opacity={opacityForRole(").length - 1).toBe(4);
   });
 
   /*
@@ -1772,6 +1791,8 @@ describe("SiteGeoMap calms its ink rather than hiding it", () => {
     expect(source).toContain('data-testid="site-geo-map-hover-card"');
     expect(source).toContain(squash("{hoverText.title}"));
     expect(source).toContain(squash('{hoverText.detail.join(" · ")}'));
+    // A marker that stands for places lists them, as the widget's does.
+    expect(source).toContain("<SiteMarkerCard sites={hovered.sites} />");
   });
 });
 
@@ -1865,18 +1886,21 @@ describe("SiteGeoMap lets the reader switch layers off", () => {
   /*
    * The panel floats over the map it is about, so touching the map has to
    * dismiss it — otherwise it sits over the markers somebody just dragged
-   * into view and they have to go back and close it.
+   * into view and they have to go back and close it. A press outside it is
+   * LayeredPopover's to notice; a wheel or a key is the map's.
    */
   test("touching the map dismisses the panel", () => {
-    const down: string = source
-      .split("const onPointerDown:")[1]!
-      .split("const onPointerMove:")[0]!;
-    expect(down).toContain("setIsLayerPanelOpen(false);");
+    const panel: string = source
+      .split("{isLayerPanelOpen ? (")[1]!
+      .split('data-testid="site-geo-map-layers-panel"')[0]!;
+    expect(panel).toContain("<LayeredPopover anchorRef={layersButtonRef}");
+    expect(panel).toContain(
+      squash("onClose={() => { setIsLayerPanelOpen(false); }}"),
+    );
     const change: string = source
-      .split(
-        "const changeViewport: (next: MapViewport) => void = useCallback(",
-      )[1]!
-      .split("[],")[0]!;
+      .split("const closeOverlays: () => void = useCallback(")[1]!
+      .split("[]")[0]!;
     expect(change).toContain("setIsLayerPanelOpen(false);");
+    expect(source).toContain(squash("moveViewport(next); closeOverlays();"));
   });
 });

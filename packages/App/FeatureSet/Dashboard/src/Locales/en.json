@@ -70624,5 +70624,6 @@
   "{{count}} threads above": "{{count}} threads above",
   "{{count}} threads above_one": "{{count}} thread above",
   "{{count}} threads below": "{{count}} threads below",
-  "{{count}} threads below_one": "{{count}} thread below"
+  "{{count}} threads below_one": "{{count}} thread below",
+  "Each marker is one site or a group of sites — click to open it.": "Each marker is one site or a group of sites — click to open it."
 }
