@@ -329,9 +329,8 @@ test.describe("the bell, by whose work waits", () => {
       "Refunds take longer than a day to arrive",
       "Warehouse sync is four hours behind",
     ]);
-    await expect(page.getByTestId("current-search")).toHaveText(
-      "?view=waiting-for-others",
-    );
+    // Kept in the address, for a reload and for whoever it is sent to.
+    expect(new URL(page.url()).search).toBe("?view=waiting-for-others");
 
     // Another line of the bell, while the list is open: that line's view.
     await bell.click();
@@ -340,7 +339,7 @@ test.describe("the bell, by whose work waits", () => {
 
     await view(page, "all").click();
     await expect(rowTitles(page)).toHaveCount(6);
-    await expect(page.getByTestId("current-search")).toHaveText("");
+    expect(new URL(page.url()).search).toBe("");
   });
 
   test("the list's views fit a phone and a desktop, in long words and right to left", async ({
@@ -367,22 +366,32 @@ test.describe("the bell, by whose work waits", () => {
           "waiting-for-others",
         ]) {
           const button: Locator = view(page, each);
+          const what: string = `${each} at ${width}px, ${look.label}`;
 
-          await expectDrawnWhole(
-            button,
-            `${each} at ${width}px, ${look.label}`,
-          );
-          expect(
-            contrastOf(
-              await styleOf(button, "color"),
-              await colorBehind(button),
-            ),
-            `${each} at ${width}px, ${look.label}`,
-          ).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+          // Soft, so that one run names every language and width that fails.
+          await expect.soft(button, what).toBeInViewport({ ratio: 1 });
+          expect
+            .soft(
+              await button.evaluate((element: Element): boolean => {
+                return element.scrollWidth > element.clientWidth;
+              }),
+              `${what}: its words cut off`,
+            )
+            .toBe(false);
+          expect
+            .soft(
+              contrastOf(
+                await styleOf(button, "color"),
+                await colorBehind(button),
+              ),
+              what,
+            )
+            .toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
         }
 
         await expectNoSidewaysScroll(page, {
           message: `the list at ${width}px, ${look.label}`,
+          soft: true,
         });
 
         if (width !== 768) {
