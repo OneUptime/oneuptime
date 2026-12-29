@@ -293,6 +293,12 @@ next, and how to change it last.
   the button said Resolve while the track beside it showed that state as next (#16340). Every header
   takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
   by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
+- **A state is offered where it fits.** A state of the project's own can be only for the alerts or
+  incidents with certain labels: the steps of a certificate's renewal were buttons on a full disk's
+  alert too (#13775). Every place that moves a record, or picks the state of a new one, offers the
+  ones that fit its labels (`StateLabelsUtil`) and keeps the one it is in, and a bulk change names
+  what it left and why. Filters, charts and settings that name a state for later list them all.
+  Enforced by [StatesForLabelsGuard](../../packages/App/Tests/Dashboard/StatesForLabelsGuard.test.ts).
 - **Raw IDs go in a small copy line, not the grid.** A record's own ID and when it was created sit in
   one "ID" line under the other fields, with a copy button. Every record's own page ends its first
   details card with that line, saying who created the record and who last modified it: fourteen

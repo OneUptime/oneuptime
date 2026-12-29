@@ -124,6 +124,7 @@ Dra en rad i dess grepp för att flytta den. Den nya ordningen sparas när du sl
 | **Namn**        | Ja            | Minst två tecken. Platshållaren föreslår något i stil med "Investigating".                                                                                                                                                                                     |
 | **Beskrivning** | Nej           | Fri text som förklarar när en incident står i det här tillståndet.                                                                                                                                                                                             |
 | **Färg**        | Ja            | Redan vald när formuläret öppnas: en färg som inget av tillstånden i listan använder än, så att ett nytt tillstånd aldrig får samma röda färg som det ovanför. Välj en annan från raden med namngivna färger (Röd, Orange, Limegrön, Grön, Blågrön, Blå, Indigo, Lila, Magenta, Rosa), eller använd **Anpassad färg** för en exakt varumärkesfärg som `#fd625e`. |
+| **Endast för incidenter med dessa etiketter** | Nej | Under **Fler fält**, för ett tillstånd som du har lagt till. Med etiketter erbjuds tillståndet bara på incidenter som har en av dem; tomt erbjuds det på alla incidenter. Se [Begränsa ett tillstånd till vissa incidenter](#begränsa-ett-tillstånd-till-vissa-incidenter). |
 
 Färgen färgar tillståndets märke och pricken före dess namn i varje tillståndsväljare: deklarations- och mallformulären, massåtgärden **Ändra tillstånd**, rubrikens tillståndsmeny och villkoren i regler och filter. Var och en av de väljarna visar tillstånden i den ordning som den här sidan sätter dem i.
 
@@ -138,6 +139,29 @@ Du kan inte sätta de tre flaggorna från det här formuläret — de hör till 
 
 > [!NOTE]
 > På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra incidentstatusar och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort dem som du har lagt till.
+
+## Begränsa ett tillstånd till vissa incidenter
+
+Vissa steg hör till ett enda slags incident: "Myndigheten underrättad" betyder något för en dataläcka, och ingenting för en långsam sida. Ge ett sådant tillstånd en etikett, så erbjuds det bara på incidenter som har den etiketten.
+
+:::steps
+### Sätt etikett på incidenterna
+
+Den som deklarerar incidenten kan välja etiketten, eller så lägger en regel till den: under **Incidenter → Regler → Etikettregler** kan en regel matcha en incident på dess rubrik, dess allvarlighetsgrad, dess monitorer, deras etiketter eller deras **Monitortyp**. Se [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules).
+
+### Ge tillståndet etiketten
+
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** och redigera tillståndet. Välj under **Fler fält** etiketten i **Endast för incidenter med dessa etiketter**; av flera etiketter behöver en incident bara en. Listan visar nu kolumnen **Erbjuds på** med varje tillstånds etiketter, eller **Alla incidenter** för ett tillstånd utan några.
+:::
+
+En incident utan etiketten erbjuds inte längre tillståndet: inte av knapparna och förloppsindikatorn på dess sida, inte av **Ändra tillstånd** i listan, inte på dess tidslinje och inte i Slack, Microsoft Teams, Mattermost eller mobilappen. En massändring lämnar en sådan incident som den är och säger varför. När du deklarerar en incident erbjuder **Inledande tillstånd** tillståndet så snart du har valt etiketten.
+
+- **De inbyggda tillstånden gäller alla incidenter.** Att bekräfta och lösa, för hand eller automatiskt, fungerar från alla tillstånd.
+- **En incident stannar i det tillstånd den är i**, även om den förlorar etiketten, och går vidare därifrån.
+- **Filter listar fortfarande alla tillstånd**, så att du kan hitta incidenterna i vart och ett av dem.
+- **En episod går efter sina egna etiketter**, som en regel på fliken **Episodregler** kan lägga till. Dess incidenter flyttas med den, vilka etiketter de än har.
+- **Tar du bort etiketten** försvinner den även från tillståndet. Ett tillstånd som blir utan etiketter erbjuds på alla incidenter igen.
+- **Etiketterna avgör vad som erbjuds, inte vad som är tillåtet.** API:et, Terraform och arbetsflöden kan flytta en incident till vilket senare tillstånd som helst. I API:et är etiketterna tillståndets `onlyForLabels`.
 
 ## Ordningen är en verklig begränsning, inte en visningspreferens
 

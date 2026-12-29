@@ -13,6 +13,7 @@ import ServiceLevelObjectiveLabelRule from "../../Models/DatabaseModels/ServiceL
 import TableColumnType from "../../Types/Database/TableColumnType";
 import FilterCondition from "../../Types/Filter/FilterCondition";
 import { JSONObject } from "../../Types/JSON";
+import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import {
   RULE_CRITERIA_SCHEMA_VERSION,
@@ -590,6 +591,7 @@ describe("portable label rule files", () => {
           incidentSeverities: ["Critical"],
           monitors: ["Production API"],
           monitorLabels: ["Service"],
+          monitorType: MonitorType.SSLCertificate,
           monitorNamePattern: "api",
           inheritLabelsFromMonitors: true,
         },
@@ -603,6 +605,7 @@ describe("portable label rule files", () => {
       alertSeverities: ["Critical"],
       monitors: ["Production API"],
       monitorLabels: ["Service"],
+      monitorType: MonitorType.SSLCertificate,
       monitorNamePattern: "api",
       inheritLabelsFromMonitors: true,
     });
@@ -615,17 +618,19 @@ describe("portable label rule files", () => {
     "monitorNamePattern",
     "monitorDescriptionPattern",
     "monitorLabels",
+    "monitorType",
     "monitors",
     "incidentSeverities",
     "inheritLabelsFromMonitors",
   ])(
     "blocks unsupported configured %s instead of broadening a rule",
     (column: string) => {
-      const value: string | boolean | Array<string> = column.endsWith("Pattern")
-        ? "api"
-        : column.startsWith("inherit")
-          ? true
-          : ["API"];
+      const value: string | boolean | Array<string> =
+        column.endsWith("Pattern") || column === "monitorType"
+          ? "API"
+          : column.startsWith("inherit")
+            ? true
+            : ["API"];
       expect(() => {
         parse(
           [{ ...base, [column]: value }],
@@ -642,6 +647,7 @@ describe("portable label rule files", () => {
         {
           ...base,
           monitors: [],
+          monitorType: "",
           monitorNamePattern: "",
           incidentSeverities: [],
           inheritLabelsFromMonitors: false,
@@ -651,6 +657,7 @@ describe("portable label rule files", () => {
       MonitorLabelRule,
     ).items[0]!.json;
     expect(output["monitors"]).toBeUndefined();
+    expect(output["monitorType"]).toBeUndefined();
     expect(output["incidentSeverities"]).toBeUndefined();
     expect(output["inheritLabelsFromMonitors"]).toBeUndefined();
   });

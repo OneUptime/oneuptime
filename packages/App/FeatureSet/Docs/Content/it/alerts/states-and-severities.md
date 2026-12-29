@@ -83,6 +83,29 @@ Portate un avviso in uno stato vostro dall'intestazione dell'avviso. Una volta r
 > [!NOTE]
 > Su OneUptime Cloud, aggiungere o modificare stati e gravità degli avvisi richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare uno stato che avete aggiunto.
 
+## Limitare uno stato ad alcuni avvisi
+
+Alcuni passaggi appartengono a un solo tipo di avviso: «Rinnovo richiesto» significa qualcosa per un certificato in scadenza e nulla per un disco pieno. Date un'etichetta a uno stato del genere e verrà proposto solo sugli avvisi che hanno quell'etichetta.
+
+:::steps
+### Etichettare gli avvisi
+
+Andate in **Avvisi → Regole → Regole etichette** e create una regola. Nel passaggio **Corrispondenza**, scegliete **Solo gli avvisi che soddisfano le condizioni** e impostate la condizione su **Tipo di monitor**, **Uguale a**, **Certificato SSL**. Nel passaggio **Etichette**, scegliete l'etichetta da aggiungere. Una regola può altrettanto bene corrispondere a un singolo monitor o alle etichette di un monitor: vedete [Regole per etichette e proprietari](/docs/configuration/label-and-owner-rules).
+
+### Dare l'etichetta allo stato
+
+Andate in **Avvisi → Impostazioni → Stati e gravità → Stato avviso** e modificate lo stato. Sotto **Altri campi**, scegliete l'etichetta in **Solo per gli avvisi con queste etichette**; se le etichette sono diverse, a un avviso ne basta una. L'elenco mostra ora la colonna **Proposto su** con le etichette di ogni stato, oppure **Tutti gli avvisi** per uno stato che non ne ha.
+:::
+
+A un avviso senza l'etichetta lo stato non viene più proposto: né dai pulsanti e dalla barra di avanzamento della sua pagina, né da **Cambia stato** nell'elenco, né nella sua cronologia, né in Slack, Microsoft Teams, Mattermost o nell'app mobile. Una modifica in blocco lascia un avviso del genere com'è e dice perché. Quando create un avviso, **Stato iniziale** propone lo stato non appena avete scelto l'etichetta.
+
+- **Gli stati integrati valgono per tutti gli avvisi.** Riconoscere e risolvere, a mano o automaticamente, funziona da qualsiasi stato.
+- **Un avviso resta nello stato in cui si trova**, anche se perde l'etichetta, e prosegue da lì.
+- **I filtri elencano ancora tutti gli stati**, così trovate gli avvisi in ognuno di essi.
+- **Un episodio segue le proprie etichette**, che una regola della scheda **Regole degli episodi** può aggiungere. I suoi avvisi cambiano stato con lui, qualunque etichetta abbiano.
+- **Se eliminate l'etichetta**, sparisce anche dallo stato. Uno stato rimasto senza etichette viene di nuovo proposto su tutti gli avvisi.
+- **Le etichette decidono che cosa viene proposto, non che cosa è permesso.** L'API, Terraform e i flussi di lavoro possono portare un avviso in qualsiasi stato successivo. Nell'API, le etichette sono il campo `onlyForLabels` dello stato.
+
 ## L'ordine è obbligatorio
 
 Ogni cambio di stato di un avviso viene confrontato con l'elenco, chiunque lo faccia: la dashboard, Slack, Microsoft Teams, l'API, Terraform, un flusso di lavoro o OneUptime stesso.

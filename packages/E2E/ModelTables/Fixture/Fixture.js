@@ -15,6 +15,9 @@
  *                                                the alerts list, each
  *                                                monitor named once, in
  *                                                Affected Resources
+ *   /dashboard/<project>/alerts/settings/state  Alerts > Settings > Alert
+ *                                                State, a list put in order
+ *                                                by dragging its rows
  *   /dashboard/<project>/monitors               Monitors
  *   /dashboard/<project>/status-pages           Status Pages
  *   /dashboard/<project>/settings/teams         Settings > Teams
@@ -69,6 +72,10 @@
  *                     Website", ... "10.Owner=..."), each monitor's handed
  *                     over in a scrambled order, one label longer than a
  *                     column may grow, five labels on one monitor
+ *   - states=certificates  the project of OneUptime issue #13775: the steps
+ *                     of a certificate's renewal are alert states between
+ *                     Acknowledged and Resolved, for the alerts labelled
+ *                     "certificate" alone, which two more alerts are
  *   - rows=<n>        n more rows on every list (pagination, a long page)
  *   - role=viewer     a member who may read but not create, edit or delete
  *   - role=none       a member whose teams grant nothing beyond what every
@@ -121,6 +128,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import IncidentsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Incidents";
 import AlertsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Alerts";
+import AlertStatesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertState";
 import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Monitors";
 import StatusPagesPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/StatusPages";
 import TeamsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Teams/Index";
@@ -205,6 +213,7 @@ import Search from "Common/Types/BaseDatabase/Search";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { sortLabels } from "Common/Utils/LabelOrder";
+import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -235,6 +244,8 @@ const isNumberedLabels = dataKind === "labels";
  * beside the others' icons, #6740 / #13644).
  */
 const isWithService = params.get("services") === "1";
+// ?states=certificates: alert states for one label alone (#13775).
+const isWithCertificates = params.get("states") === "certificates";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
 /*
  * A list drawn across the window, as the Dashboard draws it: with room for
@@ -318,12 +329,15 @@ const NUMBERED_LABELS = {
   ),
 };
 
+const CERTIFICATE_LABEL = label(6, "certificate", "#0d9488");
+
 const LABELS = [
   label(1, "Production", "#ef4444"),
   label(2, "Payments", "#6366f1"),
   label(3, "EU West", "#10b981"),
   label(4, "Customer facing", "#f59e0b"),
   label(5, "Database", "#0ea5e9"),
+  ...(isWithCertificates ? [CERTIFICATE_LABEL] : []),
   ...(isNumberedLabels ? Object.values(NUMBERED_LABELS) : []),
 ];
 
@@ -749,25 +763,73 @@ const INCIDENT_TIMELINE = INCIDENTS.filter((record) => {
 
 // ---------------------------------------------------------------- alerts
 
-function alertState(index, name, color, flags) {
+// Described as a new project's states are (ou-domain-core's project_defaults).
+function alertState(index, name, description, color, flags) {
   const record = withProject(new AlertState());
   record._id = uuid("45000000", index);
   record.name = name;
+  record.description = description;
   record.color = new Color(color);
   record.order = index;
   record.isCreatedState = Boolean(flags && flags.created);
   record.isAcknowledgedState = Boolean(flags && flags.acknowledged);
   record.isResolvedState = Boolean(flags && flags.resolved);
+  record.onlyForLabels = [];
   return record;
 }
 
-const ALERT_CREATED = alertState(1, "Created", "#ef4444", { created: true });
-const ALERT_ACKNOWLEDGED = alertState(2, "Acknowledged", "#f59e0b", {
-  acknowledged: true,
-});
-const ALERT_RESOLVED = alertState(3, "Resolved", "#10b981", {
-  resolved: true,
-});
+const ALERT_CREATED = alertState(
+  1,
+  "Created",
+  "When an alert is created, it belongs to this state",
+  "#ef4444",
+  { created: true },
+);
+const ALERT_ACKNOWLEDGED = alertState(
+  2,
+  "Acknowledged",
+  "When an alert is acknowledged, it belongs to this state.",
+  "#f59e0b",
+  { acknowledged: true },
+);
+const ALERT_RESOLVED = alertState(
+  3,
+  "Resolved",
+  "When an alert is resolved, it belongs to this state.",
+  "#10b981",
+  { resolved: true },
+);
+
+/*
+ * The steps of a certificate's renewal (?states=certificates), each offered
+ * on the alerts labelled "certificate" alone; the states above are for every
+ * alert, as the built-in ones always are. Resolved stays the last.
+ */
+const CERTIFICATE_STATES = isWithCertificates
+  ? [
+      [
+        "CSR sent to customer",
+        "The customer has our signing request and orders the certificate.",
+        "#8b5cf6",
+      ],
+      [
+        "Certificate received",
+        "The new certificate is here and waits for its change window.",
+        "#3b82f6",
+      ],
+      [
+        "Certificate deployed",
+        "It is on the load balancers; the monitor checks it next.",
+        "#14b8a6",
+      ],
+    ].map(([name, description, color], index) => {
+      const record = alertState(4 + index, name, description, color);
+      record.order = 3 + index;
+      record.onlyForLabels = [CERTIFICATE_LABEL];
+      return record;
+    })
+  : [];
+ALERT_RESOLVED.order = 3 + CERTIFICATE_STATES.length;
 
 function alertSeverity(index, name, color) {
   const record = withProject(new AlertSeverity());
@@ -870,6 +932,25 @@ function alertRecord(index, data) {
 const ALERTS = isEmpty
   ? []
   : [
+      ...(isWithCertificates
+        ? [
+            alertRecord(12, {
+              title: "Certificate of pay.acme-commerce.example ends in 21 days",
+              state: ALERT_ACKNOWLEDGED,
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL],
+              createdAt: "2026-10-16T05:32:00.000Z",
+            }),
+            alertRecord(11, {
+              title:
+                "Certificate of shop.acme-commerce.example ends in 14 days",
+              state: CERTIFICATE_STATES[0],
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL, LABELS[0]],
+              createdAt: "2026-10-16T05:31:00.000Z",
+            }),
+          ]
+        : []),
       alertRecord(10, {
         title: "High Node Memory Utilization",
         state: ALERT_CREATED,
@@ -1339,7 +1420,12 @@ const RECORDS = {
   IncidentOwnerUser: INCIDENT_OWNERS,
   IncidentOwnerTeam: [],
   Alert: ALERTS,
-  AlertState: [ALERT_CREATED, ALERT_ACKNOWLEDGED, ALERT_RESOLVED],
+  AlertState: [
+    ALERT_CREATED,
+    ALERT_ACKNOWLEDGED,
+    ...CERTIFICATE_STATES,
+    ALERT_RESOLVED,
+  ],
   AlertSeverity: [HIGH_ALERT, LOW_ALERT],
   AlertStateTimeline: ALERT_TIMELINE,
   AlertOwnerUser: [],
@@ -1762,6 +1848,12 @@ ModelAPI.updateById = async (options) => {
           }) || record[link];
       }
     }
+    // So are the labels a state is for, which its form writes by their ids.
+    if (options.data && options.data.onlyForLabels) {
+      record.onlyForLabels = options.data.onlyForLabels.map((written) => {
+        return LABELS.find((known) => idOf(known) === idOf(written));
+      });
+    }
   }
 };
 
@@ -1920,6 +2012,27 @@ ModelAPI.create = async (options) => {
 
   RECORDS[tableName].push(model);
   return { data: model };
+};
+
+/*
+ * What a form saves with: a new record is created, and an edited one is
+ * written under its id, with the columns its form sent.
+ */
+ModelAPI.createOrUpdate = async (options) => {
+  if (options.formType === FormType.Create) {
+    return await ModelAPI.create(options);
+  }
+
+  await ModelAPI.updateById({
+    modelType: options.modelType,
+    id: options.model._id,
+    data: Object.fromEntries(
+      Object.entries(options.model).filter(([column, value]) => {
+        return column !== "_id" && value !== undefined;
+      }),
+    ),
+  });
+  return { data: options.model };
 };
 
 /*
@@ -2721,6 +2834,15 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path={`${BASE}/alerts`}
         element={<Shell page={AlertsPage} trail="Alerts" />}
+      />
+      <PageRoute
+        path={`${BASE}/alerts/settings/state`}
+        element={
+          <Shell
+            page={AlertStatesPage}
+            trail="Alerts / Settings / Alert State"
+          />
+        }
       />
       <PageRoute
         path={`${BASE}/alerts/:modelId`}

@@ -70689,6 +70689,7 @@
   "Not dismissed.": "Ikke skjult.",
   "Nothing else needs attention right now": "Intet andet kræver opmærksomhed lige nu",
   "Nothing else needs attention right now.": "Intet andet kræver opmærksomhed lige nu.",
+  "Only for Labels": "Kun til etiketter",
   "Restore {{count}} {{itemsName}}": "Gendan {{count}} {{itemsName}}",
   "Restore {{count}} {{itemsName}}_one": "Gendan {{count}} {{itemName}}",
   "Search by name, description or address": "Søg efter navn, beskrivelse eller adresse",
@@ -70706,5 +70707,15 @@
   "{{count}} {{itemsName}} not restored": "{{count}} {{itemsName}} ikke gendannet",
   "{{count}} {{itemsName}} not restored_one": "{{count}} {{itemName}} ikke gendannet",
   "{{count}} {{itemsName}} restored": "{{count}} {{itemsName}} gendannet",
-  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} gendannet"
+  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} gendannet",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} er kun til bestemte etiketter, og her er ingen af dem.",
+  "Offered on": "Tilbydes på",
+  "Every incident": "Alle hændelser",
+  "Every alert": "Alle advarsler",
+  "Only for incidents with these labels": "Kun til hændelser med disse etiketter",
+  "Only for alerts with these labels": "Kun til advarsler med disse etiketter",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Hvilke hændelser en tilstand tilbydes på: alle, eller kun dem, der har mindst én af de viste etiketter. De indbyggede tilstande tilbydes på alle hændelser.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Hvilke advarsler en tilstand tilbydes på: alle, eller kun dem, der har mindst én af de viste etiketter. De indbyggede tilstande tilbydes på alle advarsler.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Tilbydes på hændelser, der har en af disse etiketter, eller på alle hændelser, når feltet er tomt. Etiketregler kan give hændelser etiketter efter deres monitor eller dens type.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Tilbydes på advarsler, der har en af disse etiketter, eller på alle advarsler, når feltet er tomt. Etiketregler kan give advarsler etiketter efter deres monitor eller dens type."
 }

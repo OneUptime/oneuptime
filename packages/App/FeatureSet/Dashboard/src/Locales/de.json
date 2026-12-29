@@ -70689,6 +70689,7 @@
   "Not dismissed.": "Nicht ausgeblendet.",
   "Nothing else needs attention right now": "Im Moment muss sonst nichts geprüft werden",
   "Nothing else needs attention right now.": "Im Moment muss sonst nichts geprüft werden.",
+  "Only for Labels": "Nur für Beschriftungen",
   "Restore {{count}} {{itemsName}}": "{{count}} {{itemsName}} wiederherstellen",
   "Restore {{count}} {{itemsName}}_one": "{{count}} {{itemName}} wiederherstellen",
   "Search by name, description or address": "Nach Name, Beschreibung oder Adresse suchen",
@@ -70706,5 +70707,15 @@
   "{{count}} {{itemsName}} not restored": "{{count}} {{itemsName}} nicht wiederhergestellt",
   "{{count}} {{itemsName}} not restored_one": "{{count}} {{itemName}} nicht wiederhergestellt",
   "{{count}} {{itemsName}} restored": "{{count}} {{itemsName}} wiederhergestellt",
-  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} wiederhergestellt"
+  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} wiederhergestellt",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} ist nur für bestimmte Beschriftungen, und hier ist keine davon vorhanden.",
+  "Offered on": "Angeboten bei",
+  "Every incident": "Alle Vorfälle",
+  "Every alert": "Alle Warnungen",
+  "Only for incidents with these labels": "Nur für Vorfälle mit diesen Beschriftungen",
+  "Only for alerts with these labels": "Nur für Warnungen mit diesen Beschriftungen",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Bei welchen Vorfällen ein Status angeboten wird: bei allen oder nur bei denen, die mindestens eine der gezeigten Beschriftungen haben. Die vordefinierten Status werden bei allen Vorfällen angeboten.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Bei welchen Warnungen ein Status angeboten wird: bei allen oder nur bei denen, die mindestens eine der gezeigten Beschriftungen haben. Die vordefinierten Status werden bei allen Warnungen angeboten.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Wird bei Vorfällen angeboten, die eine dieser Beschriftungen haben, oder bei allen Vorfällen, wenn das Feld leer ist. Beschriftungsregeln können Vorfälle nach ihrem Monitor oder dessen Typ beschriften.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Wird bei Warnungen angeboten, die eine dieser Beschriftungen haben, oder bei allen Warnungen, wenn das Feld leer ist. Beschriftungsregeln können Warnungen nach ihrem Monitor oder dessen Typ beschriften."
 }

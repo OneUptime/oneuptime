@@ -1113,6 +1113,41 @@
       }
     },
     {
+      "propertyName": "onlyForLabels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "AlertStateOnlyForLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Offer this state only on alerts and alert episodes that have at least one of these labels. Leave it empty to offer it on all of them. It limits what people are offered, in the dashboard, in the mobile app and in chat: the API and workflows can still move any alert into it. The created, acknowledged and resolved states are offered on every alert, so they can't have labels here.",
+      "title": "Only for Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "AlertAdmin",
+          "CreateAlertState"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertState"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "AlertAdmin",
+          "EditAlertState"
+        ]
+      }
+    },
+    {
       "propertyName": "project",
       "relationType": "many-to-one",
       "targetTable": "Project",
@@ -1225,6 +1260,7 @@
     "isAcknowledgedState",
     "isResolvedState",
     "order",
+    "onlyForLabels",
     "isArchived",
     "archivedAt",
     "archivedByUser",

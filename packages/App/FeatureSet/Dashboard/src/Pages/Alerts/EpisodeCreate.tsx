@@ -15,6 +15,11 @@ import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import ObjectID from "Common/Types/ObjectID";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../Components/EventView/useOfferedStates";
+import { StateListType } from "Common/Utils/StateListType";
 import FetchOnCallDutyPolicies from "../../Components/OnCallPolicy/FetchOnCallPolicies";
 import FetchAlertState from "../../Components/AlertState/FetchAlertState";
 import FetchAlertSeverity from "../../Components/AlertSeverity/FetchAlertSeverity";
@@ -41,6 +46,10 @@ const EpisodeCreate: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<AlertEpisode> =
+    useStatesForFormLabels<AlertEpisode>(StateListType.AlertState);
 
   return (
     <Fragment>
@@ -140,6 +149,7 @@ const EpisodeCreate: FunctionComponent<
                   sort: {
                     order: SortOrder.Ascending,
                   },
+                  isOptionOffered: isStateOffered,
                 },
                 required: false,
                 placeholder: "Select Initial State",

@@ -70689,6 +70689,7 @@
   "Not dismissed.": "छिपी हुई नहीं है।",
   "Nothing else needs attention right now": "अभी किसी और चीज़ पर ध्यान देने की ज़रूरत नहीं है",
   "Nothing else needs attention right now.": "अभी किसी और चीज़ पर ध्यान देने की ज़रूरत नहीं है।",
+  "Only for Labels": "केवल इन लेबल के लिए",
   "Restore {{count}} {{itemsName}}": "{{count}} {{itemsName}} पुनर्स्थापित करें",
   "Restore {{count}} {{itemsName}}_one": "{{count}} {{itemName}} पुनर्स्थापित करें",
   "Search by name, description or address": "नाम, विवरण या पते से खोजें",
@@ -70706,5 +70707,15 @@
   "{{count}} {{itemsName}} not restored": "{{count}} {{itemsName}} पुनर्स्थापित नहीं की गईं",
   "{{count}} {{itemsName}} not restored_one": "{{count}} {{itemName}} पुनर्स्थापित नहीं की गई",
   "{{count}} {{itemsName}} restored": "{{count}} {{itemsName}} पुनर्स्थापित की गईं",
-  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} पुनर्स्थापित की गई"
+  "{{count}} {{itemsName}} restored_one": "{{count}} {{itemName}} पुनर्स्थापित की गई",
+  "{{state}} is only for certain labels, and this one has none of them.": "{{state}} केवल कुछ लेबल के लिए है, और इसमें उनमें से कोई नहीं है।",
+  "Offered on": "इन पर दिखती है",
+  "Every incident": "हर घटना",
+  "Every alert": "हर अलर्ट",
+  "Only for incidents with these labels": "केवल इन लेबल वाली घटनाओं के लिए",
+  "Only for alerts with these labels": "केवल इन लेबल वाले अलर्ट के लिए",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "कोई स्थिति किन घटनाओं पर दिखती है: हर घटना पर, या केवल उन पर जिनमें दिखाए गए लेबल में से कम से कम एक है। अंतर्निर्मित स्थितियां हर घटना पर दिखती हैं।",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "कोई स्थिति किन अलर्ट पर दिखती है: हर अलर्ट पर, या केवल उन पर जिनमें दिखाए गए लेबल में से कम से कम एक है। अंतर्निर्मित स्थितियां हर अलर्ट पर दिखती हैं।",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "इनमें से किसी लेबल वाली घटनाओं पर दिखती है, या खाली छोड़ने पर हर घटना पर। लेबल नियम घटनाओं को उनके मॉनिटर या उसके प्रकार के अनुसार लेबल दे सकते हैं।",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "इनमें से किसी लेबल वाले अलर्ट पर दिखती है, या खाली छोड़ने पर हर अलर्ट पर। लेबल नियम अलर्ट को उनके मॉनिटर या उसके प्रकार के अनुसार लेबल दे सकते हैं।"
 }

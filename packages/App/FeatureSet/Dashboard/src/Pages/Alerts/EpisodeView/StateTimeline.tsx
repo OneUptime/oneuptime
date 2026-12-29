@@ -29,7 +29,9 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import ProjectUtil from "Common/UI/Utils/Project";
+import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertEpisodeStateTimeline from "Common/Models/DatabaseModels/AlertEpisodeStateTimeline";
+import { useStateTimelineFormFields } from "../../../Components/EventView/useOfferedStates";
 import useStateTimelineRowDelete, {
   StateTimelineRowDeleteProps,
 } from "../../../Components/StateTimeline/StateTimelineRowDelete";
@@ -100,6 +102,15 @@ const EpisodeViewStateTimeline: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
 
+  // Of the project's states, the ones this episode's labels allow (#13775).
+  const formFields: Array<ModelField<AlertEpisodeStateTimeline>> =
+    useStateTimelineFormFields<AlertEpisodeStateTimeline, AlertEpisode>({
+      fields: ALERT_EPISODE_STATE_TIMELINE_FORM_FIELDS,
+      list: StateListType.AlertState,
+      recordType: AlertEpisode,
+      recordId: modelId,
+    });
+
   /*
    * The episode's only state can't be deleted, and every other row's Delete
    * says what deleting it does (StateTimelineRowDelete).
@@ -164,7 +175,7 @@ const EpisodeViewStateTimeline: FunctionComponent<PageComponentProps> = (
         ariaLabel="State timeline of this episode"
         emptyMessage="No state recorded for this episode yet."
         isCreateable={true}
-        formFields={ALERT_EPISODE_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         onBeforeCreate={onBeforeCreate}
         singularName={stateRowDelete.singularName}
         isDeleteable={true}
@@ -238,7 +249,7 @@ const EpisodeViewStateTimeline: FunctionComponent<PageComponentProps> = (
         noItemsMessage={"No state recorded for this episode yet."}
         sortBy="startsAt"
         sortOrder={SortOrder.Descending}
-        formFields={ALERT_EPISODE_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         showRefreshButton={true}
         viewPageRoute={Navigation.getCurrentRoute()}
         filters={[

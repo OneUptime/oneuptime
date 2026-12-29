@@ -5,7 +5,7 @@
 
 use crate::common::{database, member, row, service_with, TestResult, PROJECT, USER_A};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
+use ou_db_pg::{parse_list_changes, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -432,6 +432,164 @@ async fn a_value_is_archived_only_as_node_lets_it_be() -> TestResult {
                 .to_string()
         ))
     );
+    Ok(())
+}
+
+/// The labels a state is only for, by name.
+async fn only_for(
+    pool: &PgPool,
+    table_name: &str,
+    column: &str,
+    id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT label."name" FROM "{table_name}OnlyForLabel" held
+           JOIN "Label" label ON label."_id" = held."labelId"
+           WHERE held."{column}" = '{id}' ORDER BY label."name""#
+    )))
+    .fetch_all(pool)
+    .await
+}
+
+/// A state of the project's own is kept to the labels it is given, whole or by entry, and to none
+/// once they are gone. The states OneUptime moves records into are for every record: labels on one
+/// are refused, with why.
+#[tokio::test]
+async fn a_state_of_the_projects_own_is_kept_to_labels_and_a_built_in_one_is_not() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    seed(&pool).await?;
+    let service = lists(&pool)?;
+    let ada = member(USER_A);
+    let label = |name: &str| json!({"name": name, "color": "#0000FF", "projectId": PROJECT});
+    let ssl = create(&service, "Label", label("SSL"), &ada).await?;
+    let cdn = create(&service, "Label", label("CDN"), &ada).await?;
+
+    for (table_name, column, built_ins, record) in [
+        (
+            "IncidentState",
+            "incidentStateId",
+            [
+                (IDENTIFIED, "Identified"),
+                (ACKNOWLEDGED, "Acknowledged"),
+                (RESOLVED, "Resolved"),
+            ],
+            "incident",
+        ),
+        (
+            "AlertState",
+            "alertStateId",
+            [
+                (ALERT_CREATED, "Created"),
+                (ALERT_ACKNOWLEDGED, "Acknowledged"),
+                (ALERT_RESOLVED, "Resolved"),
+            ],
+            "alert",
+        ),
+    ] {
+        let refusal = |name: &str| {
+            DbError::BadData(format!(
+                "\"{name}\" is offered on every {record}, because OneUptime moves {record}s into it by itself. Only a state of your own can be for some labels alone: leave onlyForLabels empty here."
+            ))
+        };
+        let own = json!({"name": "CSR sent", "slug": "csr-sent", "color": "#0000FF", "projectId": PROJECT, "onlyForLabels": [ssl]});
+        let own = create(&service, table_name, own, &ada).await?;
+        assert_eq!(only_for(&pool, table_name, column, &own).await?, ["SSL"]);
+
+        for (id, name) in built_ins {
+            let labels = json!({"onlyForLabels": [ssl]});
+            assert_eq!(
+                update(&service, table_name, id, labels.clone(), &ada).await,
+                Err(refusal(name))
+            );
+            // An entry at a time is no way around it.
+            let entry = json!({"addToList": labels});
+            let entries = parse_list_changes(table(table_name)?, &row(entry), None)?;
+            let added = service.update_one_by_id(
+                table(table_name)?,
+                Uuid::parse_str(id)?,
+                row(json!({})),
+                entries,
+                &ada,
+            );
+            assert_eq!(added.await, Err(refusal(name)));
+            // None is what it has.
+            update(&service, table_name, id, json!({"onlyForLabels": []}), &ada).await?;
+            let none: [&str; 0] = [];
+            assert_eq!(only_for(&pool, table_name, column, id).await?, none);
+        }
+
+        // A second label, by entry, and the first taken off whole.
+        let entry = json!({"addToList": {"onlyForLabels": [cdn]}});
+        let entries = parse_list_changes(table(table_name)?, &row(entry), None)?;
+        let own_id = Uuid::parse_str(&own)?;
+        service
+            .update_one_by_id(table(table_name)?, own_id, row(json!({})), entries, &ada)
+            .await?;
+        assert_eq!(
+            only_for(&pool, table_name, column, &own).await?,
+            ["CDN", "SSL"]
+        );
+        update(
+            &service,
+            table_name,
+            &own,
+            json!({"onlyForLabels": [cdn]}),
+            &ada,
+        )
+        .await?;
+        assert_eq!(only_for(&pool, table_name, column, &own).await?, ["CDN"]);
+    }
+
+    // A label that is deleted is off both states, which are for every record again.
+    delete(&service, "Label", json!({"_id": cdn}), &ada).await?;
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT (SELECT COUNT(*) FROM "IncidentStateOnlyForLabel")
+                + (SELECT COUNT(*) FROM "AlertStateOnlyForLabel")"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+/// A new built-in state is not kept to labels either, and a state's labels are its project's own.
+#[tokio::test]
+async fn a_state_is_created_with_labels_of_its_project_alone() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    seed(&pool).await?;
+    let service = lists(&pool)?;
+    let ada = member(USER_A);
+    let ssl = json!({"name": "SSL", "color": "#0000FF", "projectId": PROJECT});
+    let ssl = create(&service, "Label", ssl, &ada).await?;
+
+    take_mark_off(&pool, "AlertState", ALERT_RESOLVED, "isResolvedState").await?;
+    let closed = json!({"name": "Closed", "color": "#00FF00", "projectId": PROJECT, "order": 9, "isResolvedState": true, "onlyForLabels": [ssl]});
+    assert_eq!(
+        create(&service, "AlertState", closed, &ada).await,
+        Err(DbError::BadData(
+            "\"Closed\" is offered on every alert, because OneUptime moves alerts into it by itself. Only a state of your own can be for some labels alone: leave onlyForLabels empty here."
+                .to_string()
+        ))
+    );
+
+    let elsewhere = Uuid::new_v4();
+    let statement = format!(
+        r#"WITH project AS (INSERT INTO "Project" ("_id", "version", "name", "slug")
+                            VALUES ('{elsewhere}', 1, 'Elsewhere', 'elsewhere') RETURNING "_id")
+           INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           SELECT '{elsewhere}', 1, "_id", 'Theirs', 'theirs', '#000000' FROM project"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+        .execute(&pool)
+        .await?;
+    let theirs = json!({"name": "CSR sent", "color": "#0000FF", "projectId": PROJECT, "onlyForLabels": [elsewhere]});
+    match create(&service, "AlertState", theirs, &ada).await {
+        Err(DbError::BadData(message)) => assert!(
+            message.contains(&format!("Only for Labels \"{elsewhere}\"")),
+            "{message}"
+        ),
+        other => return Err(format!("{other:?}").into()),
+    }
     Ok(())
 }
 

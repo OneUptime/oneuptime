@@ -70689,6 +70689,7 @@
   "Not dismissed.": "Non masqué.",
   "Nothing else needs attention right now": "Rien d’autre ne demande d’attention pour le moment",
   "Nothing else needs attention right now.": "Rien d’autre ne demande d’attention pour le moment.",
+  "Only for Labels": "Uniquement pour des étiquettes",
   "Restore {{count}} {{itemsName}}": "Restaurer {{count}} éléments ({{itemsName}})",
   "Restore {{count}} {{itemsName}}_one": "Restaurer {{count}} élément ({{itemName}})",
   "Search by name, description or address": "Rechercher par nom, description ou adresse",
@@ -70706,5 +70707,15 @@
   "{{count}} {{itemsName}} not restored": "{{itemsName}} non restaurés : {{count}}",
   "{{count}} {{itemsName}} not restored_one": "{{itemName}} non restauré : {{count}}",
   "{{count}} {{itemsName}} restored": "{{itemsName}} restaurés : {{count}}",
-  "{{count}} {{itemsName}} restored_one": "{{itemName}} restauré : {{count}}"
+  "{{count}} {{itemsName}} restored_one": "{{itemName}} restauré : {{count}}",
+  "{{state}} is only for certain labels, and this one has none of them.": "L'état {{state}} est réservé à certaines étiquettes, et cet élément n'en a aucune.",
+  "Offered on": "Proposé sur",
+  "Every incident": "Tous les incidents",
+  "Every alert": "Toutes les alertes",
+  "Only for incidents with these labels": "Uniquement pour les incidents avec ces étiquettes",
+  "Only for alerts with these labels": "Uniquement pour les alertes avec ces étiquettes",
+  "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Sur quels incidents un état est proposé : sur tous, ou seulement sur ceux qui ont au moins une des étiquettes affichées. Les états intégrés sont proposés sur tous les incidents.",
+  "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Sur quelles alertes un état est proposé : sur toutes, ou seulement sur celles qui ont au moins une des étiquettes affichées. Les états intégrés sont proposés sur toutes les alertes.",
+  "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Proposé sur les incidents qui ont une de ces étiquettes, ou sur tous si le champ est vide. Les règles d'étiquettes peuvent étiqueter les incidents selon leur moniteur ou son type.",
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Proposé sur les alertes qui ont une de ces étiquettes, ou sur toutes si le champ est vide. Les règles d'étiquettes peuvent étiqueter les alertes selon leur moniteur ou son type."
 }
