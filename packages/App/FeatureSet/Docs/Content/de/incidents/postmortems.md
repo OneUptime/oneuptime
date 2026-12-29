@@ -214,21 +214,24 @@ Um viele auf einmal zu ändern, wählen Sie sie aus und öffnen Sie **Massenakti
 
 ## Maßnahmen verfolgen
 
-Die Maßnahmen eines Postmortems sind das, was Ihr Team tun wird, damit der Vorfall nicht wieder passiert. Jede ist ein eigener Eintrag am Vorfall, mit einem Eigentümer, einem Fälligkeitsdatum und einem Status, sodass keine davon eine Zeile in der Notiz bleibt, der niemand nachgeht. Die Karte **Maßnahmen** steht unter der Karte **Postmortem** auf der Seite **Postmortem** des Vorfalls.
+Die Maßnahmen eines Postmortems sind das, was Ihr Team tun wird, damit der Vorfall nicht wieder passiert. Jede ist ein eigener Eintrag am Vorfall, mit einem Eigentümer, einer Priorität, einem Fälligkeitsdatum und einem Status, sodass keine davon eine Zeile in der Notiz bleibt, der niemand nachgeht. Die Karte **Maßnahmen** steht unter der Karte **Postmortem** auf der Seite **Postmortem** des Vorfalls.
 
 - Um eine Maßnahme hinzuzufügen, geben Sie sie in die Zeile unter der Liste ein und klicken Sie auf **Maßnahme hinzufügen**.
 - Um einer Maßnahme einen Eigentümer zu geben, wählen Sie in ihrem Menü **⋯** die Option **Mir zuweisen** oder **Jemand anderem zuweisen**.
 - Um einer Maßnahme ein Fälligkeitsdatum zu geben, wählen Sie in ihrem Menü **⋯** die Option **Maßnahme bearbeiten** und legen Sie ihr **Fälligkeitsdatum** fest. Eine offene Maßnahme, deren Fälligkeitsdatum verstrichen ist, zeigt in Rot an, dass sie überfällig ist.
+- Um zu zeigen, welche am wichtigsten sind, legen Sie im selben Dialog ihre **Priorität** fest: **Hoch**, **Mittel** oder **Niedrig**. Sie ist optional.
+- Um anzugeben, wo die Arbeit verfolgt wird, etwa in einem Ticket in Jira oder ServiceNow, tragen Sie im selben Dialog dessen Adresse unter **Link** ein. Die Maßnahme zeigt sie dann als Link, der sich in einem neuen Tab öffnet. [Ein Workflow kann ihn ausfüllen](#jira-oder-servicenow-auf-dem-laufenden-halten).
 - Um eine Maßnahme zu schließen, haken Sie sie ab, sobald sie erledigt ist. **Als „Wird nicht erledigt“ markieren** in ihrem Menü **⋯** schließt sie, wenn das Team beschließt, sie nicht umzusetzen, und **Wieder öffnen** öffnet sie erneut. Jede zeigt, wer sie wann geschlossen hat.
 
 Die Karte zeigt, wie viele erledigt sind, ohne die als **Wird nicht erledigt** markierten mitzuzählen. Das Hinzufügen, Schließen und Übergeben einer Maßnahme wird im Feed des Vorfalls festgehalten.
 
 ### Die Maßnahmen aus Ihrer Notiz verfolgen
 
-Der Entwurf von OneUptime AI und jede Postmortem-Vorlage enden mit einem Abschnitt für Maßnahmen: einer Checkliste oder einer Tabelle mit den Spalten `Owner` und `Due Date`. Hat die Notiz einen solchen Abschnitt, nennt die Karte die Punkte, die am Vorfall noch nicht verfolgt werden, mit einer Schaltfläche, die sie alle übernimmt. Jeder Punkt wird zu einer Maßnahme:
+Der Entwurf von OneUptime AI und jede Postmortem-Vorlage enden mit einem Abschnitt für Maßnahmen: einer Checkliste oder einer Tabelle mit den Spalten `Owner`, `Priority` und `Due Date`. Hat die Notiz einen solchen Abschnitt, nennt die Karte die Punkte, die am Vorfall noch nicht verfolgt werden, mit einer Schaltfläche, die sie alle übernimmt. Jeder Punkt wird zu einer Maßnahme:
 
 - ein abgehaktes Kästchen wird als erledigt übernommen;
 - ein Fälligkeitsdatum, das die Notiz als Datum schreibt, etwa 2026-11-20, wird zu ihrem Fälligkeitsdatum, in Ihrer Zeitzone;
+- eine Priorität `High`, `Medium` oder `Low` wird zu ihrer Priorität, und der erste Link darin wird zu ihrem Link;
 - ein Punkt, der seinem Titel nach schon verfolgt wird, bleibt außen vor, sodass erneutes Übernehmen nichts hinzufügt.
 
 Die Überschrift des Abschnitts kann `Action Items`, `Follow-ups`, `Next Steps` oder `How We Prevent It` lauten, oder dieselben Wörter in einer anderen Sprache des Dashboards.
@@ -251,9 +254,36 @@ Bei einem privaten Vorfall lesen die Aufgabe und ihren Pull Request nur die, die
 
 ### Alle Maßnahmen sehen
 
-**Vorfälle → Maßnahmen** listet die Maßnahmen aller Postmortems im ganzen Projekt auf, die am frühesten fälligen zuerst, jeweils mit Vorfall, Eigentümer, Fälligkeitsdatum und Status. Filtern Sie die Liste nach **Status**, **Eigentümer** und **Fälligkeitsdatum**; **Anzeigen** in einer Zeile öffnet die Seite **Postmortem** des Vorfalls.
+**Vorfälle → Maßnahmen** listet die Maßnahmen aller Postmortems im ganzen Projekt auf, die am frühesten fälligen zuerst, jeweils mit Vorfall, Eigentümer, Priorität, Fälligkeitsdatum, Status und Link. Ein Klick auf die Spalte **Priorität** bringt die wichtigsten nach oben. Filtern Sie die Liste nach **Status**, **Eigentümer**, **Priorität** und **Fälligkeitsdatum**; **Anzeigen** in einer Zeile öffnet die Seite **Postmortem** des Vorfalls.
 
 Maßnahmen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Sie hinzuzufügen, zu ändern und zu löschen erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Maßnahmen. Die Maßnahmen eines privaten Vorfalls sind wie der Vorfall selbst nur für seine Eigentümer-Benutzer, die Mitglieder seiner Eigentümer-Teams, Projektadministratoren und Projektinhaber sichtbar.
+
+### Jira oder ServiceNow auf dem Laufenden halten
+
+Verfolgt Ihr Team seine Arbeit in einem anderen Tool, legt ein [Workflow](/docs/workflows/index) dort für jede Maßnahme ein Ticket an und trägt dessen Adresse als **Link** der Maßnahme ein. OneUptime hat keinen eigenen Abgleich: Nichts verlässt es, solange kein Workflow, den Sie einschalten, es sendet.
+
+Beginnen Sie für Jira mit zwei Vorlagen, unter **Jira** im Dialog **Arbeitsablauf erstellen**:
+
+- **Create a Jira issue when a postmortem action item is added** legt für jede neue Maßnahme ein Issue an.
+- **Close the postmortem action item when its Jira issue is done** schließt die Maßnahme in OneUptime, wenn die Arbeit in Jira erledigt ist.
+
+[Vorlagen für Maßnahmen](/docs/integrations/jira#vorlagen-für-maßnahmen) sagt, was jede braucht.
+
+Für ServiceNow oder ein anderes Tool mit einer API bauen Sie den Workflow aus drei Bausteinen:
+
+1. Der Trigger **Bei Erstellung: Postmortem-Maßnahme**. Klicken Sie unter **Weiterzugebende Felder** auf **Feld hinzufügen** und wählen Sie, was das Ticket braucht, etwa **Beschreibung** und **Priorität**.
+2. Ein Baustein **API-Aufruf POST (JSON)**, der das Ticket anlegt, wie es [ServiceNow](/docs/integrations/servicenow#den-datensatz-anlegen) für einen Vorfall zeigt. Setzen Sie seine **Kennung** auf `create-ticket`.
+3. Ein Baustein **Postmortem-Maßnahme aktualisieren (einzeln)**, der die Adresse des Tickets zurückschreibt. Setzen Sie seine **Abfrage** auf `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}` und seine **Daten (JSON-Objekt)** auf:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Um die Maßnahme aus dem anderen Tool heraus zu schließen, lassen Sie es einen zweiten Workflow mit einem **Webhook**-Trigger aufrufen, der die Maßnahme über ihren `link` findet, wie es die zweite Jira-Vorlage tut.
+
+Für die Maßnahmen eines privaten Vorfalls startet kein Workflow, sie bleiben also in OneUptime.
 
 ## Postmortems von Episoden
 
@@ -281,7 +311,7 @@ Eine über die API geschriebene `postmortemNote` wird in das Postmortem eingearb
 
 Die Kommentare eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-comment`: jeder mit seiner `incidentId`, seiner `note`, der `threadId` des Kommentars, auf den er antwortet, dem `quotedText`, an dem er hinterlassen wurde, den `mentionedUserIds`, die er benachrichtigt, und, beim Kommentar, der einen Thread beginnt, `isResolved`. Seine Versionen liegen unter `/api/incident-postmortem-version`: jede mit `incidentId`, `markdown`, `name` und `kind` (`Saved`, `EditingSession` oder `BeforeReplace`). Eine Version, die Sie anlegen, bewahrt das Postmortem in seinem Stand in diesem Moment, welches `markdown` Sie auch senden.
 
-Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-action-item`: jede mit `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` und `status` (`Open`, `Done` oder `WontDo`). Workflows können starten, wenn eine erstellt, geändert oder gelöscht wird.
+Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-action-item`: jede mit `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` oder `Low`), `dueDate`, `link` (eine Adresse mit `http` oder `https`) und `status` (`Open`, `Done` oder `WontDo`). Workflows können starten, wenn eine erstellt, geändert oder gelöscht wird. Ein Workflow kann diese Felder auch selbst setzen.
 
 ## Fehlerbehebung
 

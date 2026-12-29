@@ -214,21 +214,24 @@ Para alterar vários de uma vez, selecione-os e abra **Ações em massa**: **Alt
 
 ## Acompanhar as ações do post-mortem
 
-As ações de acompanhamento de um post-mortem são o que a sua equipe vai fazer para que o incidente não se repita. Cada uma é um registro no incidente, com proprietário, prazo e status, para que nenhuma fique só como uma linha na nota que ninguém acompanha. O cartão **Ações de acompanhamento** fica abaixo do cartão **Post-mortem**, na página **Post-mortem** do incidente.
+As ações de acompanhamento de um post-mortem são o que a sua equipe vai fazer para que o incidente não se repita. Cada uma é um registro no incidente, com proprietário, prioridade, prazo e status, para que nenhuma fique só como uma linha na nota que ninguém acompanha. O cartão **Ações de acompanhamento** fica abaixo do cartão **Post-mortem**, na página **Post-mortem** do incidente.
 
 - Para adicionar uma, digite-a na linha abaixo da lista e clique em **Adicionar ação**.
 - Para dar um proprietário a uma ação, escolha **Atribuir a mim** ou **Atribuir a outra pessoa** no menu **⋯** dela.
 - Para dar um prazo a uma ação, escolha **Editar ação** no menu **⋯** dela e defina o **Prazo**. Uma ação em aberto com o prazo vencido aparece como atrasada, em vermelho.
+- Para indicar quais importam mais, defina a **Prioridade** delas na mesma janela: **Alto**, **Médio** ou **Baixo**. Ela é opcional.
+- Para indicar onde o trabalho é acompanhado, como um ticket no Jira ou no ServiceNow, coloque o endereço dele em **Link**, na mesma janela. A ação passa a mostrá-lo como um link, que abre em uma nova aba. [Um workflow pode preenchê-lo](#manter-o-jira-ou-o-servicenow-em-dia).
 - Para encerrar uma ação, marque a caixa dela quando ela estiver concluída. **Marcar como “Não será feita”**, no menu **⋯** dela, encerra a ação quando a equipe decide não fazê-la, e **Reabrir** a abre de novo. Cada ação encerrada mostra quem a encerrou e quando.
 
 O cartão mostra quantas estão concluídas, sem contar as marcadas como **Não será feita**. Adicionar, encerrar e passar uma ação para outra pessoa fica registrado no feed do incidente.
 
 ### Registrar as ações que a sua nota lista
 
-O rascunho do OneUptime AI e todos os modelos de post-mortem terminam com uma seção de ações de acompanhamento: uma checklist, ou uma tabela com as colunas `Owner` e `Due Date`. Quando a nota tem uma seção assim, o cartão aponta os itens que ainda não foram registrados no incidente, com um botão que registra todos eles. Cada um vira uma ação:
+O rascunho do OneUptime AI e todos os modelos de post-mortem terminam com uma seção de ações de acompanhamento: uma checklist, ou uma tabela com as colunas `Owner`, `Priority` e `Due Date`. Quando a nota tem uma seção assim, o cartão aponta os itens que ainda não foram registrados no incidente, com um botão que registra todos eles. Cada um vira uma ação:
 
 - uma caixa marcada é registrada como concluída;
 - um prazo que a nota escreve como data, como 2026-11-20, vira o prazo da ação, no seu fuso horário;
+- uma prioridade `High`, `Medium` ou `Low` vira a prioridade da ação, e o primeiro link que ela contém vira o link da ação;
 - um item que já está registrado, com o mesmo título, fica de fora, então registrar de novo não acrescenta nada.
 
 O título da seção pode ser `Action Items`, `Follow-ups`, `Next Steps` ou `How We Prevent It`, ou essas mesmas palavras em outro dos idiomas do Dashboard.
@@ -251,9 +254,36 @@ Em um incidente privado, a tarefa e o pull request dela só são lidos por quem 
 
 ### Ver todas as ações
 
-**Incidentes → Ações de acompanhamento** lista as ações de todos os post-mortems do projeto, com os prazos mais próximos primeiro, mostrando o incidente, o proprietário, o prazo e o status de cada uma. Filtre por **Status**, **Proprietário** e **Prazo**, e **Ver** em uma linha abre a página **Post-mortem** do incidente.
+**Incidentes → Ações de acompanhamento** lista as ações de todos os post-mortems do projeto, com os prazos mais próximos primeiro, mostrando o incidente, o proprietário, a prioridade, o prazo, o status e o link de cada uma. Clique na coluna **Prioridade** para colocar as mais importantes no topo. Filtre por **Status**, **Proprietário**, **Prioridade** e **Prazo**, e **Ver** em uma linha abre a página **Post-mortem** do incidente.
 
 Ler as ações exige o mesmo que ler o incidente. Adicioná-las, alterá-las e excluí-las exige o papel Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes ou Membro de incidentes, ou um papel personalizado com a permissão correspondente sobre ações de post-mortem. Assim como o incidente, as ações de um incidente privado só são visíveis para seus usuários proprietários, os membros das suas equipes proprietárias, os Administradores do projeto e os Proprietários do projeto.
+
+### Manter o Jira ou o ServiceNow em dia
+
+Se a sua equipe acompanha o trabalho em outra ferramenta, um [workflow](/docs/workflows/index) abre lá um ticket para cada ação e coloca o endereço do ticket no **Link** dela. O OneUptime não tem sincronização própria: nada sai dele a menos que um workflow que você ativar o envie.
+
+Para o Jira, comece com dois modelos, em **Jira** na janela **Criar um fluxo de trabalho**:
+
+- **Create a Jira issue when a postmortem action item is added** abre um item para cada ação nova.
+- **Close the postmortem action item when its Jira issue is done** fecha a ação no OneUptime quando o trabalho é concluído no Jira.
+
+[Modelos para ações de acompanhamento](/docs/integrations/jira#modelos-para-ações-de-acompanhamento) diz do que cada um precisa.
+
+Para o ServiceNow, ou qualquer outra ferramenta com uma API, monte o workflow com três blocos:
+
+1. O gatilho **Ao criar: Ação de post-mortem**. Em **Campos a repassar**, clique em **Adicionar campo** e escolha o que o ticket precisa, como **Descrição** e **Prioridade**.
+2. Um bloco **Chamada de API POST (JSON)** que cria o ticket, como [ServiceNow](/docs/integrations/servicenow#criar-o-registro) mostra para um incidente. Defina o **Identifier** dele como `create-ticket`.
+3. Um bloco **Atualizar: Ação de post-mortem (um registro)** que grava de volta o endereço do ticket. Defina a **Consulta** dele como `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, e os **Dados (objeto JSON)** como:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Para fechar a ação a partir da outra ferramenta, faça-a chamar um segundo workflow com um gatilho **Webhook**, que encontra a ação pelo `link` dela, como faz o segundo modelo do Jira.
+
+Nenhum workflow começa com as ações de acompanhamento de um incidente privado, então elas ficam no OneUptime.
 
 ## Post-mortems de episódios
 
@@ -281,7 +311,7 @@ Escrever `showPostmortemOnStatusPage` como `true` sobre uma `postmortemNote` já
 
 Os comentários de um post-mortem são registros próprios, em `/api/incident-postmortem-comment`: cada um com o seu `incidentId`, a sua `note`, o `threadId` do comentário a que responde, o `quotedText` sobre o qual foi deixado, os `mentionedUserIds` que avisa e, no comentário que inicia uma discussão, `isResolved`. As versões dele ficam em `/api/incident-postmortem-version`: cada uma com `incidentId`, `markdown`, `name` e `kind` (`Saved`, `EditingSession` ou `BeforeReplace`). Uma versão que você cria guarda o post-mortem como ele está naquele momento, seja qual for o `markdown` que você enviar.
 
-As ações de acompanhamento de um post-mortem são registros próprios, em `/api/incident-postmortem-action-item`: cada uma com `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` e `status` (`Open`, `Done` ou `WontDo`). Os workflows podem começar quando uma delas é criada, alterada ou excluída.
+As ações de acompanhamento de um post-mortem são registros próprios, em `/api/incident-postmortem-action-item`: cada uma com `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` ou `Low`), `dueDate`, `link` (um endereço `http` ou `https`) e `status` (`Open`, `Done` ou `WontDo`). Os workflows podem começar quando uma delas é criada, alterada ou excluída. Um workflow também pode preencher esses campos.
 
 ## Solução de problemas
 

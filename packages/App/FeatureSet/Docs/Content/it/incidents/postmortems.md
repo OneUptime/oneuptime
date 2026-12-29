@@ -214,21 +214,24 @@ Per cambiarne molti in una volta, selezionateli e aprite **Azioni di massa**: **
 
 ## Seguire le azioni da intraprendere
 
-Le azioni da intraprendere di un post-mortem sono ciò che il vostro team farà perché l'incidente non si ripeta. Ognuna è un record sull'incidente, con un proprietario, una data di scadenza e uno stato, così nessuna resta una riga della nota a cui nessuno dà seguito. La scheda **Azioni da intraprendere** si trova sotto la scheda **Post-mortem**, nella pagina **Post-mortem** dell'incidente.
+Le azioni da intraprendere di un post-mortem sono ciò che il vostro team farà perché l'incidente non si ripeta. Ognuna è un record sull'incidente, con un proprietario, una priorità, una data di scadenza e uno stato, così nessuna resta una riga della nota a cui nessuno dà seguito. La scheda **Azioni da intraprendere** si trova sotto la scheda **Post-mortem**, nella pagina **Post-mortem** dell'incidente.
 
 - Per aggiungerne una, scrivetela nella riga sotto l'elenco e fate clic su **Aggiungi azione**.
 - Per darle un proprietario, scegliete **Assegna a me** o **Assegna a qualcun altro** nel suo menu **⋯**.
 - Per darle una data di scadenza, scegliete **Modifica azione** nel suo menu **⋯** e impostate la sua **Data di scadenza**. Un'azione aperta che ha superato la data di scadenza indica in rosso che è in ritardo.
+- Per indicare quali contano di più, impostate la loro **Priorità** nella stessa finestra: **Alto**, **Medio** o **Basso**. È facoltativa.
+- Per indicare dove viene seguito il lavoro, per esempio in un ticket di Jira o ServiceNow, mettete il suo indirizzo in **Collegamento**, nella stessa finestra. L'azione lo mostra allora come un collegamento, che si apre in una nuova scheda. [Un flusso di lavoro può compilarlo](#tenere-aggiornati-jira-o-servicenow).
 - Per chiuderne una, spuntate la sua casella quando è fatta. **Segna come «Non verrà fatta»** nel suo menu **⋯** la chiude quando il team decide di non farla, e **Riapri** la riapre. Ogni azione chiusa indica chi l'ha chiusa e quando.
 
 La scheda indica quante sono fatte, senza contare quelle segnate come **Non verrà fatta**. L'aggiunta, la chiusura e la riassegnazione di un'azione vengono registrate nel feed dell'incidente.
 
 ### Seguire le azioni elencate nella nota
 
-La bozza di OneUptime AI e ogni modello di post-mortem terminano con una sezione di azioni da intraprendere: una checklist, oppure una tabella con le colonne `Owner` e `Due Date`. Quando la nota ne ha una, la scheda nomina le voci che l'incidente non segue ancora, con un pulsante per seguirle tutte. Ognuna diventa un'azione da intraprendere:
+La bozza di OneUptime AI e ogni modello di post-mortem terminano con una sezione di azioni da intraprendere: una checklist, oppure una tabella con le colonne `Owner`, `Priority` e `Due Date`. Quando la nota ne ha una, la scheda nomina le voci che l'incidente non segue ancora, con un pulsante per seguirle tutte. Ognuna diventa un'azione da intraprendere:
 
 - una casella spuntata viene registrata come fatta;
 - una scadenza che la nota scrive come data, per esempio 2026-11-20, diventa la sua data di scadenza, nel vostro fuso orario;
+- una priorità `High`, `Medium` o `Low` diventa la sua priorità, e il primo collegamento che contiene diventa il suo collegamento;
 - una voce già seguita, in base al titolo, viene tralasciata, quindi seguirle di nuovo non aggiunge nulla.
 
 L'intestazione della sezione può essere `Action Items`, `Follow-ups`, `Next Steps` o `How We Prevent It`, oppure le stesse parole in un'altra delle lingue della dashboard.
@@ -251,9 +254,36 @@ Per un incidente privato, l'attività e la sua pull request le legge solo chi pu
 
 ### Vedere tutte le azioni da intraprendere
 
-**Incidenti → Azioni da intraprendere** elenca le azioni da intraprendere di tutti i post-mortem del progetto, dalla scadenza più vicina, con l'incidente, il proprietario, la data di scadenza e lo stato di ciascuna. Filtrate l'elenco per **Stato**, **Proprietario** e **Data di scadenza**, e **Visualizza** su una riga apre la pagina **Post-mortem** dell'incidente.
+**Incidenti → Azioni da intraprendere** elenca le azioni da intraprendere di tutti i post-mortem del progetto, dalla scadenza più vicina, con l'incidente, il proprietario, la priorità, la data di scadenza, lo stato e il collegamento di ciascuna. Fate clic sulla colonna **Priorità** per portare in cima le più importanti. Filtrate l'elenco per **Stato**, **Proprietario**, **Priorità** e **Data di scadenza**, e **Visualizza** su una riga apre la pagina **Post-mortem** dell'incidente.
 
 Per leggere le azioni da intraprendere serve ciò che serve per leggere l'incidente. Aggiungerle, modificarle ed eliminarle richiede il ruolo Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti o Membro degli incidenti, oppure un ruolo personalizzato con il permesso corrispondente sulle azioni da intraprendere. Come l'incidente, le azioni da intraprendere di un incidente privato sono visibili solo ai suoi utenti proprietari, ai membri dei suoi team proprietari, agli Amministratori del progetto e ai Proprietari del progetto.
+
+### Tenere aggiornati Jira o ServiceNow
+
+Se il vostro team segue il lavoro in un altro strumento, un [flusso di lavoro](/docs/workflows/index) vi apre un ticket per ogni azione e mette l'indirizzo del ticket nel suo **Collegamento**. OneUptime non ha una sincronizzazione propria: nulla ne esce se non lo invia un flusso di lavoro che attivate voi.
+
+Per Jira, partite da due modelli, sotto **Jira** nella finestra **Crea un flusso di lavoro**:
+
+- **Create a Jira issue when a postmortem action item is added** apre un ticket per ogni nuova azione.
+- **Close the postmortem action item when its Jira issue is done** chiude l'azione in OneUptime quando il lavoro è finito in Jira.
+
+[Modelli per le azioni da intraprendere](/docs/integrations/jira#modelli-per-le-azioni-da-intraprendere) dice che cosa serve a ciascuno.
+
+Per ServiceNow, o qualsiasi altro strumento con un'API, costruite il flusso di lavoro con tre blocchi:
+
+1. Il trigger **Alla creazione: Azione di post-mortem**. Sotto **Campi da passare**, fate clic su **Aggiungi campo** e scegliete ciò che serve al ticket, come **Descrizione** e **Priorità**.
+2. Un blocco **Chiamata API POST (JSON)** che crea il ticket, come [ServiceNow](/docs/integrations/servicenow#creare-il-record) mostra per un incidente. Impostate il suo **Identifier** su `create-ticket`.
+3. Un blocco **Aggiorna: Azione di post-mortem (un record)** che riscrive l'indirizzo del ticket. Impostate la sua **Query** su `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, e i suoi **Dati (oggetto JSON)** su:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Per chiudere l'azione dall'altro strumento, fategli chiamare un secondo flusso di lavoro con un trigger **Webhook**, che trova l'azione dal suo `link`, come fa il secondo modello Jira.
+
+Nessun flusso di lavoro parte per le azioni da intraprendere di un incidente privato, quindi restano in OneUptime.
 
 ## Post-mortem degli episodi
 
@@ -281,7 +311,7 @@ Scrivere `showPostmortemOnStatusPage` come `true` su una `postmortemNote` già s
 
 I commenti di un post-mortem sono record a sé, in `/api/incident-postmortem-comment`: ciascuno con il suo `incidentId`, la sua `note`, il `threadId` del commento a cui risponde, il `quotedText` su cui è stato lasciato, i `mentionedUserIds` che avvisa e, sul commento che apre un thread, `isResolved`. Le sue versioni sono in `/api/incident-postmortem-version`: ciascuna con i suoi `incidentId`, `markdown`, `name` e `kind` (`Saved`, `EditingSession` o `BeforeReplace`). Una versione che create conserva il post-mortem com'è in quel momento, qualunque `markdown` inviate.
 
-Le azioni da intraprendere di un post-mortem sono record a sé, in `/api/incident-postmortem-action-item`: ciascuna con i suoi `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` e `status` (`Open`, `Done` o `WontDo`). I flussi di lavoro possono partire quando una di esse viene creata, modificata o eliminata.
+Le azioni da intraprendere di un post-mortem sono record a sé, in `/api/incident-postmortem-action-item`: ciascuna con i suoi `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` o `Low`), `dueDate`, `link` (un indirizzo `http` o `https`) e `status` (`Open`, `Done` o `WontDo`). I flussi di lavoro possono partire quando una di esse viene creata, modificata o eliminata. Un flusso di lavoro può anche impostare questi campi.
 
 ## Risoluzione dei problemi
 

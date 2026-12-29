@@ -214,21 +214,24 @@ Om er veel tegelijk te wijzigen, selecteert u ze en opent u **Bulkacties**: **Po
 
 ## Actiepunten bijhouden
 
-De actiepunten van een postmortem zijn wat uw team gaat doen zodat het incident niet opnieuw gebeurt. Elk actiepunt wordt op het incident vastgelegd, met een eigenaar, een vervaldatum en een status, zodat geen ervan een regel in de notitie blijft die niemand opvolgt. De kaart **Actiepunten** staat onder de kaart **Postmortem** op de pagina **Postmortem** van het incident.
+De actiepunten van een postmortem zijn wat uw team gaat doen zodat het incident niet opnieuw gebeurt. Elk actiepunt wordt op het incident vastgelegd, met een eigenaar, een prioriteit, een vervaldatum en een status, zodat geen ervan een regel in de notitie blijft die niemand opvolgt. De kaart **Actiepunten** staat onder de kaart **Postmortem** op de pagina **Postmortem** van het incident.
 
 - Om een actiepunt toe te voegen, typt u het in de regel onder de lijst en klikt u op **Actiepunt toevoegen**.
 - Om een actiepunt een eigenaar te geven, kiest u **Aan mij toewijzen** of **Aan iemand anders toewijzen** in het menu **⋯** ervan.
 - Om een actiepunt een vervaldatum te geven, kiest u **Actiepunt bewerken** in het menu **⋯** ervan en stelt u de **Vervaldatum** in. Een open actiepunt waarvan de vervaldatum is verstreken, meldt in rood dat het te laat is.
+- Om aan te geven welke het belangrijkst zijn, stelt u in hetzelfde dialoogvenster de **Prioriteit** in: **Hoog**, **Gemiddeld** of **Laag**. Dit is optioneel.
+- Om aan te geven waar het werk wordt bijgehouden, zoals in een ticket in Jira of ServiceNow, zet u het adres ervan in **Koppeling**, in hetzelfde dialoogvenster. Het actiepunt toont het dan als een link, die in een nieuw tabblad opent. [Een workflow kan dit invullen](#jira-of-servicenow-gelijk-houden).
 - Om een actiepunt te sluiten, vinkt u het aan zodra het klaar is. **Markeren als ‘Wordt niet gedaan’** in het menu **⋯** ervan sluit het wanneer het team besluit het niet te doen, en **Heropenen** opent het weer. Elk actiepunt vermeldt wie het sloot en wanneer.
 
 De kaart toont hoeveel er klaar zijn, zonder de actiepunten die als **Wordt niet gedaan** zijn gemarkeerd. Het toevoegen, sluiten en overdragen van een actiepunt wordt vastgelegd in de feed van het incident.
 
 ### De actiepunten uit uw notitie bijhouden
 
-Het concept van OneUptime AI en elk postmortem-sjabloon eindigen met een sectie met actiepunten: een checklist, of een tabel met de kolommen `Owner` en `Due Date`. Heeft de notitie zo'n sectie, dan noemt de kaart de punten die het incident nog niet bijhoudt, met een knop om ze allemaal bij te houden. Elk punt wordt een actiepunt:
+Het concept van OneUptime AI en elk postmortem-sjabloon eindigen met een sectie met actiepunten: een checklist, of een tabel met de kolommen `Owner`, `Priority` en `Due Date`. Heeft de notitie zo'n sectie, dan noemt de kaart de punten die het incident nog niet bijhoudt, met een knop om ze allemaal bij te houden. Elk punt wordt een actiepunt:
 
 - een aangevinkt vakje wordt een actiepunt dat klaar is;
 - een vervaldatum die de notitie als datum schrijft, zoals 2026-11-20, wordt de vervaldatum, in uw tijdzone;
+- een prioriteit `High`, `Medium` of `Low` wordt de prioriteit ervan, en de eerste link erin wordt de koppeling ervan;
 - een punt met de titel van een actiepunt dat al wordt bijgehouden, wordt overgeslagen, zodat opnieuw bijhouden niets toevoegt.
 
 De kop van de sectie kan `Action Items`, `Follow-ups`, `Next Steps` of `How We Prevent It` zijn, of dezelfde woorden in een andere taal van het dashboard.
@@ -251,9 +254,36 @@ Bij een privé-incident worden de taak en de pull request ervan alleen gelezen d
 
 ### Alle actiepunten zien
 
-**Incidenten → Actiepunten** toont de actiepunten van alle postmortems in het hele project, met de eerstvolgende vervaldatum bovenaan, elk met het incident, de eigenaar, de vervaldatum en de status. Filter de lijst op **Status**, **Eigenaar** en **Vervaldatum**, en **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
+**Incidenten → Actiepunten** toont de actiepunten van alle postmortems in het hele project, met de eerstvolgende vervaldatum bovenaan, elk met het incident, de eigenaar, de prioriteit, de vervaldatum, de status en de koppeling. Klik op de kolom **Prioriteit** om de belangrijkste bovenaan te zetten. Filter de lijst op **Status**, **Eigenaar**, **Prioriteit** en **Vervaldatum**, en **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
 
 Actiepunten lezen vereist hetzelfde als het incident lezen. Ze toevoegen, wijzigen en verwijderen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de bijbehorende machtiging voor postmortem-actiepunten. De actiepunten van een privé-incident zijn, net als het incident zelf, alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren.
+
+### Jira of ServiceNow gelijk houden
+
+Houdt uw team het werk in een andere tool bij, dan opent een [workflow](/docs/workflows/index) daar een ticket voor elk actiepunt en zet het adres van het ticket in de **Koppeling** ervan. OneUptime heeft zelf geen synchronisatie: er gaat niets naar buiten, tenzij een workflow die u inschakelt het verstuurt.
+
+Begin voor Jira met twee sjablonen, onder **Jira** in het dialoogvenster **Een workflow maken**:
+
+- **Create a Jira issue when a postmortem action item is added** opent een issue voor elk nieuw actiepunt.
+- **Close the postmortem action item when its Jira issue is done** sluit het actiepunt in OneUptime wanneer het werk in Jira klaar is.
+
+[Sjablonen voor actiepunten](/docs/integrations/jira#sjablonen-voor-actiepunten) zegt wat elk ervan nodig heeft.
+
+Voor ServiceNow, of een andere tool met een API, bouwt u de workflow uit drie blokken:
+
+1. De trigger **Bij aanmaken: Postmortem-actiepunt**. Klik onder **Velden om door te geven** op **Veld toevoegen** en kies wat het ticket nodig heeft, zoals **Beschrijving** en **Prioriteit**.
+2. Een **API-aanroep POST (JSON)**-blok dat het ticket aanmaakt, zoals [ServiceNow](/docs/integrations/servicenow#het-record-aanmaken) voor een incident laat zien. Stel de **Identifier** ervan in op `create-ticket`.
+3. Een **Postmortem-actiepunt bijwerken (één record)**-blok dat het adres van het ticket terugschrijft. Stel de **Query** ervan in op `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, en de **Gegevens (JSON-object)** op:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Om het actiepunt vanuit de andere tool te sluiten, laat u die een tweede workflow met een **Webhook**-trigger aanroepen, die het actiepunt vindt aan de hand van zijn `link`, zoals het tweede Jira-sjabloon doet.
+
+Voor de actiepunten van een privé-incident start geen workflow, dus ze blijven in OneUptime.
 
 ## Postmortems van episodes
 
@@ -281,7 +311,7 @@ Een `postmortemNote` die via de API wordt geschreven, wordt samengevoegd met het
 
 De opmerkingen van een postmortem zijn eigen records, onder `/api/incident-postmortem-comment`: elk met zijn `incidentId`, zijn `note`, de `threadId` van de opmerking waarop het antwoordt, de `quotedText` waarbij het is geplaatst, de `mentionedUserIds` die het informeert en, bij de opmerking waarmee een discussie begint, `isResolved`. De versies staan onder `/api/incident-postmortem-version`: elk met `incidentId`, `markdown`, `name` en `kind` (`Saved`, `EditingSession` of `BeforeReplace`). Een versie die u aanmaakt, bewaart het postmortem zoals het er op dat moment uitziet, welke `markdown` u ook stuurt.
 
-De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postmortem-action-item`: elk met `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` en `status` (`Open`, `Done` of `WontDo`). Workflows kunnen starten wanneer er een wordt aangemaakt, gewijzigd of verwijderd.
+De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postmortem-action-item`: elk met `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` of `Low`), `dueDate`, `link` (een `http`- of `https`-adres) en `status` (`Open`, `Done` of `WontDo`). Workflows kunnen starten wanneer er een wordt aangemaakt, gewijzigd of verwijderd. Een workflow kan deze velden ook zelf instellen.
 
 ## Problemen oplossen
 
