@@ -213,6 +213,37 @@ describe("PeopleAvatar", () => {
   });
 
   /*
+   * Icon draws its svg in a box of its own. Half of a box as wide as the
+   * circle put a schedule's icon at the circle's left edge (#14304), so the
+   * icon has a size of its own and its box is no wider.
+   */
+  test.each([
+    ["lg", "h-14", "h-7", "w-7"],
+    ["md", "h-11", "h-5", "w-5"],
+    ["sm", "h-8", "h-4", "w-4"],
+    ["xs", "h-7", "h-3.5", "w-3.5"],
+    ["chip", "h-6", "h-3.5", "w-3.5"],
+    ["mini", "h-4", "h-2.5", "w-2.5"],
+  ] as Array<[PeopleAvatarSize, string, string, string]>)(
+    "a schedule's icon at size %s stands in the middle of its circle",
+    (size: PeopleAvatarSize, circle: string, height: string, width: string) => {
+      const { container } = render(
+        <PeopleAvatar
+          item={{
+            kind: PeoplePickerKind.OnCallSchedule,
+            name: "Primary",
+          }}
+          size={size}
+        />,
+      );
+      const tile: HTMLElement = container.firstElementChild as HTMLElement;
+
+      expect(tile).toHaveClass("items-center", "justify-center", circle);
+      expect(tile.querySelector("svg")).toHaveClass(height, width);
+    },
+  );
+
+  /*
    * What is no person and no team, where one stands among them: a schedule
    * that is paged, an API key that acknowledged an alert (#21627). The icon
    * was given half the tile's size in percent, which the box around every

@@ -112,7 +112,11 @@ const SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
   mini: "h-4 w-4 text-[9px]",
 };
 
-// The icon in the middle of a tile with one, about half as large.
+/*
+ * The icon in the middle of a tile with one, about half as large. A size of its
+ * own: Icon draws its svg in a box, and half of a box as wide as the tile put
+ * the icon at the tile's left edge.
+ */
 const TILE_ICON_CLASSES: Record<PeopleAvatarSize, string> = {
   lg: "h-7 w-7",
   md: "h-5 w-5",

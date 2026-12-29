@@ -143,6 +143,78 @@ export const getAnchoredPopupLeft: (data: {
   );
 };
 
+/*
+ * How wide a popup opened from a field is (#14304). The button that opens a
+ * people picker's list is one small control of a field as wide as its form:
+ * the list takes the field's width, the room its names have. Never narrower
+ * than the popup is on its own, nor wider than popupMaxWidth, past which a
+ * line is long to read.
+ */
+export const getAnchoredPopupWidth: (data: {
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+}) => number = (data: {
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+}): number => {
+  if (!data.field) {
+    return data.popupWidth;
+  }
+
+  const fieldWidth: number = data.field.right - data.field.left;
+
+  return Math.max(
+    data.popupWidth,
+    Math.min(fieldWidth, data.popupMaxWidth ?? fieldWidth),
+  );
+};
+
+/*
+ * A popup's place across the window: from its anchor's start edge, no wider
+ * than the window, and between its field's sides where it fits there, so a
+ * list as wide as its field stands right under it wherever in the field its
+ * button is.
+ */
+export const placeAnchoredPopupAcross: (data: {
+  anchor: AnchoredPopupBox;
+  viewportWidth: number;
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+  isRightToLeft: boolean;
+}) => { left: number; width: number } = (data: {
+  anchor: AnchoredPopupBox;
+  viewportWidth: number;
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+  isRightToLeft: boolean;
+}): { left: number; width: number } => {
+  const minimumLeft: number = POPUP_VIEWPORT_PADDING_PX;
+  const maximumRight: number = data.viewportWidth - POPUP_VIEWPORT_PADDING_PX;
+  const width: number = Math.min(
+    getAnchoredPopupWidth(data),
+    Math.max(0, maximumRight - minimumLeft),
+  );
+  const field: AnchoredPopupBox | undefined =
+    data.field && data.field.right - data.field.left >= width
+      ? data.field
+      : undefined;
+
+  return {
+    width: width,
+    left: getAnchoredPopupLeft({
+      anchor: data.anchor,
+      width: width,
+      minimumLeft: Math.max(minimumLeft, field?.left ?? minimumLeft),
+      maximumRight: Math.min(maximumRight, field?.right ?? maximumRight),
+      isRightToLeft: data.isRightToLeft,
+    }),
+  };
+};
+
 export interface AnchoredPopupPlacementResult
   extends AnchoredFieldPopupPosition {
   placement: AnchoredFieldPopupPlacement;
@@ -404,6 +476,12 @@ export interface AnchoredFieldPopupOptions {
   popupWidth: number;
   popupMaxHeight: number;
   /*
+   * The field the anchor is one control of: the popup is as wide as it, up
+   * to popupMaxWidth (getAnchoredPopupWidth).
+   */
+  fieldRef?: React.RefObject<HTMLElement | null> | undefined;
+  popupMaxWidth?: number | undefined;
+  /*
    * Scroll the page when the popup opens without the room it wants on
    * either side of its anchor (getAnchoredPopupRevealScroll), so a list
    * opened low on a phone's screen opens at its full height. For a popup
@@ -526,6 +604,8 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
   const {
     popupWidth,
     popupMaxHeight,
+    fieldRef,
+    popupMaxWidth,
     repositionKey,
     stayInsideBoundary,
     revealRoomOnOpen,
@@ -666,6 +746,8 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
     // The way the anchor's line reads: the popup opens from its start edge.
     const isRightToLeft: boolean =
       window.getComputedStyle(anchorRef.current).direction === "rtl";
+    const fieldRect: DOMRect | undefined =
+      fieldRef?.current?.getBoundingClientRect();
 
     if (stayInsideBoundary) {
       const boundaryElement: Element | null = anchorRef.current.closest(
@@ -696,7 +778,11 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         boundary: boundaryRect,
-        popupWidth,
+        popupWidth: getAnchoredPopupWidth({
+          popupWidth,
+          popupMaxWidth,
+          field: fieldRect,
+        }),
         popupHeight: contentHeight > 0 ? contentHeight : popupMaxHeight,
         popupMaxHeight,
         preferredPlacement,
@@ -715,18 +801,15 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
       return;
     }
 
-    const availableWidth: number = Math.max(
-      0,
-      window.innerWidth - POPUP_VIEWPORT_PADDING_PX * 2,
-    );
-    const width: number = Math.min(popupWidth, availableWidth);
-    const left: number = getAnchoredPopupLeft({
-      anchor: anchorRect,
-      width: width,
-      minimumLeft: POPUP_VIEWPORT_PADDING_PX,
-      maximumRight: window.innerWidth - POPUP_VIEWPORT_PADDING_PX,
-      isRightToLeft: isRightToLeft,
-    });
+    const { left, width }: { left: number; width: number } =
+      placeAnchoredPopupAcross({
+        anchor: anchorRect,
+        viewportWidth: window.innerWidth,
+        popupWidth,
+        popupMaxWidth,
+        field: fieldRect,
+        isRightToLeft,
+      });
     const spaceBelow: number = Math.max(
       0,
       window.innerHeight -
@@ -757,6 +840,7 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
   }, [
     popupWidth,
     popupMaxHeight,
+    popupMaxWidth,
     preferredPlacement,
     stayInsideBoundary,
     closePopup,

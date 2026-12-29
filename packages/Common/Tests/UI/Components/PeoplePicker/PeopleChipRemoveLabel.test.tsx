@@ -155,7 +155,7 @@ describe("a chip's remove button", () => {
       PEOPLE_PICKER_KIND_DEFINITIONS,
     )
       .filter((definition: PeoplePickerKindDefinition): boolean => {
-        return Boolean(definition.isTagInRemoveLabel);
+        return Boolean(definition.isTagPartOfPick);
       })
       .map((definition: PeoplePickerKindDefinition): PeoplePickerKind => {
         return definition.kind;

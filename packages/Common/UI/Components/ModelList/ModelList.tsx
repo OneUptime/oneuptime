@@ -7,6 +7,7 @@ import PermissionGate, {
   PermissionGateOptions,
 } from "../../Utils/PermissionGate";
 import { usePrivateRecordGateOptions } from "../../Utils/PrivateRecordScope";
+import { holdsSearchWords } from "../../Utils/SearchWords";
 import ModelAPI, {
   ListResult,
   RequestOptions,
@@ -347,23 +348,19 @@ const ModelList: <TBaseModel extends BaseModel>(
     if (!searchText || props.searchesServer) {
       setSearchedList([...modelList]);
     } else {
-      // search
-
+      // The rows whose title and description hold what is typed.
       setSearchedList(
-        [...modelList].filter((model: TBaseModel): boolean => {
-          const includedInSearch: boolean = (
-            model.getValue(props.titleField) as string
-          )
-            .toLowerCase()
-            .includes(searchText);
-
-          if (!includedInSearch && props.descriptionField) {
-            return (model.getValue(props.descriptionField) as string)
-              .toLowerCase()
-              .includes(searchText);
-          }
-
-          return includedInSearch;
+        modelList.filter((model: TBaseModel): boolean => {
+          return holdsSearchWords(
+            [props.titleField, props.descriptionField].map(
+              (field: string | undefined): string | undefined => {
+                return field
+                  ? (model.getValue(field) as string | undefined)
+                  : undefined;
+              },
+            ),
+            searchText,
+          );
         }),
       );
     }

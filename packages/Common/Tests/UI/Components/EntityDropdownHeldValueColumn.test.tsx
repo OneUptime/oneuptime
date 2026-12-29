@@ -203,7 +203,7 @@ describe("the search", () => {
     expect(onChange).toHaveBeenLastCalledWith([NODE_KEY]);
   });
 
-  test("withSearchIn: one field is withSearch, several one MultiSearch kept beside the caller's conditions", () => {
+  test("withSearchIn: one field is withSearch, several one MultiSearch a word, kept beside the caller's conditions", () => {
     expect(withSearchIn({ projectId: "p" }, ["name"], " WB ")).toEqual({
       projectId: "p",
       name: new Search("WB"),

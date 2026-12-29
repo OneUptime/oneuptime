@@ -412,6 +412,14 @@ work out, starts from a default for everything else, and folds what most people 
   is `isCompact`: 28px tall, 44px under a finger, and otherwise the same picker (#9310).
   Enforced by
   [RawSelectGuard](../../packages/Common/Tests/UI/Components/RawSelectGuard.test.ts).
+- **A picker's list shows whole names, and finds them by their words.** Names are built from parts,
+  and the last part is what tells two of them apart: "Add responder" listed "Alpha Service - Team
+  X..." twice, the Primary and the Secondary cut off, and typing "alpha primary" found neither
+  (#14304). A name in an open list goes on to the next line (`OptionName`): a phone has no pointer
+  to read a tooltip with. What is typed is looked for word by word, in any order, in the list and
+  on the server (`SearchWords`). A section's heading says once what its rows are and stays in sight
+  above them, so no row repeats it. Enforced by
+  [PickersShowWholeNamesGuard](../../packages/Common/Tests/App/Dashboard/PickersShowWholeNamesGuard.test.tsx).
 - **One color picker:** named swatches first, a custom color for an exact code. Enforced by
   [OneColorPickerGuard](../../packages/Common/Tests/UI/Components/ColorPicker/OneColorPickerGuard.test.ts).
 - **One Owners field,** not an owner-teams dropdown beside an owner-users one. Enforced by
