@@ -1774,6 +1774,10 @@ test.describe("the browser going offline under the page", () => {
  * each bar into an irregular rounded brushstroke. Verify in a real browser
  * that every strip keeps whole-pixel gaps (all equal after pixel snapping),
  * straight 0px corners, uniform layout width, and flush top/bottom edges.
+ *
+ * Snapped to the screen's pixels, which on the phone are 1/2.75 of a CSS
+ * pixel: since #14992 every bar is as many of them wide as every other, which
+ * StatusPageDayBars.spec.ts reads off the painted page.
  */
 test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)", () => {
   interface UptimeStripGeometry {
@@ -1816,21 +1820,24 @@ test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)",
             }),
           ),
         );
+        const snap: (position: number) => number = (
+          position: number,
+        ): number => {
+          return Math.round(position * window.devicePixelRatio);
+        };
         const snappedGaps: Set<number> = new Set<number>();
 
         for (let index: number = 1; index < rects.length; index++) {
           const previous: DOMRect = rects[index - 1]!;
           const current: DOMRect = rects[index]!;
-          snappedGaps.add(
-            Math.round(current.left) - Math.round(previous.right),
-          );
+          snappedGaps.add(snap(current.left) - snap(previous.right));
         }
 
         const exactWidths: Array<number> = rects.map((rect: DOMRect) => {
           return rect.width;
         });
         const snappedWidths: Array<number> = rects.map((rect: DOMRect) => {
-          return Math.round(rect.right) - Math.round(rect.left);
+          return snap(rect.right) - snap(rect.left);
         });
         const tops: Array<number> = rects.map((rect: DOMRect) => {
           return rect.top;
@@ -1874,18 +1881,16 @@ test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)",
 
       expect(strips.length).toBeGreaterThan(0);
 
-      const expectedGapPx: number =
-        testInfo.project.name === "mobile-chromium" ? 1 : 2;
+      const isPhone: boolean = testInfo.project.name === "mobile-chromium";
 
       for (const strip of strips) {
         expect(strip.barCount).toBe(91);
-        expect(strip.columnGap).toBe(`${expectedGapPx}px`);
+        expect(strip.columnGap).toBe(isPhone ? "1px" : "2px");
         expect(strip.borderRadii).toEqual(["0px"]);
-        expect(strip.uniqueSnappedGaps).toEqual([expectedGapPx]);
+        // One CSS pixel of the phone's screen, to the nearest whole one.
+        expect(strip.uniqueSnappedGaps).toEqual([isPhone ? 3 : 2]);
         expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
-        expect(
-          strip.maxSnappedWidth - strip.minSnappedWidth,
-        ).toBeLessThanOrEqual(1);
+        expect(strip.maxSnappedWidth - strip.minSnappedWidth).toBe(0);
         expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
         expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
       }
@@ -1917,9 +1922,7 @@ test.describe("the 90-day uptime bars stay straight and evenly spaced (#13513)",
       expect(strip.borderRadii).toEqual(["0px"]);
       expect(strip.uniqueSnappedGaps).toEqual([2]);
       expect(strip.maxExactWidth - strip.minExactWidth).toBeLessThan(0.1);
-      expect(strip.maxSnappedWidth - strip.minSnappedWidth).toBeLessThanOrEqual(
-        1,
-      );
+      expect(strip.maxSnappedWidth - strip.minSnappedWidth).toBe(0);
       expect(strip.maxTop - strip.minTop).toBeLessThan(0.1);
       expect(strip.maxHeight - strip.minHeight).toBeLessThan(0.1);
     }
