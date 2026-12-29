@@ -541,6 +541,24 @@ describe("MonitorUptimeHistoryCard", () => {
     expect(screen.queryByText("Jun 23")).toBeNull();
   });
 
+  /*
+   * The server cuts the days in the zone of the reader's settings, which need
+   * not be the browser's: cut again in the browser's, each bar paired with a
+   * piece of two days.
+   */
+  test("the graph cuts its bars in the zone the server cut the days in", () => {
+    renderCard({
+      summary: loaded(
+        summaryOf({
+          timezone: "Asia/Tehran",
+          startDate: new Date("2026-06-23T20:30:00.000Z"),
+        }),
+      ),
+    });
+
+    expect(lastGraphProps()["uptimeTimezone"]).toBe("Asia/Tehran");
+  });
+
   test("the status models are kept across re-renders of the same summary", () => {
     const summary: OverviewSection<MonitorUptimeSummary> = loaded(summaryOf());
     const view: RenderResult = renderCard({ summary: summary });

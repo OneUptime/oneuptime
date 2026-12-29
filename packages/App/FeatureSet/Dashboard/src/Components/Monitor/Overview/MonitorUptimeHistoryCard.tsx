@@ -510,6 +510,12 @@ const MonitorUptimeHistoryCard: FunctionComponent<ComponentProps> = (
               defaultBarColor={Green}
               startDate={summary.startDate}
               endDate={summary.endDate}
+              /*
+               * The zone the days were cut in, the reader's own from their
+               * settings: cut again in the browser's, a bar paired with a
+               * piece of two days, and one was left with none.
+               */
+              uptimeTimezone={summary.timezone}
               incidents={props.incidents.value || []}
               onIncidentClick={navigateToIncident}
               maintenanceEvents={maintenanceEvents}
