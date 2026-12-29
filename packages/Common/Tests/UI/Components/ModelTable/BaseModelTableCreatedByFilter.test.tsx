@@ -637,19 +637,20 @@ describe("a list that opens as its reader left it", () => {
   test("whoever could not be looked up just now is not taken for gone", async () => {
     let isAsked: boolean = false;
 
+    // Nor does a record of the list say who they are.
     mockGetList.mockImplementation(async (): Promise<unknown> => {
       isAsked = true;
       throw new Error("No connection");
     });
-    openRemembering([ADA.id, "ApiKey"]);
+    openRemembering([NOBODY_ID, "ApiKey"]);
 
-    await waitForShown(["checkout-by-ada", "database-by-api-key"]);
+    await waitForShown(["database-by-api-key"]);
     await waitFor(() => {
       expect(isAsked).toBe(true);
     });
     await act(async () => {});
-    expect(addressed()).toEqual([ADA.id, "ApiKey"]);
-    expect(shownRows()).toEqual(["checkout-by-ada", "database-by-api-key"]);
+    expect(addressed()).toEqual([NOBODY_ID, "ApiKey"]);
+    expect(lastQuery()).toHaveProperty("filterGroups");
   });
 });
 
