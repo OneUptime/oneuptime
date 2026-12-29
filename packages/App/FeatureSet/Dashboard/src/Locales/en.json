@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} Pending Invitations",
     "invitationsTooltip": "Looks like you have pending project invitations. Please click here to review and accept them.",
     "onCallPoliciesFetchError": "Couldn't check which on-call policies you're on duty for.",
-    "onDutyOne": "On duty for {{count}} policy",
-    "onDutyOther": "On duty for {{count}} policies",
-    "onDutyTooltip": "On-call policies you are currently on duty for",
     "quickCreate": "Quick Create",
     "search": "Search",
     "securityApprovalsPendingOne": "{{count}} Pending Playbook Approval",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} item is waiting for you.",
   "In this project": "In this project",
   "Nothing is waiting for you, but there are other notifications.": "Nothing is waiting for you, but there are other notifications.",
-  "Waiting for others": "Waiting for others"
+  "Waiting for others": "Waiting for others",
+  "On duty": "On duty",
+  "On duty for {{count}} policies": "On duty for {{count}} policies",
+  "On duty for {{count}} policies_one": "On duty for {{count}} policy"
 }

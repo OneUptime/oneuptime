@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} invitaciones pendientes",
     "invitationsTooltip": "Parece que tienes invitaciones a proyectos pendientes. Haz clic aquí para revisarlas y aceptarlas.",
     "onCallPoliciesFetchError": "No se pudo comprobar para qué políticas de guardia está de servicio.",
-    "onDutyOne": "De guardia para {{count}} política",
-    "onDutyOther": "De guardia para {{count}} políticas",
-    "onDutyTooltip": "Políticas de guardia para las que está actualmente de servicio",
     "quickCreate": "Creación rápida",
     "search": "Buscar",
     "securityApprovalsPendingOne": "{{count}} aprobación de playbook pendiente",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} elemento te espera.",
   "In this project": "En este proyecto",
   "Nothing is waiting for you, but there are other notifications.": "Nada te espera, pero hay otras notificaciones.",
-  "Waiting for others": "Esperando a otros"
+  "Waiting for others": "Esperando a otros",
+  "On duty": "De guardia",
+  "On duty for {{count}} policies": "De guardia para {{count}} políticas",
+  "On duty for {{count}} policies_one": "De guardia para {{count}} política"
 }

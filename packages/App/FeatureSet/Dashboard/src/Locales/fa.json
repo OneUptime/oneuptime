@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} دعوت در انتظار",
     "invitationsTooltip": "به نظر می‌رسد دعوت‌های پروژه در انتظار دارید. لطفاً برای بررسی و پذیرش آن‌ها اینجا کلیک کنید.",
     "onCallPoliciesFetchError": "بررسی نشد که در کدام سیاست‌های آنکال کشیک هستید.",
-    "onDutyOne": "کشیک در {{count}} سیاست",
-    "onDutyOther": "کشیک در {{count}} سیاست",
-    "onDutyTooltip": "سیاست‌های آنکالی که هم‌اکنون در آن‌ها کشیک هستید",
     "quickCreate": "ایجاد سریع",
     "search": "جستجو",
     "securityApprovalsPendingOne": "{{count}} تأییدیه در انتظار دستورالعمل",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} مورد در انتظار شماست.",
   "In this project": "در این پروژه",
   "Nothing is waiting for you, but there are other notifications.": "چیزی در انتظار شما نیست، اما اعلان‌های دیگری هست.",
-  "Waiting for others": "در انتظار دیگران"
+  "Waiting for others": "در انتظار دیگران",
+  "On duty": "در کشیک",
+  "On duty for {{count}} policies": "در کشیک برای {{count}} سیاست",
+  "On duty for {{count}} policies_one": "در کشیک برای {{count}} سیاست"
 }

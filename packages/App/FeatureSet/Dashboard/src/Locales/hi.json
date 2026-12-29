@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} लंबित आमंत्रण",
     "invitationsTooltip": "ऐसा लगता है कि आपके पास लंबित प्रोजेक्ट आमंत्रण हैं। समीक्षा और स्वीकार करने के लिए यहां क्लिक करें।",
     "onCallPoliciesFetchError": "यह जाँचा नहीं जा सका कि आप किन ऑन-कॉल नीतियों के लिए ड्यूटी पर हैं।",
-    "onDutyOne": "{{count}} नीति के लिए ड्यूटी पर",
-    "onDutyOther": "{{count}} नीतियों के लिए ड्यूटी पर",
-    "onDutyTooltip": "वर्तमान में आप जिन ऑन-कॉल नीतियों के लिए ड्यूटी पर हैं",
     "quickCreate": "त्वरित निर्माण",
     "search": "खोजें",
     "securityApprovalsPendingOne": "{{count}} लंबित प्लेबुक स्वीकृति",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} आइटम आपकी प्रतीक्षा में है।",
   "In this project": "इस प्रोजेक्ट में",
   "Nothing is waiting for you, but there are other notifications.": "कुछ भी आपकी प्रतीक्षा में नहीं है, लेकिन दूसरी सूचनाएं हैं।",
-  "Waiting for others": "दूसरों की प्रतीक्षा में"
+  "Waiting for others": "दूसरों की प्रतीक्षा में",
+  "On duty": "ड्यूटी पर",
+  "On duty for {{count}} policies": "{{count}} नीतियों के लिए ड्यूटी पर",
+  "On duty for {{count}} policies_one": "{{count}} नीति के लिए ड्यूटी पर"
 }

@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}}개의 대기 중인 초대",
     "invitationsTooltip": "대기 중인 프로젝트 초대가 있는 것 같습니다. 클릭하여 검토하고 수락하세요.",
     "onCallPoliciesFetchError": "담당 중인 온콜 정책을 확인할 수 없습니다.",
-    "onDutyOne": "{{count}}개 정책에 대해 담당 중",
-    "onDutyOther": "{{count}}개 정책에 대해 담당 중",
-    "onDutyTooltip": "현재 담당 중인 온콜 정책",
     "quickCreate": "빠른 만들기",
     "search": "검색",
     "securityApprovalsPendingOne": "{{count}}개의 승인 대기 플레이북",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}}개 항목이 귀하를 기다리고 있습니다.",
   "In this project": "이 프로젝트",
   "Nothing is waiting for you, but there are other notifications.": "귀하를 기다리는 항목은 없지만 다른 알림이 있습니다.",
-  "Waiting for others": "다른 사람을 기다리는 중"
+  "Waiting for others": "다른 사람을 기다리는 중",
+  "On duty": "온콜 중",
+  "On duty for {{count}} policies": "{{count}}개 정책에서 온콜 중",
+  "On duty for {{count}} policies_one": "{{count}}개 정책에서 온콜 중"
 }

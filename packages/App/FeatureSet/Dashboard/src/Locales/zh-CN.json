@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} 个待处理邀请",
     "invitationsTooltip": "您似乎有待处理的项目邀请。请单击此处查看并接受。",
     "onCallPoliciesFetchError": "无法检查您正在值班的值班策略。",
-    "onDutyOne": "值班 {{count}} 项策略",
-    "onDutyOther": "值班 {{count}} 项策略",
-    "onDutyTooltip": "您当前值班的值班策略",
     "quickCreate": "快速创建",
     "search": "搜索",
     "securityApprovalsPendingOne": "{{count}} 个待审批的剧本运行",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} 项正等待您处理。",
   "In this project": "此项目",
   "Nothing is waiting for you, but there are other notifications.": "没有等待您处理的内容，但有其他通知。",
-  "Waiting for others": "等待其他人处理"
+  "Waiting for others": "等待其他人处理",
+  "On duty": "值班中",
+  "On duty for {{count}} policies": "{{count}} 项策略值班中",
+  "On duty for {{count}} policies_one": "{{count}} 项策略值班中"
 }

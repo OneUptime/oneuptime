@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "{{count}} Ventende invitasjoner",
     "invitationsTooltip": "Det ser ut til at du har ventende prosjektinvitasjoner. Klikk her for å gjennomgå og akseptere dem.",
     "onCallPoliciesFetchError": "Kunne ikke sjekke hvilke vaktpolicyer du er på vakt for.",
-    "onDutyOne": "På vakt for {{count}} policy",
-    "onDutyOther": "På vakt for {{count}} policyer",
-    "onDutyTooltip": "Vaktpolicyer du er på vakt for",
     "quickCreate": "Hurtigopprettelse",
     "search": "Søk",
     "securityApprovalsPendingOne": "{{count}} Ventende playbook-godkjenning",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} element venter på deg.",
   "In this project": "I dette prosjektet",
   "Nothing is waiting for you, but there are other notifications.": "Ingenting venter på deg, men det finnes andre varslinger.",
-  "Waiting for others": "Venter på andre"
+  "Waiting for others": "Venter på andre",
+  "On duty": "På vakt",
+  "On duty for {{count}} policies": "På vakt for {{count}} policyer",
+  "On duty for {{count}} policies_one": "På vakt for {{count}} policy"
 }

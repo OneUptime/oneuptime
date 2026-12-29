@@ -63336,9 +63336,6 @@
     "invitationsPendingOther": "الدعوات المعلّقة: {{count}}",
     "invitationsTooltip": "يبدو أن لديك دعوات معلّقة إلى مشاريع. انقر هنا لمراجعتها وقبولها.",
     "onCallPoliciesFetchError": "تعذّر التحقق من سياسات المناوبة التي أنت مناوب فيها.",
-    "onDutyOne": "مناوب في {{count}} سياسة",
-    "onDutyOther": "مناوب في {{count}} من السياسات",
-    "onDutyTooltip": "سياسات المناوبة التي أنت مناوب فيها حاليًا",
     "quickCreate": "إنشاء سريع",
     "search": "بحث",
     "securityApprovalsPendingOne": "{{count}} موافقة دليل تشغيل معلقة",
@@ -70589,5 +70586,8 @@
   "{{count}} items are waiting for you._one": "{{count}} عنصر في انتظارك.",
   "In this project": "في هذا المشروع",
   "Nothing is waiting for you, but there are other notifications.": "لا شيء في انتظارك، لكن توجد إشعارات أخرى.",
-  "Waiting for others": "في انتظار الآخرين"
+  "Waiting for others": "في انتظار الآخرين",
+  "On duty": "مناوب الآن",
+  "On duty for {{count}} policies": "أنت مناوب الآن، عدد السياسات: {{count}}",
+  "On duty for {{count}} policies_one": "أنت مناوب الآن في {{count}} سياسة"
 }
