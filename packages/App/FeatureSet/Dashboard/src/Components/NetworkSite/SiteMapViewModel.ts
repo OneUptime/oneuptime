@@ -1,6 +1,13 @@
 import { ProjectedPoint, projectRobinson } from "./Geo/GeoProjection";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
-import { MapViewport, screenLengthToViewportLength } from "./Geo/GeoViewport";
+import {
+  MapBox,
+  MapViewport,
+  ViewportPoint,
+  clampViewport,
+  fitViewportToPoints,
+  mapScale,
+} from "./Geo/GeoViewport";
 import {
   GeoCluster,
   GeoClusterPoint,
@@ -13,13 +20,28 @@ import {
 } from "./Geo/MarkerLayout";
 import { MapLinkView, MapSiteView, SiteMapMode } from "./SiteHierarchyTypes";
 import {
+  MarkedSite,
+  SiteHealth,
+  compareSiteHealth,
+  countHealthOfSites,
+  describeSiteCluster,
+  describeSiteHealth,
+  describeUnitsHealth,
+  healthOfSites,
+  healthOfUnits,
+  siteHealthOf,
+  unitHealthCounts,
+} from "./SiteHealth";
+import {
   translatePlural,
   translateTemplate,
+  translateText,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * Pure, react-free view-model for the SiteGeoMap component: projecting map
- * sites into pins, deciding cluster colors, and sizing cluster markers.
+ * sites into pins, and sizing and describing the markers. How a site, or
+ * several, are and the color of that is SiteHealth's to say.
  *
  * Kept out of the component so the logic can be imported (and unit-tested)
  * in a plain Node/TypeScript environment — see Geo/GeoProjection.ts for
@@ -95,77 +117,21 @@ export const buildPins: (sites: Array<PinnableSite>) => BuildPinsResult = (
 };
 
 /*
- * Cluster color keys, mapped to Tailwind palette hexes by the component:
- *   'none'  → gray-400   (no member has a meaningful status)
- *   'ok'    → emerald-500 (every member operational)
- *   'down'  → red-500     (at least one member NOT operational)
- *   'mixed' → amber-500   (anything else — partial/unknown health)
+ * A zoom that can be divided by and multiplied with: a marker or a name is
+ * better placed at the wrong magnification than not placed at all.
  */
-export type ClusterColorKey = "none" | "ok" | "down" | "mixed";
-
-export interface ClusterColorMember {
-  statusPriority: number | null | undefined;
-  isOperational: boolean | null | undefined;
-}
-
-/**
- * Decide a cluster's color from its members. Checks are ordered so an
- * outage always dominates: red beats everything (never hide a down site
- * behind a calm gray), full health beats "no data", and gray is reserved
- * for clusters where no member carries a meaningful status (statusPriority
- * 0/null and no operational verdict). Everything else is mixed.
- */
-export const decideClusterColorKey: (
-  members: Array<ClusterColorMember>,
-) => ClusterColorKey = (
-  members: Array<ClusterColorMember>,
-): ClusterColorKey => {
-  if (members.length === 0) {
-    return "none";
-  }
-
-  let anyDown: boolean = false;
-  let allOperational: boolean = true;
-  let allStatusless: boolean = true;
-
-  for (const member of members) {
-    if (member.isOperational === false) {
-      anyDown = true;
-    }
-    if (member.isOperational !== true) {
-      allOperational = false;
-    }
-    const priority: number =
-      typeof member.statusPriority === "number" &&
-      Number.isFinite(member.statusPriority)
-        ? member.statusPriority
-        : 0;
-    if (
-      priority !== 0 ||
-      member.isOperational === true ||
-      member.isOperational === false
-    ) {
-      allStatusless = false;
-    }
-  }
-
-  if (anyDown) {
-    return "down";
-  }
-  if (allOperational) {
-    return "ok";
-  }
-  if (allStatusless) {
-    return "none";
-  }
-  return "mixed";
+const safeMapZoom: (zoom: number) => number = (zoom: number): number => {
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
 };
 
 /*
- * Marker sizing, in whole-world viewBox units (the world map is 960 wide).
- * The minimum is deliberately generous: at realistic dashboard widths the
- * unzoomed map renders at roughly 1:1, so a smaller dot reads as a speck
- * rather than a site.
+ * Everything below that is a size - of a marker, a name, a line, the gaps
+ * between them - is in screen units, which are the same number of pixels in
+ * every box a map is drawn in (SCREEN_UNIT_PX). Where a function takes the
+ * `zoom`, it is how many screen units one unit of the world takes: mapScale.
+ *
+ * The smallest marker is deliberately generous: a smaller dot reads as a
+ * speck rather than a site.
  */
 export const MIN_CLUSTER_RADIUS: number = 7;
 export const MAX_CLUSTER_RADIUS: number = 22;
@@ -174,47 +140,31 @@ export const MAX_CLUSTER_RADIUS: number = 22;
  * Marker radius for a cluster: sqrt scaling (area tracks count) from
  * MIN_CLUSTER_RADIUS at a single site, clamped to MAX_CLUSTER_RADIUS.
  * Non-finite or sub-1 counts render at the minimum.
- *
- * Pass the current viewport to keep the marker the same size ON SCREEN at
- * every zoom. Markers are UI, not geography: a marker that grows with the
- * zoom means zooming in to separate two sites just yields two bigger
- * overlapping blobs.
  */
-export const clusterRadius: (
+export const clusterRadius: (totalCount: number) => number = (
   totalCount: number,
-  viewport?: MapViewport | undefined,
-) => number = (
-  totalCount: number,
-  viewport?: MapViewport | undefined,
 ): number => {
   const count: number =
     Number.isFinite(totalCount) && totalCount > 1 ? totalCount : 1;
   const radius: number = MIN_CLUSTER_RADIUS * Math.sqrt(count);
-  const clamped: number = Math.min(
-    MAX_CLUSTER_RADIUS,
-    Math.max(MIN_CLUSTER_RADIUS, radius),
-  );
-  return viewport ? screenLengthToViewportLength(clamped, viewport) : clamped;
+  return Math.min(MAX_CLUSTER_RADIUS, Math.max(MIN_CLUSTER_RADIUS, radius));
 };
 
-/*
- * Grid cell size for pin clustering, in whole-world viewBox units. Sites
- * closer together than this share a marker.
- */
+// Sites closer together than this on screen share a marker.
 export const CLUSTER_CELL_SIZE: number = 28;
 
 /**
- * Cluster cell size for the current viewport, in viewBox units.
+ * The size of a cluster's cell in units of the world.
  *
  * This is what makes zoom mean something: the cell is a constant distance ON
  * SCREEN, so it covers less and less of the world as the map zooms in, and a
  * cluster of nearby sites breaks apart into individual markers instead of
  * staying one lump at every zoom.
  */
-export const clusterCellSize: (viewport: MapViewport) => number = (
-  viewport: MapViewport,
+export const clusterCellSize: (zoom: number) => number = (
+  zoom: number,
 ): number => {
-  return screenLengthToViewportLength(CLUSTER_CELL_SIZE, viewport);
+  return CLUSTER_CELL_SIZE / safeMapZoom(zoom);
 };
 
 // The subset of a map row that decides where a marker is drawn.
@@ -273,82 +223,17 @@ export const formatUptimePercent: (
  * plain data, so the component is left with nothing but drawing.
  */
 
-/*
- * Health of a site or a rollup, in the vocabulary the site CARD already
- * speaks. The map reuses it deliberately: a region whose card reads "63 of
- * 63 units down" must not be a calm dot on the map above it. That
- * disagreement between the two halves of the page is what this whole
- * change is fixing.
- */
-export type HealthTone = "ok" | "warn" | "down" | "none";
-
 /**
- * Tone for a unit rollup, from the counts alone.
- *
- * Half or more of the units down is an outage, not a wobble — red. A
- * minority down is degraded — amber. This is the rule SiteCard has always
- * used for its lead figure and meter; both now read it from here so the
- * card and the marker above it can never drift apart.
+ * How one grouped marker is: a container with units in it by those units,
+ * as its card says it (so a region 3% down is amber, not the same red as one
+ * that is entirely dark), and anything else by its own reported health.
  */
-export const unitRollupTone: (rollup: {
-  totalUnits: number;
-  operationalUnits: number;
-}) => HealthTone = (rollup: {
-  totalUnits: number;
-  operationalUnits: number;
-}): HealthTone => {
-  const total: number = rollup.totalUnits;
-  if (!Number.isFinite(total) || total <= 0) {
-    return "none";
-  }
-  const operational: number = Math.min(
-    Math.max(
-      Number.isFinite(rollup.operationalUnits) ? rollup.operationalUnits : 0,
-      0,
-    ),
-    total,
-  );
-  if (operational >= total) {
-    return "ok";
-  }
-  if (operational * 2 <= total) {
-    return "down";
-  }
-  return "warn";
-};
-
-/*
- * The card's four tones onto the map's four marker colors. "warn" and
- * "mixed" are the same amber: on a card the word is about units, on a
- * marker it is about a cluster, and both mean "partly bad".
- */
-export const colorKeyForTone: (tone: HealthTone) => ClusterColorKey = (
-  tone: HealthTone,
-): ClusterColorKey => {
-  return tone === "warn" ? "mixed" : tone;
-};
-
-const toneFromOperational: (isOperational: boolean | null) => HealthTone = (
-  isOperational: boolean | null,
-): HealthTone => {
-  if (isOperational === false) {
-    return "down";
-  }
-  return isOperational === true ? "ok" : "none";
-};
-
-/**
- * Tone of one grouped marker: a container with units under it is colored by
- * its rollup (so a region 3% down is amber, not the same red as one that is
- * entirely dark), and anything else falls back to its own reported health.
- */
-export const markerToneForSite: (site: MapSiteView) => HealthTone = (
+export const markerHealthForSite: (site: MapSiteView) => SiteHealth = (
   site: MapSiteView,
-): HealthTone => {
-  if (site.isContainer && site.totalUnits > 0) {
-    return unitRollupTone(site);
-  }
-  return toneFromOperational(site.isOperational);
+): SiteHealth => {
+  return site.isContainer && site.totalUnits > 0
+    ? healthOfUnits(unitHealthCounts(site))
+    : siteHealthOf(site);
 };
 
 /**
@@ -372,6 +257,17 @@ export const markerCountForSite: (site: MapSiteView) => number = (
  * one of them.
  */
 export const GENERIC_SITE_TYPE_LABEL: string = "site";
+
+/**
+ * Whether a level's children go by that fallback, OneUptime's own word,
+ * rather than by a site type the customer wrote. OneUptime's word is
+ * translated; the customer's is drawn as they wrote it, in every language.
+ */
+export const isGenericSiteTypeLabel: (label: string) => boolean = (
+  label: string,
+): boolean => {
+  return label.trim().toLowerCase() === GENERIC_SITE_TYPE_LABEL;
+};
 
 const CONSONANT_Y_ENDING: RegExp = new RegExp("[^aeiou]y$");
 const SIBILANT_ENDING: RegExp = new RegExp("(s|x|z|ch|sh)$");
@@ -561,8 +457,26 @@ export const describeMapCoverage: (input: {
           input.siteCount,
         );
   }
-  // The project's own site type, as data: "3 regions on the map".
   const noun: string = input.childTypeLabel || GENERIC_SITE_TYPE_LABEL;
+  if (isGenericSiteTypeLabel(noun)) {
+    return input.inViewCount < input.markerCount
+      ? translatePlural(
+          {
+            one: "{{inView}} of {{count}} site in view",
+            other: "{{inView}} of {{count}} sites in view",
+          },
+          input.markerCount,
+          { inView: input.inViewCount },
+        )
+      : translatePlural(
+          {
+            one: "{{count}} site on the map",
+            other: "{{count}} sites on the map",
+          },
+          input.markerCount,
+        );
+  }
+  // The project's own site type, as data: "3 regions on the map".
   const counted: string =
     input.markerCount === 1
       ? noun.toLowerCase()
@@ -581,42 +495,52 @@ export const describeMapCoverage: (input: {
 };
 
 /**
- * One phrase describing a marker's health, in the same shape the card uses:
- * a healthy thing counts what is up, an unhealthy one counts what is down.
+ * What a marker stands for, said over the map. It must not contradict the key
+ * under it: on a level that holds groups of sites beside single ones, no
+ * marker may be promised to be one site.
  */
-export const describeMarkerHealth: (site: MapSiteView) => string = (
-  site: MapSiteView,
-): string => {
-  if (!site.isContainer || site.totalUnits <= 0) {
-    if (site.isOperational === true) {
-      return translateTemplate("Operational");
-    }
-    return site.isOperational === false
-      ? translateTemplate("Down")
-      : translateTemplate("No status yet");
-  }
-  const total: number = site.totalUnits;
-  const operational: number = Math.min(
-    Math.max(site.operationalUnits, 0),
-    total,
-  );
-  if (operational >= total) {
-    return translatePlural(
-      {
-        one: "{{count}} unit operational",
-        other: "{{count}} units operational",
-      },
-      total,
+export const describeMapMarkers: (input: {
+  mode: SiteMapMode;
+  childTypeLabel: string;
+  markers: ReadonlyArray<{ isContainer: boolean }>;
+}) => string = (input: {
+  mode: SiteMapMode;
+  childTypeLabel: string;
+  markers: ReadonlyArray<{ isContainer: boolean }>;
+}): string => {
+  if (input.mode === "all") {
+    return translateText(
+      "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
     );
   }
-  return translatePlural(
-    {
-      one: "{{down}} of {{count}} unit down",
-      other: "{{down}} of {{count}} units down",
+  if (!isGenericSiteTypeLabel(input.childTypeLabel)) {
+    return translateTemplate(
+      "Each marker is one {{siteType}} — click to open it.",
+      { siteType: input.childTypeLabel.toLowerCase() },
+    );
+  }
+  const hasGroup: boolean = input.markers.some(
+    (marker: { isContainer: boolean }): boolean => {
+      return marker.isContainer;
     },
-    total,
-    { down: total - operational },
   );
+  return hasGroup
+    ? translateText(
+        "Each marker is one site or a group of sites — click to open it.",
+      )
+    : translateText("Each marker is one site — click to open it.");
+};
+
+/**
+ * What a marker says of its health, in the same shape the card uses: a
+ * healthy thing counts what is up, an unhealthy one counts what is not.
+ */
+export const describeMarkerHealth: (site: MapSiteView) => Array<string> = (
+  site: MapSiteView,
+): Array<string> => {
+  return site.isContainer && site.totalUnits > 0
+    ? describeUnitsHealth(unitHealthCounts(site))
+    : [describeSiteHealth(siteHealthOf(site))];
 };
 
 /**
@@ -629,7 +553,7 @@ export const describeMarkerSite: (site: MapSiteView) => string = (
 ): string => {
   const parts: Array<string> = [
     `${site.name} — ${site.siteType}`,
-    describeMarkerHealth(site),
+    ...describeMarkerHealth(site),
   ];
   if (site.isContainer && site.childSiteCount > 0) {
     parts.push(
@@ -656,8 +580,8 @@ export const describeMarkerSite: (site: MapSiteView) => string = (
 };
 
 /*
- * Grouped marker sizing, in whole-world viewBox units — the same units
- * clusterRadius returns, so the two modes draw at a comparable weight.
+ * Grouped marker sizing, in the units clusterRadius returns, so the two
+ * modes draw at a comparable weight.
  *
  * The size is RELATIVE to the biggest marker on screen rather than
  * absolute. A franchise where every region holds 60-110 units would
@@ -903,6 +827,20 @@ export interface MarkerLabelOptions {
    * since every name it draws already stands for one single site.
    */
   allowLabelThreads: boolean;
+  /*
+   * The frame the map opens on. A name that its edge would cut off, or that
+   * reads as the name of the marker beside its own, takes another place or
+   * stays off: a few letters of a name, or the wrong one, are worse than
+   * none, and the marker says its name when it is pointed at. Left out, any
+   * place will do: whoever moved the map can move it again.
+   */
+  frame?: MapViewport | undefined;
+  /*
+   * Whether that frame is all there is to see, as in a widget, which nobody
+   * can zoom. A name whose thread would run through another marker or name
+   * stays off there too: it would look like the other marker's for good.
+   */
+  isFrameFixed?: boolean | undefined;
 }
 
 /*
@@ -987,15 +925,6 @@ const labelBoxSize: (marker: MapMarker) => { width: number; height: number } = (
       LABEL_PADDING * 2,
     height: LABEL_HEIGHT + LABEL_PADDING * 2,
   };
-};
-
-/*
- * A zoom that can be divided by and multiplied with. A map that has not been
- * measured yet reports a zero or a NaN for a frame or two, and a name is
- * better placed at the wrong magnification than not placed at all.
- */
-const safeMapZoom: (zoom: number) => number = (zoom: number): number => {
-  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
 };
 
 // One position a name could take: the box it would occupy, and how to draw it.
@@ -1096,6 +1025,23 @@ const rectsOverlap: (a: LabelBounds, b: LabelBounds) => boolean = (
     a.left >= b.right ||
     a.bottom <= b.top ||
     a.top >= b.bottom
+  );
+};
+
+/*
+ * How much nearer to its own marker than to any other a name without a thread
+ * has to stand to read as its own, in screen units.
+ */
+const NAME_APART: number = 2;
+
+// How far apart two boxes are at their nearest, in screen units.
+const gapBetween: (a: LabelBounds, b: LabelBounds) => number = (
+  a: LabelBounds,
+  b: LabelBounds,
+): number => {
+  return Math.hypot(
+    Math.max(0, b.left - a.right, a.left - b.right),
+    Math.max(0, b.top - a.bottom, a.top - b.bottom),
   );
 };
 
@@ -1300,12 +1246,24 @@ export const resolveMarkerLabels: (
     },
   );
 
+  const frame: MapViewport | undefined =
+    options?.frame && clampViewport(options.frame);
+
   let visits: number = 0;
 
   const fits: (rect: LabelBounds, index: number) => boolean = (
     rect: LabelBounds,
     index: number,
   ): boolean => {
+    if (
+      frame &&
+      (rect.left < frame.x * safeZoom ||
+        rect.top < frame.y * safeZoom ||
+        rect.right > (frame.x + frame.width) * safeZoom ||
+        rect.bottom > (frame.y + frame.height) * safeZoom)
+    ) {
+      return false;
+    }
     for (const other of placed) {
       if (rectsOverlap(rect, other)) {
         return false;
@@ -1324,11 +1282,22 @@ export const resolveMarkerLabels: (
     return true;
   };
 
+  // One with a thread says whose name it is, wherever it stands.
+  const isPlainlyItsOwn: (rect: LabelBounds, index: number) => boolean = (
+    rect: LabelBounds,
+    index: number,
+  ): boolean => {
+    const reach: number = gapBetween(rect, bodies[index]!) + NAME_APART;
+    return !bodies.some((body: LabelBounds | null, other: number): boolean => {
+      return other !== index && body !== null && gapBetween(rect, body) < reach;
+    });
+  };
+
   /*
    * A thread that runs through a name, or through another marker, is worse
-   * than no thread: it points at the wrong thing. Nothing is dropped over
-   * it — a crossed thread still beats a missing name — but a position that
-   * avoids it wins over one that does not.
+   * than no thread: it points at the wrong thing. On a map that can be zoomed
+   * nothing is dropped over it — a crossed thread still beats a missing name —
+   * but a position that avoids it wins over one that does not.
    */
   const threadIsClear: (
     marker: MapMarker,
@@ -1365,7 +1334,8 @@ export const resolveMarkerLabels: (
    * The spiral, walked outwards. The first position that fits AND whose
    * thread crosses nothing wins outright; the first that merely fits is
    * kept as the fallback, so a name is only ever dropped when the whole
-   * spiral had nowhere to put it.
+   * spiral had nowhere to put it. On a map nobody can zoom there is no
+   * fallback.
    */
   const chooseCandidate: (
     marker: MapMarker,
@@ -1406,10 +1376,16 @@ export const resolveMarkerLabels: (
           safeZoom,
           candidate,
         );
-        if (!leader || threadIsClear(marker, leader, index)) {
+        if (!leader) {
+          if (!frame || isPlainlyItsOwn(candidate.rect, index)) {
+            return candidate;
+          }
+          continue;
+        }
+        if (threadIsClear(marker, leader, index)) {
           return candidate;
         }
-        if (!fallback) {
+        if (!fallback && !options?.isFrameFixed) {
           fallback = candidate;
         }
       }
@@ -1478,12 +1454,19 @@ export interface MapMarker {
   // The sites this marker stands for. Exactly one in grouped mode.
   ids: Array<string>;
   /*
+   * Those sites, worst first, for the card and the list of a marker that
+   * stands for places. None for a level of the hierarchy, whose tooltip says
+   * how the units in it are.
+   */
+  sites: ReadonlyArray<MarkedSite>;
+  /*
    * The figure drawn inside the marker. 1 renders as a plain pin with no
    * number — there is nothing to count.
    */
   count: number;
   screenRadius: number;
-  colorKey: ClusterColorKey;
+  // What it is colored by (SITE_HEALTH_COLORS).
+  health: SiteHealth;
   // Draw as a container (a level you can open) rather than as a place.
   isContainer: boolean;
   // Position inferred from descendants — the marker says so.
@@ -1493,38 +1476,34 @@ export interface MapMarker {
   tooltip: string;
 }
 
-const clusterTooltip: (
-  cluster: GeoCluster,
-  siteById: Map<string, MapSiteView>,
-) => string = (
-  cluster: GeoCluster,
-  siteById: Map<string, MapSiteView>,
+/**
+ * Accessible text for a marker in "all" mode: which site it is, where it
+ * belongs and how it is, or how the sites near each other are together.
+ */
+const describeClusterMarker: (sites: ReadonlyArray<MarkedSite>) => string = (
+  sites: ReadonlyArray<MarkedSite>,
 ): string => {
-  if (cluster.ids.length === 1) {
-    const site: MapSiteView | undefined = siteById.get(cluster.ids[0]!);
-    if (!site) {
-      return "";
-    }
-    return site.parentBreadcrumb
-      ? `${site.name} — ${site.parentBreadcrumb}`
-      : site.name;
+  const [site]: ReadonlyArray<MarkedSite> = sites;
+  if (site && sites.length === 1) {
+    return [
+      site.detail ? `${site.name} — ${site.detail}` : site.name,
+      site.status,
+    ].join(" · ");
   }
-  const names: Array<string> = cluster.ids
-    .slice(0, 5)
-    .map((id: string): string => {
-      return siteById.get(id)?.name || translateTemplate("Unnamed site");
-    });
-  const more: number = cluster.ids.length - names.length;
-  return more > 0
-    ? translateTemplate("{{count}} sites: {{names}}, +{{more}} more", {
-        count: cluster.totalCount,
-        names: names.join(", "),
-        more: more,
-      })
-    : translateTemplate("{{count}} sites: {{names}}", {
-        count: cluster.totalCount,
-        names: names.join(", "),
-      });
+  return describeSiteCluster(sites).join(" · ");
+};
+
+const markedSiteOf: (site: MapSiteView) => MarkedSite = (
+  site: MapSiteView,
+): MarkedSite => {
+  const health: SiteHealth = siteHealthOf(site);
+  return {
+    id: site.id,
+    name: site.name,
+    health: health,
+    status: describeSiteHealth(health),
+    detail: site.parentBreadcrumb,
+  };
 };
 
 export interface BuildMarkersInput {
@@ -1574,32 +1553,33 @@ export const buildMapMarkers: (input: BuildMarkersInput) => Array<MapMarker> = (
   if (input.mode === "all") {
     return clusterPoints(pins, input.cellSize).map(
       (cluster: GeoCluster): MapMarker => {
-        const members: Array<MapSiteView> = cluster.ids
+        const members: Array<MarkedSite> = cluster.ids
           .map((id: string): MapSiteView | undefined => {
             return siteById.get(id);
           })
           .filter((site: MapSiteView | undefined): site is MapSiteView => {
             return site !== undefined;
-          });
+          })
+          .map(markedSiteOf)
+          .sort(compareSiteHealth);
         return {
-          key: `${cluster.x}:${cluster.y}:${cluster.ids[0]}`,
+          /*
+           * Its lowest member, never where it is: a mean differs in its last
+           * bits with the order of the rows, and a marker drawn anew on a
+           * poll would take the list opened from it along.
+           */
+          key: cluster.ids[0] as string,
           x: cluster.x,
           y: cluster.y,
           ids: cluster.ids,
+          sites: members,
           count: cluster.totalCount,
           screenRadius: clusterRadius(cluster.totalCount),
-          colorKey: decideClusterColorKey(
-            members.map((site: MapSiteView): ClusterColorMember => {
-              return {
-                statusPriority: site.statusPriority,
-                isOperational: site.isOperational,
-              };
-            }),
-          ),
+          health: healthOfSites(countHealthOfSites(members)),
           isContainer: false,
           isApproximate: false,
           label: "",
-          tooltip: clusterTooltip(cluster, siteById),
+          tooltip: describeClusterMarker(members),
         };
       },
     );
@@ -1623,9 +1603,10 @@ export const buildMapMarkers: (input: BuildMarkersInput) => Array<MapMarker> = (
       x: pin.x,
       y: pin.y,
       ids: [site.id],
+      sites: [],
       count: count,
       screenRadius: groupedMarkerRadius(count, maxCount),
-      colorKey: colorKeyForTone(markerToneForSite(site)),
+      health: markerHealthForSite(site),
       isContainer: site.isContainer,
       isApproximate: site.isDerivedLocation,
       label: showLabels ? truncateMarkerLabel(site.name) : "",
@@ -1737,6 +1718,74 @@ export const layoutMapMarkers: (
       needsLeaderLine: placement.needsLeaderLine,
     };
   });
+};
+
+// How far the soft halo of a marker reaches past its edge, in screen units.
+export const MARKER_HALO: number = 4;
+
+/*
+ * How often a frame is widened for its markers before it is taken as it is.
+ * In a wider frame the markers stand closer together and push each other
+ * further, so one round may not do; two or three nearly always settle it.
+ */
+const MAX_FIT_ROUNDS: number = 6;
+
+/**
+ * The frame a map opens on: around where its sites are, and wide enough for
+ * their markers as they are drawn. A marker keeps its size on screen and is
+ * pushed off its neighbors, so the edge of a phone's map or of a small widget
+ * could otherwise cut the outermost one in half, and in a widget nobody can
+ * pan to the rest of it.
+ */
+export const fitViewportToMarkers: (input: {
+  points: Array<ViewportPoint>;
+  box?: MapBox | null | undefined;
+  // The markers as they are drawn at a scale (mapScale).
+  markersAt: (scale: number) => Array<MapMarker>;
+}) => MapViewport = (input: {
+  points: Array<ViewportPoint>;
+  box?: MapBox | null | undefined;
+  markersAt: (scale: number) => Array<MapMarker>;
+}): MapViewport => {
+  let viewport: MapViewport = fitViewportToPoints(input.points, input.box);
+
+  for (let round: number = 0; round < MAX_FIT_ROUNDS; round++) {
+    const scale: number = mapScale(viewport, input.box);
+    let left: number = viewport.x;
+    let top: number = viewport.y;
+    let right: number = viewport.x + viewport.width;
+    let bottom: number = viewport.y + viewport.height;
+
+    for (const marker of input.markersAt(scale)) {
+      if (!Number.isFinite(marker.x) || !Number.isFinite(marker.y)) {
+        continue;
+      }
+      const reach: number =
+        (collisionRadiusOfMarker(marker) + MARKER_HALO) / scale;
+      left = Math.min(left, marker.x - reach);
+      top = Math.min(top, marker.y - reach);
+      right = Math.max(right, marker.x + reach);
+      bottom = Math.max(bottom, marker.y + reach);
+    }
+
+    // Grown on the sides that cut a marker, in the shape of the box.
+    const width: number = Math.max(
+      right - left,
+      ((bottom - top) * viewport.width) / viewport.height,
+    );
+    if (width <= viewport.width) {
+      break;
+    }
+    const height: number = (width * viewport.height) / viewport.width;
+    viewport = clampViewport({
+      x: (left + right - width) / 2,
+      y: (top + bottom - height) / 2,
+      width: width,
+      height: height,
+    });
+  }
+
+  return viewport;
 };
 
 /*

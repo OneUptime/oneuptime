@@ -7,11 +7,12 @@
 //! follows a move is done even when the server stops next.
 
 use super::*;
+use crate::hooks::moved_by::MovedBy;
 use crate::hooks::state_steps::LineAlong;
 use crate::record_on_call::{end_paging_of_many, MovedInto};
 use chrono::{SubsecRound, TimeDelta};
 use ou_db_pg::data_check_health::refresh_checks_of_alerts;
-use ou_db_pg::{RecordActorType, RecordChange as RowChange};
+use ou_db_pg::RecordChange as RowChange;
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap};
 
@@ -70,13 +71,15 @@ struct Written {
     held: Vec<ToMove>,
 }
 
-/// The records of one kind in a project, and the states they can be in.
+/// The records of one kind in a project, the states they can be in, and who moved what they move
+/// along with.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::hooks) struct MovingRecords<'a> {
     pub(in crate::hooks) pool: &'a PgPool,
     pub(in crate::hooks) record: Record,
     pub(in crate::hooks) project_id: Uuid,
     pub(in crate::hooks) states: &'a [StateDefinition],
+    pub(in crate::hooks) by: &'a MovedBy,
 }
 
 /// A record as it stands: its state, and the last line of its timeline, with its state, when it
@@ -91,8 +94,8 @@ type Standing = (
 );
 
 impl MovingRecords<'_> {
-    /// Moves `records` as OneUptime, whose owners are not told of it, and has the job of `steps` go
-    /// on with their lines. A record keeps no other from moving.
+    /// Moves `records`, whose owners are not told of it, and has the job of `steps` go on with
+    /// their lines. A record keeps no other from moving.
     pub(in crate::hooks) async fn move_together(
         self,
         mut records: Vec<ToMove>,
@@ -259,6 +262,9 @@ impl MovingRecords<'_> {
         }
         self.write_lines(conn, &written.moved, &causes, now).await?;
         self.write_states(conn, &written.moved).await?;
+        let moved: Vec<Uuid> = written.moved.iter().map(|one| one.record_id).collect();
+        let timeline = self.record.names().timeline();
+        write_acknowledgements(conn, timeline, self.states, &moved).await?;
         let mut into: BTreeMap<Uuid, Vec<(Uuid, Uuid)>> = BTreeMap::new();
         for one in &written.moved {
             into.entry(one.to)
@@ -339,8 +345,8 @@ impl MovingRecords<'_> {
         Ok(standing.into_iter().map(|one| (one.0, one)).collect())
     }
 
-    /// Writes a line for each of `moved`, as a create of it by OneUptime does, and ends the lines
-    /// before.
+    /// Writes a line for each of `moved`, as a create of it by OneUptime does that names who moved
+    /// what they move along with, and ends the lines before.
     async fn write_lines(
         self,
         conn: &mut PgConnection,
@@ -356,7 +362,7 @@ impl MovingRecords<'_> {
             Record::Incident => (
                 r#", "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus",
                      "subscriberNotificationStatusMessage""#,
-                ", FALSE, 'Skipped', $9",
+                ", FALSE, 'Skipped', $11",
             ),
             Record::Alert => ("", ""),
         };
@@ -367,9 +373,10 @@ impl MovingRecords<'_> {
         let insert = format!(
             r#"INSERT INTO "{timeline}" ("_id", "projectId", "{record_column}",
                    "{line_state_column}", "rootCause", "startsAt", "isOwnerNotified",
-                   "createdAt", "updatedAt", "version", "createdByActorType"{subscriber_columns})
+                   "createdAt", "updatedAt", "version", "createdByUserId", "createdByActorType",
+                   "createdByActorId"{subscriber_columns})
                SELECT moved.line_id, $1, moved.record_id, moved.state_id, moved.cause,
-                      moved.starts_at, TRUE, $7, $7, 1, $8{subscribers}
+                      moved.starts_at, TRUE, $7, $7, 1, $8, $9, $10{subscribers}
                FROM UNNEST($2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::timestamptz[])
                    AS moved (line_id, record_id, state_id, cause, starts_at)"#,
             record_column = names.record_column
@@ -382,7 +389,9 @@ impl MovingRecords<'_> {
             .bind(causes)
             .bind(&starts)
             .bind(now)
-            .bind(RecordActorType::System.as_str());
+            .bind(self.by.user_id)
+            .bind(self.by.actor_type())
+            .bind(self.by.actor_id);
         let insert = match self.record {
             Record::Incident => insert.bind(SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE),
             Record::Alert => insert,
@@ -438,12 +447,14 @@ fn is_refusal_of_what_was_written(code: &str) -> bool {
 }
 
 /// Moves `one`, a record of `project_id` that could not move with the others, as a change of its own
-/// that OneUptime makes. Nothing where it is in that state by now, or gone.
+/// that OneUptime makes, for whoever moved what it moves along with. Nothing where it is in that
+/// state by now, or gone.
 pub(in crate::hooks) async fn move_alone(
     ctx: HookContext<'_>,
     pool: &PgPool,
     (record, project_id): (Record, Uuid),
     one: &ToMove,
+    by: &MovedBy,
 ) -> Result<(), DbError> {
     let names = record.names();
     let [state_column, _] = names.state_keys;
@@ -484,10 +495,9 @@ pub(in crate::hooks) async fn move_alone(
             ("subscriberNotificationStatus", json!("Skipped")),
         ]));
     }
-    let root = InteractionProps::root();
     let timeline = table(names.timeline_table)?;
     ctx.service
-        .create(timeline, line, &root, Vec::new())
+        .create_with(timeline, by.line_along(line))
         .await?;
     Ok(())
 }

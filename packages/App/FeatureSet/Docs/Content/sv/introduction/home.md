@@ -234,6 +234,17 @@ Tryck på `g` och sedan en bokstav för att gå direkt till en produkt. Tryck p�
 
 Kortkommandona står inte i vägen. `?`, `/` och `g` gör ingenting medan du skriver i ett fält, och inget navigerar bort medan en dialogruta är öppen, så en felaktig tangent kan inte kosta dig ett halvifyllt formulär. Alla andra produkter är en sökning bort med `Mod` + `K`.
 
+### På en incident, ett larm eller en episod
+
+De här tangenterna fungerar på sidan för en incident, ett larm eller en av deras episoder. De gör samma sak som knapparna i sidhuvudet och frågar innan de ändrar något.
+
+| Tangenter | Vad de gör |
+| --- | --- |
+| `a` | Bekräfta. |
+| `n` | Flytta till nästa tillstånd. |
+| `r` | Lös. |
+| `u` | Publicera en uppdatering. |
+
 ## Nästa steg
 
 :::cards

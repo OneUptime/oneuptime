@@ -804,6 +804,18 @@ impl PgPlatformStore {
                       sp."allowSubscribersToChooseResources",
                       sp."allowSubscribersToChooseEventTypes",
                       sp."limitSubscribersToPrivateUsers",
+                      CASE WHEN sp."isReportEnabled" AND sp."sendSubscriberNotifications"
+                                AND sp."sendNextReportBy" IS NOT NULL
+                           THEN jsonb_build_object(
+                                    'sendReportsToNewSubscribers', sp."sendReportsToNewSubscribers",
+                                    'sendNextReportBy', sp."sendNextReportBy",
+                                    'reportStartDateTime', sp."reportStartDateTime",
+                                    'reportRecurringInterval', sp."reportRecurringInterval",
+                                    'reportTimezone', sp."reportTimezone",
+                                    'reportPeriodType', sp."reportPeriodType",
+                                    'reportDataInDays', sp."reportDataInDays"
+                                )
+                      END AS "reports",
                       sp."requireSsoForLogin",
                       sp."enableMagicLinkLogin",
                       sp."showIncidentsOnStatusPage",
@@ -976,6 +988,7 @@ impl PgPlatformStore {
                 .try_get::<Option<bool>, _>("limitSubscribersToPrivateUsers")
                 .map_err(failed)?
                 .unwrap_or(false),
+            reports: row.try_get("reports").map_err(failed)?,
             require_sso_for_login: row
                 .try_get::<Option<bool>, _>("requireSsoForLogin")
                 .map_err(failed)?

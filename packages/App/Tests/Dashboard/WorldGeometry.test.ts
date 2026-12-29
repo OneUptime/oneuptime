@@ -15,7 +15,7 @@ import { ROBINSON_VIEW_BOX } from "../../FeatureSet/Dashboard/src/Components/Net
  *
  * Two invariants live here, and both are about bytes a viewer downloads:
  *
- *  - The geometry is ~700 KB across the three tiers, and every route module
+ *  - The geometry is ~800 KB across the five tiers, and every route module
  *    in the dashboard lands in ONE shared esbuild chunk. A static import
  *    would make Incidents, a monitor and Settings all download and parse
  *    country outlines they never draw.
@@ -23,7 +23,7 @@ import { ROBINSON_VIEW_BOX } from "../../FeatureSet/Dashboard/src/Components/Net
  *  - The cache is module-level, so a page showing the full map above a
  *    dashboard tile fetches the outlines once between them rather than
  *    once each. That only holds while both surfaces go through THIS module
- *    — which is why the loader was lifted out of SiteGeoMap.tsx.
+ *    — which they do through one hook, Geo/useMapGeometry.
  */
 
 const GEO_DIR: string = path.join(
@@ -43,25 +43,29 @@ function readSource(fileName: string): string {
 }
 
 const WIDGET_PATH: string = path.join(
-  __dirname,
+  GEO_DIR,
   "..",
   "..",
-  "FeatureSet",
-  "Dashboard",
-  "src",
-  "Components",
   "Dashboard",
   "Components",
-  "DashboardNetworkMapComponent.tsx",
+  "NetworkMapWidgetPicture.tsx",
 );
 
 const SITE_GEO_MAP_PATH: string = path.join(GEO_DIR, "..", "SiteGeoMap.tsx");
 
-const GEOMETRY_FILES: Array<string> = [
-  "WorldCountriesGeometry.json",
-  "WorldCountriesDetailGeometry.json",
-  "WorldSubdivisionsGeometry.json",
-];
+const GEOMETRY_FILES: Record<GeometryTier, string> = {
+  overview: "WorldCountriesGeometry.json",
+  overviewLakes: "WorldLakesGeometry.json",
+  detail: "WorldCountriesDetailGeometry.json",
+  detailLakes: "WorldLakesDetailGeometry.json",
+  subdivisions: "WorldSubdivisionsGeometry.json",
+};
+
+const HANDS_ITS_FRAME_OVER: RegExp = /useMapGeometry\((props\.)?viewport\)/;
+
+const GEOMETRY_TIERS: Array<GeometryTier> = Object.keys(
+  GEOMETRY_FILES,
+) as Array<GeometryTier>;
 
 describe("WorldGeometry source", () => {
   test("no tier is statically imported", () => {
@@ -74,41 +78,40 @@ describe("WorldGeometry source", () => {
     // Literal specifiers so esbuild can see every target and split them out.
     const source: string = readSource("WorldGeometry.ts");
 
-    for (const fileName of GEOMETRY_FILES) {
-      expect(source).toContain(`await import("./${fileName}")`);
+    for (const tier of GEOMETRY_TIERS) {
+      expect(source).toContain(
+        `case "${tier}":\n      return import("./${GEOMETRY_FILES[tier]}");`,
+      );
     }
   });
 
   /*
    * Both consumers must go through this module, or the shared cache is a
-   * lie and the second surface on screen re-downloads 600 KB.
+   * lie and the second surface on screen re-downloads 600 KB. The hook they
+   * share is also the one place that decides which tiers a frame calls for:
+   * the detailed ones only once it is close enough for them to show, on the
+   * page as on a dashboard, so a widget that shows a whole continent never
+   * downloads them (GeoViewport.test.ts holds the frames themselves).
    */
   test("both map surfaces load their outlines through this module", () => {
+    const hook: string = readSource("useMapGeometry.ts");
+
+    expect(hook).toContain('from "./WorldGeometry"');
+    expect(hook).toContain("loadGeometryFeatures(tier)");
+    expect(hook).toContain("shouldUseDetailGeometry(viewport)");
+    expect(hook).toContain("shouldUseSubdivisionGeometry(viewport)");
+
     for (const consumer of [SITE_GEO_MAP_PATH, WIDGET_PATH]) {
       const source: string = fs.readFileSync(consumer, "utf8");
 
-      expect(source).toContain("loadGeometryFeatures");
-      expect(source).toContain("Geo/WorldGeometry");
+      expect(source).toContain("Geo/useMapGeometry");
+      expect(source).toMatch(HANDS_ITS_FRAME_OVER);
       // Nobody re-implements the import() or keeps a second cache.
-      for (const fileName of GEOMETRY_FILES) {
-        expect(source).not.toContain(fileName);
+      expect(source).not.toContain("loadGeometryFeatures");
+      for (const tier of GEOMETRY_TIERS) {
+        expect(source).not.toContain(GEOMETRY_FILES[tier]);
       }
     }
-  });
-
-  /*
-   * A dashboard tile has no zoom controls, so it can never reach the zoom
-   * at which the detail tier earns its ~500 KB, or the one at which state
-   * lines start meaning anything. Fetching either there would hand that cost
-   * to every viewer of every dashboard the widget is on — and draw state
-   * lines a few pixels apart on a tile glanced at from across a room.
-   */
-  test("the widget never asks for the tiers only zoom can earn", () => {
-    const source: string = fs.readFileSync(WIDGET_PATH, "utf8");
-
-    expect(source).not.toContain('loadGeometryFeatures("detail")');
-    expect(source).not.toContain('loadGeometryFeatures("subdivisions")');
-    expect(source).toContain('const GEOMETRY_TIER: GeometryTier = "overview";');
   });
 });
 
@@ -145,18 +148,16 @@ describe("loadGeometryFeatures", () => {
   });
 
   test("keeps every tier in its own cache slot", async () => {
-    const overview: Array<GeometryFeature> =
-      await loadGeometryFeatures("overview");
-    const detail: Array<GeometryFeature> = await loadGeometryFeatures("detail");
-    const subdivisions: Array<GeometryFeature> =
-      await loadGeometryFeatures("subdivisions");
+    const loaded: Array<Array<GeometryFeature>> = [];
 
-    expect(detail).not.toBe(overview);
-    expect(subdivisions).not.toBe(overview);
-    expect(subdivisions).not.toBe(detail);
-    expect(getCachedGeometryFeatures("detail")).toBe(detail);
-    expect(getCachedGeometryFeatures("overview")).toBe(overview);
-    expect(getCachedGeometryFeatures("subdivisions")).toBe(subdivisions);
+    for (const tier of GEOMETRY_TIERS) {
+      loaded.push(await loadGeometryFeatures(tier));
+    }
+
+    expect(new Set(loaded).size).toBe(GEOMETRY_TIERS.length);
+    GEOMETRY_TIERS.forEach((tier: GeometryTier, index: number) => {
+      expect(getCachedGeometryFeatures(tier)).toBe(loaded[index]);
+    });
   });
 
   /*
@@ -164,28 +165,34 @@ describe("loadGeometryFeatures", () => {
    * instead of them, so a mismatch here would not swap one map for another —
    * it would put every state line somewhere its own country is not.
    */
-  test("loads the state and province lines as drawable paths", async () => {
-    const features: Array<GeometryFeature> =
-      await loadGeometryFeatures("subdivisions");
+  test.each([
+    ["state and province lines", "subdivisions"],
+    ["largest lakes", "overviewLakes"],
+    ["detailed lakes", "detailLakes"],
+  ] as Array<[string, GeometryTier]>)(
+    "loads the %s as drawable paths",
+    async (_name: string, tier: GeometryTier) => {
+      const features: Array<GeometryFeature> = await loadGeometryFeatures(tier);
 
-    expect(features.length).toBeGreaterThan(0);
+      expect(features.length).toBeGreaterThan(0);
 
-    for (const feature of features) {
-      expect(feature.id.length).toBeGreaterThan(0);
-      expect(feature.name.length).toBeGreaterThan(0);
-      expect(feature.path.startsWith("M")).toBe(true);
-    }
-  });
+      for (const feature of features) {
+        expect(feature.id.length).toBeGreaterThan(0);
+        expect(feature.name.length).toBeGreaterThan(0);
+        expect(feature.path.startsWith("M")).toBe(true);
+      }
+    },
+  );
 
   /*
-   * All three files share a viewBox so the map can swap and stack them under
+   * All of the files share a viewBox so the map can swap and stack them under
    * a live frame without every coastline shifting — and so a pin projected at
    * runtime lands on the outline in any of them.
    */
   test("every tier shares the runtime projection's viewBox", () => {
-    for (const fileName of GEOMETRY_FILES) {
+    for (const tier of GEOMETRY_TIERS) {
       const file: { viewBox: string } = JSON.parse(
-        fs.readFileSync(path.join(GEO_DIR, fileName), "utf8"),
+        readSource(GEOMETRY_FILES[tier]),
       ) as { viewBox: string };
 
       expect(file.viewBox).toBe(ROBINSON_VIEW_BOX);
@@ -215,9 +222,9 @@ describe("loadGeometryFeatures", () => {
 describe("getCachedGeometryFeatures", () => {
   test("reports null for a tier nothing has loaded yet", () => {
     /*
-     * Exercised through a tier name that is not a real one: the two real
-     * slots are populated by the tests above, and the loader is a
-     * module-level singleton that cannot be reset between them.
+     * Exercised through a tier name that is not a real one: the real slots
+     * are populated by the tests above, and the loader is a module-level
+     * singleton that cannot be reset between them.
      */
     expect(getCachedGeometryFeatures("not-a-tier" as GeometryTier)).toBeNull();
   });

@@ -480,6 +480,33 @@ describe("a rule's card, row by row", () => {
     expect(card!.textContent?.split("#ops-inc-42").length).toBe(2);
   });
 
+  // Only where it is not all of it, as every rule posts it to begin with (#14506).
+  test("says how much of a description a rule leaves out of its messages", async () => {
+    const [full, firstLines, none] = await renderCards(
+      ["Full", "FirstLines", "None"].map(
+        (descriptionToPost: string, index: number): SavedRule => {
+          return {
+            id: `1a8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1${index}`,
+            name: descriptionToPost,
+            rule: ruleJson({ descriptionToPost }),
+          };
+        },
+      ),
+    );
+
+    const whole: Array<string> = thenSentences(full!);
+
+    expect(whole.join(" ")).not.toMatch(/description/i);
+    expect(thenSentences(firstLines!)).toEqual([
+      ...whole,
+      "Shows only the first lines of descriptions, with a link to the rest.",
+    ]);
+    expect(thenSentences(none!)).toEqual([
+      ...whole,
+      "Leaves descriptions out of its messages.",
+    ]);
+  });
+
   test("names the people and teams the rule invites", async () => {
     const alice: User = new User();
     alice._id = "aaaaaaaa-0000-4000-8000-000000000001";

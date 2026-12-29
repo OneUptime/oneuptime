@@ -234,6 +234,17 @@ Trykk `g` og deretter en bokstav for å gå rett til et produkt. Trykk bokstaven
 
 Hurtigtastene står ikke i veien for deg. `?`, `/` og `g` gjør ingenting mens du skriver i et felt, og ingenting navigerer bort mens en dialog er åpen, så et feiltrykk kan ikke koste deg et halvutfylt skjema. Alle andre produkter er ett søk unna med `Mod` + `K`.
 
+### På en hendelse, et varsel eller en episode
+
+Disse tastene virker på siden til en hendelse, et varsel eller en av episodene deres. De gjør det samme som knappene i toppen, og spør før de endrer noe.
+
+| Taster | Hva de gjør |
+| --- | --- |
+| `a` | Bekreft. |
+| `n` | Flytt til neste tilstand. |
+| `r` | Løs. |
+| `u` | Publiser en oppdatering. |
+
 ## Neste steg
 
 :::cards

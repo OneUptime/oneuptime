@@ -25,13 +25,13 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     (Pages/UserSettings/OnCallLogs).
  *
  * Each of those named the policy and the escalation rule of every row, and
- * said "No on-call policy." / "No escalation rule found." where there was
- * none - which, of a page that was sent exactly as asked, reads as something
- * that went wrong. They say "Direct page" now, and what started it.
+ * said it had none where there was none - which, of a page that was sent
+ * exactly as asked, reads as something that went wrong. They say "Direct
+ * page" now, and what started it.
  *
  * What must not change is the row that really has lost something: a run
- * whose policy the reader may not read still says so. The two are told
- * apart by the run's policy id, so each list reads it with every row.
+ * whose policy was deleted since says so. The two are told apart by the
+ * run's policy id, so each list reads it with every row.
  *
  * The tables are replaced by a recorder so the columns each list builds can
  * be read and run; each cell is then rendered for real. AppLink is a plain
@@ -108,14 +108,18 @@ jest.mock("../../../UI/Components/Pill/Pill", () => {
 });
 
 import ExecutionLogsTable, {
-  DIRECT_PAGE_PAGED_NOBODY_TOOLTIP,
   NOBODY_PAGED_YET_MESSAGE,
   ON_CALL_LOGS_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
+  POLICY_HAS_NOT_RUN_MESSAGE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+import {
+  DIRECT_PAGE_PAGED_NOBODY_TOOLTIP,
+  POLICY_PAGED_NOBODY_TOOLTIP,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunStatus";
+import {
   ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MAX_WIDTH_CLASS_NAME,
   ON_CALL_LOGS_TRIGGERED_BY_COLUMN_MIN_WIDTH_CLASS_NAME,
-  POLICY_HAS_NOT_RUN_MESSAGE,
-  POLICY_PAGED_NOBODY_TOOLTIP,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunTrigger";
 import ExecutionLogTimelineTable, {
   EXECUTION_TIMELINE_DESCRIPTION,
   EXECUTION_TIMELINE_TITLE,
@@ -241,7 +245,7 @@ describe("On-Call Duty > Logs, and the logs of an incident or an alert", () => {
 
   function run(data: {
     hasPolicy?: boolean;
-    policyIsReadable?: boolean;
+    policyIsDeleted?: boolean;
     workflowName?: string;
     workflowId?: string;
     startedBy?: User;
@@ -262,7 +266,7 @@ describe("On-Call Duty > Logs, and the logs of an incident or an alert", () => {
     if (data.hasPolicy) {
       log.onCallDutyPolicyId = new ObjectID(POLICY_ID);
 
-      if (data.policyIsReadable !== false) {
+      if (!data.policyIsDeleted) {
         log.onCallDutyPolicy = policy();
       }
     }
@@ -293,7 +297,7 @@ describe("On-Call Duty > Logs, and the logs of an incident or an alert", () => {
 
     expect(said).toContain("Direct page");
     expect(said).toContain("Workflow: Page on-call for critical incidents");
-    expect(said).not.toContain("No on-call policy.");
+    expect(said).not.toContain("Deleted on-call policy");
   });
 
   test("the workflow's name opens the workflow, as a policy's name opens the policy", () => {
@@ -437,21 +441,21 @@ describe("On-Call Duty > Logs, and the logs of an incident or an alert", () => {
     );
   });
 
-  test("a run whose policy the reader may not read is not called a direct page", () => {
+  test("a run whose policy was deleted says so, and is not called a direct page", () => {
     const said: string = cellText(
       table(),
       "Policy Name",
-      run({ hasPolicy: true, policyIsReadable: false }),
+      run({ hasPolicy: true, policyIsDeleted: true }),
     );
 
-    expect(said).toBe("No on-call policy.");
+    expect(said).toBe("Deleted on-call policy");
     expect(screen.queryByTestId("on-call-direct-page")).toBeNull();
   });
 
   test("every row is read with its policy id and with what started it", () => {
     const more: JSONObject = table().selectMoreFields;
 
-    // Without the id, every row whose policy is unreadable would look direct.
+    // Without the id, every row whose policy was deleted would look direct.
     expect(more["onCallDutyPolicyId"]).toBe(true);
     expect(more["triggeredByWorkflowName"]).toBe(true);
     // The workflow's id is what its name links to.
@@ -493,12 +497,12 @@ describe("On-Call Duty > Logs, and the logs of an incident or an alert", () => {
       expect(tooltip).not.toContain("escalation rule");
     });
 
-    test("a run whose policy cannot be read is still a policy's run", () => {
+    test("a run whose policy was deleted is still a policy's run", () => {
       expect(
         tooltipOf(
           run({
             hasPolicy: true,
-            policyIsReadable: false,
+            policyIsDeleted: true,
             status: OnCallDutyPolicyStatus.CompletedWithNoNotifications,
           }),
         ),
@@ -771,7 +775,7 @@ describe("User Settings > Notification Logs", () => {
 
   function page(data: {
     hasPolicy?: boolean;
-    policyIsReadable?: boolean;
+    policyIsDeleted?: boolean;
     hasRule?: boolean;
     // The page names its rule, which the reader may not read.
     hasRuleId?: boolean;
@@ -781,7 +785,7 @@ describe("User Settings > Notification Logs", () => {
     if (data.hasPolicy) {
       log.onCallDutyPolicyId = new ObjectID(POLICY_ID);
 
-      if (data.policyIsReadable !== false) {
+      if (!data.policyIsDeleted) {
         log.onCallDutyPolicy = policy();
       }
     }
@@ -817,16 +821,16 @@ describe("User Settings > Notification Logs", () => {
     );
   });
 
-  test("a page whose policy or rule the reader may not read still says so", () => {
+  test("a page whose policy was deleted says so, as one whose rule the reader may not read does", () => {
     const recordedTable: RecordedTable = table();
     const item: UserOnCallLog = page({
       hasPolicy: true,
-      policyIsReadable: false,
+      policyIsDeleted: true,
       hasRuleId: true,
     });
 
     expect(cellText(recordedTable, "On-Call Policy", item)).toBe(
-      "No on-call policy.",
+      "Deleted on-call policy",
     );
     expect(cellText(recordedTable, "Escalation Rule", item)).toBe(
       "No escalation rule.",

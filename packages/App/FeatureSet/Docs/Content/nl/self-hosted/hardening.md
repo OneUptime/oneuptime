@@ -5,7 +5,7 @@ Beveilig een zelf gehoste OneUptime voor een gereguleerd of air-gapped netwerk: 
 Er is geen DISA STIG voor OneUptime. Deze gids volgt wat STIG- en SRG-beoordelingen gewoonlijk vragen van een applicatie op Kubernetes, en zegt waar niet OneUptime maar uw platform aan een eis voldoet. Uw beoordelaar beslist wat uw autorisatie nodig heeft.
 
 :::cards
-- [Minimale rechten](#de-containers-met-minimale-rechten-draaien): Securitycontexts, en welke containers als root draaien en waarom.
+- [Minimale rechten](#de-containers-met-minimale-rechten-draaien): Wat elke container mag, en welke meer mogen en waarom.
 - [Netwerk](#het-verkeer-binnen-uw-grenzen-houden): Geen verbinding naar buiten uit zichzelf, en netwerkbeleid.
 - [Identiteit](#bepalen-wie-zich-aanmeldt): Single sign-on voor iedereen, twee factoren, sessielimieten.
 - [FIPS 140](#cryptografie-en-fips-140): Wat de images van OneUptime gebruiken, en waar een gevalideerde module komt.
@@ -13,29 +13,26 @@ Er is geen DISA STIG voor OneUptime. Deze gids volgt wat STIG- en SRG-beoordelin
 
 ## De containers met minimale rechten draaien
 
-De App, de worker en de telemetrie-writer draaien als UID 1000, en de sonde als UID 65532. Vertel dat aan Kubernetes, en neem weg wat ze nooit gebruiken:
+De Helm-chart geeft elke container wat hij nodig heeft en niet meer, zonder dat u iets instelt. De services van OneUptime draaien als UID 1000, de ingress-gateway als de eigen gebruiker van nginx en de sonde als UID 65532. Geen ervan draait als root, krijgt tijdens het draaien meer rechten of heeft een token voor de Kubernetes-API. Ze draaien onder het seccomp-profiel `RuntimeDefault`, op een root-bestandssysteem waarin ze niet kunnen schrijven.
+
+Sommige containers houden met opzet meer:
+
+| Container | Wat hij houdt | Waarom |
+| --- | --- | --- |
+| PostgreSQL en ClickHouse | Ze starten als root en worden daarna hun eigen gebruiker. | Om die gebruiker de gegevens te geven die een installatie al heeft. |
+| Sonde | De capabilities `NET_RAW` en `NET_BIND_SERVICE` | Om te pingen en te ontvangen op poorten onder 1024. |
+| Globale Runner | Het recht om van gebruiker te wisselen | Om elke stap als een eigen gebruiker uit te voeren. |
+
+Stel één waarde in om ook dit weg te nemen, zoals een namespace die Pod Security `restricted` afdwingt vereist. Elke stap draait dan als de eigen gebruiker van de Runner:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Stel hetzelfde in onder `worker` en `telemetryWriter` als u die draait. Elke service neemt zijn eigen `podSecurityContext` en `containerSecurityContext`; die op het hoogste niveau gelden voor elke service die er zelf geen instelt. Probeer de instellingen eerst op een stagingcluster, met uw eigen admission policies.
+Stel op OpenShift `openshift` in, en op GKE Autopilot `gke-autopilot`. [Wat elke container mag](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) noemt elke container en zijn gebruiker. Wat u in de eigen `podSecurityContext` of `containerSecurityContext` van een service instelt, gaat voor op de waarden van de chart.
 
-Eén container start met opzet als root:
-
-| Container | Waarom | Wat hem beperkt |
-| --- | --- | --- |
-| Ingress-gateway (nginx) | Het is het enige toegangspunt dat de installatie serveert. | Uw netwerkbeleid en het Pod Security-niveau van Kubernetes dat u op de namespace ervan afdwingt. |
+De chart stelt met opzet geen CPU-limieten in. Een container die zijn limiet bereikt, wordt de rest van elke tiende seconde stilgezet, ook op een node zonder belasting, en elk verzoek dat hij aan het beantwoorden is, wacht. Stel `<service>.resources.limits.cpu` in als een van uw beleidsregels limieten vereist.
 
 ## Het verkeer binnen uw grenzen houden
 
@@ -320,7 +317,7 @@ Dit beschermt TLS 1.3-sleutelovereenkomst tegen harvest-now, decrypt-later-verza
 
 | Eis | Waar eraan wordt voldaan |
 | --- | --- |
-| Containers draaien zonder root, zonder escalatie van rechten, met geschrapte capabilities | De securitycontexts van `app`, `worker` en `telemetryWriter`, zoals hierboven; de standaardwaarden van de sonde |
+| Containers draaien zonder root, zonder escalatie van rechten, met geschrapte capabilities | De standaardwaarden van de Helm-chart, en `platform.preset: restricted` voor de databases, de sonde en de globale Runner |
 | Geen uitgaande verbindingen die niet nodig zijn | De air-gapped waarden, en uw netwerkbeleid |
 | Versleuteld transport | TLS bij uw load balancer of ingress |
 | Centrale aanmelding, meervoudige authenticatie | SSO met **SSO vereisen om aan te melden**, de factoren van uw identiteitsprovider |

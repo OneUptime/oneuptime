@@ -234,6 +234,17 @@ Premi `g` e poi una lettera per andare direttamente a un prodotto. Premi la lett
 
 Le scorciatoie non ti intralciano. `?`, `/` e `g` non fanno nulla mentre digiti in un campo, e nulla ti porta via dalla pagina mentre una finestra di dialogo è aperta, così un tasto premuto per sbaglio non può farti perdere un modulo compilato a metà. Ogni altro prodotto è a una ricerca di distanza con `Mod` + `K`.
 
+### Su un incidente, un avviso o un episodio
+
+Questi tasti funzionano sulla pagina di un incidente, di un avviso o di uno dei loro episodi. Fanno la stessa cosa dei pulsanti nella sua intestazione e chiedono conferma prima di cambiare qualcosa.
+
+| Tasti | Cosa fanno |
+| --- | --- |
+| `a` | Riconoscerlo. |
+| `n` | Portarlo allo stato successivo. |
+| `r` | Risolverlo. |
+| `u` | Pubblicare un aggiornamento. |
+
 ## Passaggi successivi
 
 :::cards

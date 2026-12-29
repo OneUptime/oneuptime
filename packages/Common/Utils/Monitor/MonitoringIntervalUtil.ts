@@ -120,6 +120,38 @@ const ADVERB_LABELS: Record<string, string> = {
 };
 
 /*
+ * The schedules that say only how often a monitor is checked: what the
+ * intervals of the dropdown and every cadence in words stand for, but for
+ * "every minute". Its probes check such a monitor at a minute of its own, the
+ * same number of minutes after each of the schedule's runs, so that a probe
+ * does not have all of them to check at :00 (#14333). Any other schedule says
+ * when, and is kept as it is written. The server's rule is how_often in
+ * rust/crates/ou-model-hooks/src/monitoring_interval.rs; a test there holds
+ * this list to it.
+ */
+export const SCHEDULES_THAT_SAY_ONLY_HOW_OFTEN: ReadonlyArray<string> = [
+  "*/2 * * * *",
+  "*/3 * * * *",
+  "*/4 * * * *",
+  "*/5 * * * *",
+  "*/6 * * * *",
+  "*/10 * * * *",
+  "*/12 * * * *",
+  "*/15 * * * *",
+  "*/20 * * * *",
+  "*/30 * * * *",
+  "0 * * * *",
+  "0 */2 * * *",
+  "0 */3 * * *",
+  "0 */4 * * *",
+  "0 */6 * * *",
+  "0 */8 * * *",
+  "0 */12 * * *",
+  "0 0 * * *",
+  "0 0 * * 0",
+];
+
+/*
  * The unit vocabulary the duration grammar accepts. Seconds are deliberately
  * absent: the claim loop runs once a minute, so a sub-minute cadence cannot
  * be honoured and accepting one would promise a rate we never deliver.
@@ -427,6 +459,17 @@ export default class MonitoringIntervalUtil {
    */
   public static toCronOrNull(value: string | null | undefined): string | null {
     return MonitoringIntervalUtil.normalize(value).cron;
+  }
+
+  /**
+   * Whether this value says only how often a monitor is checked
+   * (SCHEDULES_THAT_SAY_ONLY_HOW_OFTEN): its checks are as far apart as its
+   * schedule's runs, but not at their times.
+   */
+  public static saysOnlyHowOften(value: string | null | undefined): boolean {
+    const cron: string | null = MonitoringIntervalUtil.toCronOrNull(value);
+
+    return cron !== null && SCHEDULES_THAT_SAY_ONLY_HOW_OFTEN.includes(cron);
   }
 
   /**

@@ -2,14 +2,20 @@ import { describe, expect, test } from "@jest/globals";
 import {
   MAX_FLOW_SOURCE_NODES,
   OTHER_FLOW_SOURCE_NAME,
+  SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX,
+  SECURITY_EVENTS_FLOW_LAYER_COUNT,
+  SECURITY_EVENTS_FLOW_MARGIN_IN_PX,
+  SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX,
   SecurityEventFlowRecord,
   SecurityEventsFlowData,
+  SecurityEventsFlowLabelRoom,
   SecurityEventsFlowLink,
   SecurityEventsFlowNode,
   UNKNOWN_FLOW_NAME,
   buildSecurityEventsFlow,
   getFlowSourceName,
   getSecurityEventSeverityColor,
+  getSecurityEventsFlowLabelRoom,
   resolveSecurityEventsFlowMaxEvents,
   resolveSecurityEventsListLimit,
 } from "../../FeatureSet/Dashboard/src/Components/Dashboard/Components/SecurityEventsWidgetData";
@@ -198,5 +204,57 @@ describe("SecurityEventsWidgetData.getSecurityEventSeverityColor", () => {
     expect(getSecurityEventSeverityColor("Informational")).toBe("#64748b");
     expect(getSecurityEventSeverityColor("Unknown")).toBe("#64748b");
     expect(getSecurityEventSeverityColor("")).toBe("#64748b");
+  });
+});
+
+/*
+ * The flow's labels were cut to the same 90 pixels at every width (issue
+ * #22008): in a widget four columns wide they ran over the next layer's
+ * nodes, and in a wide one they were cut with room to spare.
+ */
+describe("SecurityEventsWidgetData.getSecurityEventsFlowLabelRoom", () => {
+  // The room the three layers, their labels and the margins take together.
+  function widthTaken(room: SecurityEventsFlowLabelRoom): number {
+    return (
+      SECURITY_EVENTS_FLOW_MARGIN_IN_PX +
+      SECURITY_EVENTS_FLOW_LAYER_COUNT * SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX +
+      (SECURITY_EVENTS_FLOW_LAYER_COUNT - 1) *
+        (room.betweenLayersInPx + 2 * SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX) +
+      SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX +
+      room.pastSeveritiesInPx
+    );
+  }
+
+  test("every label keeps clear of the next layer, and all of them fit the widget, at every width", () => {
+    // Four columns of a laptop's board beside the side menu, up to a wall's.
+    for (let width: number = 270; width <= 2500; width += 10) {
+      const room: SecurityEventsFlowLabelRoom =
+        getSecurityEventsFlowLabelRoom(width);
+
+      expect([width, widthTaken(room) <= width]).toEqual([width, true]);
+      // A word of a class: "Authen…" at the least.
+      expect([width, room.betweenLayersInPx >= 45]).toEqual([width, true]);
+    }
+  });
+
+  test("a wider widget has longer labels, and a severity no more than the longest one needs", () => {
+    const narrow: SecurityEventsFlowLabelRoom =
+      getSecurityEventsFlowLabelRoom(280);
+    const wide: SecurityEventsFlowLabelRoom =
+      getSecurityEventsFlowLabelRoom(900);
+    const wall: SecurityEventsFlowLabelRoom =
+      getSecurityEventsFlowLabelRoom(2000);
+
+    expect(wide.betweenLayersInPx).toBeGreaterThan(narrow.betweenLayersInPx);
+    expect(wall.betweenLayersInPx).toBeGreaterThan(wide.betweenLayersInPx);
+    expect(narrow.pastSeveritiesInPx).toBeLessThan(wide.pastSeveritiesInPx);
+    expect(wall.pastSeveritiesInPx).toBe(wide.pastSeveritiesInPx);
+  });
+
+  test("a widget not measured yet has no room, and no room below nothing", () => {
+    expect(getSecurityEventsFlowLabelRoom(0)).toEqual({
+      betweenLayersInPx: 0,
+      pastSeveritiesInPx: 0,
+    });
   });
 });

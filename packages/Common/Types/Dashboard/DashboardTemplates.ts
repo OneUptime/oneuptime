@@ -2,6 +2,7 @@ import DashboardViewConfig from "./DashboardViewConfig";
 import { ObjectType } from "../JSON";
 import DashboardSize from "./DashboardSize";
 import DashboardComponentType from "./DashboardComponentType";
+import { getWidgetMinimumSize } from "./DashboardWidgetMinimumSize";
 import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
 import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
@@ -543,8 +544,7 @@ function createTextComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 1,
-    minWidthInDashboardUnits: 3,
+    ...getWidgetMinimumSize(DashboardComponentType.Text),
     arguments: {
       text: data.text,
       isBold: data.isBold ?? false,
@@ -577,8 +577,7 @@ function createValueComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: 1,
-    minHeightInDashboardUnits: 1,
-    minWidthInDashboardUnits: 1,
+    ...getWidgetMinimumSize(DashboardComponentType.Value),
     arguments: {
       title: data.title,
       metricQueryConfig: data.metricConfig
@@ -617,8 +616,7 @@ function createChartComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.Chart),
     arguments: {
       chartTitle: data.title,
       chartType: data.chartType,
@@ -676,8 +674,7 @@ function createLogStreamComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.LogStream),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
@@ -706,8 +703,7 @@ function createLogChartComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.LogChart),
     arguments: {
       title: data.title,
       chartType: data.chartType,
@@ -735,8 +731,7 @@ function createTraceListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.TraceList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
@@ -761,8 +756,7 @@ function createIncidentListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.IncidentList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 25,
@@ -786,8 +780,7 @@ function createAlertListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.AlertList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 25,
@@ -815,8 +808,7 @@ function createGaugeComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 3,
+    ...getWidgetMinimumSize(DashboardComponentType.Gauge),
     arguments: {
       gaugeTitle: data.title,
       minValue: data.minValue ?? 0,
@@ -852,8 +844,7 @@ function createTableComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.Table),
     arguments: {
       tableTitle: data.title,
       maxRows: data.maxRows ?? 20,
@@ -894,8 +885,7 @@ function createGroupedTableComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.Table),
     arguments: {
       tableTitle: data.title,
       maxRows: data.maxRows,
@@ -924,8 +914,7 @@ function createSecurityEventsListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.SecurityEventsList),
     arguments: {
       title: data.title,
       classNameFilters: data.classNames,
@@ -965,8 +954,7 @@ function createTraceChartComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.TraceChart),
     arguments: {
       title: data.title,
       metric: data.metric,
@@ -993,8 +981,7 @@ function createTraceTableComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.TraceTable),
     arguments: {
       title: data.title,
       groupByAttribute: data.groupByAttribute,
@@ -1028,8 +1015,7 @@ function createKubernetesPodListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.KubernetesPodList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1057,8 +1043,7 @@ function createKubernetesNodeListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.KubernetesNodeList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1123,8 +1108,7 @@ function createHostListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.HostList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 25,
@@ -1153,8 +1137,7 @@ function createProxmoxNodeListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.ProxmoxNodeList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1182,8 +1165,7 @@ function createProxmoxGuestListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.ProxmoxGuestList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1209,8 +1191,7 @@ function createVMwareHostListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.VMwareHostList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1236,8 +1217,7 @@ function createVMwareVirtualMachineListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.VMwareVirtualMachineList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1264,8 +1244,7 @@ function createXcpNgHostListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.XcpNgHostList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1290,8 +1269,7 @@ function createXcpNgVmListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.XcpNgVmList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1318,8 +1296,7 @@ function createDockerSwarmNodeListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.DockerSwarmNodeList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1349,8 +1326,7 @@ function createDockerSwarmServiceListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.DockerSwarmServiceList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1379,8 +1355,7 @@ function createCephOsdListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.CephOsdList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
@@ -1407,8 +1382,7 @@ function createCephPoolListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.CephPoolList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1432,8 +1406,7 @@ function createStorageArrayVolumeListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.StorageArrayVolumeList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 20,
@@ -1460,8 +1433,7 @@ function createStorageArrayHardwareListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.StorageArrayHardwareList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
@@ -1496,8 +1468,7 @@ function createNetworkMapComponent(data: {
      * tile letterboxes it into a strip. Same floor the widget's own default
      * declares (Common/Utils/Dashboard/Components/DashboardNetworkMapComponent).
      */
-    minHeightInDashboardUnits: 4,
-    minWidthInDashboardUnits: 4,
+    ...getWidgetMinimumSize(DashboardComponentType.NetworkMap),
     arguments: {
       title: data.title,
       maxSites: data.maxSites ?? 250,
@@ -1542,8 +1513,7 @@ function createSloComponent(data: {
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
     // Same floor the widget's own default declares (DashboardSloComponentUtil).
-    minHeightInDashboardUnits: 2,
-    minWidthInDashboardUnits: 2,
+    ...getWidgetMinimumSize(DashboardComponentType.Slo),
     arguments: {
       widgetTitle: data.title,
       sloMetric: data.sloMetric,
@@ -1593,8 +1563,7 @@ function createSloListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.SloList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? SLO_LIST_DEFAULT_MAX_ROWS,
@@ -1622,8 +1591,7 @@ function createMonitorListComponent(data: {
     leftInDashboardUnits: data.left,
     widthInDashboardUnits: data.width,
     heightInDashboardUnits: data.height,
-    minHeightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 6,
+    ...getWidgetMinimumSize(DashboardComponentType.MonitorList),
     arguments: {
       title: data.title,
       maxRows: data.maxRows ?? 25,

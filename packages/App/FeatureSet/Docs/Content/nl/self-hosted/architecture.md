@@ -173,12 +173,13 @@ Zo brengt u elk deel naar één versie en dezelfde instellingen:
 
 ## Verbindingen uit uw netwerk
 
-Vier verbindingen worden gemaakt, tenzij u een instelling wijzigt:
+Vijf verbindingen worden gemaakt, tenzij u een instelling wijzigt:
 
 - Eén keer per dag vraagt de app aan de API van GitHub (`api.github.com`) of er een nieuwere versie is. Ook leest de app de beveiligingsadviezen die OneUptime heeft gepubliceerd, zodat uw hoofdbeheerders te horen krijgen wanneer een ervan de versie treft die u draait ([Update- en beveiligingscontroles](/docs/self-hosted/update-checks)). Zet dit uit met `updateCheck.disabled: true` in de Helm-chart, of met `DISABLE_UPDATE_CHECK=true` in `config.env` bij Docker Compose.
 - Eén keer per dag meldt de app het adres van uw installatie en de versie die ze draait aan `oneuptime.com`, zodat OneUptime weet welke installaties nog een versie met een beveiligingsprobleem draaien. Er wordt niets over uw gebruikers, projecten of monitoringgegevens verstuurd. Zet dit uit met `instanceCheckIn.disabled: true` in de Helm-chart, of met `DISABLE_INSTANCE_CHECK_IN=true` in `config.env` bij Docker Compose.
 - Bij een aanmelding met „Stel mij op de hoogte van beveiligingspatches en nieuwe versies” aangevinkt, zoals het in het begin staat, gaan de naam en het e-mailadres van die persoon, een opgegeven bedrijf en telefoonnummer, en het adres en de versie van uw installatie naar `oneuptime.com`. Vink het uit op een netwerk zonder internettoegang. Staat de dagelijkse aanroep hierboven uit, dan biedt het formulier het vakje niet meer aan en wordt er niets verstuurd.
 - Op Kubernetes vallen sondes na de eigen DNS van uw cluster terug op de openbare resolvers `8.8.8.8` en `1.1.1.1`. Zet `dnsConfig.nameservers` op `[]` om elke lookup op uw eigen DNS te houden.
+- Elke sonde vraagt google.com, facebook.com, microsoft.com, youtube.com en apple.com of ze het internet nog bereikt: bij het starten, elke tien minuten en na een mislukte controle van een openbaar adres ([Wanneer een sonde haar internettoegang verliest](/docs/probe/custom-probe#wanneer-een-sonde-haar-internettoegang-verliest)). Zet dit uit met `probes.<name>.internetAccessCheckEnabled: false` in de Helm-chart, of met `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` in `config.env` bij Docker Compose.
 
 Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor elk is er een pagina die de exacte adressen noemt die u moet toestaan:
 

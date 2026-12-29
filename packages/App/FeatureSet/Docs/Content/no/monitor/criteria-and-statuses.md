@@ -251,6 +251,25 @@ Når en evaluering tar for lang tid for monitoren sin, varsler sammendraget deg.
 
 En tidel gir en monitor rom til å vokse ti ganger før sjekkene går inn i hverandre og kommer på etterskudd, så du får vite det tidlig. Under 5 sekunder er en sjekk i orden, uansett hvor stor den er: å vurdere 16 000 serier tar omtrent 2,5 sekunder. Over ett minutt holder den en worker og databasene den leser like lenge, uansett intervall. Gjør den raskere ved å snevre inn filtrene i spørringene, gruppere etter færre attributter eller sjekke den sjeldnere.
 
+## Når sonder sjekker
+
+En sonde sjekker ikke alle monitorene sine i samme øyeblikk. Hver monitor har sitt eget minutt i intervallet sitt, beregnet ut fra monitorens ID: En som sjekkes hvert 5. minutt, kan bli sjekket kl. :01, :06 og :11, en annen kl. :03, :08 og :13. Dermed har en sonde omtrent like mange monitorer å sjekke fra minutt til minutt, i stedet for alle som sjekkes hvert 15. minutt, på én gang fire ganger i timen. Minuttet forblir det samme når OneUptime starter på nytt og etter en oppgradering, og alle sondene til en monitor sjekker den i samme minutt, så de kan bli enige om statusen.
+
+Hver monitor beholder intervallet sitt: Sjekkene ligger nøyaktig like langt fra hverandre som før. Det som flytter seg, er når i intervallet de kjører, og det med mindre enn en time: En monitor som sjekkes hver dag, sjekkes i den første timen etter midnatt UTC. En monitor som sjekkes hvert minutt, har ikke noe annet minutt å flytte til, så for den endrer ingenting seg. Monitorens **Oversikt** viser når neste sjekk skal kjøre.
+
+Vil du ha en monitor sjekket på nøyaktige tidspunkter, setter du intervallet via [API-et](/docs/api-reference/api-reference) eller [Terraform](/docs/terraform/quick-start) til et cron-uttrykk som nevner dem, i UTC. OneUptime følger det nøyaktig slik det er skrevet:
+
+| Cron-uttrykk | Når monitoren sjekkes |
+| --- | --- |
+| `0,15,30,45 * * * *` | Hver time kl. :00, :15, :30 og :45 |
+| `0 0-23 * * *` | Hver time, på hele timen |
+| `0 0 * * 0-6` | Hver dag kl. 00:00 |
+| `0 9 * * 1-5` | Mandag til fredag kl. 09:00 |
+
+Et uttrykk som bare sier hvor ofte, blir spredt, for det er det intervallisten i dashbordet setter: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` eller `0 0 * * *`.
+
+Rett etter en oppgradering til en versjon av OneUptime som sprer disse sjekkene, sjekkes hver monitor én gang til på tidspunktet den gamle tidsplanen hadde satt for den, og deretter i sitt eget minutt.
+
 ## Når telemetrimonitorer sjekker
 
 Monitorer som leser telemetri, som logg-, målings-, sporings-, Kubernetes-, vert- og Docker-monitorer, sjekkes ikke alle i samme øyeblikk. Hver har sitt eget øyeblikk i intervallet sitt, beregnet ut fra monitorens ID: En monitor som sjekkes hvert minutt, kjører i samme sekund av hvert minutt, en som sjekkes hvert 5. minutt, i samme øyeblikk av hvert 5-minuttersintervall, og en som sjekkes hver time eller sjeldnere, innen de første 5 minuttene av timen eller dagen intervallet angir. Øyeblikket forblir det samme når OneUptime starter på nytt, og på hver server, så telemetrilageret leses litt om gangen gjennom minuttet i stedet for av alle monitorer på én gang.

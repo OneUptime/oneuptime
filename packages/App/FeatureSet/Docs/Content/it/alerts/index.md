@@ -65,7 +65,7 @@ Aprite **Avvisi** dal menu **Prodotti** nella barra superiore. L'elenco degli av
 
 **Avvisi** ed **Episodi** sono aperte; **IA**, **Area di lavoro**, **Regole**, **Impostazioni** e **Sviluppatori** partono compresse, e una sezione si apre da sola quando siete su una delle sue pagine. La configurazione degli avvisi sta qui, non nelle **Impostazioni del progetto**.
 
-L'elenco mostra **Numero dell'avviso**, **Titolo**, **Stato**, **Gravità**, **Risorse interessate** (l'infrastruttura o i servizi collegati, oppure il monitor dell'avviso se non ce ne sono), **Creato**, **Risolto** (il momento della risoluzione; la colonna resta nascosta finché non la attivi in **Colonne**, nel menu **⋯** dell'elenco), **Durata**, **Episodio**, **Etichette** e **Proprietari**. Selezionate gli avvisi per agire su più avvisi alla volta: **Riconosci**, **Risolvi**, **Cambia stato**, **Cambia gravità**, **Assegna a me**, **Aggiungi proprietario**, **Rimuovi proprietario**, **Aggiungi etichette**, **Rimuovi etichette**, **Collega a incidente**, **Dichiara incidente** o eliminarli.
+L'elenco mostra **Numero dell'avviso**, **Titolo**, **Stato**, **Gravità**, **Riconosciuto da** (chi l'ha fatto, con l'ora sotto il puntatore), **Risorse interessate** (l'infrastruttura o i servizi collegati, oppure il monitor dell'avviso se non ce ne sono), **Creato**, **Risolto** (il momento della risoluzione; la colonna resta nascosta finché non la attivi in **Colonne**, nel menu **⋯** dell'elenco), **Durata**, **Episodio**, **Etichette** e **Proprietari**. Selezionate gli avvisi per agire su più avvisi alla volta: **Riconosci**, **Risolvi**, **Cambia stato**, **Cambia gravità**, **Assegna a me**, **Aggiungi proprietario**, **Rimuovi proprietario**, **Aggiungi etichette**, **Rimuovi etichette**, **Collega a incidente**, **Dichiara incidente** o eliminarli.
 
 Il menu **⋯** in fondo alla riga di ogni avviso fa lo stesso per quel solo avviso: **Riconosci** e **Risolvi** finché l'avviso può fare quel passo, **Cambia stato**, **Cambia gravità**, **Assegna a me** finché non ne siete proprietari e **Aggiungi proprietario** per affidarlo a qualcun altro.
 
@@ -125,7 +125,7 @@ Aprite l'avviso. La sua intestazione mostra il suo stato, la sua gravità, da qu
 
 - **Riconosci** dice che qualcuno se ne sta occupando. Impedisce alle policy di reperibilità dell'avviso di chiamare il livello successivo.
 - **Risolvi** lo chiude. L'avviso lascia **Avvisi attivi**, e i suoi promemoria si fermano.
-- **Cambia stato in**, nel menu **⋯** accanto, lo porta in uno stato vostro, come «In analisi».
+- **Segna come {{state}}** lo porta in uno stato vostro, come «In analisi». È il pulsante principale quando quello stato è il successivo nel vostro ordine; la freccia del pulsante principale elenca gli altri stati.
 - **Dichiara incidente** apre un nuovo incidente precompilato dall'avviso, quando il problema si rivela tale da colpire gli utenti. Vedere [Avvisi collegati](/docs/incidents/linked-alerts).
 
 Il passaggio a un altro stato chiede una conferma, con una nota privata facoltativa compressa sotto **Aggiungi una nota privata**. Risolverlo dalla sua intestazione comprime anche **Aggiungi la causa principale**: perché è successo, che diventa la causa principale dell'avviso e il riferimento con cui viene valutata l'indagine di OneUptime AI. Che cosa fa ogni stato è spiegato in [Stati e gravità degli avvisi](/docs/alerts/states-and-severities).

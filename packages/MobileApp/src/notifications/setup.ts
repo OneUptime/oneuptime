@@ -5,6 +5,7 @@ import Constants from "expo-constants";
 import { Platform } from "react-native";
 import { PermissionStatus } from "expo-modules-core";
 import { NOTIFICATION_CHANNELS } from "./channels";
+import { preparePageAlarm } from "./pageAlarm";
 import { NOTIFICATION_CATEGORIES, RETIRED_CATEGORIES } from "./categories";
 import logger from "../utils/logger";
 
@@ -33,6 +34,15 @@ export async function setupNotificationChannels(): Promise<void> {
    * naming channels that are not there - which does not error, it just
    * delivers the page with default settings.
    */
+  try {
+    await preparePageAlarm();
+  } catch (error: unknown) {
+    logger.error(
+      "[PushNotifications] Failed to create the alarm channels:",
+      error,
+    );
+  }
+
   for (const { id, channel } of NOTIFICATION_CHANNELS) {
     try {
       await Notifications.setNotificationChannelAsync(id, channel);

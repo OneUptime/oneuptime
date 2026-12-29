@@ -475,6 +475,39 @@ describe("a span search stopped at the time limit (#4707)", () => {
     expect(screen.queryByText("No traces found")).not.toBeInTheDocument();
   });
 
+  // A page far into the list takes the longest of all (#22017).
+  test("a page that took too long keeps the way back to those that did not", async () => {
+    await renderExplorer();
+
+    listOutcome = (args: Record<string, any>) => {
+      return Number(args["skip"]) > 0 ? stoppedAtTimeLimit() : "answer";
+    };
+
+    fireEvent.click(screen.getByTestId("pagination-page-1"));
+    fireEvent.change(screen.getByTestId("pagination-go-to-page-input"), {
+      target: { value: "5000" },
+    });
+    fireEvent.keyDown(screen.getByTestId("pagination-go-to-page-input"), {
+      key: "Enter",
+    });
+    await settle();
+
+    expect(searchMessage()).toBeDefined();
+    expect(screen.getByTestId("pagination-page-5000")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByTestId("pagination-summary")).toBeEmptyDOMElement();
+
+    fireEvent.click(screen.getByTestId("pagination-page-1"));
+    await settle();
+
+    expect(searchMessage()).toBeUndefined();
+    expect(screen.getByTestId("pagination-summary")).toHaveTextContent(
+      "Showing 1-50",
+    );
+  });
+
   test("the search text stays as the reader typed it", async () => {
     listOutcome = (args: Record<string, any>) => {
       return JSON.stringify(args["query"]).includes("checkout")

@@ -194,6 +194,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `SECURITY_ADVISORIES_CHECK_URL` | A mirror the security advisory check asks instead of GitHub. | text | `https://api.github.com/repos/OneUptime/oneuptime/security-advisories` | `updateCheck.securityAdvisoriesUrl` | npm start / helm upgrade |
 | `DISABLE_INSTANCE_CHECK_IN` | Stops the daily message that tells oneuptime.com this server's address and version. | true or false | `false` | `instanceCheckIn.disabled` | npm start / helm upgrade |
 | `SELF_HEARTBEAT_URL` | An address OneUptime calls every minute while it is well, for a monitor outside it. | a secret |  | `selfMonitoring.heartbeatUrl` | npm start / helm upgrade |
+| `SELF_HEARTBEAT_SECRET` | The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one. | a secret |  | `selfMonitoring.heartbeatSecret` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_APP` | Keeps the app from sending its own traces, logs and metrics. | true or false |  | `app.disableTelemetryCollection`, `worker.disableTelemetryCollection`, `telemetryWriter.disableTelemetryCollection`, `ingest.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_PROBE` | Keeps the probes from sending their own traces, logs and metrics. | true or false |  | `probes.one.disableTelemetryCollection` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | Keeps the ingress from sending its own traces, logs and metrics. | true or false |  | `nginx.disableTelemetryCollection` | npm start / helm upgrade |
@@ -430,6 +431,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `GLOBAL_PROBE_1_NO_PROXY` |  | text |  | `probes.one.proxy.noProxy` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_PROXY_URL` |  | text |  | `probes.one.proxy.httpProxyUrl`, `probes.one.proxy.httpsProxyUrl` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE` | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` | `probes.one.holdResultsWhenOffline` | npm start / helm upgrade |
+| `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED` | Whether this probe checks that it reaches the internet. | true or false | `true` | `probes.one.internetAccessCheckEnabled` | npm start / helm upgrade |
 | `GLOBAL_PROBE_1_SEND_RECENT_LOGS` | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins, for the Admin Dashboard to show. | true or false | `true` | `probes.one.sendRecentLogs` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_NAME` | A second global probe. | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_DESCRIPTION` |  | text |  |  | npm start / helm upgrade |
@@ -456,6 +458,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `GLOBAL_PROBE_2_NO_PROXY` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_PROXY_URL` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` | Whether probe-2 holds the results of failed checks of public addresses while it has lost the internet access it had. | true or false | `true` |  | npm start / helm upgrade |
+| `GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED` | Whether probe-2 checks that it reaches the internet, by asking google.com and four other well-known sites. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_SEND_RECENT_LOGS` | Whether probe-2 sends its recent warnings, errors, connection failures and startup settings with its check-ins. | true or false | `true` |  | npm start / helm upgrade |
 | `GLOBAL_RUNNER_KEY` | The bundled global Runner (the global-runner service). | a secret |  | `globalRunner.key` | npm start / helm upgrade |
 | `GLOBAL_RUNNER_REPLICAS` |  | a whole number |  | `globalRunner.replicaCount` | npm start / helm upgrade |
@@ -913,6 +916,7 @@ Op Kubernetes wordt een instelling die voor verschillende delen van OneUptime an
 | `MICROSOFT_TEAMS_MEETINGS_APP_TENANT_ID` |  | text |  | `microsoftTeamsMeetingsApp.tenantId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` | Cloud &gt; Connect. | a secret |  | `cloudConnect.aws.accessKeyId` | npm start / helm upgrade |
 | `CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY` |  | a secret |  | `cloudConnect.aws.secretAccessKey` | npm start / helm upgrade |
+| `SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY` | Whether AWS Security Hub connections (Security Events &gt; Connections) may sign in as this server's own AWS identity, so that no access key is stored. | true or false | `false` | `securityEventConnections.allowServerAwsIdentity` | npm start / helm upgrade |
 | `GITHUB_APP_ID` | GitHub App Configuration Create a GitHub App at https://github.com/settings/apps Required for connecting GitHub repositories to OneUptime The GitHub App must... | text |  | `gitHubApp.id` | npm start / helm upgrade |
 | `GITHUB_APP_NAME` |  | text |  | `gitHubApp.name` | npm start / helm upgrade |
 | `GITHUB_APP_CLIENT_ID` |  | text |  | `gitHubApp.clientId` | npm start / helm upgrade |

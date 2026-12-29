@@ -112,7 +112,12 @@ Android opent zijn lijst **Toegang tot Niet storen**. Schakel de toegang in voor
 Tik onder de schakelaar op **Alarm Sound**. Naast het eigen geluid van de telefoon biedt de app Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Tik naast een geluid op afspelen om het te horen. Een kritieke oproep speelt op het alarmvolume van de telefoon, dus houd dat hoog.
 :::
 
-Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon gedempt is om te horen wat een oproep zal doen.
+Alleen dienstoproepen klinken toch, en alleen van bereikbaarheidsregels die op **Kritieke waarschuwing** staan, de standaard. Een regel op **Normaal** volgt de instellingen van de telefoon, wat de schakelaar ook zegt, zodat u gewekt kunt worden voor een kritiek incident en stil opgeroepen voor een klein incident. Stuur een **Testmelding** terwijl de telefoon stil staat zoals u hem 's nachts stilzet, om te horen wat een oproep zal doen.
+
+In versies na 1.8.0 klinkt een kritieke oproep als een wekker, dus u hoort hem ook op een telefoon die op trillen of stil staat. Tot en met 1.8.0 klinkt hij alleen door Niet storen heen: werk de app bij.
+
+> [!IMPORTANT]
+> Een Samsung-telefoon speelt op **Stil** of **Trillen** helemaal geen meldingsgeluid af, dus dan klinkt er geen oproep. Laat hem voor een rustige nacht op **Geluid** staan en zet **Niet storen** aan, of een modus zoals Slapen, met wekkers daarin toegestaan. De **Settings** van de app zeggen het zolang de telefoon op Stil of Trillen staat.
 
 ## Voorkomen dat oproepen te laat aankomen
 
@@ -146,8 +151,11 @@ De app kon `https://<your-oneuptime>/api/status` niet bereiken. Controleer het a
 - Controleer bij een zelf gehost OneUptime of uw server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).
 :::
 
-:::details Kritieke meldingen blijven stil bij Niet storen
-Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Meestal is de toegang tot Niet storen niet toegestaan: sta die toe onder **Instellingen → Meldingen → Toegang tot Niet storen** en ga terug naar de app. Hebt u een alarmgeluid gekozen, dan moet ook het meldingskanaal van dat geluid Niet storen mogen negeren.
+:::details Kritieke meldingen blijven stil op een stilgezette telefoon
+- Werk de app bij: tot en met versie 1.8.0 blijft een kritieke oproep stil op een telefoon die op trillen of stil staat.
+- Open in de app **Settings**: de regels onder **Critical On-Call Alerts** zeggen wat oproepen stil houdt en openen de juiste instelling. Vaak is de toegang tot Niet storen niet toegestaan: sta die toe onder **Instellingen → Meldingen → Toegang tot Niet storen** en ga terug naar de app. Hebt u een alarmgeluid gekozen, dan moet ook het meldingskanaal van dat geluid Niet storen mogen negeren.
+- Sta wekkers toe in Niet storen, en in elke modus die het aanzet.
+- Laat een Samsung-telefoon op **Geluid** staan, niet op **Stil** of **Trillen**.
 :::
 
 :::details „App niet geïnstalleerd” bij het installeren van de APK

@@ -1,9 +1,11 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, test } from "@jest/globals";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import * as React from "react";
 import ValueWidgetView, {
   TREND_TEST_ID,
+  VALUE_WIDGET_TEST_ID,
+  ValueWidgetState,
   ValueWidgetViewProps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/ValueWidgetView";
 import {
@@ -12,6 +14,7 @@ import {
   ValueWidgetPoint,
   ValueWidgetTrend,
 } from "../../../Utils/Dashboard/ValueWidgetSeries";
+import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
  * A Value widget one row high - the size every template's numbers are - on
@@ -149,5 +152,98 @@ describe("a Value widget one row high, on the board's 70px row", () => {
     );
 
     expect(screen.getByText(PERSIAN_TITLE)).toHaveAttribute("dir", "rtl");
+  });
+});
+
+/*
+ * One column of a laptop's board is 59 pixels wide: the smallest a number
+ * can be made (issue #22008). A tile with a number to show shows it; one
+ * without said "No d...", or "Clic...", the start of a sentence cut at its
+ * first word. A sign says it there, and the pointer the rest.
+ */
+describe("a Value widget one cell large, with no number to show", () => {
+  const ONE_COLUMN_AT_1280_IN_PX: number = 59;
+  const NO_DATA: string = "No data for the selected time range";
+
+  function tile(
+    overrides: Partial<ValueWidgetViewProps>,
+    widthInPx: number = ONE_COLUMN_AT_1280_IN_PX,
+  ): HTMLElement {
+    render(
+      <ValueWidgetView
+        {...viewProps({ title: "Active Requests", widthInPx })}
+        {...overrides}
+      />,
+    );
+
+    return screen.getByTestId(VALUE_WIDGET_TEST_ID);
+  }
+
+  // What is drawn, without what only a screen reader reads out.
+  function drawnText(element: HTMLElement): string {
+    const drawn: HTMLElement = element.cloneNode(true) as HTMLElement;
+
+    drawn.querySelectorAll(".sr-only").forEach((hidden: Element): void => {
+      hidden.remove();
+    });
+
+    return (drawn.textContent || "").trim();
+  }
+
+  test("with one, it says it", () => {
+    expect(drawnText(tile({}))).toContain("44");
+  });
+
+  test("no data: the dash every tile has for a figure it does not have", () => {
+    const empty: HTMLElement = tile({ value: null, points: [], trend: null });
+
+    expect(empty).toHaveAttribute("data-state", ValueWidgetState.NoData);
+    expect(drawnText(empty)).toBe("—");
+    // What it is, and why it is empty: under the pointer and read out.
+    expect(empty).toHaveAttribute("title", `Active Requests\n${NO_DATA}`);
+    expect(empty).toHaveTextContent(NO_DATA);
+  });
+
+  test("not set up, or with an error: the widget's icon, and no word cut short", () => {
+    const setup: HTMLElement = tile({ isConfigured: false });
+
+    expect(setup).toHaveAttribute("data-state", ValueWidgetState.Setup);
+    expect(drawnText(setup)).toBe("");
+    expect(setup.querySelector("svg")).not.toBeNull();
+    expect(setup.getAttribute("title")).toContain("Click to configure");
+    cleanup();
+
+    const error: HTMLElement = tile({ error: "The metric was not found." });
+
+    expect(error).toHaveAttribute("data-state", ValueWidgetState.Error);
+    expect(drawnText(error)).toBe("");
+    expect(error.querySelector("svg")).not.toBeNull();
+    expect(error.getAttribute("title")).toContain("The metric was not found.");
+  });
+
+  test("a wider tile says each in words, as it did", () => {
+    for (const overrides of [
+      { value: null, points: [], trend: null },
+      { isConfigured: false },
+      { error: "The metric was not found." },
+    ]) {
+      expect(
+        drawnText(tile(overrides, THREE_BY_ONE_AT_1280_IN_PX)).length,
+      ).toBeGreaterThan(5);
+      cleanup();
+    }
+  });
+
+  test("after a zoom into a stretch with no data, a double-click on it still goes back", () => {
+    const onTimeRangeReset: MockFunction = getJestMockFunction();
+    const empty: HTMLElement = tile({
+      value: null,
+      points: [],
+      trend: null,
+      onTimeRangeReset,
+    });
+
+    fireEvent.doubleClick(empty);
+    expect(onTimeRangeReset).toHaveBeenCalledTimes(1);
   });
 });

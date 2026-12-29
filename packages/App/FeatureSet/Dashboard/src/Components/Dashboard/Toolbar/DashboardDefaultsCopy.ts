@@ -1,5 +1,6 @@
 import { AutoRefreshInterval } from "Common/Types/Dashboard/DashboardViewConfig";
 import { formatAutoRefreshInterval } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import { DashboardRowHeight } from "Common/Types/Dashboard/DashboardRowHeight";
 import {
   ComposedValue,
   Translator,
@@ -10,13 +11,14 @@ import {
 /*
  * The words and test ids of a dashboard's defaults in its toolbar (issue
  * #5080): the time range and auto-refresh everyone who opens the dashboard
- * starts on.
+ * starts on, and the row height it is drawn with (issue #22008).
  *
  *   - While editing, a row under the toolbar's buttons sets them on purpose:
- *     Default time range and Default auto-refresh, saved with Save Changes
- *     (DashboardDefaultsBar.tsx). They used to be saved as a side effect -
- *     whatever interval the editor had last picked while viewing - so an
- *     unrelated save could turn a wall screen's refresh off.
+ *     Default time range, Default auto-refresh and Row height, saved with
+ *     Save Changes (DashboardDefaultsBar.tsx). The first two used to be
+ *     saved as a side effect - whatever interval the editor had last picked
+ *     while viewing - so an unrelated save could turn a wall screen's
+ *     refresh off.
  *   - While viewing, each picker starts with "Default (...)", which names
  *     the dashboard's default and goes back to it from the viewer's own
  *     pick, which their browser remembers for the dashboard.
@@ -27,7 +29,7 @@ import {
  * all seventeen Dashboard locale files.
  */
 
-// The row of defaults while editing, and its two pickers' buttons.
+// The row of defaults while editing, and its three pickers' buttons.
 export const DASHBOARD_DEFAULTS_BAR_TEST_ID: string = "dashboard-defaults-bar";
 
 export const DEFAULT_TIME_RANGE_PICKER_TEST_ID: string =
@@ -35,6 +37,8 @@ export const DEFAULT_TIME_RANGE_PICKER_TEST_ID: string =
 
 export const DEFAULT_AUTO_REFRESH_PICKER_TEST_ID: string =
   "dashboard-default-auto-refresh";
+
+export const ROW_HEIGHT_PICKER_TEST_ID: string = "dashboard-row-height";
 
 // A picker's list of choices is `${pickerTestId}-menu`, a choice `${pickerTestId}-${value}`.
 export const getDefaultsPickerMenuTestId: (pickerTestId: string) => string = (
@@ -54,13 +58,35 @@ export const getDefaultsPickerChoiceTestId: (
 export const DashboardDefaultsCopy: {
   timeRangeLabel: string;
   autoRefreshLabel: string;
+  rowHeightLabel: string;
   hint: string;
 } = {
   timeRangeLabel: translationKey("Default time range"),
   autoRefreshLabel: translationKey("Default auto-refresh"),
+  rowHeightLabel: translationKey("Row height"),
   hint: translationKey(
-    "Everyone opens the dashboard on these. Each viewer can still pick their own.",
+    "For everyone. Viewers can still pick their own time range and auto-refresh.",
   ),
+};
+
+/*
+ * The row heights as their picker offers them: the name, and in the list
+ * what it does, since only a wide screen shows a difference. Keys of their
+ * own (MeaningKeys): the bare "Standard" is a push notification's level and
+ * the bare "Compact" a status page's look, worded for those.
+ */
+export const DashboardRowHeightCopy: Record<
+  DashboardRowHeight,
+  { label: string; description: string }
+> = {
+  [DashboardRowHeight.Standard]: {
+    label: translationKey("Standard (row height)"),
+    description: translationKey("Taller on a wider screen"),
+  },
+  [DashboardRowHeight.Compact]: {
+    label: translationKey("Compact (row height)"),
+    description: translationKey("Short on every screen, so more fits"),
+  },
 };
 
 /*

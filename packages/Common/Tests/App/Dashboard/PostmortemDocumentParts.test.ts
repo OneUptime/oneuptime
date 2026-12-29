@@ -7,9 +7,12 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemVersionDiff";
 import {
   groupCommentThreads,
+  hasSameThreadOrder,
+  keepUnchangedThreads,
   PostmortemCommentThread,
   PostmortemCommentThreads,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentThreads";
+import { POSTMORTEM_COMMENT_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/Document/usePostmortemComments";
 import {
   getMentionedUserIds,
   getMentionQuery,
@@ -29,6 +32,8 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Postmortem/IncidentPostmortemForm";
 import IncidentPostmortemComment from "../../../Models/DatabaseModels/IncidentPostmortemComment";
 import Incident from "../../../Models/DatabaseModels/Incident";
+import User from "../../../Models/DatabaseModels/User";
+import ObjectID from "../../../Types/ObjectID";
 import Fields from "../../../UI/Components/Forms/Types/Fields";
 import { SlashCommandItem } from "../../../UI/Components/CollaborativeEditor/CollaborativeEditorExtensions";
 import { getGlobalTranslator } from "../../../UI/Utils/TranslateTemplate";
@@ -238,6 +243,256 @@ describe("the comments, as threads", () => {
 
     expect(ids(threads.open)).toEqual([C]);
     expect(ids(threads.resolved)).toEqual([B, A]);
+  });
+});
+
+/*
+ * With 200 threads beside it, every letter typed in a postmortem - by anyone
+ * - drew all of them again, and took a fifth of a second to show (#16271).
+ * So the threads nobody touched stay the objects they were, however often
+ * the comments are read again, and React leaves them as they are.
+ */
+describe("a thread nobody touched stays the one it was", () => {
+  const A: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const B: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const REPLY: string = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const ALICE: string = "66666666-6666-4666-8666-666666666660";
+  const BOB: string = "99999999-9999-4999-8999-999999999991";
+
+  const user: (id: string, name: string) => User = (
+    id: string,
+    name: string,
+  ): User => {
+    const person: User = new User();
+    person._id = id;
+    person.name = name as never;
+    return person;
+  };
+
+  type Change = (comment: IncidentPostmortemComment) => void;
+
+  // The discussion as the server sends it, new objects each time: thread A with a reply, and thread B.
+  const read: (data?: {
+    root?: Change;
+    reply?: Change;
+    positions?: Array<[string, number]>;
+  }) => PostmortemCommentThreads = (data?: {
+    root?: Change;
+    reply?: Change;
+    positions?: Array<[string, number]>;
+  }): PostmortemCommentThreads => {
+    const comments: Array<IncidentPostmortemComment> = [
+      comment({ id: A, createdAt: "2026-12-01T10:00:00Z" }),
+      comment({ id: REPLY, threadId: A, createdAt: "2026-12-01T10:30:00Z" }),
+      comment({ id: B, createdAt: "2026-12-01T11:00:00Z" }),
+    ];
+
+    for (const one of comments) {
+      one.note = `What ${String(one._id).slice(0, 1)} says`;
+      one.createdByUserId = new ObjectID(ALICE);
+      one.createdByUser = user(ALICE, "Alice Smith");
+      one.mentionedUserIds = [BOB];
+    }
+
+    comments[0]!.quotedText = "the disk filled up";
+    data?.root?.(comments[0]!);
+    data?.reply?.(comments[1]!);
+
+    return groupCommentThreads({
+      comments: comments,
+      positions: new Map<string, number>(
+        data?.positions || [
+          [A, 5],
+          [B, 40],
+        ],
+      ),
+    });
+  };
+
+  // What changes when each of the things read about a comment does; null for what no thread shows.
+  const CHANGES: Record<string, Change | null> = {
+    _id: (one: IncidentPostmortemComment): void => {
+      one._id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    },
+    // The panel is one incident's.
+    incidentId: null,
+    // Which thread a comment is in: another thread, and that is seen by its replies.
+    threadId: null,
+    note: (one: IncidentPostmortemComment): void => {
+      one.note = "What it says now";
+    },
+    quotedText: (one: IncidentPostmortemComment): void => {
+      one.quotedText = "the primary disk filled up";
+    },
+    mentionedUserIds: (one: IncidentPostmortemComment): void => {
+      one.mentionedUserIds = [BOB, ALICE];
+    },
+    isResolved: (one: IncidentPostmortemComment): void => {
+      one.isResolved = !one.isResolved;
+    },
+    resolvedAt: (one: IncidentPostmortemComment): void => {
+      one.resolvedAt = new Date("2026-12-02T08:00:00Z");
+    },
+    resolvedByUser: (one: IncidentPostmortemComment): void => {
+      one.resolvedByUser = user(BOB, "Bob Jones");
+    },
+    editedAt: (one: IncidentPostmortemComment): void => {
+      one.editedAt = new Date("2026-12-02T08:00:00Z");
+    },
+    createdAt: (one: IncidentPostmortemComment): void => {
+      one.createdAt = new Date("2026-12-01T10:15:00Z");
+    },
+    createdByUserId: (one: IncidentPostmortemComment): void => {
+      one.createdByUserId = new ObjectID(BOB);
+    },
+    createdByUser: (one: IncidentPostmortemComment): void => {
+      one.createdByUser = user(ALICE, "Alice Jones");
+    },
+  };
+
+  test("read again as they were, they are the same objects; the first time, the ones read", () => {
+    const first: PostmortemCommentThreads = read();
+    const kept: PostmortemCommentThreads = keepUnchangedThreads(first, read());
+
+    expect(kept.open).toHaveLength(2);
+    expect(kept.open[0]).toBe(first.open[0]);
+    expect(kept.open[1]).toBe(first.open[1]);
+
+    const none: PostmortemCommentThreads = { open: [], resolved: [] };
+
+    expect(keepUnchangedThreads(none, first).open[0]).toBe(first.open[0]);
+    expect(keepUnchangedThreads(first, none)).toEqual(none);
+  });
+
+  test("everything read about a comment says whether a thread shows it", () => {
+    /*
+     * A thing added to what is read and not to what is compared would change
+     * on the server and stay as it was on the page: add it to getContents
+     * (PostmortemCommentThreads.ts) and here.
+     */
+    expect(Object.keys(CHANGES).sort()).toEqual(
+      Object.keys(POSTMORTEM_COMMENT_SELECT).sort(),
+    );
+  });
+
+  test.each(
+    Object.keys(CHANGES).filter((key: string): boolean => {
+      return CHANGES[key] !== null;
+    }),
+  )(
+    "a comment's %s changed: its thread is the new one, the other stays",
+    (key: string) => {
+      const before: PostmortemCommentThreads = read();
+
+      for (const where of ["root", "reply"]) {
+        const now: PostmortemCommentThreads = read({
+          [where]: CHANGES[key]!,
+        });
+        const kept: PostmortemCommentThreads = keepUnchangedThreads(
+          before,
+          now,
+        );
+        const threadA: PostmortemCommentThread = [
+          ...kept.open,
+          ...kept.resolved,
+        ].find((thread: PostmortemCommentThread): boolean => {
+          return String(thread.root._id) !== B;
+        })!;
+        const threadB: PostmortemCommentThread = kept.open.find(
+          (thread: PostmortemCommentThread): boolean => {
+            return String(thread.root._id) === B;
+          },
+        )!;
+
+        expect([...before.open, ...before.resolved]).not.toContain(threadA);
+        expect(threadB).toBe(before.open[1]);
+      }
+    },
+  );
+
+  test("a reply more or a reply less is a change", () => {
+    const before: PostmortemCommentThreads = read();
+    const without: PostmortemCommentThreads = read();
+    without.open[0]!.replies = [];
+
+    expect(keepUnchangedThreads(before, without).open[0]).toBe(without.open[0]);
+    expect(keepUnchangedThreads(without, before).open[0]).toBe(before.open[0]);
+  });
+
+  test("its words moved: it stays, in its new place among the others; its words deleted: it changed", () => {
+    const before: PostmortemCommentThreads = read();
+    const moved: PostmortemCommentThreads = keepUnchangedThreads(
+      before,
+      read({
+        positions: [
+          [B, 7],
+          [A, 90],
+        ],
+      }),
+    );
+
+    expect(moved.open).toEqual([before.open[1], before.open[0]]);
+    expect(moved.open[0]).toBe(before.open[1]);
+    expect(moved.open[1]).toBe(before.open[0]);
+
+    // Its quote is no way to its words any more.
+    const deleted: PostmortemCommentThreads = keepUnchangedThreads(
+      before,
+      read({ positions: [[B, 7]] }),
+    );
+
+    expect(deleted.open[0]).toBe(before.open[1]);
+    expect(deleted.open[1]).not.toBe(before.open[0]);
+    expect(deleted.open[1]!.position).toBeNull();
+  });
+
+  test("words that only moved keep the threads' order; words added, deleted or moved past others do not", () => {
+    const now: ReadonlyMap<string, number> = new Map<string, number>([
+      [A, 5],
+      [B, 40],
+    ]);
+    const same: (positions: Array<[string, number]>) => boolean = (
+      positions: Array<[string, number]>,
+    ): boolean => {
+      return hasSameThreadOrder(now, new Map<string, number>(positions));
+    };
+
+    // A letter typed before both of them, or between them.
+    expect(
+      same([
+        [A, 6],
+        [B, 41],
+      ]),
+    ).toBe(true);
+    expect(
+      same([
+        [B, 41],
+        [A, 5],
+      ]),
+    ).toBe(true);
+    expect(
+      same([
+        [A, 50],
+        [B, 41],
+      ]),
+    ).toBe(false);
+    expect(same([[A, 5]])).toBe(false);
+    expect(
+      same([
+        [A, 5],
+        [REPLY, 40],
+      ]),
+    ).toBe(false);
+    expect(
+      same([
+        [A, 5],
+        [B, 40],
+        [REPLY, 60],
+      ]),
+    ).toBe(false);
+    expect(
+      hasSameThreadOrder(new Map<string, number>(), new Map<string, number>()),
+    ).toBe(true);
   });
 });
 

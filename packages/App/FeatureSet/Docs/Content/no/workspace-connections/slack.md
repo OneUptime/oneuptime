@@ -133,6 +133,22 @@ En varslingsregel kan tilhøre team. **Ansvarlige team** under **Flere felt** fo
 
 En kanal som en regel oppretter for en hendelse, et varsel, en episode eller en vedlikeholdshendelse, sier i emnet sitt, ved siden av navnet, hvor posten står: alvorlighetsgrad, tilstand, Incident Commander og tittel, for eksempel "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Navnene er prosjektets egne: alvorlighetsgradene, tilstandene og navnet på den primære hendelsesrollen. Emnet til et varsel nevner ingen Incident Commander, og emnet til en vedlikeholdshendelse sier tilstanden og tittelen. En tittel som er for lang for emnet, kortes ned. OneUptime setter emnet før noen blir med i kanalen, og endrer det noen sekunder etter at en av disse endres, én gang for endringer som gjøres samtidig; Slack noterer hver endring i kanalen. Et emne som noen setter i Slack, er deres: OneUptime lar det være som det er til det tømmes. En kanal som arkiveres når posten er løst, beholder emnet den hadde. For å overlate emnet til folk slår du av **Hold kanalens emne oppdatert** under **Flere felt** i regelens **Mål**-steg.
 
+### Beskrivelser i meldinger
+
+Meldingen som kunngjør en post, har med beskrivelsen av den, og det har også meldingen som sier at beskrivelsen er redigert. Når beskrivelsene dine er lange, kan du velge hvor mye av dem en regel publiserer: **Beskrivelse i meldinger** under **Flere felt** i regelens steg **Oppdateringer**, eller i steget **Mål** for en monitors regel.
+
+| Valg | Hva kanalen leser |
+| --- | --- |
+| **Hele beskrivelsen** | Alt sammen, slik det er skrevet i OneUptime. En ny regel starter med dette. |
+| **De første linjene** | De 5 første linjene, opptil 300 tegn, og en lenke til postens side, der resten står. |
+| **Ingen beskrivelse** | Alt det andre i meldingen: tittelen, alvorlighetsgraden, tilstanden, hvem som er på den, og knappene. |
+
+Valget gjelder beskrivelsen og ingenting annet: rotårsaken og utbedringsnotatene blir i meldingen, og knapper, reaksjoner og tråder virker på samme måte. Når to regler publiserer en post i den samme kanalen, får kanalen den lengste av de to. Postens side og feeden dens i OneUptime har alltid hele beskrivelsen. Regler for SLO-er og sikkerhetssaker har ikke dette valget, siden meldingene deres ikke har noen beskrivelse.
+
+I en regel som er opprettet via API-et eller med Terraform, heter valget `descriptionToPost`: `Full`, `FirstLines` eller `None`. En regel uten det publiserer hele beskrivelsen.
+
+Vil du skrive en melding med dine egne ord, så la en arbeidsflyt publisere den når en post opprettes: se [Slack](/docs/workflows/components#slack). En slik melding har ikke knappene **Acknowledge** og **Resolve**, så behold en regel for dem.
+
 ### Vaktmeldinger
 
 Ved hvert vaktskifte får kanalene til en vaktpolicy vite hvem som har vakt, i én linje:

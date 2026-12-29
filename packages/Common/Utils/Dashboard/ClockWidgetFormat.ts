@@ -582,7 +582,11 @@ const CLOCK_VERTICAL_PADDING_IN_PX: number = 4;
 
 const MIN_CLOCK_FONT_SIZE_IN_PX: number = 14;
 const MAX_CLOCK_FONT_SIZE_IN_PX: number = 64;
-const MIN_ANALOG_DIAL_SIZE_IN_PX: number = 48;
+// Whole in a tile one row high, under its drag bar too: a larger one is cut.
+const MIN_ANALOG_DIAL_SIZE_IN_PX: number = 24;
+
+// A dial smaller than this is given the lines' height before they are drawn.
+const LEGIBLE_ANALOG_DIAL_SIZE_IN_PX: number = 48;
 
 export interface ClockContentBox {
   widthInPx: number;
@@ -605,7 +609,7 @@ export const getClockCaptionLineCount: GetClockCaptionLineCountFunction = (
   display: ClockWidgetDisplay,
 ): number => {
   return (
-    1 +
+    (display.label ? 1 : 0) +
     (display.dateText ? 1 : 0) +
     (display.zoneAbbreviation ? 1 : 0) +
     (display.isFallbackTimezone ? 1 : 0)
@@ -653,6 +657,67 @@ export const getClockContentBox: GetClockContentBoxFunction = (data: {
     widthInPx: Math.max(data.widthInPx - CLOCK_CHROME_HORIZONTAL_IN_PX, 0),
     heightInPx: Math.max(data.heightInPx - verticalChrome, 0),
   };
+};
+
+/**
+ * The lines a clock's tile has room for beside its face (issue #22008). The
+ * time is what a clock is there for: a tile one row high has room for it and
+ * one line, and under its drag bar, while the board is edited, for the time
+ * alone. The others are left out, the least telling first - the zone's
+ * letters, the date, the place - where all of them used to be drawn and the
+ * tile cut the first one and the last. A zone nobody knows is said for as
+ * long as there is room for a line: the time shown is not that zone's.
+ *
+ * A line left out is null, and the place's an empty string.
+ */
+export type FitClockDisplayFunction = (data: {
+  display: ClockWidgetDisplay;
+  clockFace: ClockWidgetFace;
+  widthInPx: number;
+  heightInPx: number;
+  isEditMode?: boolean | undefined;
+}) => ClockWidgetDisplay;
+
+export const fitClockDisplay: FitClockDisplayFunction = (data: {
+  display: ClockWidgetDisplay;
+  clockFace: ClockWidgetFace;
+  widthInPx: number;
+  heightInPx: number;
+  isEditMode?: boolean | undefined;
+}): ClockWidgetDisplay => {
+  const faceHeightInPx: number =
+    data.clockFace === ClockWidgetFace.Analog
+      ? LEGIBLE_ANALOG_DIAL_SIZE_IN_PX
+      : MIN_CLOCK_FONT_SIZE_IN_PX * CLOCK_TIME_LINE_HEIGHT_RATIO;
+  const linesHeightInPx: number =
+    getClockContentBox(data).heightInPx - faceHeightInPx;
+
+  const fitted: ClockWidgetDisplay = { ...data.display };
+
+  const isTooTall: () => boolean = (): boolean => {
+    return (
+      getCaptionStackHeightInPx(getClockCaptionLineCount(fitted)) >
+      linesHeightInPx
+    );
+  };
+
+  if (isTooTall()) {
+    fitted.zoneAbbreviation = null;
+  }
+
+  if (isTooTall()) {
+    fitted.dateText = null;
+  }
+
+  if (isTooTall()) {
+    fitted.label = "";
+  }
+
+  if (isTooTall()) {
+    fitted.isFallbackTimezone = false;
+  }
+
+  return fitted;
 };
 
 /**

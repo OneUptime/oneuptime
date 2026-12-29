@@ -219,6 +219,18 @@ async fn a_rule_with_a_setting_that_cannot_work_is_refused_created_or_changed() 
             rule("Incident", json!({"shouldMentionWhoIsOnCall": "yes"})),
             "shouldMentionWhoIsOnCall is true or false: whether a hand-off's line mentions the person who comes on call.",
         ),
+        (
+            rule("Monitor", json!({"descriptionToPost": "Short"})),
+            "descriptionToPost is how much of a description the rule posts, one of: Full, FirstLines, None. Leave it out to post all of it.",
+        ),
+        (
+            rule("Incident", json!({"descriptionToPost": false})),
+            "descriptionToPost is how much of a description the rule posts, one of: Full, FirstLines, None.",
+        ),
+        (
+            rule("Service Level Objective", json!({"descriptionToPost": "None"})),
+            "Service Level Objective rules post no description: leave descriptionToPost out.",
+        ),
     ];
     for (row, why) in cannot_work {
         let refused = refusal(world.create(RULE, row.clone(), &owner).await);
@@ -234,6 +246,41 @@ async fn a_rule_with_a_setting_that_cannot_work_is_refused_created_or_changed() 
             [json!({})]
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rule_posts_as_much_of_a_description_as_it_is_saved_to() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let posts = |choice: Value| posts_to("general", json!({"descriptionToPost": choice}));
+    let stored = |id: Uuid| {
+        let world = &world;
+        async move {
+            let rules = world.stored(RULE, "notificationRule", &[id]).await?;
+            let rule = rules.into_iter().next().ok_or("the rule is gone")?;
+            TestResult::<Option<Value>>::Ok(rule.get("descriptionToPost").cloned())
+        }
+    };
+    for kind in ["Incident", "Alert Episode", "Monitor", ON_CALL] {
+        for choice in [
+            json!("Full"),
+            json!("FirstLines"),
+            json!("None"),
+            Value::Null,
+        ] {
+            let created = world
+                .create(RULE, rule(kind, posts(choice.clone())), &owner)
+                .await?;
+            assert_eq!(stored(created).await?, Some(choice), "{kind}");
+        }
+    }
+    // Left out of an edit, it is all of the description again, as every other setting is off.
+    let short = world
+        .create(RULE, rule("Alert", posts(json!("FirstLines"))), &owner)
+        .await?;
+    world.update(RULE, &[short], to_general(), &owner).await?;
+    assert_eq!(stored(short).await?, None);
     Ok(())
 }
 

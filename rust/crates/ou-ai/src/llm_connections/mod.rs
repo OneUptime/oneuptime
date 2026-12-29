@@ -105,136 +105,79 @@ pub enum ConnectionKind {
 }
 
 /// The admin key OpenAI and Anthropic read with (`secretFields` of `LlmConnectionCatalog`).
-const ADMIN_KEY_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "adminKey",
-    title: "Admin key",
-    kind: FieldKind::Password,
-    required: true,
-}];
+const ADMIN_KEY_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "adminKey",
+    "Admin key",
+    FieldKind::Password,
+)];
 
 /// The clouds an Azure connection reads (`MICROSOFT_CLOUD_OPTIONS`).
 const MICROSOFT_CLOUDS: [&str; 2] = ["public", "usgov"];
 
 /// What an Azure connection reads with (`configFields` of `LlmConnectionCatalog`).
 const AZURE_CONFIG_FIELDS: [ConnectorField; 4] = [
-    ConnectorField {
-        key: "tenantId",
-        title: "Directory (tenant) ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "clientId",
-        title: "Application (client) ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "subscriptionId",
-        title: "Subscription ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "cloud",
-        title: "Cloud",
-        kind: FieldKind::Dropdown(&MICROSOFT_CLOUDS),
-        required: true,
-    },
+    ConnectorField::required("tenantId", "Directory (tenant) ID", FieldKind::Text),
+    ConnectorField::required("clientId", "Application (client) ID", FieldKind::Text),
+    ConnectorField::required("subscriptionId", "Subscription ID", FieldKind::Text),
+    ConnectorField::required("cloud", "Cloud", FieldKind::Dropdown(&MICROSOFT_CLOUDS)),
 ];
 
 /// The app registration's secret (`AZURE_CLIENT_SECRET_FIELD`).
-const AZURE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "clientSecret",
-    title: "Client secret",
-    kind: FieldKind::Password,
-    required: true,
-}];
+const AZURE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "clientSecret",
+    "Client secret",
+    FieldKind::Password,
+)];
 
 /// The Google Cloud project a Vertex AI connection reads.
-const VERTEX_CONFIG_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "projectId",
-    title: "Project ID",
-    kind: FieldKind::Text,
-    required: true,
-}];
+const VERTEX_CONFIG_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "projectId",
+    "Project ID",
+    FieldKind::Text,
+)];
 
 /// The service account's key it reads with.
-const VERTEX_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "serviceAccountJson",
-    title: "Service account key (JSON)",
-    kind: FieldKind::Json,
-    required: true,
-}];
+const VERTEX_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "serviceAccountJson",
+    "Service account key (JSON)",
+    FieldKind::Json,
+)];
 
 /// The access key and the Regions an Amazon Bedrock connection reads.
 const BEDROCK_CONFIG_FIELDS: [ConnectorField; 2] = [
-    ConnectorField {
-        key: "accessKeyId",
-        title: "Access key ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "regions",
-        title: "Regions",
-        kind: FieldKind::Text,
-        required: true,
-    },
+    ConnectorField::required("accessKeyId", "Access key ID", FieldKind::Text),
+    ConnectorField::required("regions", "Regions", FieldKind::Text),
 ];
 
 /// What a Microsoft 365 Copilot connection reads with: Azure's sign-in, and the group whose
 /// people alone are read when it names one.
 const COPILOT_CONFIG_FIELDS: [ConnectorField; 4] = [
-    ConnectorField {
-        key: "tenantId",
-        title: "Directory (tenant) ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "clientId",
-        title: "Application (client) ID",
-        kind: FieldKind::Text,
-        required: true,
-    },
-    ConnectorField {
-        key: "groupId",
-        title: "Only people in this group",
-        kind: FieldKind::Text,
-        required: false,
-    },
-    ConnectorField {
-        key: "cloud",
-        title: "Cloud",
-        kind: FieldKind::Dropdown(&MICROSOFT_CLOUDS),
-        required: true,
-    },
+    ConnectorField::required("tenantId", "Directory (tenant) ID", FieldKind::Text),
+    ConnectorField::required("clientId", "Application (client) ID", FieldKind::Text),
+    ConnectorField::optional("groupId", "Only people in this group", FieldKind::Text),
+    ConnectorField::required("cloud", "Cloud", FieldKind::Dropdown(&MICROSOFT_CLOUDS)),
 ];
 
 /// The Admin API key a Cursor team is read with.
-const CURSOR_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "apiKey",
-    title: "Admin API key",
-    kind: FieldKind::Password,
-    required: true,
-}];
+const CURSOR_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "apiKey",
+    "Admin API key",
+    FieldKind::Password,
+)];
 
 /// The compliance access key Claude Enterprise's chats are read with.
-const CLAUDE_ENTERPRISE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "complianceAccessKey",
-    title: "Compliance access key",
-    kind: FieldKind::Password,
-    required: true,
-}];
+const CLAUDE_ENTERPRISE_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "complianceAccessKey",
+    "Compliance access key",
+    FieldKind::Password,
+)];
 
 /// The access key's secret.
-const BEDROCK_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField {
-    key: "secretAccessKey",
-    title: "Secret access key",
-    kind: FieldKind::Password,
-    required: true,
-}];
+const BEDROCK_SECRET_FIELDS: [ConnectorField; 1] = [ConnectorField::required(
+    "secretAccessKey",
+    "Secret access key",
+    FieldKind::Password,
+)];
 
 impl TestedProvider {
     /// The provider `value` names, among those this server tests.

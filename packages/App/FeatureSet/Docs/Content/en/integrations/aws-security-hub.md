@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-Import [AWS Security Hub](https://aws.amazon.com/security-hub/) findings into OneUptime's Security Events: GuardDuty, Inspector, Macie and IAM Access Analyzer findings, Security Hub's own control checks, and partner products' findings. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an access key you create, allowed one read-only action, and changes nothing in AWS. There is no agent, EventBridge rule or S3 export to set up.
+Import [AWS Security Hub](https://aws.amazon.com/security-hub/) findings into OneUptime's Security Events: GuardDuty, Inspector, Macie and IAM Access Analyzer findings, Security Hub's own control checks, and partner products' findings. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an access key or an IAM role that you allow one read-only action, and changes nothing in AWS. There is no agent, EventBridge rule or S3 export to set up.
 
 :::cards
 - [Set up the connection](#set-up-the-connection): An IAM policy, an access key, and the connection's form.
+- [Sign in to an IAM role](#sign-in-to-an-iam-role): Read another AWS account, or store no key in OneUptime.
 - [What is imported](#what-is-imported): How each finding becomes a security event.
 - [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 10 minutes.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
@@ -14,7 +15,7 @@ Import [AWS Security Hub](https://aws.amazon.com/security-hub/) findings into On
 ```mermaid title="From a finding to a security event"
 flowchart TB
     finding["A service or a<br/>control check<br/>creates a finding"] --> poll["OneUptime polls<br/>on the connection's<br/>interval"]
-    poll --> sign["It signs the request<br/>with your access key"]
+    poll --> sign["It signs the request<br/>with your key or role"]
     sign --> list["It lists the<br/>findings created<br/>since last time"]
     list --> event["Each is stored as a<br/>Detection or a<br/>Compliance Finding"]
 ```
@@ -27,10 +28,11 @@ Every minute, OneUptime polls each enabled connection whose poll interval has pa
 - An AWS account with Security Hub enabled in the Region you connect. Security Hub is Regional: a connection reads the findings one account holds in one Region.
 - To read every account's and every Region's findings through one connection, the Security Hub delegated administrator account, in its home Region, with [cross-Region aggregation](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html) on. **Security Hub → Settings → Regions** shows the home Region.
 - Outbound HTTPS from the OneUptime app and workers to `securityhub.<region>.amazonaws.com`, or `securityhub.<region>.amazonaws.com.cn` in China, and a correct clock on their hosts: AWS refuses a request signed more than 5 minutes off.
+- To sign in to an IAM role, outbound HTTPS to AWS STS as well: `sts.us-east-1.amazonaws.com`, or `sts.us-gov-west-1.amazonaws.com` for the GovCloud Regions and `sts.cn-north-1.amazonaws.com.cn` for China.
 
 ## Set up the connection
 
-The connection signs its requests with an IAM access key. The key's identity needs one action, `securityhub:GetFindings`, and nothing else: the connection never changes a finding.
+The connection signs its requests with an IAM access key. The key's identity needs one action, `securityhub:GetFindings`, and nothing else: the connection never changes a finding. It can also [sign in to an IAM role](#sign-in-to-an-iam-role) before it reads, and on your own server it can [store no key at all](#store-no-key-in-oneuptime).
 
 :::steps
 ### Allow reading findings
@@ -70,13 +72,119 @@ Click **Test these settings** under **Test before saving**. The test signs a req
 | Setting | What to enter |
 | --- | --- |
 | **Region** | The Region's code, such as `us-east-1`, `eu-central-1` or `us-gov-west-1`: for other accounts' findings, the administrator account's home Region. |
+| **How OneUptime signs in** | With an **Access key**, or as **This server's AWS identity**, which stores no key. The form asks only on a server that [allows it](#store-no-key-in-oneuptime). |
 | **Access key ID** | The key's ID: 16 to 128 letters or digits, usually 20 starting with `AKIA`, or `ASIA` for temporary credentials. |
+| **IAM role ARN** | Optional: the role OneUptime [signs in to](#sign-in-to-an-iam-role) before it reads. With an access key, it is under **More fields**. |
 | **Secret access key** | The key's secret. It is encrypted, never returned by the API and never shown again. Replace it with **Update credentials** on the connection. |
 | **Session token** | Only for temporary credentials, which need it: an `ASIA` key is refused without one, and an `AKIA` key is refused with one. |
 
-Temporary credentials from `aws sts assume-role` or `aws sts get-session-token` expire, after 12 hours at most for an assumed role, and polling stops until you paste new ones with **Update credentials**. A long-lived key with this narrow policy, rotated on your own schedule, keeps polling unattended. To move from temporary credentials to a long-lived key, enter the new key in **Update credentials** and turn on **Remove the stored Session token**.
+Temporary credentials from `aws sts assume-role` or `aws sts get-session-token` expire, after 12 hours at most for an assumed role, and polling stops until you paste new ones with **Update credentials**. To keep polling unattended, let OneUptime [sign in to the role itself](#sign-in-to-an-iam-role), or use a long-lived key with this narrow policy, rotated on your own schedule. To move from temporary credentials to a long-lived key, enter the new key in **Update credentials** and turn on **Remove the stored Session token**.
 
 The **Polling** step also has an optional **Description**, the **Poll Interval (Minutes)**, a whole number from `1` to `1440` that starts at `5`, and **Enabled**, which starts on.
+
+## Sign in to an IAM role
+
+A connection can sign in to an IAM role before it reads, such as a role in the Security Hub administrator account when your access key belongs to another account. Each session with the role lasts an hour, and OneUptime gets the next one before it ends.
+
+:::steps
+### Create the role
+
+In the account whose findings you want, create a role with the policy `OneUptimeSecurityHubRead` from [Set up the connection](#set-up-the-connection) and a trust policy like this one:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+The form has yours ready to copy, with your project's own external ID: under **IAM role ARN**, open **Set Up the Role in AWS**. With an access key, put the key's AWS account in place of `123456789012`.
+
+### Let OneUptime sign in to it
+
+Attach this policy, with your role's ARN, to the access key's user, or to the role your OneUptime server runs as:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+It needs nothing else: the role is what reads the findings.
+
+### Enter the role
+
+Enter the role's ARN as **IAM role ARN** in the connection's form, and click **Test these settings**. **Sign in to the IAM role** is a check of its own, so you see which side to fix.
+:::
+
+The external ID is your project's own, and is not a secret. When OneUptime signs in as its own server, it refuses a role whose trust policy does not require that ID: every project on the server signs in as the same identity, so any of them that knows the role's ARN could read your account. The check runs about once a day, and shows in the role's CloudTrail as an `AccessDenied` for `sts:AssumeRole`.
+
+## Store no key in OneUptime
+
+On a server you run yourself, a connection can sign in as the AWS identity the server already has, such as the IAM role of its pod on Amazon EKS. No key is stored, and the credentials renew on their own. [Sign in with the server's IAM role](/docs/emails/email-providers#sign-in-with-the-servers-iam-role) shows how to run OneUptime as a role on Amazon EKS, ECS and EC2, and off AWS.
+
+> [!WARNING]
+> The server has one AWS identity for all of its projects. Once you allow this, everyone who can add a connection, in any project, can read the findings that identity can read. Leave it off when projects on the server belong to people who should not see them. OneUptime Cloud never allows it.
+
+It is off until whoever runs the server allows it:
+
+:::tabs
+@tab Docker Compose
+Set it in `config.env`, then run `npm start`:
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+Set it in your Helm values, then run `helm upgrade`:
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+The connection's form now asks **How OneUptime signs in**. Choose **This server's AWS identity**, and it asks for no key. Without an **IAM role ARN**, the server's own role reads the findings and needs the policy `OneUptimeSecurityHubRead`. With one, OneUptime signs in to that role first. When the server has a [Cloud Connect](/docs/telemetry/cloud-accounts) access key in `CLOUD_CONNECT_AWS_ACCESS_KEY_ID`, that key's user is the one who signs in to the role.
+
+Turning the setting off again stops these connections at their next poll. Give each of them an access key to go on.
+
+### With Terraform
+
+The same connection in the [Terraform provider](/docs/terraform/index). There is no key to store, so `secrets` is an empty object:
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+To sign in with an access key, leave out `authMethod`, add `accessKeyId` to `config`, and put `secretAccessKey` in `secrets`. `roleArn` is optional either way.
 
 ## What is imported
 
@@ -151,7 +259,8 @@ Click **Diagnostics** on a connection to see its recent runs and to work with it
 | Check | What it checks |
 | --- | --- |
 | **Configuration** | Every setting is present and well formed. Nothing is contacted when this fails. |
-| **Authenticate with AWS** | AWS accepts a signed `GetFindings` request for one finding created in the last 24 hours. AWS checks the signature before the IAM policy, so a refusal by the policy still passes this check: the key is right. |
+| **Authenticate with AWS** | AWS accepts a signed `GetFindings` request for one finding created in the last 24 hours. AWS checks the signature before the IAM policy, so a refusal by the policy still passes this check: the key is right. With a role: AWS accepts the identity that signs in to it. |
+| **Sign in to the IAM role** | Only with a role: its trust policy lets OneUptime in, with your project's external ID. |
 | **Read findings** | Security Hub answers that request: the identity may call `securityhub:GetFindings`, and Security Hub is enabled in the Region. |
 | **Findings available to import** | How many findings were created in the last 24 hours and the last 7 days, one page of 100 each, so `100+` means more. None in 7 days is a warning, not a failure. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime's own side: a process takes the Worker queue's jobs, the poll job runs every minute, and the store of security events answers. |
@@ -161,7 +270,16 @@ Every request in a test has a 20 second deadline. A test never imports anything 
 
 ## Troubleshooting
 
-The connection's **Last Error** keeps the complete error message, with credentials redacted, behind a prefix that names the step that failed. When a connection has an error, select **View Error** in its **Actions** column to read it, and **Copy Error** in the dialog to copy it. Every message starts with `AWS Security Hub findings request`; read what follows it.
+The connection's **Last Error** keeps the complete error message, with credentials redacted, behind a prefix that names the step that failed. When a connection has an error, select **View Error** in its **Actions** column to read it, and **Copy Error** in the dialog to copy it. A message that starts with `AWS Security Hub findings request` is about reading the findings: look up what follows it. The others are about signing in to a role, or as the server.
+
+:::details Last Error names a role, the access key or the server's AWS identity
+- `AWS did not let the access key sign in to the role`, or `AWS did not let OneUptime sign in to the role`: the role does not exist, its trust policy names another account or another external ID, or the identity that signs in is not allowed `sts:AssumeRole` on it. Compare both policies with [Sign in to an IAM role](#sign-in-to-an-iam-role).
+- `The role lets OneUptime sign in without your project's external ID`: add the `sts:ExternalId` condition from **Set Up the Role in AWS** to the role's trust policy. Then run **Test connection**, which checks the role again at once.
+- `AWS did not accept the access key`: it is mistyped, deleted or deactivated, or its temporary credentials expired. Save a new one with **Update credentials**.
+- `This OneUptime does not let connections sign in as its own AWS identity`: the server's setting is off. Ask whoever runs it to [allow it](#store-no-key-in-oneuptime), or give the connection an access key.
+- `This server has no AWS credentials of its own that work`, or `AWS did not accept this server's own AWS credentials`: the server runs as no IAM role, or its credentials are wrong. The server's log says what it tried.
+- `AWS did not answer while OneUptime signed in to the role`: check DNS, firewalls and proxies between the OneUptime app and workers and AWS STS, whose addresses are in [Before you begin](#before-you-begin).
+:::
 
 :::details Last Error says `failed (HTTP 401)` or `failed (HTTP 403)`
 AWS refused the request. The message quotes AWS's error code, or AWS's own words when it sent no code:

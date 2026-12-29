@@ -59,14 +59,14 @@ Los cuatro estados marcados llevan la etiqueta **Predefinido** en la página de 
 | Vía              | Dónde                                                                                       | Qué pide                                                                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | **El reloj**     | Una tarea que se ejecuta cada minuto                                                        | Nada: en **Comienza en** pasa un evento en espera a **En curso**, y en **Termina en** un evento en curso a **Finalizado**. |
-| **La cabecera**  | La **Vista general** del evento: los botones **Marcar como {{state}}**, y **Cambiar el estado a** en su menú **⋯** | Un diálogo corto, **Marcar el mantenimiento programado como {{state}}**, con **Notificar a suscriptores de la página de estado** y una nota opcional en **Añadir una nota pública**. |
+| **La cabecera**  | La **Vista general** del evento: los botones **Marcar como {{state}}**, y **Cambiar el estado a** en la flecha del botón principal | Un diálogo corto, **Marcar el mantenimiento programado como {{state}}**, con **Notificar a suscriptores de la página de estado** y una nota opcional en **Añadir una nota pública**. |
 | **La cronología** | **Cronología de estados** en el menú lateral del evento                                    | Una fila que añades a mano, con **Estado del mantenimiento programado** y **Comienza en**.                      |
 | **Una fila de la lista** | El menú **⋯** de la fila de un evento en la lista de eventos: los pasos **Marcar como {{state}}** y **Cambiar estado** | El diálogo de la cabecera, con el nombre del evento. Un evento que otro cambio ya movió se deja como está, y el diálogo dice por qué. |
 | **Cambio masivo** | **Marcar como {{state}}** o **Cambiar estado** sobre una selección en la lista de eventos                              | El estado, y una nota pública añadida a cada evento. Se omiten los eventos que ya están en ese estado o más allá. |
 | **El chat**      | Los botones de los mensajes de Slack y Microsoft Teams del evento                           | El mismo cambio, hecho en tu nombre. Consulta [Slack](/docs/workspace-connections/slack#actuar-sobre-incidentes-alertas-y-eventos-desde-slack). |
 | **La API**       | Una fila creada en `/api/scheduled-maintenance-state-timeline`                              | El estado, y si se avisa a los suscriptores.                                                                    |
 
-Los botones de la cabecera llevan el nombre de tus estados. Mientras el evento espera, ofrece dos: uno que lo inicia, con el nombre de tu estado en curso, y otro que lo termina, con el nombre de tu estado finalizado. Mientras el evento está en curso, solo el segundo. El menú **⋯** lista todos los demás estados posteriores al actual. Quien, por su rol, no puede cambiar el estado del evento ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
+Los botones de la cabecera llevan el nombre de tus estados. El botón principal es el siguiente estado de tu orden y, a su lado, está el siguiente que inicia o termina el evento. La flecha del botón principal lista todos los demás estados posteriores al actual. Quien, por su rol, no puede cambiar el estado del evento ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
 
 ## Qué hacen el inicio y el final
 
@@ -126,7 +126,7 @@ Un estado que añades no tiene indicador, así que su lugar es lo que significa:
 | Entre **Finalizado** y **Completado**   | Ha terminado, pero aún no está completado: los recordatorios que duran hasta completarse continúan.              |
 | Debajo de **Completado**                | Está completado, como en **Completado**.                                                                         |
 
-Mantén tus estados por debajo de **Programado**: cada evento nuevo empieza ahí, y un evento nunca vuelve a subir por la lista, así que un estado por encima nunca se alcanza. Mueves un evento a un estado propio desde el menú **⋯** de su cabecera, en **Cambiar el estado a**.
+Mantén tus estados por debajo de **Programado**: cada evento nuevo empieza ahí, y un evento nunca vuelve a subir por la lista, así que un estado por encima nunca se alcanza. Mueves un evento a un estado propio desde su cabecera: es el botón principal cuando es el siguiente de tu orden y, hasta entonces, está en la flecha del botón principal, en **Cambiar el estado a**.
 
 > [!NOTE]
 > En OneUptime Cloud, añadir o cambiar estados de mantenimiento requiere el plan **Growth** o superior. Todos los planes pueden leerlos, usarlos y eliminar un estado que hayas añadido.
@@ -160,7 +160,7 @@ Los estados solo bajan por la lista. Elimina las filas posteriores al estado que
 :::
 
 :::details Falta el estado completado entre los botones de la cabecera
-Los botones de la cabecera inician y terminan el evento. Completarlo está en el menú **⋯**, en **Cambiar el estado a**.
+La cabecera primero inicia y termina el evento. Hasta que el evento ha terminado, su estado completado está en la flecha del botón principal, en **Cambiar el estado a**. Después tiene su propio botón.
 :::
 
 ## Próximos pasos

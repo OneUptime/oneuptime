@@ -52,6 +52,10 @@ import {
   DASHBOARD_AUTO_REFRESH_FALLBACK,
   formatAutoRefreshInterval,
 } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import {
+  DashboardRowHeight,
+  getDashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
 import { getDefaultChoiceLabel } from "Common/UI/Utils/DefaultChoiceLabel";
 import { getDashboardHistoryShortcutLabels } from "../Utils/DashboardHistoryShortcuts";
 
@@ -240,6 +244,7 @@ export interface ComponentProps {
     | ((defaults: {
         timeRange?: TimeRange | undefined;
         refreshInterval?: AutoRefreshInterval | undefined;
+        rowHeight?: DashboardRowHeight | undefined;
       }) => void)
     | undefined;
   canUndo?: boolean | undefined;
@@ -1219,10 +1224,10 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
 
         {/*
          * While editing: what everyone who opens the dashboard starts on,
-         * set on purpose and saved with the rest of it. Once it has a
-         * widget, as the viewer's own time range and auto-refresh: an
-         * empty dashboard has nothing to open on a range, and its editor
-         * has only one thing to do - add a widget.
+         * and how tall its rows are, set on purpose and saved with the rest
+         * of it. Once it has a widget, as the viewer's own time range and
+         * auto-refresh: an empty dashboard has nothing to open on a range,
+         * and its editor has only one thing to do - add a widget.
          */}
         {isEditMode &&
         hasComponents &&
@@ -1231,11 +1236,17 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
           <DashboardDefaultsBar
             timeRange={editedDefaultTimeRange}
             refreshInterval={editedDefaultAutoRefreshInterval}
+            rowHeight={getDashboardRowHeight(
+              props.dashboardViewConfig.rowHeight,
+            )}
             onTimeRangeChange={(timeRange: TimeRange) => {
               props.onDashboardDefaultsChange?.({ timeRange });
             }}
             onRefreshIntervalChange={(refreshInterval: AutoRefreshInterval) => {
               props.onDashboardDefaultsChange?.({ refreshInterval });
+            }}
+            onRowHeightChange={(rowHeight: DashboardRowHeight) => {
+              props.onDashboardDefaultsChange?.({ rowHeight });
             }}
           />
         ) : (
