@@ -4088,15 +4088,6 @@
       "synchronize": true
     },
     {
-      "name": "IDX_monitor_site",
-      "columns": [
-        "siteId"
-      ],
-      "unique": false,
-      "whereClause": "\"siteId\" IS NOT NULL",
-      "synchronize": true
-    },
-    {
       "name": "IDX_MONITOR_PROJECT_NAME_KEY",
       "columns": [
         "projectId",
@@ -4105,6 +4096,15 @@
       "unique": false,
       "whereClause": null,
       "synchronize": false
+    },
+    {
+      "name": "IDX_monitor_site",
+      "columns": [
+        "siteId"
+      ],
+      "unique": false,
+      "whereClause": "\"siteId\" IS NOT NULL",
+      "synchronize": true
     }
   ],
   "tableDescription": "Monitor is anything that monitors your API, Websites, IP, Network or more. You can also create static monitor that does not monitor anything.",
