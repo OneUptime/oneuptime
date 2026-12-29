@@ -370,6 +370,14 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: true,
         },
         migration!(timestamp: 1_809_358_800_000, name: "EmptyVerifiedAuthenticatorSetupUrls"),
+        migration!(timestamp: 1_809_359_020_000, name: "KeepWhoAcknowledgedRecords"),
+        SqlMigration {
+            timestamp: 1_809_359_021_000,
+            name: "FindRecordsByWhoAcknowledgedThem".to_string(),
+            sql: include_str!("../migrations/1809359021000-FindRecordsByWhoAcknowledgedThem.sql")
+                .to_string(),
+            non_transactional: true,
+        },
     ]
 }
 
