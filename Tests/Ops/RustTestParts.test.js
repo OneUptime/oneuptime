@@ -126,6 +126,9 @@ describe("the parts of Rust Test", () => {
       /cargo llvm-cov nextest-archive --no-clean \\\n\s+--package ou-http-kit/,
     );
     expect(archiveStep.run).not.toMatch(/cargo llvm-cov nextest[^\n]*--no-run/);
+    expect(archiveStep.run).not.toMatch(
+      /tar\s+[^\n]*\|\s*grep\s+[^\n]*-[a-zA-Z]*q/,
+    );
     expect(job.needs).toEqual(["build-tests"]);
     expect(testStep.run).toContain(
       '--archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst"',
