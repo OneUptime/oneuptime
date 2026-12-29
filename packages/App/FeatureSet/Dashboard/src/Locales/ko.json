@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "전송 보고서 콜백 URL",
   "Delivery Report Secret": "전송 보고서 비밀 키",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 전송 상태 이벤트를 받으려면 AWS SNS 주제 구독에 이 HTTPS 엔드포인트를 입력하세요.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 전송 보고서를 받으려면 Azure Event Grid 구독에 이 웹훅 엔드포인트를 입력하세요.",
+  "All of it, as it is written in OneUptime.": "OneUptime에 작성된 그대로 모두 표시합니다.",
+  "Description in Messages": "메시지의 설명",
+  "First lines": "처음 몇 줄",
+  "Full description": "전체 설명",
+  "Leaves descriptions out of its messages.": "메시지에 설명을 넣지 않습니다.",
+  "Shows only the first lines of descriptions, with a link to the rest.": "설명의 처음 몇 줄만 나머지 내용으로 가는 링크와 함께 표시합니다.",
+  "The first 5 lines, up to 300 characters, with a link to the rest.": "처음 5줄(최대 300자)과 나머지 내용으로 가는 링크.",
+  "The rest of the message stays the same.": "메시지의 나머지 부분은 그대로입니다."
 }

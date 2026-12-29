@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "عنوان URL لاستدعاء تقارير التسليم",
   "Delivery Report Secret": "سر تقارير التسليم",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية.",
+  "All of it, as it is written in OneUptime.": "كل الوصف، كما هو مكتوب في OneUptime.",
+  "Description in Messages": "الوصف في الرسائل",
+  "First lines": "الأسطر الأولى",
+  "Full description": "الوصف الكامل",
+  "Leaves descriptions out of its messages.": "لا تُدرج الأوصاف في رسائلها.",
+  "Shows only the first lines of descriptions, with a link to the rest.": "تعرض الأسطر الأولى فقط من الأوصاف، مع رابط إلى الباقي.",
+  "The first 5 lines, up to 300 characters, with a link to the rest.": "أول 5 أسطر، حتى 300 حرف، مع رابط إلى الباقي.",
+  "The rest of the message stays the same.": "يبقى باقي الرسالة كما هو."
 }

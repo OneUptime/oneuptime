@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
   "Delivery Report Secret": "Geheim voor bezorgrapporten",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten.",
+  "All of it, as it is written in OneUptime.": "Alles, zoals het in OneUptime staat.",
+  "Description in Messages": "Beschrijving in berichten",
+  "First lines": "Eerste tekstregels",
+  "Full description": "Volledige beschrijving",
+  "Leaves descriptions out of its messages.": "Laat beschrijvingen weg uit de berichten.",
+  "Shows only the first lines of descriptions, with a link to the rest.": "Toont alleen de eerste tekstregels van beschrijvingen, met een link naar de rest.",
+  "The first 5 lines, up to 300 characters, with a link to the rest.": "De eerste 5 tekstregels, tot 300 tekens, met een link naar de rest.",
+  "The rest of the message stays the same.": "De rest van het bericht blijft hetzelfde."
 }

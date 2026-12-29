@@ -266,15 +266,19 @@ afterEach(() => {
 /*
  * The Channel Name Prefix field, found by its label: its placeholder is an
  * example ("e.g. prod-"), not a value. Most rules need no prefix, so it is
- * folded under More fields; this opens the fold first.
+ * folded under More fields; this opens the fold first. The channel's fold is
+ * the first of its step: a monitor rule's Destination ends with another, for
+ * how much of a description its messages show (#14506).
  */
 async function prefixField(): Promise<HTMLElement> {
-  const fold: HTMLElement = await within(dialog()).findByRole("button", {
-    name: "More fields",
-  });
+  const folds: Array<HTMLElement> = await within(dialog()).findAllByRole(
+    "button",
+    { name: "More fields" },
+  );
+  const channelFold: HTMLElement = folds[0]!;
 
-  if (fold.getAttribute("aria-expanded") !== "true") {
-    fireEvent.click(fold);
+  if (channelFold.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(channelFold);
   }
 
   return within(dialog()).findByRole("textbox", {
@@ -1751,6 +1755,106 @@ describe("Create a Slack notification rule for monitors", () => {
       undefined,
     );
     expect(rule["shouldInviteIncidentRolesToNewChannel"]).toBe(undefined);
+  });
+});
+
+/*
+ * HOW MUCH OF A DESCRIPTION THE RULE'S MESSAGES SHOW (#14506).
+ *
+ * An incident's description can fill a channel that people glance at. Most
+ * rules show all of it, so the choice is folded at the end of the step that
+ * says what the rule posts, and it is saved beside that step's other answers.
+ */
+describe("Choose how much of a description a rule's messages show (#14506)", () => {
+  beforeEach(() => {
+    createOrUpdateMock.mockReset().mockResolvedValue({ data: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  // The choice is in the last fold of its step.
+  async function pickFirstLines(user: UserEvent): Promise<void> {
+    const folds: Array<HTMLElement> = within(dialog()).getAllByRole("button", {
+      name: "More fields",
+    });
+
+    await user.click(folds[folds.length - 1]!);
+    await user.click(
+      within(dialog()).getByRole("radio", { name: "First lines" }),
+    );
+    await settle();
+  }
+
+  async function savedRule(): Promise<JSONObject> {
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    return createCall().model.notificationRule as unknown as JSONObject;
+  }
+
+  test("an incident rule is asked on the Updates step, and keeps the updates picked there", async () => {
+    const user: UserEvent = await renderForm(
+      NotificationRuleEventType.Incident,
+    );
+
+    await toDestination(user);
+    await user.click(switchNamed(/^Post to existing channels/));
+    fireEvent.change(
+      await within(dialog()).findByPlaceholderText("#incidents, #ops"),
+      { target: { value: "#leadership" } },
+    );
+    await settle();
+    await toUpdates(user);
+    await user.click(
+      within(dialog()).getByRole("radio", { name: "Key updates only" }),
+    );
+    await settle();
+    await pickFirstLines(user);
+
+    expect(
+      within(dialog()).getByRole("radio", { name: "Key updates only" }),
+    ).toBeChecked();
+
+    await next(user);
+    await waitForStep("Video Call");
+    await settle();
+    await submit(user);
+
+    const rule: JSONObject = await savedRule();
+
+    expect(rule["descriptionToPost"]).toBe("FirstLines");
+    expect(rule["updatesToPost"]).toEqual([
+      "ResolvedAndReopened",
+      "SeverityChanges",
+      "PublicNotes",
+      "Postmortem",
+    ]);
+    expect(rule["existingChannelNames"]).toBe("#leadership");
+  });
+
+  test("a monitor rule has no Updates step: it is asked on Destination, which says what the choice does", async () => {
+    const user: UserEvent = await renderForm(NotificationRuleEventType.Monitor);
+
+    await toDestination(user);
+    await user.click(switchNamed(/^Create a channel for each monitor/));
+    await settle();
+    await pickFirstLines(user);
+
+    expect(summary()).toEqual([
+      "Creates a channel like #website for each monitor.",
+      "Invites owners as they are added.",
+      "Shows only the first lines of descriptions, with a link to the rest.",
+    ]);
+
+    await submit(user);
+
+    const rule: JSONObject = await savedRule();
+
+    expect(rule["descriptionToPost"]).toBe("FirstLines");
+    expect(rule["shouldCreateNewChannel"]).toBe(true);
   });
 });
 

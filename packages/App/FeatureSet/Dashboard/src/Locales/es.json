@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "URL de devolución de llamada de informes de entrega",
   "Delivery Report Secret": "Secreto de informes de entrega",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Introduce este punto de conexión HTTPS en tu suscripción al tema de AWS SNS para eventos de estado de entrega de SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS.",
+  "All of it, as it is written in OneUptime.": "Toda, tal como está escrita en OneUptime.",
+  "Description in Messages": "Descripción en los mensajes",
+  "First lines": "Primeras líneas",
+  "Full description": "Descripción completa",
+  "Leaves descriptions out of its messages.": "No incluye las descripciones en sus mensajes.",
+  "Shows only the first lines of descriptions, with a link to the rest.": "Muestra solo las primeras líneas de las descripciones, con un enlace al resto.",
+  "The first 5 lines, up to 300 characters, with a link to the rest.": "Las primeras 5 líneas, hasta 300 caracteres, con un enlace al resto.",
+  "The rest of the message stays the same.": "El resto del mensaje no cambia."
 }

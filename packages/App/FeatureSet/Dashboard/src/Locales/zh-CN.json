@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "送达报告回调 URL",
   "Delivery Report Secret": "送达报告密钥",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "请在用于接收短信送达状态事件的 AWS SNS 主题订阅中输入此 HTTPS 端点。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。",
+  "All of it, as it is written in OneUptime.": "按 OneUptime 中所写显示全部内容。",
+  "Description in Messages": "消息中的描述",
+  "First lines": "前几行",
+  "Full description": "完整描述",
+  "Leaves descriptions out of its messages.": "消息中不包含描述。",
+  "Shows only the first lines of descriptions, with a link to the rest.": "仅显示描述的前几行，并附上查看其余内容的链接。",
+  "The first 5 lines, up to 300 characters, with a link to the rest.": "前 5 行，最多 300 个字符，并附上查看其余内容的链接。",
+  "The rest of the message stays the same.": "消息的其余部分保持不变。"
 }
