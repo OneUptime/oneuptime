@@ -343,9 +343,7 @@ const ValueMappingsEditor: FunctionComponent<ComponentProps> = (
           </div>
           <div
             className={`col-span-3 row-start-2 lg:col-span-1 lg:col-start-2 lg:row-start-1 ${
-              match === DashboardValueMappingMatch.NoData
-                ? "hidden lg:block"
-                : ""
+              match === DashboardValueMappingMatch.NoData ? "max-lg:hidden" : ""
             }`}
           >
             {renderMatch(mapping, index)}
