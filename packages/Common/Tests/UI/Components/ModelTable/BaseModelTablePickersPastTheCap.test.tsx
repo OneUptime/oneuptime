@@ -533,7 +533,14 @@ describe("an entity filter the list remembered from another day", () => {
     expect(remembered).toEqual([]);
   });
 
-  test.each([
+  type HeldFilter =
+    | Includes
+    | IncludesAll
+    | IncludesNone
+    | IncludesNoneOrNull
+    | Array<string>;
+
+  const HELD: Array<[string, HeldFilter]> = [
     ["any of", new Includes([LATE_TEAM_ID, DELETED_TEAM_ID])],
     ["all of", new IncludesAll([LATE_TEAM_ID, DELETED_TEAM_ID])],
     ["none of", new IncludesNone([LATE_TEAM_ID, DELETED_TEAM_ID])],
@@ -542,15 +549,22 @@ describe("an entity filter the list remembered from another day", () => {
       new IncludesNoneOrNull([LATE_TEAM_ID, DELETED_TEAM_ID]),
     ],
     ["a plain list", [LATE_TEAM_ID, DELETED_TEAM_ID]],
-  ])("%s: the same filter, without what is gone", (_name: string, held) => {
-    const left: unknown = getEntityFilterWithout(held, [DELETED_TEAM_ID]);
+  ];
 
-    expect((left as object).constructor).toBe(held.constructor);
-    expect(getEntityFilterHeldValues(left)).toEqual([LATE_TEAM_ID]);
-    expect(
-      getEntityFilterWithout(held, [LATE_TEAM_ID, DELETED_TEAM_ID]),
-    ).toBeUndefined();
-  });
+  test.each(HELD)(
+    "%s: the same filter, without what is gone",
+    (_name: string, held: HeldFilter) => {
+      const left: HeldFilter = getEntityFilterWithout(held, [
+        DELETED_TEAM_ID,
+      ]) as HeldFilter;
+
+      expect(left.constructor).toBe(held.constructor);
+      expect(getEntityFilterHeldValues(left)).toEqual([LATE_TEAM_ID]);
+      expect(
+        getEntityFilterWithout(held, [LATE_TEAM_ID, DELETED_TEAM_ID]),
+      ).toBeUndefined();
+    },
+  );
 });
 
 describe("a filter that searches the server, with choices of its own", () => {

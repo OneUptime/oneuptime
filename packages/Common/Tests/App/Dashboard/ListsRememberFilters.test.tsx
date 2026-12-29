@@ -316,10 +316,10 @@ beforeEach(() => {
   getListMock.mockReset();
   getListMock.mockImplementation((...args: Array<unknown>) => {
     const request: {
-      modelType: { new (): object; name: string };
+      modelType: { new (): unknown; name: string };
       query: Record<string, unknown>;
     } = args[0] as {
-      modelType: { new (): object; name: string };
+      modelType: { new (): unknown; name: string };
       query: Record<string, unknown>;
     };
 

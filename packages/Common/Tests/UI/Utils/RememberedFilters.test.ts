@@ -251,19 +251,22 @@ describe("RememberedFilters", () => {
       JSON.stringify({ "incidents-table-facets": 7 }),
     ],
     ["another list's", JSON.stringify({ "alerts-table-facets": "{}" })],
-  ])("something else under the key (%s) opens the whole list", (...args) => {
-    open(INCIDENTS);
-    pick(CHIPS);
+  ])(
+    "something else under the key (%s) opens the whole list",
+    (_name: string, stored: string) => {
+      open(INCIDENTS);
+      pick(CHIPS);
 
-    const key: string = Object.keys(localStorage).find(
-      (each: string): boolean => {
-        return each.startsWith("oneuptime.list.filters:");
-      },
-    )!;
-    localStorage.setItem(key, args[1]!);
+      const key: string = Object.keys(localStorage).find(
+        (each: string): boolean => {
+          return each.startsWith("oneuptime.list.filters:");
+        },
+      )!;
+      localStorage.setItem(key, stored);
 
-    expect(open(INCIDENTS).toString()).toBe("");
-  });
+      expect(open(INCIDENTS).toString()).toBe("");
+    },
+  );
 
   test("signing out forgets what this person set", () => {
     open(INCIDENTS);
