@@ -28,7 +28,7 @@ import {
 } from "./HeaderFixture";
 
 /*
- * The header page reads ?lang= its own way (HeaderFixture.js: en, de, ar or
+ * The header page reads ?lang= its own way (HeaderFixture.js: en, de, fr, ar or
  * fa).
  * Every other page is English, or the Dashboard's German (?lang=de) or
  * Arabic (?lang=ar, read from right to left). Read once: links navigate
@@ -59,6 +59,10 @@ const LOCALE_LOADERS = {
   // Persian, right to left, for the header's page (?header=true&lang=fa).
   fa: () => {
     return import("../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+  // French, whose words in the header's bar are the longest together.
+  fr: () => {
+    return import("../../App/FeatureSet/Dashboard/src/Locales/fr.json");
   },
 };
 

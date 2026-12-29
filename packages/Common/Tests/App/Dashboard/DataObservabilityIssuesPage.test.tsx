@@ -135,6 +135,7 @@ function answerOf(
     items,
     count: items.length,
     totalCount: items.length,
+    dismissedCount: 0,
     skip: 0,
     limit: 25,
     stores: [store()],

@@ -7,6 +7,7 @@ import {
   getStateSettingsFormFields,
 } from "../../../Components/StateSettings/StateSettingsTable";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { BUILT_IN_STATE_FLAGS } from "Common/Utils/StateLabels";
 import {
   STATE_LISTS,
   StateListDefinition,
@@ -102,7 +103,14 @@ const IncidentStatesPage: FunctionComponent<
           isCreatedState: true,
           isAcknowledgedState: true,
           isResolvedState: true,
+          onlyForLabels: {
+            _id: true,
+            name: true,
+            color: true,
+          },
         }}
+        /* A built-in state is for every record: its form asks for no labels. */
+        editFormAlsoReads={BUILT_IN_STATE_FLAGS}
         filters={[]}
         columns={getStateSettingsColumns<IncidentState>({
           definition: DEFINITION,

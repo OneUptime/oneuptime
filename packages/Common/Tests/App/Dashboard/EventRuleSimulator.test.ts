@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
+import MonitorType from "../../../Types/Monitor/MonitorType";
 import {
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
@@ -292,6 +293,91 @@ describe("EventRuleSimulator", () => {
     expect(result.summary.groupingRule).toEqual({
       ruleName: "Group By Monitor",
       episodeTitleTemplate: "{{monitor.name}} storm",
+    });
+  });
+
+  /*
+   * A label rule can be for one type of monitor (#13775), as an alert
+   * grouping rule could already: the simulator says what the server does,
+   * whichever way the rule says it.
+   */
+  describe("a rule for one type of monitor", () => {
+    const forCertificates: (
+      operator: RuleCriteriaOperator,
+    ) => SimulatedRuleItem = (
+      operator: RuleCriteriaOperator,
+    ): SimulatedRuleItem => {
+      return {
+        id: "label-type",
+        name: "Certificates",
+        isEnabled: true,
+        criteria: {
+          schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
+          filterCondition: FilterCondition.All,
+          filters: [
+            {
+              field: "monitorType",
+              operator: operator,
+              value: MonitorType.SSLCertificate,
+            },
+          ],
+        },
+        labelsToAdd: [{ id: "label-tls", name: "tls" }],
+      };
+    };
+
+    const addedLabels: (
+      rule: SimulatedRuleItem,
+      monitorType: string | undefined,
+    ) => Array<string> = (
+      rule: SimulatedRuleItem,
+      monitorType: string | undefined,
+    ): Array<string> => {
+      return simulateEventRules({
+        eventKind: "alert",
+        input: {
+          title: "Certificate expires in 10 days",
+          monitorType: monitorType,
+          labelIds: [],
+        },
+        rulesByStage: { label: [rule] },
+      }).summary.addedLabels.map((label: { name: string }): string => {
+        return label.name;
+      });
+    };
+
+    test("by a condition", () => {
+      const is: SimulatedRuleItem = forCertificates(
+        RuleCriteriaOperator.Equals,
+      );
+      const isNot: SimulatedRuleItem = forCertificates(
+        RuleCriteriaOperator.NotEquals,
+      );
+
+      expect(addedLabels(is, MonitorType.SSLCertificate)).toEqual(["tls"]);
+      expect(addedLabels(is, MonitorType.Ping)).toEqual([]);
+      expect(addedLabels(is, undefined)).toEqual([]);
+      expect(addedLabels(isNot, MonitorType.SSLCertificate)).toEqual([]);
+      expect(addedLabels(isNot, MonitorType.Ping)).toEqual(["tls"]);
+    });
+
+    test("by its setting", () => {
+      const rule: SimulatedRuleItem = {
+        id: "label-type",
+        name: "Certificates",
+        isEnabled: true,
+        monitorType: MonitorType.SSLCertificate,
+        labelsToAdd: [{ id: "label-tls", name: "tls" }],
+      };
+
+      expect(addedLabels(rule, MonitorType.SSLCertificate)).toEqual(["tls"]);
+      expect(addedLabels(rule, "ssl certificate")).toEqual(["tls"]);
+      expect(addedLabels(rule, MonitorType.Ping)).toEqual([]);
+      expect(addedLabels(rule, undefined)).toEqual([]);
+      // Left empty, it is for every type.
+      expect(addedLabels({ ...rule, monitorType: " " }, undefined)).toEqual([
+        "tls",
+      ]);
     });
   });
 });

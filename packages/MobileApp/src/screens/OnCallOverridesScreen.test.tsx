@@ -732,7 +732,7 @@ describe("Coverage for someone who manages their own team's overrides", () => {
     });
   });
 
-  test("a global override keeps to the teams over the whole project; a policy's beside a narrower role is the server's to weigh", async (): Promise<void> => {
+  test("a global override keeps to the teams over the whole project; a policy's, or a schedule's, beside a narrower role is the server's to weigh", async (): Promise<void> => {
     holding([
       ...TEAM_SCOPED,
       row("OnCallMember", {
@@ -747,6 +747,11 @@ describe("Coverage for someone who manages their own team's overrides", () => {
         onCallDutyPolicyId: "policy-1",
         onCallDutyPolicy: { _id: "policy-1", name: "Payments Primary" },
       },
+      {
+        ...outsiders("on-schedule"),
+        onCallDutyPolicyScheduleId: "schedule-1",
+        onCallDutyPolicySchedule: { _id: "schedule-1", name: "Secondary" },
+      },
     ];
 
     await render(<OnCallOverridesScreen />);
@@ -755,6 +760,8 @@ describe("Coverage for someone who manages their own team's overrides", () => {
     expect(screen.queryByTestId("override-locked-on-policy")).toBeNull();
     expect(screen.getByTestId("override-edit-on-policy")).toBeTruthy();
     expect(screen.getByTestId("override-cancel-on-policy")).toBeTruthy();
+    expect(screen.queryByTestId("override-locked-on-schedule")).toBeNull();
+    expect(screen.getByTestId("override-edit-on-schedule")).toBeTruthy();
   });
 
   test("while who is in the teams is not known, nothing is locked: the server decides", async (): Promise<void> => {

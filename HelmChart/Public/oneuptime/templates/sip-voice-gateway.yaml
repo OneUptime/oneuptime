@@ -75,12 +75,15 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $gw.podSecurityContext "Inherit" false "User" "node" "Indent" 6) }}
       containers:
       - name: sip-voice-gateway
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "sipVoiceGateway" "Default" (printf "%s:%s" $gw.image.repository (toString $tag))) | quote }}
         imagePullPolicy: {{ $gw.image.pullPolicy | default "IfNotPresent" }}
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $gw.containerSecurityContext "Inherit" false "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $gw.containerSecurityContext "Inherit" false "Pod" $gw.podSecurityContext "User" "node" "Indent" 8) }}
         ports:
         - name: http
           containerPort: {{ $port }}

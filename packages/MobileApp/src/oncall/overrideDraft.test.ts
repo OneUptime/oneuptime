@@ -394,7 +394,7 @@ describe("buildOverrideRequest with an explicit window", () => {
   });
 });
 
-describe("buildOverrideRequest policy scope", () => {
+describe("buildOverrideRequest scope", () => {
   test("stays project-wide by default", () => {
     const result: Extract<BuildOverrideResult, { ok: true }> = expectOk(
       buildOverrideRequest(
@@ -430,6 +430,27 @@ describe("buildOverrideRequest policy scope", () => {
     expect(result.input.onCallDutyPolicyId).toBe("policy-1");
   });
 
+  // #16273: the shift's schedule, and nothing else.
+  test("carries the schedule for a shift's cover, and then no policy", () => {
+    const result: Extract<BuildOverrideResult, { ok: true }> = expectOk(
+      buildOverrideRequest(
+        {
+          direction: "cover-me",
+          projectId: "project-1",
+          counterpartUserId: TEAMMATE,
+          durationHours: 4,
+          onCallDutyPolicyScheduleId: "schedule-secondary",
+          onCallDutyPolicyId: "policy-1",
+        },
+        ME,
+        NOW,
+      ),
+    );
+
+    expect(result.input.onCallDutyPolicyScheduleId).toBe("schedule-secondary");
+    expect("onCallDutyPolicyId" in result.input).toBe(false);
+  });
+
   test("an explicit null policy is the same as none", () => {
     const result: Extract<BuildOverrideResult, { ok: true }> = expectOk(
       buildOverrideRequest(
@@ -439,6 +460,7 @@ describe("buildOverrideRequest policy scope", () => {
           counterpartUserId: TEAMMATE,
           durationHours: 4,
           onCallDutyPolicyId: null,
+          onCallDutyPolicyScheduleId: null,
         },
         ME,
         NOW,
@@ -446,6 +468,7 @@ describe("buildOverrideRequest policy scope", () => {
     );
 
     expect("onCallDutyPolicyId" in result.input).toBe(false);
+    expect("onCallDutyPolicyScheduleId" in result.input).toBe(false);
   });
 });
 

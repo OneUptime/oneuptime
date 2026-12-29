@@ -20,9 +20,9 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
  * channel's own contact fields. See SubscriberFormChoices.ts for why each
  * one asks what it asks.
  *
- * Every field sits on the forms' first step, "subscriber-info": the second,
- * "notifications", is there only when the status page lets subscribers
- * choose what they hear about.
+ * Every field but the choice to get the page's reports sits on the forms'
+ * first step, "subscriber-info": the second, "notifications", is there only
+ * when the status page lets subscribers choose what they hear about.
  */
 
 // The forms' first step, where the contact fields are.
@@ -212,6 +212,28 @@ export const getSubscriberLanguageField: (data: {
     isPlaceholderTranslated: true,
     dataTestId: "subscriber-language",
     collapsibleSection: data.moreFields,
+  };
+};
+
+/*
+ * Email Subscribers > Add and Edit, on a page that sends reports: whether
+ * they get them. Asked with what they hear about when the page lets
+ * subscribers choose that, else on the form's one page. A new subscriber
+ * starts as the page's "Send reports to new subscribers" says.
+ */
+export const getSubscriberReportsField: (
+  sendsToNewSubscribers: boolean,
+) => SubscriberField = (sendsToNewSubscribers: boolean): SubscriberField => {
+  return {
+    field: {
+      isSubscribedToReports: true,
+    },
+    title: SubscriberFormCopy.reportsTitle,
+    description: SubscriberFormCopy.reportsDescription,
+    stepId: "notifications",
+    fieldType: FormFieldSchemaType.Checkbox,
+    required: false,
+    defaultValue: sendsToNewSubscribers,
   };
 };
 

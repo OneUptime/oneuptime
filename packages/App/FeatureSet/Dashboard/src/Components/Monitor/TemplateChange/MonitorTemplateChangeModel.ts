@@ -340,6 +340,13 @@ export function getMonitorTemplateChangeTitle(data: {
         );
       }
 
+      if (view.settings.sync) {
+        return translator.translateTemplate(
+          "Syncing monitors with {{templateName}}…",
+          { templateName: templateName },
+        );
+      }
+
       return isLink
         ? translator.translateTemplate(
             "Linking monitors to {{templateName}}…",
@@ -381,6 +388,34 @@ export function getMonitorTemplateChangeTitle(data: {
   }
 
   const done: number = progress.changed + progress.unchanged;
+
+  if (view.settings.sync) {
+    return done === progress.total
+      ? translator.translatePlural(
+          {
+            one: "{{count}} monitor was synced with {{templateName}}",
+            other: "{{count}} monitors were synced with {{templateName}}",
+          },
+          done,
+          {
+            count: translator.formatNumber(done),
+            templateName: templateName,
+          },
+        )
+      : translator.translatePlural(
+          {
+            one: "{{done}} of {{count}} monitor was synced with {{templateName}}",
+            other:
+              "{{done}} of {{count}} monitors were synced with {{templateName}}",
+          },
+          progress.total,
+          {
+            done: translator.formatNumber(done),
+            count: translator.formatNumber(progress.total),
+            templateName: templateName,
+          },
+        );
+  }
 
   if (isLink) {
     return done === progress.total
@@ -545,6 +580,14 @@ export function getMonitorTemplateChangeDescription(data: {
     );
   }
 
+  // A sync may have brought labels, or resolved incidents.
+  if (data.view.settings.sync) {
+    return translated(
+      translator,
+      translationKey("Everything else on each monitor stayed as it was."),
+    );
+  }
+
   // A network alert policy's change (#11452): its monitors stay its own.
   return data.view.networkAlertPolicyId
     ? translated(
@@ -640,6 +683,18 @@ export function getMonitorTemplateChangeLine(data: {
     );
   }
 
+  if (view.settings.sync) {
+    return translator.translatePlural(
+      {
+        one: "Syncing monitors with {{templateName}}: {{done}} of {{count}} monitor done.",
+        other:
+          "Syncing monitors with {{templateName}}: {{done}} of {{count}} monitors done.",
+      },
+      progress.total,
+      getChangeLineValuesInReaderDigits(translator, view, {}),
+    );
+  }
+
   return view.settings.kind === MonitorTemplateChangeKind.Link
     ? translator.translatePlural(
         {
@@ -685,21 +740,35 @@ export function getMonitorTemplateChangeCounts(data: {
     }
   };
 
-  add(
-    isLink
-      ? { one: "{{count}} linked", other: "{{count}} linked" }
-      : { one: "{{count}} unlinked", other: "{{count}} unlinked" },
-    progress.changed,
-  );
-  add(
-    isLink
-      ? { one: "{{count}} linked already", other: "{{count}} linked already" }
-      : {
-          one: "{{count}} linked to no template",
-          other: "{{count}} linked to no template",
-        },
-    progress.unchanged,
-  );
+  if (data.view.settings.sync) {
+    add(
+      { one: "{{count}} updated", other: "{{count}} updated" },
+      progress.changed,
+    );
+    add(
+      {
+        one: "{{count}} up to date already",
+        other: "{{count}} up to date already",
+      },
+      progress.unchanged,
+    );
+  } else {
+    add(
+      isLink
+        ? { one: "{{count}} linked", other: "{{count}} linked" }
+        : { one: "{{count}} unlinked", other: "{{count}} unlinked" },
+      progress.changed,
+    );
+    add(
+      isLink
+        ? { one: "{{count}} linked already", other: "{{count}} linked already" }
+        : {
+            one: "{{count}} linked to no template",
+            other: "{{count}} linked to no template",
+          },
+      progress.unchanged,
+    );
+  }
   add(
     { one: "{{count}} left out", other: "{{count}} left out" },
     progress.skipped,
@@ -820,6 +889,7 @@ export const MONITOR_TEMPLATE_CHANGE_TRANSLATED_REASONS: ReadonlyArray<string> =
     translationKey(
       "Moved to another template or unlinked by someone since, so no longer the policy's.",
     ),
+    translationKey("Not linked to the template any more."),
   ];
 
 export const RETRY_BUTTON: PluralTemplate = {

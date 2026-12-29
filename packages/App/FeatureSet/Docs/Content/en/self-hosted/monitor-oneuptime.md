@@ -96,6 +96,7 @@ OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` to the endpoint itself
 | — | `openTelemetryExporter.existingSecret.name` | A Secret of yours that holds the headers, so no pod spec does |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` for a OneUptime project; empty, running totals, for Prometheus and most other backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | The share of requests, jobs and scheduled runs whose traces are sent, from `0` to `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` names the workflow in the metrics of workflow runs, as `workflow.id` and `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | The port of the Prometheus endpoint: see [Prometheus and Grafana](#prometheus-and-grafana) |
 
 ## Where to send it
@@ -334,7 +335,7 @@ It reads `up`, which Prometheus records for each scrape, so a OneUptime project 
 
 Every metric OneUptime records about itself, by what it measures. The names are OpenTelemetry's; scraped, a `.` is a `_`, as in [Prometheus and Grafana](#prometheus-and-grafana). A counter only grows: read its rate. A histogram counts values in buckets: read its percentiles. A gauge, and an up-down counter, is a value as it is now; in Prometheus's format, an up-down counter is a gauge.
 
-Each attribute holds one of a few values, such as a queue's name or a route's pattern, never a person or a record. The exceptions are `oneuptime.telemetry.ingest.dropped.count`, which names the project and the drop filter, and the notification metrics, which name a custom channel. Every metric also carries the service's own attributes: `service.name`, and on Kubernetes its pod, namespace and node.
+Each attribute holds one of a few values, such as a queue's name or a route's pattern, never a person or a record. The exceptions are `oneuptime.telemetry.ingest.dropped.count`, which names the project and the drop filter, and the notification metrics, which name a custom channel. While `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` is `true`, the metrics of workflow runs name the workflow as well, so they hold the names of the workflows of every project on this OneUptime, with a series for each. Every metric also carries the service's own attributes: `service.name`, and on Kubernetes its pod, namespace and node.
 
 A metric appears once OneUptime first records it: a probe's in the probes only, and a job's once a job runs.
 
@@ -575,8 +576,8 @@ This release records the pages connected and what they follow, the requests to f
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Counter | `1` | `outcome`, `mode` | Workflow runs, by `outcome` and `mode` |
-| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | How long each run took |
+| `oneuptime.workflow.run.count` | Counter | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Workflow runs, by `outcome` and `mode`, and by workflow when [turned on](#the-settings) |
+| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | How long each run took |
 | `oneuptime.workflow.component.count` | Counter | `1` | `workflow.component.id`, `outcome` | Workflow components run, by `workflow.component.id` and `outcome` |
 | `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | How long each took |
 | `oneuptime.runbook.execution.count` | Counter | `1` | `outcome` | Runbook runs, by `outcome` |

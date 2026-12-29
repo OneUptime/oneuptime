@@ -272,6 +272,7 @@ Degraded 不是运行状态，所以也算作宕机。因此在任一策略下�
 
 :::cards
 - [网络设备监控](/docs/monitor/network-device-monitor): 添加挂在这些站点上的设备，轮询它们并为其设置警报。
+- [按站点绘制设备图表](/docs/monitor/network-device-monitor#按站点绘制设备图表): 比较各站点的延迟、丢包率或端口流量。
 - [网络流量](/docs/monitor/network-traffic): 从设备的流记录查看站点的流量。
 - [资产清单](/docs/inventory/overview): 网络设备与你拥有的所有其他资产并列。
 :::

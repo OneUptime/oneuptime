@@ -216,21 +216,24 @@ For at ændre mange på én gang skal du vælge dem og åbne **Massehandlinger**
 
 ## Følg op på handlingspunkter
 
-En postmortems handlingspunkter er det, dit team vil gøre, så hændelsen ikke sker igen. Hvert af dem er en post på hændelsen med en ejer, en frist og en status, så ingen af dem forbliver en linje i noten, som ingen følger op på. Kortet **Handlingspunkter** ligger under kortet **Postmortem** på hændelsens side **Postmortem**.
+En postmortems handlingspunkter er det, dit team vil gøre, så hændelsen ikke sker igen. Hvert af dem er en post på hændelsen med en ejer, en prioritet, en frist og en status, så ingen af dem forbliver en linje i noten, som ingen følger op på. Kortet **Handlingspunkter** ligger under kortet **Postmortem** på hændelsens side **Postmortem**.
 
 - For at tilføje et skal du skrive det i linjen under listen og klikke på **Tilføj handlingspunkt**.
 - For at give et en ejer skal du vælge **Tildel til mig** eller **Tildel til en anden** i dets menu **⋯**.
 - For at give et en frist skal du vælge **Rediger handlingspunkt** i dets menu **⋯** og angive dets **Frist**. Et åbent handlingspunkt, hvis frist er overskredet, viser med rødt, at det er forsinket.
+- For at vise, hvilke der er vigtigst, skal du angive deres **Prioritet** i den samme dialogboks: **Høj**, **Middel** eller **Lav**. Den er valgfri.
+- For at vise, hvor arbejdet følges, f.eks. i en sag i Jira eller ServiceNow, skal du skrive dens adresse i **Link** i den samme dialogboks. Handlingspunktet viser den så som et link, der åbner i en ny fane. [En arbejdsgang kan udfylde det](#hold-jira-eller-servicenow-opdateret).
 - For at lukke et skal du sætte flueben ved det, når det er udført. **Markér som »Udføres ikke«** i dets menu **⋯** lukker det, når teamet beslutter ikke at gøre det, og **Genåbn** åbner det igen. Hvert punkt viser, hvem der lukkede det og hvornår.
 
 Kortet viser, hvor mange der er udført, uden at medregne dem, der er markeret som **Udføres ikke**. Når et handlingspunkt tilføjes, lukkes eller overdrages, registreres det i hændelsens feed.
 
 ### Følg op på de handlingspunkter, din note nævner
 
-OneUptime AI's udkast og alle postmortem-skabeloner slutter med et afsnit med handlingspunkter: en tjekliste eller en tabel med kolonnerne `Owner` og `Due Date`. Når noten har et, nævner kortet de punkter, hændelsen ikke følger endnu, med en knap, der tilføjer dem alle. Hvert punkt bliver et handlingspunkt:
+OneUptime AI's udkast og alle postmortem-skabeloner slutter med et afsnit med handlingspunkter: en tjekliste eller en tabel med kolonnerne `Owner`, `Priority` og `Due Date`. Når noten har et, nævner kortet de punkter, hændelsen ikke følger endnu, med en knap, der tilføjer dem alle. Hvert punkt bliver et handlingspunkt:
 
 - et afkrydset punkt bliver et udført handlingspunkt;
 - en frist, som noten skriver som en dato, f.eks. 2026-11-20, bliver punktets frist i din tidszone;
+- en prioritet `High`, `Medium` eller `Low` bliver punktets prioritet, og det første link i det bliver dets link;
 - et punkt med samme titel som et handlingspunkt, der allerede følges, udelades, så det tilføjer intet at gøre det igen.
 
 Afsnittets overskrift kan være `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It` eller de samme ord på et andet af dashboardets sprog.
@@ -253,9 +256,36 @@ For en privat hændelse læses opgaven og dens pull request kun af dem, der må 
 
 ### Se alle handlingspunkter
 
-**Hændelser → Handlingspunkter** viser alle postmortems' handlingspunkter på tværs af projektet med den tidligste frist først, hver med sin hændelse, ejer, frist og status. Filtrér listen efter **Status**, **Ejer** og **Frist**, og **Vis** i en række åbner hændelsens side **Postmortem**.
+**Hændelser → Handlingspunkter** viser alle postmortems' handlingspunkter på tværs af projektet med den tidligste frist først, hver med sin hændelse, ejer, prioritet, frist, status og sit link. Klik på kolonnen **Prioritet** for at få de vigtigste øverst. Filtrér listen efter **Status**, **Ejer**, **Prioritet** og **Frist**, og **Vis** i en række åbner hændelsens side **Postmortem**.
 
 At læse handlingspunkter kræver det samme som at læse hændelsen. At tilføje, ændre og slette dem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-handlingspunkter. En privat hændelses handlingspunkter er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.
+
+### Hold Jira eller ServiceNow opdateret
+
+Følger dit team sit arbejde i et andet værktøj, opretter en [arbejdsgang](/docs/workflows/index) en sag der for hvert handlingspunkt og sætter sagens adresse ind som dets **Link**. OneUptime har ingen indbygget synkronisering: Intet forlader det, medmindre en arbejdsgang, du slår til, sender det.
+
+Til Jira kan du starte fra to skabeloner under **Jira** i dialogboksen **Opret en arbejdsgang**:
+
+- **Create a Jira issue when a postmortem action item is added** opretter en sag for hvert nyt handlingspunkt.
+- **Close the postmortem action item when its Jira issue is done** lukker handlingspunktet i OneUptime, når arbejdet er færdigt i Jira.
+
+[Skabeloner til handlingspunkter](/docs/integrations/jira#skabeloner-til-handlingspunkter) fortæller, hvad hver af dem har brug for.
+
+Til ServiceNow eller et andet værktøj med et API bygger du arbejdsgangen af tre blokke:
+
+1. Triggeren **Ved oprettelse: Postmortem-handlingspunkt**. Klik på **Tilføj felt** under **Felter, der sendes videre**, og vælg det, sagen har brug for, f.eks. **Beskrivelse** og **Prioritet**.
+2. En **API-kald POST (JSON)**-blok, der opretter sagen, som [ServiceNow](/docs/integrations/servicenow#opret-posten) viser for en hændelse. Sæt dens **Identifier** til `create-ticket`.
+3. En **Opdater Postmortem-handlingspunkt (én post)**-blok, der skriver sagens adresse tilbage. Sæt dens **Forespørgsel** til `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}` og dens **Data (JSON-objekt)** til:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+For at lukke handlingspunktet fra det andet værktøj lader du det kalde en anden arbejdsgang med en **Webhook**-trigger, som finder handlingspunktet på dets `link`, ligesom den anden Jira-skabelon gør.
+
+Ingen arbejdsgang starter for en privat hændelses handlingspunkter, så de bliver i OneUptime.
 
 ## Postmortems for episoder
 
@@ -283,7 +313,7 @@ At skrive `showPostmortemOnStatusPage` som `true` oven på en skrevet `postmorte
 
 En postmortems kommentarer er selvstændige poster under `/api/incident-postmortem-comment`: hver med sit `incidentId`, sin `note`, `threadId` for den kommentar, den svarer på, den `quotedText`, den blev skrevet ved, de `mentionedUserIds`, den giver besked, og, på den kommentar, der starter en tråd, `isResolved`. Dens versioner ligger under `/api/incident-postmortem-version`: hver med sit `incidentId`, `markdown`, `name` og `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En version, du opretter, gemmer postmortem, som den lyder i det øjeblik, uanset hvilken `markdown` du sender.
 
-En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes.
+En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` eller `Low`), `dueDate`, `link` (en `http`- eller `https`-adresse) og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes. En arbejdsgang kan også selv udfylde disse felter.
 
 ## Fejlfinding
 

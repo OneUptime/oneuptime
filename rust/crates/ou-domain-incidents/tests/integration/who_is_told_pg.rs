@@ -567,6 +567,54 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             channels_off: vec![Channel::Call],
         })
     );
+
+    // Dee is away from another schedule, which changes nothing here; then from this one, where Eve
+    // was to cover, who left; then Ana does, whom the level reaches through her team already.
+    let another = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Secondary', 'secondary-' || $1::text, 'UTC', 1, NOW(), NOW())"#,
+        &[another, project],
+    )
+    .await?;
+    for (away_from, cover, people) in [
+        (another, ana, vec!["Ana", "Cid", "Dee"]),
+        (schedule, eve, vec!["Ana", "Cid", "Dee"]),
+        (schedule, ana, vec!["Ana", "Cid"]),
+    ] {
+        exec(
+            &pool,
+            r#"DELETE FROM "OnCallDutyPolicyUserOverride" WHERE "onCallDutyPolicyScheduleId" IS NOT NULL AND "projectId" = $1"#,
+            &[project],
+        )
+        .await?;
+        exec(
+            &pool,
+            r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+                   "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
+               VALUES (gen_random_uuid(), $1, $2, $3, $4, NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 day', 1, NOW(), NOW())"#,
+            &[project, away_from, dee, cover],
+        )
+        .await?;
+        let resolved = Paging::new(&pool, &state, &server, &context, now)
+            .resolve_paging(
+                RecordKind::Incident,
+                severity,
+                &[policy.to_string()],
+                true,
+                &[],
+                false,
+            )
+            .await?;
+        let mut reached: Vec<&str> = resolved.policies[0]
+            .people
+            .iter()
+            .map(|person| person.name.as_str())
+            .collect();
+        reached.sort_unstable();
+        assert_eq!(reached, people, "{away_from} covered by {cover}");
+    }
     Ok(())
 }
 

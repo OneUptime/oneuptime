@@ -222,6 +222,108 @@ async fn whoever_is_away_is_paged_once_however_often_a_level_names_them() -> Tes
     Ok(())
 }
 
+/// Dan covers for Cat on Secondary alone, and she is away from Reserve (#16273). Whatever else
+/// names her pages her: a level, a team, the schedule Primary. Her turn on Secondary is Dan's for
+/// every policy that pages it, one made afterwards too, and she is not next in Reserve.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cover_on_one_schedule_takes_the_pages_of_that_schedule_alone() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let night = [w.team("Night", &[CAT]).await?];
+    let primary = [w.schedule("Primary", &[CAT]).await?];
+    let secondary = [w.schedule("Secondary", &[CAT, FAY]).await?];
+    let reserve = [w.schedule("Reserve", &[FAY, CAT, BOB]).await?];
+    let until = Utc::now() + Duration::days(3);
+    w.away_in(secondary[0], CAT, Some(DAN), until).await?;
+    w.away_in(reserve[0], CAT, None, until).await?;
+
+    let level = Level {
+        minutes: 5,
+        ..Level::default()
+    };
+    let covered = |policy: &str| Line {
+        schedule: text("Secondary"),
+        covering_for: text("Cat"),
+        ..paged(policy, 1, "Dan")
+    };
+    let of_the_team = Line {
+        team: text("Night"),
+        ..paged("Of her team", 1, "Cat")
+    };
+    let on_primary = Line {
+        schedule: text("Primary"),
+        ..paged("On Primary", 1, "Cat")
+    };
+    let next = Line {
+        schedule: text("Reserve"),
+        is_next: true,
+        ..paged("Next in Reserve", 1, "Bob")
+    };
+    let cases = [
+        (
+            "Herself",
+            Level {
+                people: &[CAT],
+                ..level
+            },
+            vec![paged("Herself", 1, "Cat")],
+        ),
+        (
+            "Of her team",
+            Level {
+                teams: &night,
+                ..level
+            },
+            vec![of_the_team],
+        ),
+        (
+            "On Primary",
+            Level {
+                schedules: &primary,
+                ..level
+            },
+            vec![on_primary],
+        ),
+        (
+            "On Secondary",
+            Level {
+                schedules: &secondary,
+                ..level
+            },
+            vec![covered("On Secondary")],
+        ),
+        (
+            "Next in Reserve",
+            Level {
+                next_in: &reserve,
+                ..level
+            },
+            vec![next],
+        ),
+        (
+            "Both",
+            Level {
+                people: &[CAT],
+                schedules: &secondary,
+                ..level
+            },
+            vec![paged("Both", 1, "Cat"), covered("Both")],
+        ),
+    ];
+    for (name, level, mut expected) in cases {
+        let policy = w.policy_of(name, &[level]).await?;
+        for kind in [Kind::Incident, Kind::Alert] {
+            let record = w.open(kind, Severity::Critical, &[policy]).await?;
+            w.wait_for_people(kind, record, expected.len()).await?;
+            w.settle().await;
+            let mut lines = w.lines(kind, record).await?;
+            lines.sort();
+            expected.sort();
+            assert_eq!(lines, expected, "{name}: {kind:?}");
+        }
+    }
+    Ok(())
+}
+
 /// One level with every reason not to page somebody, and every way to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_level_says_of_each_target_whom_it_paged_or_why_nobody() -> TestResult {

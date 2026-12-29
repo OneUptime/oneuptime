@@ -27,10 +27,10 @@ import IconProp from "../../../Types/Icon/IconProp";
  * read the rest.
  *
  * Now a chip is never wider than the bar: its words end in "..." where the
- * bar ends, the whole of them under the pointer, and a name cut short in
- * the list shows in full under the pointer too. jsdom lays nothing out, so
- * the classes that do it are read here and the browser suite (ModelTables)
- * measures them.
+ * bar ends, the whole of them under the pointer. In the list a name is
+ * whole, on as many lines as it needs (#14304). jsdom lays nothing out, so
+ * the classes that do it are read here and the browser suites (ModelTables,
+ * SharedUi/PickerNames) measure them.
  */
 
 afterEach(() => {
@@ -192,7 +192,7 @@ describe("a chip with a long value picked", () => {
 });
 
 describe("a long name in the chip's list", () => {
-  test("ends in '...' at the list's edge, the whole of it under the pointer", async () => {
+  test("goes on to the next line at the list's edge, so it is told apart without a pointer", async () => {
     render(monitorChip([]));
 
     await userEvent.setup().click(chipButton());
@@ -207,14 +207,7 @@ describe("a long name in the chip's list", () => {
     ) as HTMLElement;
 
     expect(name).toBeDefined();
-    expect(classesOf(name)).toContain("truncate");
-
-    // Fits: no tooltip repeating it.
-    fireEvent.mouseEnter(name);
-    expect(name).not.toHaveAttribute("title");
-
-    makeCutShort(name);
-    fireEvent.mouseEnter(name);
-    expect(name).toHaveAttribute("title", OTHER_MONITOR);
+    expect(classesOf(name)).toContain("whitespace-normal");
+    expect(classesOf(name)).not.toContain("truncate");
   });
 });

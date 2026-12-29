@@ -314,14 +314,14 @@ impl PgMonitorEvaluator {
         if monitor.says_nobody_checks {
             return;
         }
-        let interval = monitor.monitoring_interval.as_deref();
+        let schedule = (monitor_id, monitor.monitoring_interval.as_deref());
         let is_device = monitor.identity.monitor_type == monitor_type::NETWORK_DEVICE;
         let kept_for = if is_device {
             OF_DEVICE_KEPT_FOR
         } else {
             // Forgotten soon after the checks that say nothing end.
             let in_a_minute = now + ChronoDuration::minutes(1);
-            let next = resolve_next_ping_at(interval, now, in_a_minute).next_ping_at;
+            let next = resolve_next_ping_at(schedule, now, in_a_minute).next_ping_at;
             (next - now).to_std().unwrap_or_default() + 2 * long_overdue(Duration::ZERO)
         };
         let since = match self
@@ -335,7 +335,7 @@ impl PgMonitorEvaluator {
                 return;
             }
         };
-        let since = since.max(last_due(probes, step_id, interval).unwrap_or(since));
+        let since = since.max(last_due(probes, step_id, schedule).unwrap_or(since));
         let fence = self.last_log_fence.as_ref();
         let kept_every = fence.map_or(Duration::ZERO, ProbeLastLogWriteFence::interval);
         let has_been = (now - since).to_std().unwrap_or_default();
@@ -412,14 +412,14 @@ impl PgMonitorEvaluator {
         if !monitor.says_nobody_checks || !is_pinged {
             return;
         }
-        let interval = monitor.monitoring_interval.as_deref();
+        let schedule = (monitor_id, monitor.monitoring_interval.as_deref());
         for other in step_ids(&monitor.steps) {
             if other == step_id {
                 continue;
             }
             match self.known_without_answer_since(monitor_id, &other).await {
                 Ok(Some(since)) => {
-                    if last_due(probes, &other, interval).is_none_or(|due| due < since) {
+                    if last_due(probes, &other, schedule).is_none_or(|due| due < since) {
                         return;
                     }
                 }

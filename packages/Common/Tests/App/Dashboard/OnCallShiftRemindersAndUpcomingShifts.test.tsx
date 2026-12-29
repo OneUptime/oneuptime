@@ -1044,7 +1044,7 @@ describe("UpcomingShiftsCard", () => {
     );
   });
 
-  test("Get cover on a row opens Add User Override for that span, on its project's page", async () => {
+  test("Get cover on a row opens Add User Override for that span, on its schedule's page in its project", async () => {
     serve([
       shift({
         shiftKey: "week-1",
@@ -1066,7 +1066,7 @@ describe("UpcomingShiftsCard", () => {
 
     expect(screen.getByText("Get cover").closest("a")).toHaveAttribute(
       "href",
-      `/dashboard/${PROJECT_ID.toString()}/on-call-duty/user-overrides?coverStartsAt=${encodeURIComponent(
+      `/dashboard/${PROJECT_ID.toString()}/on-call-duty/schedules/schedule-1/overrides?coverStartsAt=${encodeURIComponent(
         at(DAY),
       )}&coverEndsAt=${encodeURIComponent(at(3 * DAY))}`,
     );

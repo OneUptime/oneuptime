@@ -180,10 +180,13 @@ spec:
       {{- if .Values.migrate.priorityClassName }}
       priorityClassName: {{ .Values.migrate.priorityClassName | quote }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values "Account" (include "oneuptime.serviceAccountName" $)) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 6) }}
       {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "migrate" "Configured" $.Values.migrate.resources) | fromYaml }}
-      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes "Root" $) }}
-      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts "Root" $) }}
+      {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes "Root" $ "Scratch" true) }}
+      {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts "Root" $ "Scratch" true) }}
       {{- $migrateExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.migrate.extraEnv "Root" $) }}
       {{- $migrateSecurityContext := .Values.migrate.containerSecurityContext | default .Values.containerSecurityContext }}
       {{- if $migrateExtraVolumes }}
@@ -199,7 +202,7 @@ spec:
         - name: wait-for-postgres
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $migrateSecurityContext "User" "node" "ReadOnly" true "Indent" 10) }}
           {{- with ((.Values.migrate.waitForPostgres).resources) }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -220,7 +223,7 @@ spec:
         - name: wait-for-clickhouse
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $migrateSecurityContext "User" "node" "ReadOnly" true "Indent" 10) }}
           {{- with $waitChResources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -245,7 +248,7 @@ spec:
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/usr/local/bin/oneuptime", "migrate"]
-          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $migrateSecurityContext "User" "node" "ReadOnly" true "Indent" 10) }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "ExtraEnv" $migrateExtraEnv) | nindent 12 }}
             {{- /* DirectPostgres bypasses pgbouncer so migrations talk straight to the backend. RUN_DATABASE_MIGRATIONS_ON_BOOT is intentionally NOT set here, so it defaults true and this Job runs migrations. */ -}}

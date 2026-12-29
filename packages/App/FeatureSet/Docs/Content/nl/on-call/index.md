@@ -96,7 +96,7 @@ Open **Bereikbaarheid** via het menu **Producten** in de bovenste balk. Het open
 
 **Beleidsregels** en **Schema's** staan open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open als je op een van de pagina's ervan bent. **Werkruimte** toont de chattools die het project heeft gekoppeld, of **Werkruimte koppelen** als het er geen heeft.
 
-Als je dienst hebt voor een beleid, laat de bel rechtsboven dat zien. Klik erop om **Mijn bereikbaarheidsbeleid** te openen: elk beleid waarvoor je dienst hebt, in al je projecten, en of je er direct in staat, via een team of via een schema.
+Zolang je dienst hebt voor een beleid, in welk project dan ook, staat er **Dienst** in de bovenbalk. Op een klein scherm is het een groene hoorn. Klik erop om **Mijn bereikbaarheidsbeleid** te openen: elk beleid waarvoor je dienst hebt, in al je projecten, en of je er direct in staat, via een team of via een schema.
 
 ## Probleemoplossing
 
@@ -109,7 +109,7 @@ Open **Bereikbaarheid → Gereedheid** en klik op **Dekking** in de rij van die 
 :::
 
 :::details Iemand op vakantie wordt nog steeds opgeroepen
-Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving onder **Bereikbaarheid → Schema's → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving op de pagina **Overschrijvingen** van een schema geldt alleen voor dat schema; een onder **Bereikbaarheid → Schema's → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 :::
 
 ## Volgende stappen

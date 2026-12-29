@@ -9,8 +9,8 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 /*
  * Postmortems across every incident, in a browser, against the offline
  * fixture (Postmortems/Fixture): Incidents -> Postmortems, an incident's
- * Postmortem page and Incidents -> Settings -> Postmortem Statuses, each the
- * production page beside its real side menu.
+ * Postmortem page, Incidents -> Action Items and Incidents -> Settings ->
+ * Postmortem Statuses, each the production page beside its real side menu.
  *
  * The customer's ask: "is there any way I can view and filter postmortem
  * reports across all incidents - by team/owner, severity, postmortem report
@@ -3798,39 +3798,47 @@ test.describe("an incident's Postmortem page", () => {
     }) => {
       await openLong(page);
       const reading: CommentsNow = await readOn(page, 9000);
-      // A paragraph nobody commented on, on screen: three clicks select it.
-      const paragraph: { words: string; x: number; y: number } =
-        await page.evaluate((): { words: string; x: number; y: number } => {
-          const found: Element = Array.from(
-            document.querySelectorAll(
-              '[data-testid="collaborative-editor-content"] > p',
-            ),
-          ).find((candidate: Element): boolean => {
-            const place: DOMRect = candidate.getBoundingClientRect();
+      // A paragraph nobody commented on, on screen: dragged over from its first word to its last.
+      const paragraphs: Locator = page
+        .getByTestId("collaborative-editor-content")
+        .locator("> p");
+      const paragraph: Locator = paragraphs.nth(
+        await paragraphs.evaluateAll((all: Array<Element>): number => {
+          return all.findIndex((one: Element): boolean => {
+            const place: DOMRect = one.getBoundingClientRect();
 
             return (
               place.top > 300 &&
               place.bottom < 800 &&
-              !candidate.querySelector("[data-comment-thread]")
+              !one.querySelector("[data-comment-thread]")
             );
-          })!;
-          const place: DOMRect = found.getBoundingClientRect();
-
-          return {
-            words: (found.textContent || "").split(" ").slice(0, 6).join(" "),
-            x: place.left + 60,
-            y: place.top + 12,
-          };
-        });
-
-      await page.mouse.click(paragraph.x, paragraph.y, { clickCount: 3 });
+          });
+        }),
+      );
+      const words: string = (await paragraph.textContent())!;
+      const [place] = await boxesInOneFrame([paragraph]);
+      await page.mouse.move(place!.x + 1, place!.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(
+        place!.x + place!.width - 1,
+        place!.y + place!.height - 12,
+        { steps: 5 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async (): Promise<string> => {
+          return await page.evaluate((): string => {
+            return window.getSelection()!.toString();
+          });
+        })
+        .toBe(words);
       await pressWhereItStands(
         page,
         page.getByTestId("collaborative-editor-comment"),
       );
       const box: Locator = page.getByTestId("postmortem-comment-new-thread");
       await expect(box).toBeInViewport({ ratio: 1 });
-      await expect(box).toContainText(paragraph.words);
+      await expect(box).toContainText(words);
       expect((await atRest(page)).postmortem).toBe(reading.postmortem);
 
       await page.keyboard.type("Is this in the runbook?");
@@ -3846,9 +3854,8 @@ test.describe("an incident's Postmortem page", () => {
       const after: CommentsNow = await atRest(page);
       expect(after.open).toBe(reading.open + 1);
       expect(after.postmortem).toBe(reading.postmortem);
-      expect(after.threadsWhole).toEqual(
-        expect.arrayContaining(after.marked.slice(0, 1)),
-      );
+      // In its place among the threads of the text on screen, which need not all fit beside it.
+      expectInStep(after, "a new thread");
       await expect(written).toHaveAttribute("data-on-screen", "true");
     });
 
@@ -4044,6 +4051,328 @@ test.describe("an incident's Postmortem page", () => {
       expectInStep(await readOn(page, 9000), "full screen");
       await screenshot(page, "tab-long-full-screen-dark", false);
     });
+  });
+});
+
+/*
+ * What a postmortem says will be done: how much each action item matters and
+ * the ticket its work is tracked by (#16786), on the incident's Postmortem
+ * page and in Incidents -> Action Items.
+ */
+test.describe("action items", () => {
+  const TICKET: string = "https://acme.atlassian.net/browse/OPS-1234";
+  const ARCHIVING: string = "Automate WAL archiving to object storage";
+  const PAGING: string =
+    "Page the on-call engineer of the team that owns the database, and not a channel nobody watches at night, when a primary's disk fills up";
+  const GROWING: string = "Write down how to grow a primary's disk";
+  const WEBHOOKS: string = "Retry webhooks from a queue of their own";
+  const ALERTING: string = "Alert at 80% disk usage instead of 95%";
+
+  function item(page: Page, title: string): Locator {
+    return page
+      .getByTestId("postmortem-action-item")
+      .filter({ has: page.getByText(title, { exact: true }) });
+  }
+
+  async function openItems(page: Page, query: string = ""): Promise<void> {
+    await page.goto(
+      `${PROJECT}/incidents/postmortems?page=tab&incident=1&items=1${query}`,
+    );
+    await expect(page.getByTestId("postmortem-action-item")).toHaveCount(4);
+  }
+
+  // The card alone, scrolled to: it is below the postmortem.
+  async function cardScreenshot(page: Page, name: string): Promise<void> {
+    await fs.mkdir(SCREENSHOTS, { recursive: true });
+    await page.getByTestId("postmortem-action-items").screenshot({
+      path: path.join(SCREENSHOTS, `${name}.png`),
+      animations: "disabled",
+    });
+  }
+
+  async function openEdit(page: Page, title: string): Promise<void> {
+    await item(page, title).getByTestId("postmortem-action-item-more").click();
+    await page.getByRole("menuitem", { name: "Edit Action Item" }).click();
+    await expect(
+      dialog(page).getByRole("heading", { name: "Edit Action Item" }),
+    ).toBeVisible();
+  }
+
+  /*
+   * An item's link, on one line inside its row, however long its address:
+   * its box, and whether its words are cut short.
+   */
+  async function expectLinkOnItsLine(
+    page: Page,
+    title: string,
+    isCutShort: boolean,
+  ): Promise<void> {
+    const row: Locator = item(page, title);
+    const link: Locator = row.getByTestId("postmortem-action-item-link");
+    const rowBox: { x: number; width: number } | null = await row.boundingBox();
+    const linkBox: { x: number; width: number; height: number } | null =
+      await link.boundingBox();
+
+    expect(linkBox!.x + linkBox!.width).toBeLessThanOrEqual(
+      rowBox!.x + rowBox!.width + 1,
+    );
+    expect(linkBox!.height).toBeLessThan(24);
+    expect(
+      await link
+        .locator("bdi > span")
+        .first()
+        .evaluate((words: Element): boolean => {
+          return words.scrollWidth > words.clientWidth;
+        }),
+    ).toBe(isCutShort);
+  }
+
+  test("each says how much it matters, and opens its ticket in a new tab", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openItems(page);
+
+    await expect(
+      item(page, ARCHIVING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveText("High priority");
+    await expect(
+      item(page, PAGING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveText("Low priority");
+
+    const link: Locator = item(page, ARCHIVING).getByRole("link", {
+      name: /acme\.atlassian\.net/,
+    });
+    await expect(link).toHaveAttribute("href", TICKET);
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expectLinkOnItsLine(page, ARCHIVING, false);
+    await expectLinkOnItsLine(page, PAGING, true);
+
+    // Nobody gave this one a priority, or a ticket.
+    await expect(item(page, GROWING)).toContainText("No owner");
+    await expect(
+      item(page, GROWING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveCount(0);
+    await expect(
+      item(page, GROWING).getByTestId("postmortem-action-item-link"),
+    ).toHaveCount(0);
+
+    await expectNoSidewaysScroll(page);
+    await cardScreenshot(page, "action-items");
+  });
+
+  test("Edit Action Item takes a priority and the address of a ticket", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openItems(page);
+    await openEdit(page, GROWING);
+    await screenshot(page, "action-item-edit", false);
+
+    await dialog(page)
+      .getByRole("combobox", { name: /^Priority/ })
+      .click();
+    await expect(
+      page.locator(".ou-select__menu").getByRole("option"),
+    ).toHaveText(["High", "Medium", "Low"]);
+    await screenshot(page, "action-item-edit-priority", false);
+    await page.getByRole("option", { name: "High", exact: true }).click();
+
+    // A ticket's number alone is no address.
+    const link: Locator = dialog(page).getByRole("textbox", { name: /^Link/ });
+    await link.fill("OPS-1235");
+    await dialog(page).getByTestId("modal-footer-submit-button").click();
+    await expect(dialog(page)).toContainText(
+      "A link must be a full web address, starting with https:// or http://.",
+    );
+    expect(await updatesSent(page)).toEqual([]);
+    await screenshot(page, "action-item-edit-refused", false);
+
+    await link.fill("https://acme.atlassian.net/browse/OPS-1235");
+    await dialog(page).getByTestId("modal-footer-submit-button").click();
+    await expect(dialog(page)).toHaveCount(0);
+
+    await expect(
+      item(page, GROWING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveText("High priority");
+    await expect(
+      item(page, GROWING).getByTestId("postmortem-action-item-link"),
+    ).toHaveAttribute("href", "https://acme.atlassian.net/browse/OPS-1235");
+
+    const [update, ...others] = await updatesSent(page);
+    expect(others).toEqual([]);
+    expect(update!.model).toBe("IncidentPostmortemActionItem");
+    expect(update!.data["title"]).toBe(GROWING);
+    expect(update!.data["priority"]).toBe("High");
+    expect(update!.data["link"]).toEqual({
+      _type: "URL",
+      value: "https://acme.atlassian.net/browse/OPS-1235",
+    });
+  });
+
+  test("on a phone, a long address is cut to its line and the dialog fits", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openItems(page);
+
+    // Cut in its middle: the ticket's number is what people look for.
+    await expectLinkOnItsLine(page, ARCHIVING, true);
+    const ticket: Locator = item(page, ARCHIVING).getByTestId(
+      "postmortem-action-item-link",
+    );
+    const linkBox: { x: number; width: number } | null =
+      await ticket.boundingBox();
+    const numberBox: { x: number; width: number } | null = await ticket
+      .getByText("/OPS-1234", { exact: true })
+      .boundingBox();
+    expect(numberBox!.x + numberBox!.width).toBeLessThanOrEqual(
+      linkBox!.x + linkBox!.width + 1,
+    );
+    await expectLinkOnItsLine(page, PAGING, true);
+    await expectNoSidewaysScroll(page);
+    await cardScreenshot(page, "action-items-phone");
+
+    await openEdit(page, PAGING);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "action-item-edit-phone", false);
+  });
+
+  test("in dark mode, and in German and Persian", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openItems(page, "&theme=dark");
+    await cardScreenshot(page, "action-items-dark");
+    await openEdit(page, ARCHIVING);
+    await screenshot(page, "action-item-edit-dark", false);
+
+    await openItems(page, "&lang=de");
+    await expect(
+      item(page, ARCHIVING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveText("Hohe Priorität");
+    await cardScreenshot(page, "action-items-german");
+
+    await openItems(page, "&lang=fa");
+    await expect(
+      item(page, ARCHIVING).getByTestId("postmortem-action-item-priority"),
+    ).toHaveText("اولویت بالا");
+    await expectLinkOnItsLine(page, PAGING, true);
+    await cardScreenshot(page, "action-items-persian");
+  });
+
+  // -- The project's list ---------------------------------------------------
+
+  async function openProjectItems(
+    page: Page,
+    query: string = "",
+  ): Promise<void> {
+    await page.goto(`${PROJECT}/incidents/postmortems?page=items${query}`);
+    await expect(
+      page.getByText(ARCHIVING, { exact: true }).first(),
+    ).toBeVisible();
+  }
+
+  /*
+   * The list fits its card: every column's name is in sight, none of them
+   * under the row's View.
+   */
+  async function expectListToFitItsCard(page: Page): Promise<void> {
+    await expect
+      .poll(async (): Promise<number> => {
+        return page.getByTestId("table-scroll").evaluate((box: Element) => {
+          return box.scrollWidth - box.clientWidth;
+        });
+      })
+      .toBeLessThanOrEqual(1);
+  }
+
+  test("Incidents -> Action Items: by due date, and by priority the most pressing first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openProjectItems(page);
+    await expectListToFitItsCard(page);
+    await expect(
+      page.getByRole("columnheader", { name: "Due Date" }),
+    ).toBeVisible();
+
+    const rows: Locator = page.locator("tbody tr");
+    await expect(rows).toHaveCount(5);
+    // Overdue first, then what is due next, then what has no date.
+    await expect(rows.nth(0)).toContainText(PAGING);
+    await expect(rows.nth(1)).toContainText(ARCHIVING);
+
+    const ticket: Locator = row(page, ARCHIVING).getByTestId(
+      "postmortem-action-item-link",
+    );
+    await expect(ticket).toHaveAttribute("href", TICKET);
+    await expect(ticket).toHaveAttribute("target", "_blank");
+
+    // The incident sits under the item.
+    await expect(row(page, ARCHIVING).locator("td").nth(1)).toContainText(
+      "INC-",
+    );
+
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "action-items-list");
+
+    await page
+      .getByRole("columnheader", { name: "Priority" })
+      .getByRole("button")
+      .click();
+    await expect(
+      page.locator("tbody").getByTestId("postmortem-action-item-priority"),
+    ).toHaveText(["High", "High", "Medium", "Low"]);
+    await expect(rows.nth(2)).toContainText(ALERTING);
+    await expect(rows.nth(4)).toContainText(GROWING);
+    await screenshot(page, "action-items-list-by-priority");
+
+    // A wide screen has the room for a column of its own.
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    await openProjectItems(page);
+    await expect(
+      page.getByRole("columnheader", { name: "Incident" }),
+    ).toBeVisible();
+    await expectListToFitItsCard(page);
+    await screenshot(page, "action-items-list-wide");
+
+    // The list opens an item's postmortem, and its ticket only from its link.
+    await expect(
+      row(page, WEBHOOKS).getByRole("link", { name: WEBHOOKS }),
+    ).toHaveAttribute("href", new RegExp(`${incidentId(2)}/postmortem`));
+  });
+
+  test("the list on a phone, in dark mode, in German and in Persian", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openProjectItems(page, "&theme=dark");
+    await screenshot(page, "action-items-list-dark");
+    await openProjectItems(page, "&lang=de");
+    await expectListToFitItsCard(page);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "action-items-list-german");
+    await openProjectItems(page, "&lang=fa");
+    await expectListToFitItsCard(page);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "action-items-list-persian");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openProjectItems(page);
+    // A phone's card says how much an item matters, too.
+    await expect(
+      page.getByTestId("postmortem-action-item-priority").first(),
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "action-items-list-phone");
   });
 });
 

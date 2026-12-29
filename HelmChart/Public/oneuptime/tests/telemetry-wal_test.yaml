@@ -45,7 +45,9 @@ tests:
       - notExists:
           path: spec.template.spec.securityContext
 
-  - it: stays in the container when telemetryWal.volume is empty
+  # Not in the container itself, whose file system is read-only
+  # (tests/container-hardening_test.yaml).
+  - it: lies in the pod's /tmp when telemetryWal.volume is empty
     documentSelector:
       path: kind
       value: Deployment
@@ -63,6 +65,11 @@ tests:
           content:
             name: telemetry-wal
           any: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-tmp
+            mountPath: /tmp
       - notContains:
           path: spec.template.spec.containers[0].env
           content:

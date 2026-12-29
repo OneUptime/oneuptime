@@ -24,9 +24,12 @@ import CappedListServer, {
 } from "./CappedListServer";
 import AlertRulesHub from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertRulesHub";
 import IncidentRulesHub from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentRulesHub";
+import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
+import AlertLabelRule from "../../../Models/DatabaseModels/AlertLabelRule";
 import AlertPrivacyRule from "../../../Models/DatabaseModels/AlertPrivacyRule";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentLabelRule from "../../../Models/DatabaseModels/IncidentLabelRule";
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentPrivacyRule from "../../../Models/DatabaseModels/IncidentPrivacyRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
@@ -38,6 +41,7 @@ import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
 import Search from "../../../Types/BaseDatabase/Search";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
+import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ModelListCache from "../../../UI/Utils/ModelListCache";
@@ -139,6 +143,7 @@ function installServer(): void {
       _id: CHECKOUT_MONITOR_ID,
       name: "Checkout API",
       description: "Takes card payments",
+      monitorType: MonitorType.API,
       labels: [makeLabel(TIER_ZERO_LABEL_ID, "tier-0")],
     },
   ]);
@@ -284,12 +289,17 @@ function searchedText(call: CappedListCall): string | null {
   return null;
 }
 
-// What the simulated outcome says the sample pages.
-function pagedPolicies(): string {
+// What the simulated outcome says under one of its headings.
+function outcome(heading: string): string {
   const results: HTMLElement = screen.getByTestId("rule-simulation-results");
-  const term: HTMLElement = within(results).getByText("On-Call Policies");
+  const term: HTMLElement = within(results).getByText(heading);
 
   return term.nextElementSibling?.textContent || "";
+}
+
+// What the simulated outcome says the sample pages.
+function pagedPolicies(): string {
+  return outcome("On-Call Policies");
 }
 
 async function searchPicker(testId: string, text: string): Promise<void> {
@@ -482,6 +492,7 @@ describe("the simulator, on a project of more than 10,000 monitors", () => {
       _id: true,
       name: true,
       description: true,
+      monitorType: true,
       labels: { _id: true },
     });
 
@@ -570,5 +581,90 @@ describe("the simulator, on a project of more than 10,000 monitors", () => {
     await runSimulation();
 
     expect(pagedPolicies()).toBe("Tier-0 on-call");
+  });
+
+  /*
+   * Label rules can be for one type of monitor (#13775), as alert grouping
+   * rules could already: the hub reads that setting, and the picked
+   * monitor's type, so a rule for another type is not said to match.
+   */
+  test.each([
+    { kind: "incident", Page: IncidentRulesHub, ruleModel: IncidentLabelRule },
+    { kind: "alert", Page: AlertRulesHub, ruleModel: AlertLabelRule },
+  ])(
+    "a label rule for one type of monitor labels the $kind of a monitor of that type alone",
+    async ({
+      Page,
+      ruleModel,
+    }: {
+      Page: HubPage;
+      ruleModel: { new (): BaseModel };
+    }) => {
+      server.add(ruleModel, [
+        {
+          _id: ObjectID.generate().toString(),
+          name: "Certificates",
+          isEnabled: true,
+          monitorType: MonitorType.SSLCertificate,
+          labelsToAdd: [makeLabel(ObjectID.generate().toString(), "tls")],
+        },
+        {
+          _id: ObjectID.generate().toString(),
+          name: "APIs",
+          isEnabled: true,
+          monitorType: MonitorType.API,
+          labelsToAdd: [makeLabel(ObjectID.generate().toString(), "http")],
+        },
+      ]);
+
+      await renderHub(Page);
+
+      expect(readsOf(ruleModel)[0]!.select["monitorType"]).toBe(true);
+
+      await openTab("Rule Simulator");
+      await searchPicker("rule-sim-monitor", "Checkout");
+      await pick(/Checkout API/);
+      await runSimulation();
+
+      expect(outcome("Labels Added")).toBe("http");
+    },
+  );
+
+  test("an alert grouping rule for another type of monitor groups nothing", async () => {
+    const certificatesId: string = ObjectID.generate().toString();
+    const everythingElseId: string = ObjectID.generate().toString();
+
+    server.add(AlertGroupingRule, [
+      {
+        _id: certificatesId,
+        name: "Certificates",
+        isEnabled: true,
+        priority: 1,
+        monitorType: MonitorType.SSLCertificate,
+      },
+      {
+        _id: everythingElseId,
+        name: "Everything else",
+        isEnabled: true,
+        priority: 2,
+      },
+    ]);
+
+    await renderHub(AlertRulesHub);
+    await openTab("Rule Simulator");
+    await searchPicker("rule-sim-monitor", "Checkout");
+    await pick(/Checkout API/);
+    await runSimulation();
+
+    expect(
+      within(screen.getByTestId(`sim-rule-${certificatesId}`)).getByText(
+        "Not matched",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId(`sim-rule-${everythingElseId}`)).getByText(
+        "Matched",
+      ),
+    ).toBeInTheDocument();
   });
 });

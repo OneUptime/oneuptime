@@ -4,6 +4,7 @@ import {
   buildOwnerFacetQuery,
   getOwnerChipOption,
   getOwnerKey,
+  getOwnerPicksNotFound,
   getPickedOwners,
   getResolvedOwnerChipOptions,
   mergeOwnerFacetIntoQuery,
@@ -493,6 +494,30 @@ describe("OwnerFacetQuery - the Owner chip's filter", () => {
           unknownNames: UNKNOWN,
         }),
       ).toEqual([]);
+    });
+  });
+
+  // What a list that opens with remembered filters takes out of its chip (#16266).
+  describe("getOwnerPicksNotFound", () => {
+    test("the people and teams no longer in the project, by the keys they were picked by", () => {
+      expect(
+        getOwnerPicksNotFound({
+          picked: { userIds: [ADA, GRACE], teamIds: [SRE_TEAM, PAYMENTS_TEAM] },
+          found: [
+            { kind: "user", id: ADA, name: "Ada Lovelace" },
+            { kind: "team", id: SRE_TEAM, name: "SRE" },
+          ],
+        }).map(getOwnerKey),
+      ).toEqual([user(GRACE), team(PAYMENTS_TEAM)]);
+    });
+
+    test("a team is not found by a person who has its id, nor by its case", () => {
+      expect(
+        getOwnerPicksNotFound({
+          picked: { userIds: [ADA.toUpperCase()], teamIds: [ADA] },
+          found: [{ kind: "user", id: ADA, name: "Ada Lovelace" }],
+        }).map(getOwnerKey),
+      ).toEqual([team(ADA)]);
     });
   });
 });

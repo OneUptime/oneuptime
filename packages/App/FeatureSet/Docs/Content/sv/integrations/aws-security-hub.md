@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-Importera fynd från [AWS Security Hub](https://aws.amazon.com/security-hub/) till säkerhetshändelserna i OneUptime: fynd från GuardDuty, Inspector, Macie och IAM Access Analyzer, Security Hubs egna kontrollkontroller och fynd från partnerprodukter. Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för dem som spelar roll. OneUptime läser dem med en åtkomstnyckel som du själv skapar, som bara får utföra en skrivskyddad åtgärd, och ändrar ingenting i AWS. Det finns ingen agent, EventBridge-regel eller S3-export att konfigurera.
+Importera fynd från [AWS Security Hub](https://aws.amazon.com/security-hub/) till säkerhetshändelserna i OneUptime: fynd från GuardDuty, Inspector, Macie och IAM Access Analyzer, Security Hubs egna kontrollkontroller och fynd från partnerprodukter. Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för dem som spelar roll. OneUptime läser dem med en åtkomstnyckel eller en IAM-roll som du bara tillåter en enda skrivskyddad åtgärd, och ändrar ingenting i AWS. Det finns ingen agent, EventBridge-regel eller S3-export att konfigurera.
 
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En IAM-policy, en åtkomstnyckel och anslutningens formulär.
+- [Logga in på en IAM-roll](#logga-in-på-en-iam-roll): Läs ett annat AWS-konto, eller lagra ingen nyckel i OneUptime.
 - [Vad som importeras](#vad-som-importeras): Hur varje fynd blir en säkerhetshändelse.
 - [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 10 minuter.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
@@ -14,7 +15,7 @@ Importera fynd från [AWS Security Hub](https://aws.amazon.com/security-hub/) ti
 ```mermaid title="Från fynd till säkerhetshändelse"
 flowchart TB
     finding["En tjänst eller en<br/>kontrollkontroll<br/>skapar ett fynd"] --> poll["OneUptime avsöker<br/>med anslutningens<br/>intervall"]
-    poll --> sign["Den signerar<br/>begäran med din<br/>åtkomstnyckel"]
+    poll --> sign["Den signerar<br/>begäran med din<br/>nyckel eller roll"]
     sign --> list["Den listar de fynd<br/>som har skapats<br/>sedan sist"]
     list --> event["Vart och ett sparas<br/>som Detection eller<br/>Compliance Finding"]
 ```
@@ -27,10 +28,11 @@ Varje minut avsöker OneUptime varje aktiverad anslutning vars avsökningsinterv
 - Ett AWS-konto med Security Hub aktiverat i den region som du ansluter. Security Hub är regionalt: en anslutning läser de fynd som ett konto har i en region.
 - För att läsa alla kontons och regioners fynd via en anslutning: Security Hubs delegerade administratörskonto, i sin hemregion, med [aggregering mellan regioner](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html) påslagen. **Security Hub → Settings → Regions** visar hemregionen.
 - Utgående HTTPS från OneUptime-appen och -workerna till `securityhub.<region>.amazonaws.com`, eller `securityhub.<region>.amazonaws.com.cn` i Kina, och en korrekt klocka på deras värdar: AWS avvisar en begäran som är signerad med mer än 5 minuters avvikelse.
+- För att logga in på en IAM-roll, utgående HTTPS till AWS STS också: `sts.us-east-1.amazonaws.com`, eller `sts.us-gov-west-1.amazonaws.com` för GovCloud-regionerna och `sts.cn-north-1.amazonaws.com.cn` för Kina.
 
 ## Konfigurera anslutningen
 
-Anslutningen signerar sina begäranden med en IAM-åtkomstnyckel. Nyckelns identitet behöver en enda åtgärd, `securityhub:GetFindings`, och inget annat: anslutningen ändrar aldrig ett fynd.
+Anslutningen signerar sina begäranden med en IAM-åtkomstnyckel. Nyckelns identitet behöver en enda åtgärd, `securityhub:GetFindings`, och inget annat: anslutningen ändrar aldrig ett fynd. Den kan också [logga in på en IAM-roll](#logga-in-på-en-iam-roll) innan den läser, och på din egen server kan den [klara sig helt utan lagrad nyckel](#lagra-ingen-nyckel-i-oneuptime).
 
 :::steps
 ### Tillåt läsning av fynd
@@ -70,13 +72,119 @@ Klicka på **Testa de här inställningarna** under **Testa innan du sparar**. T
 | Inställning | Vad du anger |
 | --- | --- |
 | **Region** | Regionens kod, till exempel `us-east-1`, `eu-central-1` eller `us-gov-west-1`: för andra kontons fynd administratörskontots hemregion. |
+| **Så loggar OneUptime in** | Med en **Åtkomstnyckel**, eller som **Den här serverns AWS-identitet**, där ingen nyckel lagras. Formuläret frågar bara på en server som [tillåter det](#lagra-ingen-nyckel-i-oneuptime). |
 | **Åtkomstnyckel-ID** | Nyckelns ID: 16 till 128 bokstäver eller siffror, oftast 20 som börjar med `AKIA`, eller `ASIA` för tillfälliga autentiseringsuppgifter. |
+| **IAM-rollens ARN** | Valfritt: rollen som OneUptime [loggar in på](#logga-in-på-en-iam-roll) innan den läser. Med en åtkomstnyckel finns den under **Fler fält**. |
 | **Hemlig åtkomstnyckel** | Nyckelns hemlighet. Den krypteras, returneras aldrig av API:t och visas aldrig igen. Ersätt den med **Uppdatera inloggningsuppgifter** på anslutningen. |
 | **Sessionstoken** | Bara för tillfälliga autentiseringsuppgifter, som behöver den: en `ASIA`-nyckel avvisas utan den, och en `AKIA`-nyckel avvisas med den. |
 
-Tillfälliga autentiseringsuppgifter från `aws sts assume-role` eller `aws sts get-session-token` går ut, för en antagen roll efter högst 12 timmar, och avsökningen stannar tills du klistrar in nya med **Uppdatera inloggningsuppgifter**. En långlivad nyckel med den här snäva policyn, roterad enligt ditt eget schema, fortsätter att avsöka utan tillsyn. För att byta från tillfälliga autentiseringsuppgifter till en långlivad nyckel anger du den nya nyckeln i **Uppdatera inloggningsuppgifter** och slår på **Ta bort det lagrade fältet Sessionstoken**.
+Tillfälliga autentiseringsuppgifter från `aws sts assume-role` eller `aws sts get-session-token` går ut, för en antagen roll efter högst 12 timmar, och avsökningen stannar tills du klistrar in nya med **Uppdatera inloggningsuppgifter**. För att fortsätta avsöka utan tillsyn låter du OneUptime [logga in på rollen själv](#logga-in-på-en-iam-roll), eller använder en långlivad nyckel med den här snäva policyn, roterad enligt ditt eget schema. För att byta från tillfälliga autentiseringsuppgifter till en långlivad nyckel anger du den nya nyckeln i **Uppdatera inloggningsuppgifter** och slår på **Ta bort det lagrade fältet Sessionstoken**.
 
 Steget **Hämtning** har också en valfri **Beskrivning**, **Hämtningsintervall (minuter)**, ett heltal från `1` till `1440` som börjar på `5`, och **Aktiverad**, som börjar påslagen.
+
+## Logga in på en IAM-roll
+
+En anslutning kan logga in på en IAM-roll innan den läser, till exempel en roll i Security Hubs administratörskonto när din åtkomstnyckel tillhör ett annat konto. Varje session med rollen varar en timme, och OneUptime hämtar nästa innan den slutar.
+
+:::steps
+### Skapa rollen
+
+Skapa en roll i det konto vars fynd du vill ha, med policyn `OneUptimeSecurityHubRead` från [Konfigurera anslutningen](#konfigurera-anslutningen) och en förtroendepolicy som den här:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+Formuläret har din redo att kopiera, med ditt projekts eget externa ID: öppna **Konfigurera rollen i AWS** under **IAM-rollens ARN**. Med en åtkomstnyckel sätter du in nyckelns AWS-konto i stället för `123456789012`.
+
+### Låt OneUptime logga in på den
+
+Koppla den här policyn, med din rolls ARN, till åtkomstnyckelns användare eller till rollen som din OneUptime-server körs som:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+Mer behövs inte: det är rollen som läser fynden.
+
+### Ange rollen
+
+Ange rollens ARN som **IAM-rollens ARN** i anslutningens formulär och klicka på **Testa de här inställningarna**. **Sign in to the IAM role** är en egen kontroll, så du ser vilken sida som ska rättas.
+:::
+
+Det externa ID:t är ditt projekts eget och är ingen hemlighet. När OneUptime loggar in som sin egen server avvisar det en roll vars förtroendepolicy inte kräver det ID:t: alla projekt på servern loggar in som samma identitet, så vilket som helst av dem som känner till rollens ARN skulle kunna läsa ditt konto. Kontrollen körs ungefär en gång om dagen och syns i rollens CloudTrail som en `AccessDenied` för `sts:AssumeRole`.
+
+## Lagra ingen nyckel i OneUptime
+
+På en server som du själv driver kan en anslutning logga in som den AWS-identitet som servern redan har, till exempel IAM-rollen för dess podd på Amazon EKS. Ingen nyckel lagras, och autentiseringsuppgifterna förnyas av sig själva. [Logga in med serverns IAM-roll](/docs/emails/email-providers#logga-in-med-serverns-iam-roll) visar hur du kör OneUptime som en roll på Amazon EKS, ECS och EC2, och utanför AWS.
+
+> [!WARNING]
+> Servern har en enda AWS-identitet för alla sina projekt. När du har tillåtit det kan alla som kan lägga till en anslutning, i vilket projekt som helst, läsa de fynd som den identiteten kan läsa. Låt det vara avstängt när projekt på servern tillhör personer som inte bör se dem. OneUptime Cloud tillåter det aldrig.
+
+Det är avstängt tills den som driver servern tillåter det:
+
+:::tabs
+@tab Docker Compose
+Ange det i `config.env` och kör sedan `npm start`:
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+Ange det i dina Helm-värden och kör sedan `helm upgrade`:
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+Anslutningens formulär frågar nu **Så loggar OneUptime in**. Välj **Den här serverns AWS-identitet**, så ber det inte om någon nyckel. Utan **IAM-rollens ARN** är det serverns egen roll som läser fynden och behöver policyn `OneUptimeSecurityHubRead`. Med en ARN loggar OneUptime först in på den rollen. När servern har en åtkomstnyckel för [Cloud Connect](/docs/telemetry/cloud-accounts) i `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` är det den nyckelns användare som loggar in på rollen.
+
+Stänger du av inställningen igen stannar de här anslutningarna vid sin nästa avsökning. Ge var och en av dem en åtkomstnyckel för att fortsätta.
+
+### Med Terraform
+
+Samma anslutning i [Terraform-providern](/docs/terraform/index). Det finns ingen nyckel att lagra, så `secrets` är ett tomt objekt:
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+För att logga in med en åtkomstnyckel utelämnar du `authMethod`, lägger till `accessKeyId` i `config` och sätter `secretAccessKey` i `secrets`. `roleArn` är valfri i båda fallen.
 
 ## Vad som importeras
 
@@ -151,7 +259,8 @@ Klicka på **Diagnostik** på en anslutning för att se dess senaste körningar 
 | Kontroll | Vad den kontrollerar |
 | --- | --- |
 | **Konfiguration** | Varje inställning finns och är korrekt formaterad. Ingenting kontaktas när detta misslyckas. |
-| **Authenticate with AWS** | AWS godtar en signerad `GetFindings`-begäran för ett fynd som har skapats under de senaste 24 timmarna. AWS kontrollerar signaturen före IAM-policyn, så ett avslag från policyn klarar ändå den här kontrollen: nyckeln är rätt. |
+| **Authenticate with AWS** | AWS godtar en signerad `GetFindings`-begäran för ett fynd som har skapats under de senaste 24 timmarna. AWS kontrollerar signaturen före IAM-policyn, så ett avslag från policyn klarar ändå den här kontrollen: nyckeln är rätt. Med en roll: AWS godtar identiteten som loggar in på den. |
+| **Sign in to the IAM role** | Bara med en roll: dess förtroendepolicy släpper in OneUptime med ditt projekts externa ID. |
 | **Read findings** | Security Hub besvarar den begäran: identiteten får anropa `securityhub:GetFindings`, och Security Hub är aktiverat i regionen. |
 | **Findings available to import** | Hur många fynd som har skapats under de senaste 24 timmarna och de senaste 7 dagarna, en sida på 100 för varje, så `100+` betyder fler. Inga på 7 dagar är en varning, inte ett fel. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen sida: en process tar jobben från Worker-kön, avsökningsjobbet körs varje minut och lagringen för säkerhetshändelser svarar. |
@@ -161,9 +270,18 @@ Varje begäran i ett test har en tidsgräns på 20 sekunder. Ett test importerar
 
 ## Felsökning
 
-Anslutningens **Senaste fel** sparar hela felmeddelandet, med autentiseringsuppgifter maskerade, bakom ett prefix som namnger det steg som misslyckades. När en anslutning har ett fel väljer du **Visa fel** i dess kolumn **Åtgärder** för att läsa det, och **Kopiera fel** i dialogrutan för att kopiera det. Varje meddelande börjar med `AWS Security Hub findings request`; läs det som följer.
+Anslutningens **Senaste fel** sparar hela felmeddelandet, med autentiseringsuppgifter maskerade, bakom ett prefix som namnger det steg som misslyckades. När en anslutning har ett fel väljer du **Visa fel** i dess kolumn **Åtgärder** för att läsa det, och **Kopiera fel** i dialogrutan för att kopiera det. Ett meddelande som börjar med `AWS Security Hub findings request` gäller läsningen av fynden: slå upp det som följer. De andra gäller inloggningen på en roll, eller som servern.
 
-:::details Last Error säger `failed (HTTP 401)` eller `failed (HTTP 403)`
+:::details Senaste fel nämner en roll, åtkomstnyckeln eller serverns AWS-identitet
+- `AWS did not let the access key sign in to the role` eller `AWS did not let OneUptime sign in to the role`: rollen finns inte, dess förtroendepolicy nämner ett annat konto eller ett annat externt ID, eller identiteten som loggar in har inte tillåtelse till `sts:AssumeRole` på den. Jämför båda policyerna med [Logga in på en IAM-roll](#logga-in-på-en-iam-roll).
+- `The role lets OneUptime sign in without your project's external ID`: lägg till villkoret `sts:ExternalId` från **Konfigurera rollen i AWS** i rollens förtroendepolicy. Kör sedan **Testa anslutningen**, som kontrollerar rollen igen direkt.
+- `AWS did not accept the access key`: den är felskriven, borttagen eller inaktiverad, eller så har dess tillfälliga autentiseringsuppgifter gått ut. Spara en ny med **Uppdatera inloggningsuppgifter**.
+- `This OneUptime does not let connections sign in as its own AWS identity`: serverns inställning är avstängd. Be den som driver den att [tillåta det](#lagra-ingen-nyckel-i-oneuptime), eller ge anslutningen en åtkomstnyckel.
+- `This server has no AWS credentials of its own that work` eller `AWS did not accept this server's own AWS credentials`: servern körs inte som någon IAM-roll, eller så är dess autentiseringsuppgifter fel. Serverns logg säger vad den försökte med.
+- `AWS did not answer while OneUptime signed in to the role`: kontrollera DNS, brandväggar och proxyservrar mellan OneUptime-appen och -workerna och AWS STS, vars adresser finns i [Innan du börjar](#innan-du-börjar).
+:::
+
+:::details Senaste fel säger `failed (HTTP 401)` eller `failed (HTTP 403)`
 AWS avvisade begäran. Meddelandet citerar AWS felkod, eller AWS egna ord när ingen kod skickades:
 
 - `AccessDeniedException`, eller `is not authorized to perform`: nyckeln är rätt, men dess identitet får inte anropa `securityhub:GetFindings`. Koppla policyn från [Konfigurera anslutningen](#konfigurera-anslutningen). En permissions boundary eller en service control policy kan också neka den.
@@ -175,23 +293,23 @@ AWS avvisade begäran. Meddelandet citerar AWS felkod, eller AWS egna ord när i
 - Ingen kod alls: AWS sa inte om det var nyckeln eller policyn som avvisade den. Kontrollera nyckeln först, sedan policyn.
 :::
 
-:::details Last Error säger `failed (HTTP ...)` med en annan status
+:::details Senaste fel säger `failed (HTTP ...)` med en annan status
 - `HTTP 404`: ingen Security Hub-slutpunkt svarade i den här **Region**. Jämför den med regionmenyn i AWS-konsolen: `us-east-1`, inte `us-east1` eller `N. Virginia`.
 - `HTTP 429`: kontot nådde Security Hubs gräns, 3 `GetFindings`-begäranden per sekund i en region. Nästa avsökning försöker igen. Om det fortsätter, leta efter ett annat verktyg eller en annan anslutning som läser samma konto och region.
 - `HTTP 5xx`: Security Hub hade ett problem på sin sida. Nästa avsökning försöker igen.
 - `HTTP 400`: Security Hub avvisade frågan, som OneUptime bygger, inte dina inställningar. Skicka meddelandet till OneUptimes support.
 :::
 
-:::details Last Error säger `returned` eller `did not complete`
+:::details Senaste fel säger `returned` eller `did not complete`
 - `returned a non-JSON body` eller `returned an unrecognized response shape`: något annat än Security Hub svarade, till exempel en proxys inloggningssida eller en gateway som skriver om svar. Det rapporteras i stället för att tas som ett tomt fönster, så att markören aldrig flyttas förbi fynd som ingen har läst.
 - `did not complete`: begäran fick inget svar: en tidsgräns, ett namn som inte kan slås upp, ett certifikat som OneUptime inte litar på, eller en avvisad adress. Security Hubs slutpunkter är offentliga, så kontrollera DNS, brandväggar och proxyer mellan OneUptime-appen och -workerna och `securityhub.<region>.amazonaws.com`.
 :::
 
-:::details Last Polled är Never och Last Error är tom
+:::details Senast hämtad är Aldrig och Senaste fel är tomt
 Ingen avsökning har slutförts för den här anslutningen. Kör **Testa anslutningen**: dess kontroller **Background workers** och **Poll scheduler** namnger orsaken. På en egenvärdad installation är den vanliga orsaken `DISABLE_QUEUE_WORKERS=true` på appen, utan en separat worker-distribution som tar jobben: sätt den till `false`, eller kör worker-distributionen (Helm: `worker.enabled: true`).
 :::
 
-:::details En körning är Partial
+:::details En körning är Delvis
 - `Stopped after 20 findings requests`: fönstret innehöll mer än de 2 000 fynd som en körning läser. Ingenting går förlorat: nästa avsökning börjar efter det senast lästa fyndet. En anslutning som förblir **Delvis** avsökning efter avsökning håller på att komma ikapp en eftersläpning, och dess **Senast hämtad** och **Senast importerade händelse** fortsätter att flytta fram. Om den aldrig kommer ikapp skapar kontot mer än 2 000 fynd per avsökningsintervall: gör **Hämtningsintervall (minuter)** kortare.
 - `More records were created in the one minute from ... than one poll can read`: avsökningen gick förbi den minuten. Importera den med **Importera det här tidsintervallet** i **Diagnostik**. En import läser lika mycket som en avsökning.
 :::

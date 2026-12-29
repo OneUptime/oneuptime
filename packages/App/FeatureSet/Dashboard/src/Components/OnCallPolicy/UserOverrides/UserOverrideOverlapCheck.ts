@@ -17,7 +17,8 @@ import {
  *
  * The server refuses an override - added, or with its times moved - that
  * overlaps another override of the same person in the same scope (both on
- * one policy, or both global), naming the one it overlaps
+ * one schedule, both on one policy, or both global), naming the one it
+ * overlaps
  * (UserOverrideOverlap). The Add and Edit dialog says so as soon as who is
  * away and both times are picked, with a way to edit that override instead
  * (UserOverrideOverlapNotice), and holds the form back while it is so: the
@@ -37,8 +38,12 @@ import {
 export interface UserOverrideDialogTarget {
   // The override being edited; none for an add.
   id?: string | null | undefined;
-  // Its policy, or the page's for an add: null for a global one.
+  /*
+   * The one policy or the one schedule it is for, or is being added on:
+   * both null for a global one.
+   */
   onCallDutyPolicyId: string | null;
+  onCallDutyPolicyScheduleId: string | null;
   // An edit's times as they are saved.
   saved?: UserOverrideSavedTimes | undefined;
 }
@@ -94,6 +99,7 @@ export const getUserOverrideOverlapCandidate: (data: {
     id: data.target.id || null,
     overrideUserId: people.awayUserId,
     onCallDutyPolicyId: data.target.onCallDutyPolicyId || null,
+    onCallDutyPolicyScheduleId: data.target.onCallDutyPolicyScheduleId || null,
     routeAlertsToUserId: people.coverUserId,
     startsAt: startsAt,
     endsAt: endsAt,
@@ -111,6 +117,7 @@ export const getUserOverrideOverlapKey: (
     (candidate.id || "").toLowerCase(),
     candidate.overrideUserId.toLowerCase(),
     (candidate.onCallDutyPolicyId || "").toLowerCase(),
+    (candidate.onCallDutyPolicyScheduleId || "").toLowerCase(),
     OneUptimeDate.getStartOfMinute(new Date(candidate.startsAt)).getTime(),
     OneUptimeDate.getStartOfMinute(new Date(candidate.endsAt)).getTime(),
   ].join("|");
@@ -145,31 +152,24 @@ export const getUserOverrideOverlapAnswer: <T extends UserOverrideTimes>(
 };
 
 /*
- * The overrides a Skip until... dialog would add (issue #7898): one global
- * override, or one on each policy it is added on - the one policy, or the
- * ones ticked - each a candidate of its own, the same person at the same
- * times. None while who is away or a time is not picked yet, or the times
- * are out of order.
+ * The overrides a Skip until... dialog would add (issue #7898): one on the
+ * schedule, one on each policy it is added on - the one policy, or the ones
+ * ticked - or one global override; each a candidate of its own, the same
+ * person at the same times. None while who is away or a time is not picked
+ * yet, or the times are out of order.
  */
 export const getUserOverrideSkipCandidates: (data: {
   values: unknown;
-  // The policies the skip is added on; none for a global one.
-  onCallDutyPolicyIds: Array<string>;
+  targets: Array<UserOverrideDialogTarget>;
 }) => Array<UserOverrideTimes> = (data: {
   values: unknown;
-  onCallDutyPolicyIds: Array<string>;
+  targets: Array<UserOverrideDialogTarget>;
 }): Array<UserOverrideTimes> => {
-  const scopes: Array<string | null> =
-    data.onCallDutyPolicyIds.length > 0 ? data.onCallDutyPolicyIds : [null];
-
   const candidates: Array<UserOverrideTimes> = [];
 
-  for (const onCallDutyPolicyId of scopes) {
+  for (const target of data.targets) {
     const candidate: UserOverrideTimes | null = getUserOverrideOverlapCandidate(
-      {
-        values: data.values,
-        target: { onCallDutyPolicyId: onCallDutyPolicyId },
-      },
+      { values: data.values, target: target },
     );
 
     if (candidate) {

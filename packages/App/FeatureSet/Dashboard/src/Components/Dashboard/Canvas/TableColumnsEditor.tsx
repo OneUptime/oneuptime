@@ -14,7 +14,9 @@ import {
   TableColumnDisplay,
   getTableColumnDisplay,
 } from "Common/Utils/Dashboard/TableThresholds";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
 import TableColumnThresholdsEditor from "./TableColumnThresholdsEditor";
+import TableColumnValueMappingsEditor from "./TableColumnValueMappingsEditor";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
@@ -279,6 +281,27 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
     props.onChange(next);
   };
 
+  // The same for its value mappings: none left, no key.
+  const writeValueMappings: (
+    index: number,
+    valueMappings: DashboardValueMappings | undefined,
+  ) => void = (
+    index: number,
+    valueMappings: DashboardValueMappings | undefined,
+  ): void => {
+    const next: Array<TableColumn> = [...columns];
+    const column: TableColumn = { ...next[index]! };
+
+    if (valueMappings) {
+      column.valueMappings = valueMappings;
+    } else {
+      delete column.valueMappings;
+    }
+
+    next[index] = column;
+    props.onChange(next);
+  };
+
   const removeColumn: (index: number) => void = (index: number): void => {
     const next: Array<TableColumn> = [...columns];
     next.splice(index, 1);
@@ -343,6 +366,12 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
                 return String(o.value) === column.aggregation;
               })
             : undefined;
+
+        // How the column's cells read: what is typed about them is in this scale.
+        const display: TableColumnDisplay = getTableColumnEditorDisplay({
+          column,
+          metricTypes: knownMetricTypes,
+        });
 
         const cardClasses: string = showAsColumn
           ? "p-3 border border-gray-200 rounded-lg bg-gray-50"
@@ -540,22 +569,31 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
             </div>
 
             {showAsColumn && (
-              <TableColumnThresholdsEditor
-                columnId={column.id}
-                thresholds={column.thresholds}
-                display={getTableColumnEditorDisplay({
-                  column,
-                  metricTypes: knownMetricTypes,
-                })}
-                thresholdStyle={
-                  props.thresholdStyle || TableThresholdStyle.Text
-                }
-                onChange={(
-                  thresholds: TableColumnThresholds | undefined,
-                ): void => {
-                  writeThresholds(index, thresholds);
-                }}
-              />
+              <>
+                <TableColumnThresholdsEditor
+                  columnId={column.id}
+                  thresholds={column.thresholds}
+                  display={display}
+                  thresholdStyle={
+                    props.thresholdStyle || TableThresholdStyle.Text
+                  }
+                  onChange={(
+                    thresholds: TableColumnThresholds | undefined,
+                  ): void => {
+                    writeThresholds(index, thresholds);
+                  }}
+                />
+                <TableColumnValueMappingsEditor
+                  columnId={column.id}
+                  valueMappings={column.valueMappings}
+                  unit={display.unit}
+                  onChange={(
+                    valueMappings: DashboardValueMappings | undefined,
+                  ): void => {
+                    writeValueMappings(index, valueMappings);
+                  }}
+                />
+              </>
             )}
           </div>
         );

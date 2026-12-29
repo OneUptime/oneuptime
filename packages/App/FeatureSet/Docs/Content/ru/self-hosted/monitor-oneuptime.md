@@ -96,6 +96,7 @@ OneUptime сам добавляет к конечной точке `/v1/traces`,
 | — | `openTelemetryExporter.existingSecret.name` | Ваш Secret с заголовками, чтобы их не было ни в одной спецификации пода |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` для проекта OneUptime; пусто (накопительные итоги) для Prometheus и большинства других бэкендов |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Доля запросов, заданий и запусков по расписанию, трассировки которых отправляются, от `0` до `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` называет рабочий процесс в метриках запусков рабочих процессов: `workflow.id` и `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Порт конечной точки Prometheus: см. [Prometheus и Grafana](#prometheus-и-grafana) |
 
 ## Куда отправлять
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Все метрики, которые OneUptime записывает о себе, по тому, что они измеряют. Имена — из OpenTelemetry; при сборе `.` становится `_`, как описано в разделе [Prometheus и Grafana](#prometheus-и-grafana). Счётчик только растёт: читайте его скорость. Гистограмма раскладывает значения по корзинам: читайте её перцентили. Gauge и up-down counter — это значение в текущий момент; в формате Prometheus up-down counter становится gauge.
 
-Каждый атрибут принимает одно из немногих значений, например имя очереди или шаблон маршрута, и никогда не указывает на человека или запись. Исключения — `oneuptime.telemetry.ingest.dropped.count`, который называет проект и фильтр отбрасывания, и метрики уведомлений, которые называют пользовательский канал. Кроме того, каждая метрика несёт собственные атрибуты сервиса: `service.name`, а в Kubernetes — его под, пространство имён и узел.
+Каждый атрибут принимает одно из немногих значений, например имя очереди или шаблон маршрута, и никогда не указывает на человека или запись. Исключения — `oneuptime.telemetry.ingest.dropped.count`, который называет проект и фильтр отбрасывания, и метрики уведомлений, которые называют пользовательский канал. Пока `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` равно `true`, метрики запусков рабочих процессов называют и рабочий процесс, поэтому содержат названия рабочих процессов всех проектов этого OneUptime, с отдельным рядом для каждого. Кроме того, каждая метрика несёт собственные атрибуты сервиса: `service.name`, а в Kubernetes — его под, пространство имён и узел.
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
@@ -575,8 +576,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Счётчик | `1` | `outcome`, `mode` | Запуски рабочих процессов по `outcome` и `mode` |
-| `oneuptime.workflow.run.duration` | Гистограмма | `ms` | `outcome`, `mode` | Сколько длился каждый запуск |
+| `oneuptime.workflow.run.count` | Счётчик | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Запуски рабочих процессов по `outcome` и `mode`, а также по рабочему процессу, когда это [включено](#настройки) |
+| `oneuptime.workflow.run.duration` | Гистограмма | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Сколько длился каждый запуск |
 | `oneuptime.workflow.component.count` | Счётчик | `1` | `workflow.component.id`, `outcome` | Выполненные компоненты рабочих процессов по `workflow.component.id` и `outcome` |
 | `oneuptime.workflow.component.duration` | Гистограмма | `ms` | `workflow.component.id`, `outcome` | Сколько длился каждый из них |
 | `oneuptime.runbook.execution.count` | Счётчик | `1` | `outcome` | Запуски сборников инструкций по `outcome` |

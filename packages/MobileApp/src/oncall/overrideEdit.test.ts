@@ -198,6 +198,11 @@ describe("an overlap", () => {
       { ...candidate, id: "policy", onCallDutyPolicyId: "payments" },
       {
         ...candidate,
+        id: "schedule",
+        onCallDutyPolicyScheduleId: "secondary",
+      },
+      {
+        ...candidate,
         id: "after",
         startsAt: at("18:00:00"),
         endsAt: at("20:00:00"),
@@ -211,6 +216,35 @@ describe("an overlap", () => {
     ];
 
     expect(pickConflict(candidate, others)?.id).toBe("inside");
+  });
+
+  // #16273: a schedule's own overrides overlap only one another.
+  test("for one schedule, only another for the same schedule is in its way", () => {
+    const forSecondary: OverrideScopeTimes = {
+      ...candidate,
+      onCallDutyPolicyScheduleId: "secondary",
+    };
+    const others: Array<OverrideScopeTimes> = [
+      { ...candidate, id: "global" },
+      { ...candidate, id: "policy", onCallDutyPolicyId: "payments" },
+      {
+        ...candidate,
+        id: "primary",
+        onCallDutyPolicyScheduleId: "primary",
+      },
+    ];
+
+    expect(pickConflict(forSecondary, others)).toBeNull();
+    expect(
+      pickConflict(forSecondary, [
+        ...others,
+        {
+          ...candidate,
+          id: "same",
+          onCallDutyPolicyScheduleId: "SECONDARY",
+        },
+      ])?.id,
+    ).toBe("same");
   });
 
   test("of several, the one used first: one that names who covers over a skip, then the one that starts first", () => {

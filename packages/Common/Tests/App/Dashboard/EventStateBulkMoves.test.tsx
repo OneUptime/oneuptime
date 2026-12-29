@@ -93,6 +93,8 @@ const created: Array<Created> = [];
 let serverRecords: Record<string, Record<string, unknown>> = {};
 // The list requests made for a selection's states, by the ids they named.
 const listReads: Array<Array<string>> = [];
+// What each of those requests asked of a record.
+const listSelects: Array<Record<string, unknown>> = [];
 const itemReads: Array<string> = [];
 // When true, a list request for the records fails.
 let failListReads: boolean = false;
@@ -106,6 +108,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: async (request: {
         query: Record<string, unknown>;
+        select: Record<string, unknown>;
       }): Promise<unknown> => {
         const askedFor: unknown = request.query["_id"];
 
@@ -121,6 +124,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
         });
 
         listReads.push(ids);
+        listSelects.push(request.select);
 
         if (failListReads) {
           throw new Error("The list could not be read.");
@@ -213,6 +217,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
+import Label from "../../../Models/DatabaseModels/Label";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import Permission from "../../../Types/Permission";
@@ -310,6 +315,8 @@ function maintenanceEvents(count: number): Array<ScheduledMaintenance> {
 }
 
 interface Run<T extends BaseModel> {
+  // Change State: the states its dialog offered, in order.
+  offered?: Array<string> | undefined;
   progress: Array<ProgressInfo<T>>;
   started: Array<BulkActionStartOptions | undefined>;
   ended: number;
@@ -332,6 +339,20 @@ function BulkHarness<T extends BaseModel>(props: {
   return <>{modals}</>;
 }
 
+// Opens Change State's list of states, and reads them.
+async function openStateChoices(modal: HTMLElement): Promise<Array<string>> {
+  fireEvent.keyDown(await within(modal).findByRole("combobox"), {
+    key: "ArrowDown",
+    code: "ArrowDown",
+  });
+
+  return (await screen.findAllByRole("option")).map(
+    (option: HTMLElement): string => {
+      return (option.textContent || "").trim();
+    },
+  );
+}
+
 /*
  * Presses a bulk action on these records, as the bulk bar does, then the
  * dialog's button, and waits for the run to end.
@@ -340,6 +361,8 @@ async function runBulkMove<T extends BaseModel>(data: {
   title: string;
   items: Array<T>;
   stopAfterWrites?: number | undefined;
+  // Change State: the state picked in its dialog.
+  pick?: string | undefined;
 }): Promise<Run<T>> {
   const stopController: AbortController = new AbortController();
   const run: Run<T> = {
@@ -389,6 +412,14 @@ async function runBulkMove<T extends BaseModel>(data: {
 
   const modal: HTMLElement = await screen.findByTestId("modal");
 
+  if (data.pick) {
+    run.offered = await openStateChoices(modal);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: data.pick! }));
+    });
+  }
+
   await act(async () => {
     fireEvent.click(within(modal).getByTestId("modal-footer-submit-button"));
   });
@@ -413,6 +444,7 @@ beforeEach(() => {
   window.history.replaceState({}, "", `/dashboard/${PROJECT_ID}/alerts`);
   created.length = 0;
   listReads.length = 0;
+  listSelects.length = 0;
   itemReads.length = 0;
   serverRecords = {};
   failListReads = false;
@@ -621,6 +653,180 @@ describe("a bulk Resolve of alerts", () => {
     for (const alert of notStarted) {
       expect(writtenIds.has(alert._id!)).toBe(false);
     }
+  });
+});
+
+/*
+ * #13775: a selection is often a mix - ten certificates and a full disk. The
+ * states offered are the ones for at least one of them, and a record the
+ * picked state is not for is left where it is, named with why.
+ */
+describe("a bulk Change State where a state is only for some labels", () => {
+  const CSR_SENT: string = "a0000000-0000-4000-8000-000000000004";
+  const DISK_CLEANED: string = "a0000000-0000-4000-8000-000000000005";
+  const CERTIFICATE_LABEL: string = "d0000000-0000-4000-8000-000000000001";
+  const DISK_LABEL: string = "d0000000-0000-4000-8000-000000000002";
+  const NETWORK_LABEL: string = "d0000000-0000-4000-8000-000000000003";
+
+  const label: (id: string) => Label = (id: string): Label => {
+    const item: Label = new Label();
+    item._id = id;
+    return item;
+  };
+
+  const STATES: Array<AlertState> = [
+    alertState(IDENTIFIED, "Identified", 1, { isCreatedState: true }),
+    alertState(ACKNOWLEDGED, "Acknowledged", 2, { isAcknowledgedState: true }),
+    alertState(CSR_SENT, "CSR Sent", 3, {
+      onlyForLabels: [label(CERTIFICATE_LABEL)],
+    }),
+    alertState(DISK_CLEANED, "Disk Cleaned", 4, {
+      onlyForLabels: [label(DISK_LABEL)],
+    }),
+    alertState(RESOLVED, "Resolved", 5, { isResolvedState: true }),
+  ];
+
+  // One alert for each list of labels, as the list and the server hold it.
+  const select: (labels: Array<Array<string>>) => Array<Alert> = (
+    labels: Array<Array<string>>,
+  ): Array<Alert> => {
+    const selection: Array<Alert> = alerts(labels.length);
+    holdIdentified(selection, "currentAlertState");
+
+    selection.forEach((alert: Alert, index: number): void => {
+      alert.labels = labels[index]!.map(label);
+      serverRecords[alert._id!.toString()]!["labels"] = labels[index]!.map(
+        (id: string): Record<string, unknown> => {
+          return { _id: id };
+        },
+      );
+    });
+
+    return selection;
+  };
+
+  const renderList: (states?: Array<AlertState>) => void = (
+    states: Array<AlertState> = STATES,
+  ): void => {
+    render(<BulkHarness<Alert> kind={EventStateKind.Alert} states={states} />);
+  };
+
+  test("offers the states that are for at least one of them, moves those, and says why it left the others", async () => {
+    const selection: Array<Alert> = select([
+      [CERTIFICATE_LABEL],
+      [NETWORK_LABEL],
+      [NETWORK_LABEL, CERTIFICATE_LABEL],
+      [],
+    ]);
+    renderList();
+
+    const run: Run<Alert> = await runBulkMove<Alert>({
+      title: "Change State",
+      items: selection,
+      pick: "CSR Sent",
+    });
+
+    // "Disk Cleaned" is for none of the four.
+    expect(run.offered).toEqual([
+      "Identified",
+      "Acknowledged",
+      "CSR Sent",
+      "Resolved",
+    ]);
+
+    expect(
+      created
+        .map((write: Created) => {
+          return [write.row["alertId"], write.row["alertStateId"]];
+        })
+        .sort(),
+    ).toEqual([
+      [selection[0]!._id, CSR_SENT],
+      [selection[2]!._id, CSR_SENT],
+    ]);
+
+    const unchanged: Array<BulkActionUnchanged<Alert>> =
+      lastProgress(run).unchanged || [];
+
+    expect(
+      unchanged.map((entry: BulkActionUnchanged<Alert>) => {
+        return [entry.item._id, entry.reason];
+      }),
+    ).toEqual(
+      [selection[1]!, selection[3]!].map((alert: Alert) => {
+        return [
+          alert._id,
+          "CSR Sent is only for certain labels, and this one has none of them.",
+        ];
+      }),
+    );
+    expect(lastProgress(run).failed).toEqual([]);
+  });
+
+  test("the labels are read in the same requests as the states, no more of them", async () => {
+    const selection: Array<Alert> = select(
+      Array.from({ length: 60 }, (): Array<string> => {
+        return [CERTIFICATE_LABEL];
+      }),
+    );
+    renderList();
+
+    await runBulkMove<Alert>({
+      title: "Change State",
+      items: selection,
+      pick: "CSR Sent",
+    });
+
+    expect(created).toHaveLength(60);
+    expect(listSelects).toHaveLength(2);
+    expect(itemReads).toEqual([]);
+
+    for (const read of listSelects) {
+      expect(read["labels"]).toEqual({ _id: true });
+    }
+  });
+
+  test("a label added since the list was read counts: the server's record decides", async () => {
+    const selection: Array<Alert> = select([[CERTIFICATE_LABEL], []]);
+    serverRecords[selection[1]!._id!.toString()]!["labels"] = [
+      { _id: CERTIFICATE_LABEL },
+    ];
+    renderList();
+
+    await runBulkMove<Alert>({
+      title: "Change State",
+      items: selection,
+      pick: "CSR Sent",
+    });
+
+    expect(created).toHaveLength(2);
+  });
+
+  test("Resolve moves every one of them, whatever its labels", async () => {
+    const selection: Array<Alert> = select([
+      [CERTIFICATE_LABEL],
+      [],
+      [DISK_LABEL],
+    ]);
+    renderList();
+
+    const run: Run<Alert> = await runBulkMove<Alert>({
+      title: "Resolve",
+      items: selection,
+    });
+
+    expect(created).toHaveLength(3);
+    expect(lastProgress(run).unchanged || []).toEqual([]);
+  });
+
+  test("a project whose states are all for every record reads no labels", async () => {
+    const selection: Array<Alert> = select([[], []]);
+    renderList(ALERT_STATES);
+
+    await runBulkMove<Alert>({ title: "Resolve", items: selection });
+
+    expect(listSelects).toHaveLength(1);
+    expect(listSelects[0]).not.toHaveProperty("labels");
   });
 });
 

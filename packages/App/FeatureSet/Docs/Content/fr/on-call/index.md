@@ -96,7 +96,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 
 **Politiques** et **Plannings** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** liste les outils de chat que le projet a connectés, ou **Connecter un espace de travail** s'il n'en a aucun.
 
-Quand vous êtes d'astreinte pour une politique, la cloche en haut à droite l'indique. Cliquez dessus pour ouvrir **Mes politiques d'astreinte** : chaque politique pour laquelle vous êtes d'astreinte, dans tous vos projets, et si vous y êtes nommé, dans une équipe ou dans un planning.
+Tant que vous êtes d'astreinte pour une politique, dans n'importe lequel de vos projets, la barre du haut affiche **D'astreinte**. Sur un petit écran, c'est un combiné vert. Cliquez dessus pour ouvrir **Mes politiques d'astreinte** : chaque politique pour laquelle vous êtes d'astreinte, dans tous vos projets, et si vous y êtes nommé, dans une équipe ou dans un planning.
 
 ## Dépannage
 
@@ -109,7 +109,7 @@ Ouvrez **Astreinte → Disponibilité** et cliquez sur **Couverture** sur sa lig
 :::
 
 :::details Une personne en congé est toujours alertée
-Ajoutez un remplacement d'utilisateur avec elle sous **Qui est absent ?**. Un remplacement sous **Astreinte → Plannings → Remplacements d'utilisateur** couvre toutes les politiques ; un remplacement sur la page **Remplacements d'utilisateur** d'une politique ne couvre que cette politique. Voir [Remplacements d'utilisateur](/docs/on-call/user-overrides).
+Ajoutez un remplacement d'utilisateur avec elle sous **Qui est absent ?**. Un remplacement sur la page **Remplacements** d'un planning ne couvre que ce planning ; un remplacement sous **Astreinte → Plannings → Remplacements d'utilisateur** couvre toutes les politiques ; un remplacement sur la page **Remplacements d'utilisateur** d'une politique ne couvre que cette politique. Voir [Remplacements d'utilisateur](/docs/on-call/user-overrides).
 :::
 
 ## Étapes suivantes

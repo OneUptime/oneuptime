@@ -95,6 +95,7 @@ interface PublicTile {
   legend?: string;
   sort?: string;
   maxRows?: number;
+  columns?: Array<JSONObject>;
   answer: JSONObject;
 }
 
@@ -731,6 +732,14 @@ describe("the tiles of a public dashboard", () => {
     return draw(tile.componentType, {
       ...args,
       ...(tile.maxRows ? { maxRows: tile.maxRows } : {}),
+      // The page is served nothing of a hidden column (sanitize_widget_arguments).
+      ...(tile.columns
+        ? {
+            columns: tile.columns.filter((column: JSONObject): boolean => {
+              return column["isHidden"] !== true;
+            }),
+          }
+        : {}),
     });
   };
 
@@ -773,7 +782,11 @@ describe("the tiles of a public dashboard", () => {
   test("a table draws the rows that the server chose for it", async () => {
     const services: Array<Array<string>> = [];
 
-    for (const tile of tilesOf(DashboardComponentType.DataSourceTable)) {
+    for (const tile of tilesOf(DashboardComponentType.DataSourceTable).filter(
+      (tile: PublicTile): boolean => {
+        return !tile.columns;
+      },
+    )) {
       const { headings, rows } = await drawnTable(drawPublic(tile));
       expect(headings).toEqual(["env", "service", "value", "timestamp"]);
       services.push(
@@ -789,5 +802,19 @@ describe("the tiles of a public dashboard", () => {
       ["checkout 12"],
       ["basket 2.5", "checkout 12"],
     ]);
+  });
+
+  test("a table sorted by a column it hides draws the server's order, and nothing of that column", async () => {
+    const [tile] = tilesOf(DashboardComponentType.DataSourceTable).filter(
+      (tile: PublicTile): boolean => {
+        return Boolean(tile.columns);
+      },
+    );
+
+    expect(await drawnTable(drawPublic(tile!))).toEqual({
+      headings: ["Service", "env"],
+      rows: [["checkout", "prod"]],
+    });
+    expect(JSON.stringify(tile!.answer)).not.toContain("value");
   });
 });

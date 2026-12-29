@@ -163,6 +163,7 @@ const IncidentRulesHub: FunctionComponent<
             incidentDescriptionPattern: true,
             monitorNamePattern: true,
             monitorDescriptionPattern: true,
+            monitorType: true,
             labelsToAdd: { _id: true, name: true },
           },
           sort: { name: SortOrder.Ascending },
@@ -350,6 +351,7 @@ const IncidentRulesHub: FunctionComponent<
             descriptionPattern: rule.incidentDescriptionPattern,
             monitorNamePattern: rule.monitorNamePattern,
             monitorDescriptionPattern: rule.monitorDescriptionPattern,
+            monitorType: rule.monitorType,
             labelsToAdd: (rule.labelsToAdd || []).map(
               (label: Label): SimulatedLabelItem => {
                 return {

@@ -670,12 +670,21 @@ describe("the chip's saved picks", () => {
     expect(options[0]!.isArchived).toBe(true);
   });
 
-  test("a read that fails names nothing, rather than calling the picks gone", async () => {
+  test("a read that fails keeps the picks by their keys, and calls none of them gone", async () => {
     getListMock.mockRejectedValue(new Error("offline"));
 
-    expect(
-      await alertFacet().resolveOptions!(PROJECT_ID, [`host:${RESOURCE_ID}`]),
-    ).toEqual([]);
+    const options: Array<FilterChipDropdownOption> = await alertFacet()
+      .resolveOptions!(PROJECT_ID, [`host:${RESOURCE_ID}`]);
+
+    expect(options).toEqual([
+      expect.objectContaining({
+        value: `host:${RESOURCE_ID}`,
+        label: `host:${RESOURCE_ID}`,
+        group: "Hosts",
+      }),
+    ]);
+    // Gone is what the chips of remembered filters are taken out by (#16266).
+    expect(options[0]!.isNotFound).toBeUndefined();
   });
 
   test("a pick whose id is no id, or of a type not offered, is not read", async () => {

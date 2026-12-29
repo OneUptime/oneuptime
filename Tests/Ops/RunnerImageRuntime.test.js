@@ -13,7 +13,8 @@
  *     environment, runs as the account node (1000), whose home a Bash step
  *     writes its keys, git settings and kubeconfig to (#16988), has every tool
  *     the documentation names, and answers /status/live;
- *   - as a global Runner (#15620): each JavaScript step runs as a sandbox user
+ *   - as a global Runner (#15620), with the three capabilities the Helm chart
+ *     leaves one: each JavaScript step runs as a sandbox user
  *     (61000-64999) with no network while the Runner stays 1000, nothing of
  *     that user is left once the step ends, a container started with
  *     no-new-privileges still runs the step in its own process and logs why
@@ -686,8 +687,20 @@ function startGlobalRunner({ securityOptions }) {
   return state;
 }
 
+// The capabilities the Helm chart leaves a global Runner (#17125): what its
+// launcher gives a step a user of its own with, and ends one with.
+const CHART_CAPABILITIES = ["KILL", "SETGID", "SETUID"];
+
 describeRuntime("the Runner image, as a global Runner", () => {
-  const runner = startGlobalRunner({ securityOptions: [] });
+  const runner = startGlobalRunner({
+    securityOptions: [
+      "--cap-drop",
+      "ALL",
+      ...CHART_CAPABILITIES.flatMap((capability) => {
+        return ["--cap-add", capability];
+      }),
+    ],
+  });
 
   beforeAll(async () => {
     await runner.start();

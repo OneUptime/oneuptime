@@ -11,7 +11,8 @@
 //! Node left out take their owners from another too (#18503): a status page's resources, rules and
 //! announcements, a host's log sessions and a service's source maps. So do sixteen that only have
 //! to name a record with owners (#18600), two of them links that name two (`orKey`). An AI insight
-//! takes them from the resource it is about, of whatever kind (#18911).
+//! takes them from the resource it is about, of whatever kind (#18911). A user override on an
+//! on-call schedule takes them from the schedule, and not from a policy (`orOn`, #16273).
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,
@@ -47,6 +48,9 @@ fn reading_of(table_name: &str) -> Result<Value, Box<dyn Error>> {
         });
         if let Some(or_key) = model.or_key {
             reading["ownedThrough"]["orKey"] = json!(or_key);
+        }
+        if let Some(other) = model.or_on {
+            reading["ownedThrough"]["orOn"] = json!({ "key": other.key, "parents": other.parents });
         }
     }
     reading["hasOwners"] = json!(has_owners(table));

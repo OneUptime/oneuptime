@@ -5,7 +5,7 @@
 
 use crate::labelled_references::{labelled_references, LabelJoin};
 use crate::metadata::{find_table, operational_wildcard_for, parent_list_rule, OwnerTableRegistry};
-use crate::owned_scope::{narrows_records, owned_through, parents_plural_name};
+use crate::owned_scope::{narrows_records, owned_through, parents_plural_name_of};
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, UserPermission,
@@ -288,7 +288,8 @@ impl PgService {
             ),
             (false, Some(OwnedCreateRefusal::NotOwned)) => format!(
                 "Your access lets you create {plural} only for records with one of these labels: {labels}, or for the {} you or your teams own.",
-                owned_through(table.table_name).map_or("records", parents_plural_name)
+                owned_through(table.table_name)
+                    .map_or("records", |model| parents_plural_name_of(model, row))
             ),
             (false, _) => format!(
                 "Your access lets you create {plural} only for records with one of these labels: {labels}."

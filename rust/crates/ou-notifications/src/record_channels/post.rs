@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 
 use ou_db_pg::workspace_messaging::{
-    record_created_follow_up_key, NewRecordPost, WaitingPosts, WorkspaceChannelsCreated,
-    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
-    WorkspaceMessagesOfMany, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceType, WorkspaceUpdateKind,
+    record_created_follow_up_key, DescriptionToPost, NewRecordPost, WaitingPosts,
+    WorkspaceChannelsCreated, WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks,
+    WorkspaceMessageOfMany, WorkspaceMessagesOfMany, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_runtime::again::until_it_works;
 use serde_json::{json, Value};
@@ -46,14 +46,16 @@ pub(super) fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> S
     workspace_message_time::to_plain_text(&without_mentions(said.trim(), mentions))
 }
 
-/// What a message says in a workspace, and whom it mentions there on purpose.
+/// What a message says in a workspace, with as much of its record's description as `description`,
+/// and whom it mentions there on purpose.
 pub(super) fn own_words(
     message: &WorkspaceMessage,
     workspace: WorkspaceType,
+    description: DescriptionToPost,
 ) -> (&str, &[WorkspaceMention]) {
     let own = message.markdown_by_workspace_type.iter();
     let Some((_, markdown)) = own.clone().find(|(of, _)| *of == workspace) else {
-        return (&message.markdown, &[]);
+        return (message.markdown_with(description), &[]);
     };
     let mut mentions = message.mentions_by_workspace_type.iter();
     let mentions = mentions.find(|(of, _)| *of == workspace);
@@ -136,7 +138,8 @@ type ToldKey<'a> = (DestinationKey, Option<&'a str>, Option<&'a str>, &'a str);
 /// Whether a message may be said in one with others about other records (`maySayTogether`): one
 /// that is only words, for wherever its record's updates go.
 fn may_say_together(message: &WorkspaceMessage) -> bool {
-    message.markdown_by_workspace_type.is_empty()
+    message.less_description.is_none()
+        && message.markdown_by_workspace_type.is_empty()
         && message.mentions_by_workspace_type.is_empty()
         && message.blocks.is_empty()
         && message.keep_posts_as.is_none()
@@ -459,24 +462,11 @@ impl RecordChannels {
             if here.is_empty() {
                 continue;
             }
-            let (markdown, mentions) = own_words(message, workspace);
             let author = self.author_of(message, connection).await;
-            let lead = [PostBlock::Markdown(lead_with_author(&author, markdown))];
-            let mut blocks = lead.to_vec();
-            if let Some((state, lines)) = &card {
-                blocks.extend(card::blocks(
-                    workspace,
-                    record,
-                    state,
-                    lines,
-                    &self.public_base_url,
-                ));
-            }
-            blocks.extend(appended_blocks_drawn_in(&message.blocks, workspace));
-            let text = message
-                .notification_text
-                .clone()
-                .or_else(|| notification_text(&lead));
+            let mut below = card.as_ref().map_or_else(Vec::new, |(state, lines)| {
+                card::blocks(workspace, record, state, lines, &self.public_base_url)
+            });
+            below.extend(appended_blocks_drawn_in(&message.blocks, workspace));
             let threads = if here.iter().any(|place| place.in_thread) {
                 self.thread_roots(record, workspace).await
             } else {
@@ -495,6 +485,13 @@ impl RecordChannels {
                 except.push(skip.channel_id.clone());
             }
             for place in here {
+                let (markdown, mentions) = own_words(message, workspace, place.description);
+                let lead = [PostBlock::Markdown(lead_with_author(&author, markdown))];
+                let blocks = [&lead[..], &below].concat();
+                let text = message
+                    .notification_text
+                    .clone()
+                    .or_else(|| notification_text(&lead));
                 let (channel_names, channel_ids, chat_ids) = named(&place.place);
                 let team_id = connection.team_to_post_in(place.team_id.as_deref());
                 let rules = reads.payload_rules(place);

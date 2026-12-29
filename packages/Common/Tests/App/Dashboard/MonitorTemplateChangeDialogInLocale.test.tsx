@@ -922,6 +922,53 @@ describe("a change's progress, opened again", () => {
     ).toBeNull();
   });
 
+  test("a sync of a template's monitors goes by that name, and says that the rest of each stayed as it was", async () => {
+    const de: Translator = dashboardTranslator("de");
+    const synced: MonitorTemplateChangeView = changeView({
+      status: MonitorTemplateChangeStatus.Completed,
+      settings: {
+        kind: MonitorTemplateChangeKind.Link,
+        applyTemplateSettings: true,
+        clearTemplateSettings: false,
+        deleteTemplateWhenDone: false,
+        sync: { fields: ["monitorSteps"], keepOwnTargets: true },
+      },
+      progress: progress({
+        total: 23425,
+        processed: 23425,
+        changed: 23400,
+        unchanged: 25,
+      }),
+    });
+
+    api.getMonitorTemplateChange.mockResolvedValue(synced);
+
+    await openDialog("de", {
+      mode: MonitorTemplateChangeDialogMode.Progress,
+      changeId: "change-1",
+    });
+
+    expect(
+      await screen.findByText(
+        getMonitorTemplateChangeTitle({
+          translator: de,
+          view: synced,
+          phase: getMonitorTemplateChangePhase(synced),
+        }),
+        { exact: false },
+      ),
+    ).toHaveTextContent("23.425");
+    expect(screen.getByTestId("modal-title").textContent).toBe(
+      GERMAN["Sync from Template"],
+    );
+    expect(
+      screen.getByText(
+        GERMAN["Everything else on each monitor stayed as it was."]!,
+        { exact: false },
+      ),
+    ).toBeInTheDocument();
+  });
+
   test("a delete that cleared its monitors first: once the template is gone, it says so, and closing leaves its page", async () => {
     api.getMonitorTemplateChange.mockResolvedValue(
       changeView({

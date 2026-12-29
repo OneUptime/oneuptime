@@ -458,7 +458,8 @@ function projected(item, select) {
 
 /*
  * POST /log/get-list: one row past the page is read, so `count` is a lower
- * bound while more follow (hasMore), as BaseAnalyticsAPI answers it.
+ * bound while more follow (hasMore), and how many there are where the page
+ * is past the last of them, as BaseAnalyticsAPI answers it.
  */
 export function listStreamedLogs(rows, options, unhandled) {
   const { rows: found, unmodelled } = rowsOfQuery(rows, options.query);
@@ -474,7 +475,10 @@ export function listStreamedLogs(rows, options, unhandled) {
     data: page.map((item) => {
       return projected(item, options.select);
     }),
-    count: skip + page.length + (hasMore ? 1 : 0),
+    count:
+      page.length === 0
+        ? sorted.length
+        : skip + page.length + (hasMore ? 1 : 0),
     skip,
     limit,
     hasMore,

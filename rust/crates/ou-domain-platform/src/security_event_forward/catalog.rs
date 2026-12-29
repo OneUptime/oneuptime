@@ -29,11 +29,10 @@ const fn field(
     kind: FieldKind,
     required: bool,
 ) -> ConnectorField {
-    ConnectorField {
-        key,
-        title,
-        kind,
-        required,
+    if required {
+        ConnectorField::required(key, title, kind)
+    } else {
+        ConnectorField::optional(key, title, kind)
     }
 }
 

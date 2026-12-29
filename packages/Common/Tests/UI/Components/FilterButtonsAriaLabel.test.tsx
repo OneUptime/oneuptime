@@ -1,8 +1,9 @@
 import FilterButtons from "../../../UI/Components/FilterButtons/FilterButtons";
+import * as TranslatorModule from "../../../UI/Utils/UseTranslator";
 import "@testing-library/jest-dom";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import React from "react";
-import { afterEach, describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
  * FilterButtons is a radio group. Two of them on one screen - the discovery
@@ -68,5 +69,45 @@ describe("FilterButtons' name", () => {
     expect(
       screen.getByRole("radiogroup", { name: "Filter options" }),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * A filter whose options are names people wrote - each on-call policy that
+ * uses a schedule - draws them as written, as a Dropdown's options do: a
+ * policy named "Active" is not one of the page's own words.
+ */
+describe("FilterButtons' options", () => {
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  test("are looked up in the reader's language, a name someone wrote excepted", () => {
+    jest.spyOn(TranslatorModule, "default").mockReturnValue({
+      translateText: (text: string | undefined): string | undefined => {
+        return text && `«${text}»`;
+      },
+    } as ReturnType<typeof TranslatorModule.default>);
+
+    render(
+      <FilterButtons
+        options={[
+          { label: "All", value: "all" },
+          { label: "Active", value: "policy", isUserContent: true, badge: 2 },
+        ]}
+        selectedValue="policy"
+        onSelect={() => {}}
+      />,
+    );
+
+    const [all, policy] = screen.getAllByRole("radio") as [
+      HTMLElement,
+      HTMLElement,
+    ];
+
+    expect(all).toHaveTextContent("«All»");
+    expect(policy).toHaveTextContent(/^Active2$/);
+    expect(policy).toHaveAttribute("aria-checked", "true");
   });
 });

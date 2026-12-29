@@ -11,6 +11,10 @@ import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMi
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import {
+  getStatusMonitorArgument,
+  getValueMappingsArgument,
+} from "./DashboardWidgetStateArguments";
 
 const DataSourceSection: ComponentArgumentSection = {
   name: "Data Source",
@@ -135,6 +139,11 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
       isAdvanced: true,
       section: ThresholdsSection,
     });
+
+    componentArguments.push(
+      getValueMappingsArgument({ sectionOrder: 4 }),
+      getStatusMonitorArgument({ sectionOrder: 5 }),
+    );
 
     return componentArguments;
   }

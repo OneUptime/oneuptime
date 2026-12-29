@@ -10,15 +10,16 @@ import {
  * - not-asked: nothing to ask (the person may arrange cover for every
  *   policy, or may arrange none);
  * - checking: the server has not answered yet;
- * - offered: the policies they may cover, of the ones asked about - none
- *   at all, and the sheet stays locked;
+ * - offered: whether they may cover the shift on its own schedule, and the
+ *   policies they may cover, of the ones asked about - neither, and the
+ *   sheet stays locked for someone whose permission covers only some;
  * - unavailable: the server is older than the question, or could not
- *   answer - the sheet stays locked, as before.
+ *   answer - the sheet works as it did before it was asked.
  */
 export type CoverPoliciesState =
   | { status: "not-asked" }
   | { status: "checking" }
-  | { status: "offered"; policies: CoverPolicy[] }
+  | { status: "offered"; policies: CoverPolicy[]; isOnSchedule: boolean }
   | { status: "unavailable" };
 
 const sameId: (a: string, b: string) => boolean = (
@@ -47,18 +48,19 @@ function distinct(policies: CoverPolicy[]): CoverPolicy[] {
 }
 
 /**
- * For someone whose permission to add user overrides covers only some
- * policies, the policies the cover sheet may arrange cover on: of
- * `shiftPolicies` - the policies that page through the shift "Get cover"
- * was tapped on - or, opened from "Cover for me" or "I'll take over", of
- * the project's policies they can see, the ones the server says they may
- * cover (api/onCallOverrides, fetchOverrideAddAccess). Asked only while
- * `enabled`.
+ * Where the cover sheet may arrange cover, as the server says it
+ * (api/onCallOverrides, fetchOverrideAddAccess): on `shiftScheduleId`, the
+ * schedule of the shift "Get cover" was tapped on - asked for everybody, as
+ * only a server that answers it can keep cover to one schedule - and on
+ * which of `shiftPolicies`, the policies that page through it. Opened from
+ * "Cover for me" or "I'll take over", on which of the project's policies the
+ * person can see. Asked only while `enabled`.
  */
 export function useCoverPolicies(data: {
   projectId: string | null;
   enabled: boolean;
   shiftPolicies?: CoverPolicy[] | undefined;
+  shiftScheduleId?: string | null | undefined;
 }): CoverPoliciesState {
   const shiftPolicyIds: string = (data.shiftPolicies ?? [])
     .map((policy: CoverPolicy): string => {
@@ -72,6 +74,7 @@ export function useCoverPolicies(data: {
       "cover-policies",
       data.projectId ?? "none",
       data.shiftPolicies ? `shift:${shiftPolicyIds}` : "project",
+      data.shiftScheduleId ?? "none",
     ],
     enabled: data.enabled && Boolean(data.projectId),
     queryFn: async (): Promise<CoverPoliciesState> => {
@@ -80,15 +83,20 @@ export function useCoverPolicies(data: {
         data.shiftPolicies ?? (await fetchCoverPolicies(projectId)),
       );
 
-      if (candidates.length === 0) {
-        return { status: "offered", policies: [] };
+      const scheduleId: string = data.shiftScheduleId ?? "";
+
+      if (candidates.length === 0 && !scheduleId) {
+        return { status: "offered", policies: [], isOnSchedule: false };
       }
 
       const access: OverrideAddAccess | null = await fetchOverrideAddAccess(
         projectId,
-        candidates.map((policy: CoverPolicy): string => {
-          return policy.policyId;
-        }),
+        {
+          onCallDutyPolicyIds: candidates.map((policy: CoverPolicy): string => {
+            return policy.policyId;
+          }),
+          onCallDutyPolicyScheduleIds: scheduleId ? [scheduleId] : [],
+        },
       );
 
       if (!access) {
@@ -102,6 +110,11 @@ export function useCoverPolicies(data: {
             return sameId(id, policy.policyId);
           });
         }),
+        isOnSchedule: (access.onCallDutyPolicyScheduleIds ?? []).some(
+          (id: string): boolean => {
+            return sameId(id, scheduleId);
+          },
+        ),
       };
     },
   });

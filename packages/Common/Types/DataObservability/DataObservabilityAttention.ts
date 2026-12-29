@@ -65,7 +65,24 @@ export interface DataAttentionAlert {
   title: string;
 }
 
+/*
+ * That somebody dismissed the item: it is left out of what needs someone,
+ * for everyone in the project, while the same problem goes on. One that is
+ * put right and happens again is told of again.
+ */
+export interface DataAttentionDismissal {
+  // When, ISO 8601.
+  at: string;
+  // Their name; null once their account is gone.
+  by: string | null;
+}
+
 export interface DataAttentionItem {
+  /*
+   * What a dismissal names it by; left out by a server from before items
+   * could be dismissed.
+   */
+  id?: string | null | undefined;
   kind: DataAttentionKind;
   // What it is about, by name: a table, a pipeline, a check, a database.
   name: string;
@@ -86,6 +103,8 @@ export interface DataAttentionItem {
   dataReconciliationId: string | null;
   // The open alert about it that its reader may see; null when none is open.
   alert: DataAttentionAlert | null;
+  // Who dismissed it, and when; null while nobody has.
+  dismissal?: DataAttentionDismissal | null | undefined;
 }
 
 /*

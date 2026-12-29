@@ -12,9 +12,9 @@ pub(super) use ou_db_pg::record_privacy::{
 };
 pub(super) use ou_db_pg::{
     effective_column_permissions, effective_relation_permissions, operational_wildcard_for,
-    parent_access_rule, DatabaseRequestType, HeldPermissions, InteractionProps, PgService,
-    PgServiceConfig, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission, UserType,
+    other_parent_rule, parent_access_rule, DatabaseRequestType, HeldPermissions, InteractionProps,
+    PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission, UserType,
 };
 pub(super) use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 pub(super) use serde_json::{json, Map, Value};

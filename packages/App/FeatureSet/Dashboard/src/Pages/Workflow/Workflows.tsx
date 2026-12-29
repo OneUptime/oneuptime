@@ -42,10 +42,8 @@ import WorkflowDuplicatePlan from "../../Utils/DuplicatePlans/WorkflowDuplicateP
 import PageMap from "../../Utils/PageMap";
 import CreateWorkflowModal from "../../Components/Workflow/CreateWorkflowModal";
 import WorkflowPlanNotice from "../../Components/Workflow/WorkflowPlanNotice";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { Green500 } from "Common/Types/BrandColors";
 import WorkflowElement from "../../Components/Workflow/WorkflowElement";
+import WorkflowStatePills from "../../Components/Workflow/WorkflowStatePills";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners, {
   ResourceFacet,
@@ -223,9 +221,13 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
               ...archiveBulkActions,
             ],
           }}
-          // Whether each row is on, for Enable and Disable to count.
+          /*
+           * Whether each row is on, for Enable and Disable to count, and since
+           * when it fails, for the pill beside Enabled.
+           */
           selectMoreFields={{
             isEnabled: true,
+            failingSince: true,
           }}
           name="Workflows"
           isViewable={true}
@@ -289,18 +291,7 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title: "Enabled",
               type: FieldType.Element,
               getElement: (item: Workflow): ReactElement => {
-                if (item.isEnabled) {
-                  return (
-                    <Pill text="Enabled" color={Green500} isMinimal={true} />
-                  );
-                }
-                return (
-                  <Pill
-                    text="Disabled"
-                    tone={PillTone.Paused}
-                    isMinimal={true}
-                  />
-                );
+                return <WorkflowStatePills workflow={item} />;
               },
             },
             {

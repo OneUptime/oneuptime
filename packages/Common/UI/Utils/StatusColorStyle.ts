@@ -1,4 +1,5 @@
 import Color from "../../Types/Color";
+import { getPillColors, PillColors } from "../Components/Pill/PillColors";
 import {
   getStatusTextColorOnDark,
   getUptimeBarEdgeOnDark,
@@ -27,12 +28,18 @@ export type ThemedStyle = CSSProperties & {
  */
 export type StatusTextAttribute = "data-ou-status-text";
 export type StatusTextDarkProperty = "--ou-status-text-dark";
+export type StatusWashAttribute = "data-ou-status-wash";
+export type StatusWashDarkProperty = "--ou-status-wash-dark";
 export type UptimeBarEdgeAttribute = "data-ou-bar-edge";
 export type UptimeBarEdgeDarkProperty = "--ou-bar-edge-dark";
 
 export const STATUS_TEXT_ATTRIBUTE: StatusTextAttribute = "data-ou-status-text";
 export const STATUS_TEXT_DARK_PROPERTY: StatusTextDarkProperty =
   "--ou-status-text-dark";
+
+export const STATUS_WASH_ATTRIBUTE: StatusWashAttribute = "data-ou-status-wash";
+export const STATUS_WASH_DARK_PROPERTY: StatusWashDarkProperty =
+  "--ou-status-wash-dark";
 
 export const UPTIME_BAR_EDGE_ATTRIBUTE: UptimeBarEdgeAttribute =
   "data-ou-bar-edge";
@@ -66,6 +73,44 @@ export function getStatusTextProps(
       ...style,
       color: light,
       [STATUS_TEXT_DARK_PROPERTY]: dark,
+    },
+  };
+}
+
+/*
+ * A tile washed in a colour someone picked, and the words on it (issue
+ * #16498): a Value widget that says DOWN in red. The wash and the words are
+ * the ones a Pill of that colour has, in both themes, so words in any colour
+ * read on their own wash: a pale yellow's come out a deep amber.
+ */
+export function getStatusWashProps(
+  color: Color | string,
+  style?: CSSProperties | undefined,
+): ThemedProps {
+  const colors: PillColors = getPillColors(color);
+
+  return {
+    [STATUS_WASH_ATTRIBUTE]: "",
+    style: {
+      ...style,
+      backgroundColor: colors.light.backgroundColor,
+      [STATUS_WASH_DARK_PROPERTY]: colors.dark.backgroundColor,
+    },
+  };
+}
+
+export function getTextOnStatusWashProps(
+  color: Color | string,
+  style?: CSSProperties | undefined,
+): ThemedProps {
+  const colors: PillColors = getPillColors(color);
+
+  return {
+    [STATUS_TEXT_ATTRIBUTE]: "",
+    style: {
+      ...style,
+      color: colors.light.textColor,
+      [STATUS_TEXT_DARK_PROPERTY]: colors.dark.textColor,
     },
   };
 }

@@ -81,6 +81,10 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import StateLabelsUtil, {
+  ONLY_FOR_LABELS_SELECT,
+  RecordLabels,
+} from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
@@ -108,6 +112,12 @@ export interface ComponentProps {
    */
   states?: Array<IncidentState> | undefined;
   stateTimeline?: Array<IncidentStateTimeline> | undefined;
+  /*
+   * The incident's labels, as the page read them: a state that is only for
+   * others is none of its buttons, not in its menu and no step of its track
+   * (Common/Utils/StateLabels, #13775). Without them every state is.
+   */
+  labels?: RecordLabels;
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
@@ -279,6 +289,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
           color: true,
           order: true,
           isArchived: true,
+          ...ONLY_FOR_LABELS_SELECT,
         },
         sort: {
           order: SortOrder.Ascending,
@@ -722,6 +733,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     kind: EventStateKind.Incident,
     states: incidentStates,
     currentStateId: currentStateId,
+    labels: props.labels,
     translator: translator,
   });
 
@@ -889,7 +901,11 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     <>
       {liveRegion}
       <EventStatusPanel
-        states={incidentStates.map((state: IncidentState): EventStateItem => {
+        states={StateLabelsUtil.getStatesOfferedOn<IncidentState>({
+          states: incidentStates,
+          labels: props.labels,
+          currentStateId: currentStateId,
+        }).map((state: IncidentState): EventStateItem => {
           return {
             id: state.id?.toString() || "",
             name: state.name || "",

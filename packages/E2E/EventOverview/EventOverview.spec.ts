@@ -11375,6 +11375,76 @@ const NEXT_STATE_CASES: ReadonlyArray<NextStateCase> = [
     ],
     menu: ["Verifying", "Ended", "Completed"],
   },
+  /*
+   * #13775: the steps of a certificate's renewal are for the label
+   * "certificate" alone. A record that has it walks down them; to any other
+   * they are never the next state, nor one under the chevron.
+   */
+  {
+    title: "a certificate's acknowledged alert, with steps for its label",
+    screenshot: "alert-certificate",
+    eventPage: ALERT_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      DECLARE_INCIDENT,
+      "Add Note",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged alert, which those steps are not for",
+    screenshot: "alert-no-certificate",
+    eventPage: ALERT_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", DECLARE_INCIDENT, "Add Note"],
+    menu: [],
+  },
+  {
+    title: "a certificate's acknowledged incident, with steps for its label",
+    screenshot: "incident-certificate",
+    eventPage: INCIDENT_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      "Post Update",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged incident, which those steps are not for",
+    screenshot: "incident-no-certificate",
+    eventPage: INCIDENT_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", "Post Update"],
+    menu: [],
+  },
+  {
+    title: "a certificate's acknowledged episode, by the episode's own label",
+    screenshot: "alert-episode-certificate",
+    eventPage: ALERT_EPISODE_PAGE,
+    query: "states=certificates&labels=certificate&state=ongoing",
+    buttons: [
+      "Mark as CSR sent to customer",
+      "Change State",
+      "Resolve",
+      DECLARE_INCIDENT,
+      "Add Note",
+    ],
+    menu: ["Certificate received", "Certificate deployed"],
+  },
+  {
+    title: "any other acknowledged episode, which those steps are not for",
+    screenshot: "incident-episode-no-certificate",
+    eventPage: INCIDENT_EPISODE_PAGE,
+    query: "states=certificates&state=ongoing",
+    buttons: ["Resolve", "Post Update"],
+    menu: [],
+  },
 ];
 
 async function openNextStateCase(
@@ -11401,6 +11471,46 @@ async function heroButtonNames(page: Page): Promise<Array<string>> {
         );
       });
     });
+}
+
+// Gives the alert a label, or takes one off, where a person does: its details card.
+async function editAlertLabels(
+  page: Page,
+  change: { add?: string; remove?: string },
+): Promise<void> {
+  await card(page, ALERT_PAGE.detailsCard)
+    .getByTestId("card-header-actions")
+    .getByRole("button", { name: "Edit" })
+    .click();
+  const dialog: Locator = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^More fields/ }).click();
+
+  if (change.remove) {
+    await dialog
+      .getByRole("button", { name: `Remove ${change.remove}`, exact: true })
+      .click();
+  }
+  if (change.add) {
+    await dialog.getByRole("combobox").last().click();
+    await page.getByRole("option", { name: change.add, exact: true }).click();
+  }
+
+  await dialog
+    .getByTestId("modal-footer")
+    .getByRole("button", { name: "Save Changes" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/*
+ * Back from the details card to the header's own buttons: down there the bar
+ * that follows a reader has them a second time.
+ */
+async function scrollToHeader(page: Page): Promise<void> {
+  await page.evaluate((): void => {
+    window.scrollTo(0, 0);
+  });
+  await expect(page.getByTestId("event-sticky-command-bar")).toHaveCount(0);
 }
 
 test.describe("a record's next state is its header's main button", () => {
@@ -11492,6 +11602,82 @@ test.describe("a record's next state is its header's main button", () => {
       },
     );
     expect(moves).toHaveLength(1);
+  });
+
+  /*
+   * #13775: which states a record walks down follows its labels, as they are
+   * now: a label given to it on the page brings the states that are for it
+   * into the track and the buttons at once, and taking it off again takes
+   * them away - all but the state the record is in, which it keeps.
+   */
+  test("the states for a label come and go with the record's labels, and it keeps the one it is in", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openNextStateCase(page, {
+      eventPage: ALERT_PAGE,
+      query: "states=certificates&state=ongoing",
+    });
+    const track: Locator = hero(page)
+      .getByTestId("event-state-track")
+      .getByRole("listitem");
+    const barsNextState: Locator = page
+      .getByTestId("event-sticky-command-bar")
+      .getByRole("button", { name: "Mark as CSR sent to customer" });
+
+    await expect(track).toHaveText(["Created", "Acknowledged", "Resolved"]);
+
+    await editAlertLabels(page, { add: "certificate" });
+    await expect(barsNextState).toBeVisible();
+    await scrollToHeader(page);
+    await expect(track).toHaveText([
+      "Created",
+      "Acknowledged",
+      "CSR sent to customer",
+      "Certificate received",
+      "Certificate deployed",
+      "Resolved",
+    ]);
+    await expect
+      .poll((): Promise<Array<string>> => {
+        return heroButtonNames(page);
+      })
+      .toEqual([
+        "Mark as CSR sent to customer",
+        "Change State",
+        "Resolve",
+        DECLARE_INCIDENT,
+        "Add Note",
+      ]);
+
+    await heroActions(page)
+      .getByRole("button", { name: "Mark as CSR sent to customer" })
+      .click();
+    const dialog: Locator = page.getByRole("dialog", {
+      name: "Mark Alert as CSR sent to customer",
+    });
+    await dialog
+      .getByTestId("modal-footer")
+      .getByRole("button", { name: "Mark as CSR sent to customer" })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expectRenderedText(heroChips(page), "CSR sent to customer");
+
+    await editAlertLabels(page, { remove: "certificate" });
+    await scrollToHeader(page);
+    await expect(track).toHaveText([
+      "Created",
+      "Acknowledged",
+      "CSR sent to customer",
+      "Resolved",
+    ]);
+    await expect
+      .poll((): Promise<Array<string>> => {
+        return heroButtonNames(page);
+      })
+      .toEqual(["Resolve", DECLARE_INCIDENT, "Add Note"]);
   });
 
   test("the keys do what the buttons do: N opens the next state, R resolves", async ({

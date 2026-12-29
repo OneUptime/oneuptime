@@ -79,7 +79,7 @@ Edite um painel, clique em **Adicionar widget** e escolha um widget do grupo Fon
 - Escolha a **Fonte de dados** e escreva a **Consulta**. O editor indica a linguagem de consulta e mostra um exemplo para o tipo.
 - Num gráfico, **Adicionar consulta** sobrepõe mais consultas nos mesmos eixos, e **Legend (optional)** dá nome a cada série a partir dos rótulos dela: `{{instance}} — errors` escreve na frente o rótulo `instance` da série.
 - Num valor ou num medidor, **Reduzir** transforma os pontos em um único número: o último valor (o padrão), o primeiro, a média, a soma, o mínimo ou o máximo. **Unidade** adiciona um sufixo, e ajusta a escala das unidades conhecidas: `Bytes` aparece como 1.5 MB, e `ms` como 2.4 s.
-- Numa tabela, qualquer consulta somente leitura funciona, e as linhas aparecem como chegam.
+- Numa tabela, qualquer consulta somente leitura funciona, e as linhas aparecem como chegam. Em **Colunas**, desmarque uma coluna para ocultá-la, arraste as colunas para a ordem que quiser e abra uma para dar um nome a ela, para definir as casas decimais e a unidade dos seus números, ou para colori-la por limites ou [mapeamentos de valores](/docs/dashboards/widgets#mapeamentos-de-valores). Uma coluna oculta continua ordenando as linhas. Uma tabela nova oculta a coluna `timestamp` de uma consulta PromQL, que é igual em todas as linhas.
 
 ## Escrever uma consulta
 

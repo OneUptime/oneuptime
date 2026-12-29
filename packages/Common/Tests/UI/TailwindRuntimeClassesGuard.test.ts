@@ -226,8 +226,6 @@ const REVIEWED: Record<string, Array<string>> = {
     ["order-${…}"],
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ResponderReadinessCard.tsx":
     ["gap-${…}"],
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/ScheduleTimeline.tsx":
-    ["gap-${…}"],
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineRow.tsx":
     ["gap-${…}"],
   "packages/App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange.tsx":

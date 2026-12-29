@@ -1,5 +1,4 @@
 import ProjectUserElement from "../../../Components/User/ProjectUserElement";
-import { USER_OVERRIDE_ROTATION_COVERS_TEXT } from "./UserOverrideForm";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
   toUserOverrideEditTarget,
@@ -12,6 +11,7 @@ import {
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "./UserOverrideOverlapsMark";
+import UserOverrideRotationCovers from "./UserOverrideRotationCovers";
 import { getGlobalUserOverrideLock } from "./GlobalUserOverrideLock";
 import {
   UserOverrideTeamLimit,
@@ -33,7 +33,6 @@ import {
 import { formatHandOffInstant } from "../OnCallScheduleLayer/LayerSummary";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
-import Icon from "Common/UI/Components/Icon/Icon";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import PermissionGate, {
   ModelAction,
@@ -84,7 +83,8 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 /*
  * The user overrides of one on-call policy (its User Overrides page), or the
  * project's global ones (On-Call > Schedules > User Overrides), which
- * apply to every policy.
+ * apply to every policy. One for a single schedule is on that schedule's
+ * Overrides page (ScheduleOverridesTable).
  *
  * Each row reads as the override does: who is away, who covers, from when,
  * until when. Adding one asks the same four things, with you as the person
@@ -103,14 +103,15 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
  * (UserOverrideOverlapsMark).
  *
  * "Get cover" on an upcoming shift (User Settings > Calendar > Calendar
- * Feed) opens this page with the shift's window in its address: Add User
- * Override opens on that window, with you away, so all that is left is who
- * covers (UserOverrideCoverRequest.ts).
+ * Feed) opens a policy's page, for a reader who may add overrides there but
+ * not on the shift's schedule, with the shift's window in its address - and
+ * links in notices sent before schedules had overrides of their own open
+ * the global one: Add User Override opens on that window, with you away, so
+ * all that is left is who covers (UserOverrideCoverRequest.ts).
  *
- * Each card's description says where the other one is. Both pages sit in a
- * folded Advanced section - the global one in the On-Call Duty menu, a
- * policy's own in the policy's menu - so the way there names Advanced
- * (OnCallDutyMenuPathsInProductText holds such paths to the menu).
+ * Each card's description says where to add one that covers less, and a
+ * policy's where to add one that covers everything (MenuPathsInCopyGuard holds
+ * such a path to the menu).
  *
  * A global override applies to every policy, so adding, editing or deleting
  * one takes a permission over the whole project (issue #5617). For someone
@@ -147,7 +148,9 @@ const UserOverrideTable: FunctionComponent<ComponentProps> = (
   if (props.onCallDutyPolicyId) {
     query.onCallDutyPolicyId = props.onCallDutyPolicyId.toString();
   } else {
+    // Neither a policy's nor a schedule's own: each of those has its page.
     query.onCallDutyPolicyId = new IsNull();
+    query.onCallDutyPolicyScheduleId = new IsNull();
   }
 
   const [dialog, setDialog] = useState<UserOverrideDialog | null>(null);
@@ -301,25 +304,7 @@ const UserOverrideTable: FunctionComponent<ComponentProps> = (
           );
         }
 
-        /*
-         * Nobody named: the person away is skipped, and the next person in
-         * each of their rotations takes the turn. Drawn the way a person is
-         * in the cell beside it (UserElement): a round mark where the avatar
-         * would be - the rotation's icon - and the words where the name is.
-         */
-        return (
-          <div
-            data-testid="user-override-rotation-covers"
-            className="flex items-center"
-          >
-            <span className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-200">
-              <Icon icon={IconProp.Refresh} className="h-4 w-4" />
-            </span>
-            <span className="ml-3">
-              {translator.translateText(USER_OVERRIDE_ROTATION_COVERS_TEXT)}
-            </span>
-          </div>
-        );
+        return <UserOverrideRotationCovers />;
       },
     },
     {
@@ -649,8 +634,8 @@ const UserOverrideTable: FunctionComponent<ComponentProps> = (
             ? "On-Call Policy User Overrides"
             : "Global User Overrides",
           description: props.onCallDutyPolicyId
-            ? "While someone is away, their pages from this policy go to whoever covers for them, or to the next person in the rotation. For every policy at once, use On-Call > Schedules > User Overrides."
-            : "While someone is away, their pages from every on-call policy go to whoever covers for them, or to the next person in the rotation. For one policy only, use that policy's User Overrides page, under Advanced.",
+            ? "While someone is away, this policy pages whoever covers for them, or the next person in the rotation. For one schedule only, use its Overrides page. For everything, use On-Call > Schedules > User Overrides."
+            : "While someone is away, all of their pages go to whoever covers for them, or to the next person in the rotation. For one schedule or policy only, add the override on that schedule or policy.",
         }}
         noItemsMessage={
           props.onCallDutyPolicyId

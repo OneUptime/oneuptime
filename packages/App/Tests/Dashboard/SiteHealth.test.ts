@@ -1,9 +1,11 @@
 import { describe, expect, test } from "@jest/globals";
+import { getContrastRatio, parseColor } from "Common/Utils/ColorContrast";
 import {
   NamedSiteHealth,
   SITE_HEALTH_COLORS,
   SITE_HEALTH_LEGEND,
   SITE_HEALTH_LEGEND_DESCRIPTION,
+  SITE_HEALTH_TEXT_COLOR,
   SITE_HEALTH_WORST_FIRST,
   SiteHealth,
   SiteHealthCounts,
@@ -316,5 +318,18 @@ describe("the legend", () => {
     expect(new Set<string>(Object.values(SITE_HEALTH_COLORS)).size).toBe(
       SITE_HEALTH_WORST_FIRST.length,
     );
+  });
+
+  // White was 2.1:1 on the amber and 3.8:1 on the red (WCAG AA is 4.5:1).
+  test("a marker's count can be read on each of them", () => {
+    for (const health of SITE_HEALTH_WORST_FIRST) {
+      expect([
+        health,
+        getContrastRatio(
+          parseColor(SITE_HEALTH_TEXT_COLOR)!,
+          parseColor(SITE_HEALTH_COLORS[health])!,
+        ) >= 4.5,
+      ]).toEqual([health, true]);
+    }
   });
 });

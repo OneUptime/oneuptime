@@ -1,6 +1,7 @@
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
+import SSOAuthorizationException from "Common/Types/Exception/SsoAuthorizationException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
@@ -22,8 +23,10 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
  * products as they now stand (Types/Product/ProjectProductsAnswer).
  *
  * A read answers null when it fails: the store keeps what it knew, and the
- * menu shows every product rather than none. A write throws, with the
- * server's words, so the page that asked can say what went wrong.
+ * menu shows every product rather than none. It throws for one reason alone,
+ * a project that asks for its single sign-on first, which the header has the
+ * person sent to. A write throws, with the server's words, so the page that
+ * asked can say what went wrong.
  */
 
 const toUrl: (route: string) => URL = (route: string): URL => {
@@ -51,19 +54,28 @@ export const fetchProjectProducts: (
 ) => Promise<ProjectProductsAnswer | null> = async (
   projectId: ObjectID,
 ): Promise<ProjectProductsAnswer | null> => {
+  let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
   try {
-    return toAnswer(
-      await API.get<JSONObject>({
-        url: toUrl(PROJECT_PRODUCTS_ROUTE),
-        headers: {
-          ...ModelAPI.getCommonHeaders(),
-          tenantid: projectId.toString(),
-        },
-      }),
-    );
+    response = await API.get<JSONObject>({
+      url: toUrl(PROJECT_PRODUCTS_ROUTE),
+      headers: {
+        ...ModelAPI.getCommonHeaders(),
+        tenantid: projectId.toString(),
+      },
+    });
   } catch {
     return null;
   }
+
+  if (
+    response instanceof HTTPErrorResponse &&
+    SSOAuthorizationException.isException(response.message)
+  ) {
+    throw new SSOAuthorizationException();
+  }
+
+  return toAnswer(response);
 };
 
 const postProjectProducts: (

@@ -14,15 +14,17 @@ import * as React from "react";
 import TelemetryViewer, {
   TELEMETRY_VIEWER_BULK_ROW_CLASS_NAME,
   TELEMETRY_VIEWER_LIST_TEST_ID,
-  TELEMETRY_VIEWER_PAGE_BOX_SLOT_CLASS_NAME,
   TELEMETRY_VIEWER_ROW_BOX_CLASS_NAME,
   TELEMETRY_VIEWER_SELECT_PAGE_TEST_ID,
   TELEMETRY_VIEWER_SELECT_PAGE_WORDS_TEST_ID,
   TELEMETRY_VIEWER_SELECT_ROW_TEST_ID,
-  TelemetryViewerBulk,
-  TelemetryViewerSelectAllMatching,
 } from "../../../../UI/Components/TelemetryViewer/TelemetryViewer";
 import { EveryMatch } from "../../../../UI/Components/BulkUpdate/BulkSelectAll";
+import { LIST_PAGE_BOX_SLOT_CLASS_NAME } from "../../../../UI/Components/BulkUpdate/ListBulkHeader";
+import {
+  ListBulkActions,
+  ListSelectAllMatching,
+} from "../../../../UI/Components/BulkUpdate/useListSelection";
 import { TABLE_SELECTED_ROW_CLASS_NAME } from "../../../../UI/Components/Table/TableLayout";
 import {
   BULK_ROW_ACTIONS_TEST_ID,
@@ -66,7 +68,7 @@ const ROWS: Array<Row> = [
 
 function viewer(data: {
   items: Array<Row>;
-  bulk?: TelemetryViewerBulk<Row> | undefined;
+  bulk?: ListBulkActions<Row> | undefined;
 }): React.ReactElement {
   return (
     <TelemetryViewer<Row>
@@ -111,7 +113,7 @@ const resolveAction: BulkActionButtonSchema<Row> = {
   },
 };
 
-const BULK: TelemetryViewerBulk<Row> = {
+const BULK: ListBulkActions<Row> = {
   buttons: [resolveAction],
   singularLabel: "Exception",
   pluralLabel: "Exceptions",
@@ -436,7 +438,7 @@ describe("a telemetry list with Bulk Actions", () => {
 
   test("the menu offers what the ticked rows can take as the list read them last", () => {
     const seen: Array<Array<boolean>> = [];
-    const watching: TelemetryViewerBulk<Row> = {
+    const watching: ListBulkActions<Row> = {
       ...BULK,
       buttons: [
         {
@@ -494,7 +496,7 @@ describe("a telemetry list with Bulk Actions", () => {
         });
       },
     };
-    const slow: TelemetryViewerBulk<Row> = { ...BULK, buttons: [slowResolve] };
+    const slow: ListBulkActions<Row> = { ...BULK, buttons: [slowResolve] };
 
     const view: RenderResult = render(viewer({ items: ROWS, bulk: slow }));
 
@@ -593,7 +595,7 @@ describe("a telemetry list offering every row that matches", () => {
       return { items: ALL, totalCount: ALL.length, isTruncated: false };
     },
     matchKey: string = "unresolved",
-  ): TelemetryViewerSelectAllMatching<Row> {
+  ): ListSelectAllMatching<Row> {
     return {
       matchKey: matchKey,
       read: async (options: {
@@ -609,7 +611,7 @@ describe("a telemetry list offering every row that matches", () => {
   function listOf(data: {
     items: Array<Row>;
     total: number;
-    bulk: TelemetryViewerBulk<Row>;
+    bulk: ListBulkActions<Row>;
     hasMore?: boolean | undefined;
   }): React.ReactElement {
     return (
@@ -645,7 +647,7 @@ describe("a telemetry list offering every row that matches", () => {
 
   test("offers every exception that matches once the page is all ticked, naming how many, and selects them all", async () => {
     const reads: Reads = { count: 0, isSuperseded: [] };
-    const bulk: TelemetryViewerBulk<Row> = {
+    const bulk: ListBulkActions<Row> = {
       ...BULK,
       selectAllMatching: everyMatch(reads),
     };
@@ -699,7 +701,7 @@ describe("a telemetry list offering every row that matches", () => {
 
   test("every match stays selected from page to page, each row as the page reads it now", async () => {
     const reads: Reads = { count: 0, isSuperseded: [] };
-    const bulk: TelemetryViewerBulk<Row> = {
+    const bulk: ListBulkActions<Row> = {
       ...BULK,
       selectAllMatching: everyMatch(reads),
     };
@@ -735,7 +737,7 @@ describe("a telemetry list offering every row that matches", () => {
 
   test("a changed search lets every match go: what is left is the page's ticked rows", async () => {
     const reads: Reads = { count: 0, isSuperseded: [] };
-    const before: TelemetryViewerBulk<Row> = {
+    const before: ListBulkActions<Row> = {
       ...BULK,
       selectAllMatching: everyMatch(reads),
     };
@@ -750,7 +752,7 @@ describe("a telemetry list offering every row that matches", () => {
     });
     expect(selectedCount()).toBe("All 6 selected");
 
-    const after: TelemetryViewerBulk<Row> = {
+    const after: ListBulkActions<Row> = {
       ...BULK,
       selectAllMatching: everyMatch(reads, undefined, "resolved"),
     };
@@ -1117,10 +1119,10 @@ describe("a telemetry list offering every row that matches", () => {
     const slot: HTMLElement = screen.getByTestId("telemetry-viewer-bulk")
       .firstElementChild as HTMLElement;
 
-    expect(slot.className).toBe(TELEMETRY_VIEWER_PAGE_BOX_SLOT_CLASS_NAME);
+    expect(slot.className).toBe(LIST_PAGE_BOX_SLOT_CLASS_NAME);
     expect(slot).toContainElement(pageBox());
     // As tall as Bulk Actions, at the line's top: level with its first line.
-    expect(TELEMETRY_VIEWER_PAGE_BOX_SLOT_CLASS_NAME.split(" ")).toEqual(
+    expect(LIST_PAGE_BOX_SLOT_CLASS_NAME.split(" ")).toEqual(
       expect.arrayContaining([
         "self-start",
         "min-h-[1.875rem]",

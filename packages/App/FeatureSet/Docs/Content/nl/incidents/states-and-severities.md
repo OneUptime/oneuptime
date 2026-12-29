@@ -124,6 +124,7 @@ Sleep een rij aan zijn greep om hem te verplaatsen. De nieuwe volgorde wordt opg
 | **Naam**         | Ja        | Minstens twee tekens. De voorbeeldtekst stelt zoiets voor als "Investigating".                                                                                                                                                                                    |
 | **Beschrijving** | Nee       | Vrije tekst die uitlegt wanneer een incident in deze status staat.                                                                                                                                                                                                |
 | **Kleur**        | Ja        | Al gekozen als het formulier opent: een kleur die nog geen van de statussen in de lijst gebruikt, zodat een nieuwe status nooit hetzelfde rood krijgt als die erboven. Kies een andere uit de rij benoemde kleuren (Rood, Oranje, Limoen, Groen, Blauwgroen, Blauw, Indigo, Paars, Magenta, Roze), of gebruik **Aangepaste kleur** voor een exacte huisstijlkleur zoals `#fd625e`. |
+| **Alleen voor incidenten met deze labels** | Nee | Onder **Meer velden**, bij een status die je hebt toegevoegd. Met labels wordt de status alleen aangeboden bij incidenten die er een van hebben; leeg bij elk incident. Zie [Een status tot sommige incidenten beperken](#een-status-tot-sommige-incidenten-beperken). |
 
 De kleur kleurt het label van de status en de stip vóór zijn naam in elke statuskiezer: de meld- en sjabloonformulieren, de bulkactie **Status wijzigen**, het statusmenu in de kop, en de voorwaarden van regels en filters. Elk van die kiezers toont de statussen in de volgorde waarin deze pagina ze zet.
 
@@ -138,6 +139,29 @@ De drie vlaggen kun je niet met dit formulier instellen — die horen bij de voo
 
 > [!NOTE]
 > In OneUptime Cloud vraagt het toevoegen of wijzigen van incidentstatussen en ernstniveaus het abonnement **Growth** of hoger. Elk abonnement kan ze lezen, gebruiken en toegevoegde verwijderen.
+
+## Een status tot sommige incidenten beperken
+
+Sommige stappen horen bij één soort incident: "Toezichthouder geïnformeerd" betekent iets bij een datalek, en niets bij een trage pagina. Geef zo'n status een label, en hij wordt alleen aangeboden bij incidenten die dat label hebben.
+
+:::steps
+### De incidenten labelen
+
+Wie het incident meldt, kan het label kiezen, of een regel voegt het toe: onder **Incidenten → Regels → Labelregels** kan een regel letten op de titel van een incident, de ernst, de monitoren, hun labels of hun **Monitortype**. Zie [Label- en eigenaarsregels](/docs/configuration/label-and-owner-rules).
+
+### De status het label geven
+
+Ga naar **Incidenten → Instellingen → Statussen en ernst → Status incident** en bewerk de status. Kies onder **Meer velden** het label bij **Alleen voor incidenten met deze labels**; van meerdere labels heeft een incident er maar één nodig. De lijst toont nu de kolom **Aangeboden bij** met de labels van elke status, of **Alle incidenten** bij een status zonder label.
+:::
+
+Bij een incident zonder het label wordt de status niet meer aangeboden: niet door de knoppen en de voortgangsbalk op zijn pagina, niet door **Status wijzigen** in de lijst, niet op zijn tijdlijn, en ook niet in Slack, Microsoft Teams, Mattermost of de mobiele app. Een bulkwijziging laat zo'n incident zoals het is en zegt waarom. Als je een incident meldt, biedt **Initiële status** de status aan zodra je het label hebt gekozen.
+
+- **De ingebouwde statussen zijn er voor elk incident.** Bevestigen en oplossen, met de hand of automatisch, werken vanuit elke status.
+- **Een incident blijft in de status waarin het staat**, ook als het het label verliest, en gaat van daaruit verder.
+- **Filters tonen nog steeds elke status**, zodat je de incidenten in elk ervan kunt vinden.
+- **Een episode gaat uit van haar eigen labels**, die een regel op het tabblad **Episoderegels** kan toevoegen. Haar incidenten gaan met haar mee, welke labels ze ook hebben.
+- **Verwijder je het label**, dan verdwijnt het ook van de status. Een status die zonder labels achterblijft, wordt weer bij elk incident aangeboden.
+- **Labels bepalen wat er wordt aangeboden, niet wat er is toegestaan.** De API, Terraform en workflows kunnen een incident naar elke latere status zetten. In de API zijn de labels het veld `onlyForLabels` van de status.
 
 ## De volgorde is een echte beperking, geen weergavevoorkeur
 
@@ -223,6 +247,7 @@ Een incident is bevestigd vanaf het moment dat het in je bevestigde status komt,
 - **De SLA wordt als beantwoord gemarkeerd**, bij de eerste zo'n verplaatsing; verder gaan door latere statussen houdt dat tijdstip.
 - **De tijd tot bevestiging loopt tot die eerste verplaatsing** — de statistiektegel op het **Overzicht** van het incident, de metriek **Time to Acknowledge**, een meting die eindigt wanneer **Het incident wordt bevestigd**, en de MTTA in de samenvattingen in Slack en Microsoft Teams. Een incident dat rechtstreeks van **Geïdentificeerd** naar **Investigating** ging, werd toen bevestigd; een incident dat meteen werd opgelost, werd bevestigd toen het werd opgelost.
 - **Een filter Bevestigd** — op de widget met een incidentenlijst van een dashboard bijvoorbeeld — toont de incidenten in je bevestigde status en in elke latere status, tot aan opgelost.
+- **De incidentenlijst zegt wie het bevestigde**, in de kolom **Bevestigd door** of, waar de lijst daar geen plaats voor heeft, onder de status van het incident: wie die eerste verplaatsing deed, vanuit het dashboard, de mobiele app, een oproep, Slack of Microsoft Teams. Een API-sleutel, een workflow of OneUptime zelf wordt als zodanig genoemd. Een incident dat werd opgelost voordat iemand het bevestigde, noemt de persoon die het oploste, of niemand als het geen persoon was, en een dat weer open is, noemt niemand. Het filter **Bevestigd door** boven de lijst vindt de incidenten die één persoon bevestigde.
 
 Waarschuwingen en episodes volgen dezelfde regel, met je waarschuwingsstatussen.
 

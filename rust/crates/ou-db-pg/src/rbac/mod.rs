@@ -16,9 +16,9 @@ use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
     is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
-    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
-    ParentAccessRule, ParentListRule, SYSTEM_SERVER_OWNED_COLUMNS,
+    operational_wildcard_for, other_parent_rule, parent_access_rule, parent_list_rule,
+    target_table_of, BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry,
+    OwnerTableRegistry, ParentAccessRule, ParentListRule, SYSTEM_SERVER_OWNED_COLUMNS,
 };
 use crate::owned_scope::{
     narrows_records, owned_records_condition, owned_through, ABOUT_THE_PROJECT,
@@ -656,6 +656,45 @@ fn parent_condition(
         return Some(ScopePredicate::Or(vec![naming_none, on_parent]));
     }
     Some(on_parent)
+}
+
+/// Whether a caller holding `held` reads any record of `kind`: its read, and no block on all of it.
+fn reads_some_of(kind: &PgTableDescriptor, held: &HeldPermissions) -> bool {
+    let readers = kind.read_permissions();
+    let wildcard = operational_wildcard_for(kind, DatabaseRequestType::Read);
+    held.block_clause(readers).is_none() && held.is_granted_any(readers, wildcard)
+}
+
+/// What the reads of the two records a row may belong to leave of a table's rows (`other` is its
+/// `other_parent_rule`): of a row that names no such record, what `on_parent` does, its parent's;
+/// of one that does, whatever `of_other` leaves of those records - none of them, when the caller
+/// reads none.
+fn on_either_parent(
+    other: &ParentAccessRule,
+    on_parent: Option<ScopePredicate>,
+    of_other: Option<Vec<ScopePredicate>>,
+) -> Option<ScopePredicate> {
+    let key = &other.parent_fk_column;
+    let reads_every_other = of_other.as_ref().is_some_and(Vec::is_empty);
+    if on_parent.is_none() && reads_every_other {
+        return None;
+    }
+    let naming_no_other = ScopePredicate::AllColumnsNull(vec![key.clone()]);
+    let under_parent = match on_parent {
+        Some(on_parent) => ScopePredicate::And(vec![naming_no_other, on_parent]),
+        None => naming_no_other,
+    };
+    Some(match of_other {
+        Some(parent_predicates) => ScopePredicate::Or(vec![
+            under_parent,
+            ScopePredicate::ParentReadable {
+                child_fk_column: key.clone(),
+                parent_table: other.parent_table.clone(),
+                parent_predicates,
+            },
+        ]),
+        None => under_parent,
+    })
 }
 
 /// Whether `predicate` is what a block with labels leaves in (`blocked_label_predicates`).

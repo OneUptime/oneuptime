@@ -96,6 +96,7 @@ O próprio OneUptime acrescenta `/v1/traces`, `/v1/metrics` e `/v1/logs` ao endp
 | — | `openTelemetryExporter.existingSecret.name` | Um Secret seu que guarda os cabeçalhos, para que nenhuma especificação de pod os guarde |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` para um projeto do OneUptime; vazio, totais acumulados, para o Prometheus e a maioria dos outros backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | A fração de requisições, tarefas e execuções agendadas cujos traces são enviados, de `0` a `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` indica o fluxo de trabalho nas métricas das execuções de fluxos de trabalho, com `workflow.id` e `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | A porta do endpoint do Prometheus: veja [Prometheus e Grafana](#prometheus-e-grafana) |
 
 ## Para onde enviar
@@ -334,7 +335,7 @@ Ele lê `up`, que o Prometheus registra a cada coleta, então um projeto do OneU
 
 Cada métrica que o OneUptime registra sobre si mesmo, pelo que ela mede. Os nomes são os do OpenTelemetry; na coleta, um `.` vira `_`, como em [Prometheus e Grafana](#prometheus-e-grafana). Um contador só cresce: leia a taxa dele. Um histograma conta valores em buckets: leia os percentis dele. Um gauge, e um contador up-down, é um valor como ele está agora; no formato do Prometheus, um contador up-down é um gauge.
 
-Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão de uma rota, nunca uma pessoa ou um registro. As exceções são `oneuptime.telemetry.ingest.dropped.count`, que indica o projeto e o filtro de descarte, e as métricas de notificação, que indicam um canal personalizado. Cada métrica também leva os atributos do próprio serviço: `service.name`, e no Kubernetes o pod, o namespace e o nó dele.
+Cada atributo guarda um de poucos valores, como o nome de uma fila ou o padrão de uma rota, nunca uma pessoa ou um registro. As exceções são `oneuptime.telemetry.ingest.dropped.count`, que indica o projeto e o filtro de descarte, e as métricas de notificação, que indicam um canal personalizado. Enquanto `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` for `true`, as métricas das execuções de fluxos de trabalho indicam também o fluxo de trabalho, então contêm os nomes dos fluxos de trabalho de todos os projetos deste OneUptime, com uma série para cada um. Cada métrica também leva os atributos do próprio serviço: `service.name`, e no Kubernetes o pod, o namespace e o nó dele.
 
 Uma métrica aparece quando o OneUptime a registra pela primeira vez: a de uma sonda só nas sondas, e a de uma tarefa quando uma tarefa roda.
 
@@ -575,8 +576,8 @@ Esta versão registra as páginas conectadas e o que elas acompanham, as solicit
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode` | Execuções de fluxos de trabalho, por `outcome` e `mode` |
-| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode` | Quanto tempo cada execução levou |
+| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Execuções de fluxos de trabalho, por `outcome` e `mode`, e por fluxo de trabalho quando [ativado](#as-configurações) |
+| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Quanto tempo cada execução levou |
 | `oneuptime.workflow.component.count` | Contador | `1` | `workflow.component.id`, `outcome` | Componentes de fluxos de trabalho executados, por `workflow.component.id` e `outcome` |
 | `oneuptime.workflow.component.duration` | Histograma | `ms` | `workflow.component.id`, `outcome` | Quanto tempo cada um levou |
 | `oneuptime.runbook.execution.count` | Contador | `1` | `outcome` | Execuções de runbooks, por `outcome` |

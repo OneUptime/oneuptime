@@ -320,7 +320,9 @@ const DataObservabilityOverviewPage: FunctionComponent<
       <OverviewNeedsAttention
         items={overview.attention}
         totalCount={overview.attentionCount}
+        dismissedCount={overview.dismissedAttentionCount}
         stores={overview.stores}
+        onChanged={readAgain}
       />
 
       {/*

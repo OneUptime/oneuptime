@@ -31,14 +31,17 @@ import {
 import {
   UserOverridePolicy,
   fetchUserOverrideAddAccess,
-  getDistinctPolicies,
   getShiftPolicies,
 } from "../UserOverrides/UserOverridePolicies";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import { HeldPermissions } from "Common/Types/HeldPermissions";
 import IconProp from "Common/Types/Icon/IconProp";
-import { UserOverrideAddAccess } from "Common/Types/OnCallDutyPolicy/UserOverrideAddAccess";
+import { MaterializedShiftJson } from "Common/Types/OnCallDutyPolicy/MaterializedShift";
+import {
+  UserOverrideAddAccess,
+  UserOverrideAddAccessRequest,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideAddAccess";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import { FeedClock, getFeedClock } from "Common/UI/Components/Feed/FeedTime";
@@ -59,9 +62,8 @@ import React, {
 } from "react";
 
 // What Get cover asks the server about one project: see getCoverQuestions.
-export interface CoverQuestion {
+export interface CoverQuestion extends UserOverrideAddAccessRequest {
   projectId: string;
-  onCallDutyPolicyIds: Array<string>;
   // The question as one string: an answer is kept by it.
   key: string;
 }
@@ -69,11 +71,11 @@ export interface CoverQuestion {
 /*
  * The questions Get cover asks the server (UserOverridePolicies): for each
  * project where the reader's permission to add overrides covers only some
- * policies, which of the policies that page through their shifts there
- * they may cover - the shifts Get cover would add a global override for,
- * with time left to cover. One question per project, about every such
- * policy at once; none for a project this browser has no permissions of
- * yet, where Get cover links as before.
+ * schedules and policies, which of the schedules their shifts there are on -
+ * those with time left to cover - and of the policies that page through
+ * them. One question per project, about all of them at once; none for a
+ * project this browser has no permissions of yet, where Get cover links as
+ * before.
  */
 export const getCoverQuestions: (
   spans: Array<UpcomingShiftSpan>,
@@ -82,13 +84,13 @@ export const getCoverQuestions: (
   spans: Array<UpcomingShiftSpan>,
   now: Date,
 ): Array<CoverQuestion> => {
-  const policiesByProject: Map<string, Array<UserOverridePolicy>> = new Map<
+  const spansByProject: Map<string, Array<UpcomingShiftSpan>> = new Map<
     string,
-    Array<UserOverridePolicy>
+    Array<UpcomingShiftSpan>
   >();
 
   for (const span of spans) {
-    if (span.policyVariant || !getCoverWindowForSpan(span, now)) {
+    if (!getCoverWindowForSpan(span, now)) {
       continue;
     }
 
@@ -103,31 +105,44 @@ export const getCoverQuestions: (
       continue;
     }
 
-    policiesByProject.set(span.projectId, [
-      ...(policiesByProject.get(span.projectId) || []),
-      ...getShiftPolicies(span.shifts),
+    spansByProject.set(span.projectId, [
+      ...(spansByProject.get(span.projectId) || []),
+      span,
     ]);
   }
 
-  const questions: Array<CoverQuestion> = [];
+  return Array.from(spansByProject.entries()).map(
+    ([projectId, asked]: [string, Array<UpcomingShiftSpan>]): CoverQuestion => {
+      const onCallDutyPolicyScheduleIds: Array<string> = Array.from(
+        new Set<string>(
+          asked.map((span: UpcomingShiftSpan): string => {
+            return span.scheduleId;
+          }),
+        ),
+      ).sort();
 
-  for (const [projectId, policies] of policiesByProject) {
-    const onCallDutyPolicyIds: Array<string> = getDistinctPolicies(policies)
-      .map((policy: UserOverridePolicy): string => {
-        return policy.id;
-      })
-      .sort();
+      const onCallDutyPolicyIds: Array<string> = getShiftPolicies(
+        asked.flatMap(
+          (span: UpcomingShiftSpan): Array<MaterializedShiftJson> => {
+            return span.shifts;
+          },
+        ),
+      )
+        .map((policy: UserOverridePolicy): string => {
+          return policy.id;
+        })
+        .sort();
 
-    if (onCallDutyPolicyIds.length > 0) {
-      questions.push({
+      return {
         projectId: projectId,
+        onCallDutyPolicyScheduleIds: onCallDutyPolicyScheduleIds,
         onCallDutyPolicyIds: onCallDutyPolicyIds,
-        key: `${projectId}:${onCallDutyPolicyIds.join(",")}`,
-      });
-    }
-  }
-
-  return questions;
+        key: [projectId, onCallDutyPolicyScheduleIds, onCallDutyPolicyIds].join(
+          ":",
+        ),
+      };
+    },
+  );
 };
 
 /*
@@ -262,10 +277,10 @@ const UpcomingShiftsCard: FunctionComponent<ComponentProps> = (
   const showProjectNames: boolean = shouldShowProjectNames(spans);
 
   /*
-   * Get cover for a reader whose permission covers only some policies: the
-   * server's answers, by question (getCoverQuestions). Each question is
-   * asked once; a question that failed is answered with nothing, and Get
-   * cover stays locked there.
+   * Get cover for a reader whose permission covers only some schedules and
+   * policies: the server's answers, by question (getCoverQuestions). Each
+   * question is asked once; a question that failed is answered with nothing,
+   * and Get cover stays locked there.
    */
   const coverQuestions: Array<CoverQuestion> = getCoverQuestions(spans, now);
 
@@ -314,16 +329,17 @@ const UpcomingShiftsCard: FunctionComponent<ComponentProps> = (
 
       askedCoverQuestions.current.add(question.key);
 
-      fetchUserOverrideAddAccess({
-        projectId: question.projectId,
-        onCallDutyPolicyIds: question.onCallDutyPolicyIds,
-      })
+      fetchUserOverrideAddAccess(question)
         .then((access: UserOverrideAddAccess) => {
           keepAnswer(question.key, access);
         })
         .catch(() => {
           // Not knowing which, Get cover offers none there: it stays locked.
-          keepAnswer(question.key, { global: false, onCallDutyPolicyIds: [] });
+          keepAnswer(question.key, {
+            global: false,
+            onCallDutyPolicyIds: [],
+            onCallDutyPolicyScheduleIds: [],
+          });
         });
     }
   }, [coverQuestionsKey]);

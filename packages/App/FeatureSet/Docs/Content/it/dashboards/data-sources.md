@@ -79,7 +79,7 @@ Modifica una dashboard, fai clic su **Aggiungi widget** e scegli un widget del g
 - Scegli l'**Origine dati** e scrivi la **Query**. L'editor indica il linguaggio di query e mostra un esempio per il tipo.
 - In un grafico, **Aggiungi query** sovrappone altre query sugli stessi assi, e **Legend (optional)** dà un nome a ogni serie a partire dalle sue etichette: `{{instance}} — errors` scrive davanti l'etichetta `instance` della serie.
 - In un valore o in un indicatore, **Riduci** trasforma i punti in un solo numero: l'ultimo valore (il predefinito), il primo, la media, la somma, il minimo o il massimo. **Unità** aggiunge un suffisso, e scala le unità note: `Bytes` si legge come 1.5 MB, `ms` come 2.4 s.
-- In una tabella funziona qualsiasi query di sola lettura, e le sue righe appaiono così come arrivano.
+- In una tabella funziona qualsiasi query di sola lettura, e le sue righe appaiono così come arrivano. In **Colonne**, deseleziona una colonna per nasconderla, trascina le colonne nell'ordine che vuoi e aprine una per darle un nome, per impostare i decimali e l'unità dei suoi numeri, o per colorarla in base a soglie o [mappature dei valori](/docs/dashboards/widgets#mappature-dei-valori). Una colonna nascosta continua a ordinare le righe. Una nuova tabella nasconde la colonna `timestamp` di una query PromQL, che è uguale in ogni riga.
 
 ## Scrivere una query
 

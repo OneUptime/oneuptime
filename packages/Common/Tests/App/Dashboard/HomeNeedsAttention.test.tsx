@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-products-first-page
 import {
   afterEach,
   beforeEach,
@@ -7,7 +8,13 @@ import {
   test,
 } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as fs from "fs";
 import * as path from "path";
 import * as React from "react";
@@ -17,7 +24,8 @@ import { MemoryRouter } from "react-router-dom";
  * Home's "Needs attention" card (Components/Home/NeedsAttention.tsx): what is
  * open in the project, by name - the incidents, alerts, monitors that are
  * not operational, SLOs whose budget is burning and maintenance in progress
- * - each row opening its record, each kind with "View all" into its list.
+ * - each row opening its record, each kind with "View all" into its list,
+ * and whose each row is.
  *
  * The card draws what Home's batch read (HomeOverviewData); here it is handed
  * that data directly, as real model instances. react-i18next answers from the
@@ -80,6 +88,7 @@ jest.mock("../../../UI/Utils/Project", () => {
 import {
   HomeList,
   HomeOverviewData,
+  HomeRowWhose,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeOverviewData";
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HomeRowCard";
 import NeedsAttention, {
@@ -90,10 +99,13 @@ import NeedsAttention, {
   AttentionGroupKey,
   CENTERED_STATE_CLASS_NAME,
   getAttentionGroups,
+  NEEDS_ATTENTION_DESCRIPTION,
+  NEEDS_ATTENTION_TITLE,
   NOTHING_MONITORED_DESCRIPTION,
   NOTHING_MONITORED_TITLE,
   UNAVAILABLE_DESCRIPTION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/NeedsAttention";
+import { OWNERS_CLEAR_HEADLINE } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/ProjectHealth";
 import {
   COULD_NOT_LOAD_THIS_LIST,
   toHeadline,
@@ -111,6 +123,7 @@ import {
   TABLET_WIDTH_IN_PX,
   WIDE_DESKTOP_WIDTH_IN_PX,
 } from "../../ResponsiveVisibility";
+import { ResourceOwnerEntry } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerEntry";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
@@ -130,7 +143,9 @@ import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePri
 import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
 import SecurityPlaybookRun from "../../../Models/DatabaseModels/SecurityPlaybookRun";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import Team from "../../../Models/DatabaseModels/Team";
 import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import User from "../../../Models/DatabaseModels/User";
 import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import Color from "../../../Types/Color";
@@ -331,7 +346,8 @@ function linkOf(element: HTMLElement): string {
 
 /*
  * The query of an address, read the way the list it opens reads it: each
- * parameter's value decoded and parsed. Nothing, when there is none.
+ * parameter's value decoded and parsed, but for the word that asks for the
+ * whole list. Nothing, when there is none.
  */
 function listStateIn(href: string): Record<string, unknown> | null {
   const query: string = href.includes("?") ? href.split("?")[1]! : "";
@@ -344,10 +360,18 @@ function listStateIn(href: string): Record<string, unknown> | null {
 
   return Object.fromEntries(
     names.map((name: string): [string, unknown] => {
-      return [name, JSON.parse(params.get(name) || "null")];
+      return [
+        name,
+        name === "filters"
+          ? params.get(name)
+          : JSON.parse(params.get(name) || "null"),
+      ];
     }),
   );
 }
+
+// A list that remembers its reader's filters is asked for whole (#16266).
+const WHOLE_LIST: Record<string, unknown> = { filters: "none" };
 
 // The SLOs list's chips that show the SLOs at risk, as its bar reads them.
 const SLOS_AT_RISK_STATE: Record<string, unknown> = {
@@ -414,35 +438,47 @@ describe("the groups", () => {
   test("each kind says its total and opens its full list, in its own product", () => {
     renderCard(busy());
 
-    const expected: Array<[AttentionGroupKey, string, PageMap, string]> = [
+    const expected: Array<
+      [
+        AttentionGroupKey,
+        string,
+        PageMap,
+        string,
+        Record<string, unknown> | null,
+      ]
+    > = [
       [
         AttentionGroupKey.Incidents,
         "2",
         PageMap.UNRESOLVED_INCIDENTS,
         "incidents/unresolved",
+        WHOLE_LIST,
       ],
       [
         AttentionGroupKey.Alerts,
         "1",
         PageMap.UNRESOLVED_ALERTS,
         "alerts/unresolved",
+        WHOLE_LIST,
       ],
       [
         AttentionGroupKey.Monitors,
         "1",
         PageMap.MONITORS_INOPERATIONAL,
         "monitors/inoperational",
+        WHOLE_LIST,
       ],
-      [AttentionGroupKey.Slos, "2", PageMap.SLOS, "slos"],
+      [AttentionGroupKey.Slos, "2", PageMap.SLOS, "slos", SLOS_AT_RISK_STATE],
       [
         AttentionGroupKey.Maintenance,
         "1",
         PageMap.ONGOING_SCHEDULED_MAINTENANCE_EVENTS,
         "scheduled-maintenance-events/ongoing",
+        null,
       ],
     ];
 
-    for (const [key, count, pageMap, address] of expected) {
+    for (const [key, count, pageMap, address, state] of expected) {
       expect(
         screen.getByTestId(`home-attention-group-${key}-count`),
       ).toHaveTextContent(count);
@@ -456,10 +492,7 @@ describe("the groups", () => {
       expect(href.split("?")[0]).toBe(routeOf(pageMap));
       expect(href.split("?")[0]).toBe(`/dashboard/${PROJECT_ID}/${address}`);
       expect(href).not.toContain("/home");
-      expect({ key, state: listStateIn(href) }).toEqual({
-        key,
-        state: key === AttentionGroupKey.Slos ? SLOS_AT_RISK_STATE : null,
-      });
+      expect({ key, state: listStateIn(href) }).toEqual({ key, state });
     }
   });
 
@@ -484,28 +517,28 @@ describe("the groups", () => {
     ).toHaveTextContent("View all 9");
   });
 
-  test("the total open counts problems, not planned maintenance", () => {
+  /*
+   * The card's header said "6 open" in red, right above "All 7": it left the
+   * planned maintenance out, which nobody could tell, so it read as a wrong
+   * count. The filters and the groups say every number, and the strip above.
+   */
+  test("the one total is All's, of every kind listed: the header has no other", () => {
     renderCard(busy());
 
-    // 2 incidents + 1 alert + 1 monitor + 2 SLOs; the maintenance is planned.
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "6 open",
-    );
-  });
-
-  test("maintenance alone shows no open count", () => {
-    renderCard(
-      overview({
-        ongoingMaintenance: list([
-          maintenance(1, "Database failover drill", fromNow(40 * MINUTE)),
-        ]),
-      }),
+    // 2 incidents + 1 alert + 1 monitor + 2 SLOs + 1 maintenance.
+    expect(screen.getByTestId("home-attention-filter-all").textContent).toBe(
+      "All7",
     );
 
-    expect(
-      screen.getByTestId("home-attention-group-maintenance"),
-    ).toBeVisible();
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
+    const filters: string = screen.getByTestId("home-attention-filters")
+      .textContent as string;
+    const [header]: Array<string> = (
+      screen.getByTestId("home-needs-attention").textContent as string
+    ).split(filters);
+
+    expect(header).toBe(
+      `${NEEDS_ATTENTION_TITLE}${NEEDS_ATTENTION_DESCRIPTION}`,
+    );
   });
 });
 
@@ -621,6 +654,384 @@ describe("the rows", () => {
   });
 });
 
+describe("whose each row is, and whether somebody is on it (#16255)", () => {
+  const MAYA: ResourceOwnerEntry = {
+    kind: "user",
+    user: Object.assign(new User(), {
+      _id: id(9001),
+      name: "Maya Chen",
+      email: "maya@acme-commerce.example",
+    }),
+  };
+  const PLATFORM: ResourceOwnerEntry = {
+    kind: "team",
+    team: Object.assign(new Team(), { _id: id(9002), name: "Platform" }),
+  };
+
+  // One open incident, whose it is as given.
+  function renderIncident(
+    whose: HomeRowWhose | undefined,
+    isCreatedState?: boolean | undefined,
+  ): HTMLElement {
+    const open: Incident = incident({
+      number: 1042,
+      title: "Checkout API returning 503 errors",
+      state: isCreatedState ? "Created" : "Acknowledged",
+    });
+    open.currentIncidentState!.isCreatedState = isCreatedState as boolean;
+
+    renderCard(
+      overview({
+        activeIncidents: {
+          items: [open],
+          count: 1,
+          whose: whose ? { [id(1042)]: whose } : undefined,
+        },
+      }),
+    );
+
+    return rowsOf(AttentionGroupKey.Incidents)[0]!;
+  }
+
+  function titleOf(row: HTMLElement): HTMLElement {
+    return within(row).getByText("Checkout API returning 503 errors");
+  }
+
+  // The bar at the row's edge, in its severity's colour.
+  function barOf(row: HTMLElement): Element {
+    return row.querySelector("[data-ou-pill-dot]")!;
+  }
+
+  test("its owner by name, and how many more there are, each named under the pointer", () => {
+    const row: HTMLElement = renderIncident({
+      owners: [MAYA, PLATFORM],
+      isYours: false,
+    });
+    const owner: HTMLElement = within(row).getByTestId(
+      "home-attention-row-owner",
+    );
+
+    expect(within(owner).getByText("Maya Chen")).toBeInTheDocument();
+    expect(within(owner).getByText("+1")).toBeInTheDocument();
+    expect(owner).toHaveAttribute("title", "Maya Chen, Platform");
+    // Read aloud as a sentence, once.
+    expect(within(owner).getByText("Owned by Maya Chen, Platform")).toHaveClass(
+      "sr-only",
+    );
+    expect(
+      within(owner).getByText("Maya Chen").closest("[aria-hidden]"),
+    ).not.toBeNull();
+  });
+
+  test("a team by its name, and nothing after a single owner", () => {
+    const row: HTMLElement = renderIncident({
+      owners: [PLATFORM],
+      isYours: false,
+    });
+    const owner: HTMLElement = within(row).getByTestId(
+      "home-attention-row-owner",
+    );
+
+    expect(within(owner).getByText("Platform")).toBeInTheDocument();
+    expect(owner.textContent).not.toContain("+");
+  });
+
+  test("a row nobody owns says so", () => {
+    const row: HTMLElement = renderIncident({ owners: [], isYours: false });
+
+    expect(
+      within(row).getByTestId("home-attention-row-owner"),
+    ).toHaveTextContent("No owner");
+  });
+
+  test("owners the reader may not see are not told as none", () => {
+    for (const whose of [undefined, { isYours: false }]) {
+      const row: HTMLElement = renderIncident(whose);
+
+      expect(
+        within(row).queryByTestId("home-attention-row-owner"),
+      ).not.toBeInTheDocument();
+      expect(row).not.toHaveTextContent("No owner");
+      cleanup();
+    }
+  });
+
+  test("Yours marks what its reader answers for, and nothing else", () => {
+    const theirs: HTMLElement = renderIncident({
+      owners: [MAYA],
+      isYours: true,
+    });
+
+    expect(
+      within(theirs).getByTestId("home-attention-row-yours"),
+    ).toHaveTextContent("Yours");
+
+    cleanup();
+
+    const others: HTMLElement = renderIncident({
+      owners: [PLATFORM],
+      isYours: false,
+    });
+
+    expect(
+      within(others).queryByTestId("home-attention-row-yours"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("what nobody is on stands out, and what somebody is on steps back", () => {
+    const waiting: HTMLElement = renderIncident(undefined, true);
+
+    expect(titleOf(waiting)).toHaveClass("font-semibold", "text-gray-900");
+    expect(barOf(waiting)).not.toHaveClass("opacity-40");
+    // In words too, never by its look alone.
+    expect(
+      within(waiting).getByTestId("home-attention-row-pill"),
+    ).toHaveTextContent("Created");
+
+    cleanup();
+
+    const pickedUp: HTMLElement = renderIncident(undefined, false);
+
+    expect(titleOf(pickedUp)).toHaveClass("text-gray-600");
+    expect(titleOf(pickedUp)).not.toHaveClass("font-semibold");
+    expect(barOf(pickedUp)).toHaveClass("opacity-40");
+    expect(
+      within(pickedUp).getByTestId("home-attention-row-pill"),
+    ).toHaveTextContent("Acknowledged");
+  });
+
+  test("a state that does not say is not drawn as picked up", () => {
+    const row: HTMLElement = renderIncident(undefined, undefined);
+
+    expect(titleOf(row)).toHaveClass("font-medium", "text-gray-900");
+    expect(barOf(row)).not.toHaveClass("opacity-40");
+  });
+
+  test("what nobody acknowledges - a monitor, an SLO, maintenance - has its owner and no such look", () => {
+    const checkout: Monitor = monitor(1, "Checkout API", "Offline");
+    const availability: ServiceLevelObjective = slo(
+      1,
+      "Checkout availability",
+      SloStatus.AtRisk,
+      18,
+    );
+    const drill: ScheduledMaintenance = maintenance(
+      1,
+      "Database failover drill",
+      undefined,
+    );
+
+    renderCard(
+      overview({
+        notOperationalMonitors: {
+          items: [checkout],
+          count: 1,
+          whose: { [checkout._id!]: { owners: [MAYA], isYours: true } },
+        },
+        slosNeedingAttention: {
+          items: [availability],
+          count: 1,
+          whose: { [availability._id!]: { owners: [], isYours: false } },
+        },
+        ongoingMaintenance: {
+          items: [drill],
+          count: 1,
+          whose: { [drill._id!]: { owners: [PLATFORM], isYours: false } },
+        },
+      }),
+    );
+
+    for (const [key, title, owner, isYours] of [
+      [AttentionGroupKey.Monitors, "Checkout API", "Maya Chen", true],
+      [AttentionGroupKey.Slos, "Checkout availability", "No owner", false],
+      [
+        AttentionGroupKey.Maintenance,
+        "Database failover drill",
+        "Platform",
+        false,
+      ],
+    ] as Array<[AttentionGroupKey, string, string, boolean]>) {
+      const row: HTMLElement = rowsOf(key)[0]!;
+
+      expect(within(row).getByText(title)).toHaveClass("font-medium");
+      expect(
+        within(row).getByTestId("home-attention-row-owner"),
+      ).toHaveTextContent(owner);
+      expect(
+        Boolean(within(row).queryByTestId("home-attention-row-yours")),
+      ).toBe(isYours);
+    }
+  });
+
+  test("the row stays one link: nothing in it is pressed on its own", () => {
+    const row: HTMLElement = renderIncident(
+      { owners: [MAYA, PLATFORM], isYours: true },
+      true,
+    );
+
+    expect(linkOf(row)).toBe(routeOf(PageMap.INCIDENT_VIEW, id(1042)));
+    expect(
+      row.closest("a")!.querySelectorAll("a, button, [tabindex], [role]"),
+    ).toHaveLength(0);
+  });
+
+  test("in the reader's own words", () => {
+    activeLocale = DE;
+
+    const row: HTMLElement = renderIncident({
+      owners: [MAYA, PLATFORM],
+      isYours: true,
+    });
+
+    expect(
+      within(row).getByTestId("home-attention-row-yours"),
+    ).toHaveTextContent("Für Sie");
+    expect(
+      within(row).getByText("Eigentümer: Maya Chen, Platform"),
+    ).toBeInTheDocument();
+
+    cleanup();
+
+    expect(renderIncident({ owners: [], isYours: false })).toHaveTextContent(
+      "Kein Eigentümer",
+    );
+
+    activeLocale = EN;
+  });
+});
+
+/*
+ * The kind picked above the list is kept in Home's address beside the Owner
+ * chip, so that a reload, Back and Home's own memory bring it back (#16266).
+ */
+describe("the kind picked above the list (#16266)", () => {
+  const HOME_PATH: string = `/dashboard/${PROJECT_ID}/home/`;
+
+  function Card(props: { data: HomeOverviewData | null }): React.ReactElement {
+    return (
+      <MemoryRouter>
+        <NeedsAttention
+          data={props.data}
+          isLoading={props.data === null}
+          now={NOW}
+        />
+      </MemoryRouter>
+    );
+  }
+
+  function openHome(
+    query: string,
+    data: HomeOverviewData | null,
+  ): (next: HomeOverviewData | null) => void {
+    window.history.replaceState(null, "", `${HOME_PATH}${query}`);
+    const { rerender } = render(<Card data={data} />);
+
+    return (next: HomeOverviewData | null): void => {
+      rerender(<Card data={next} />);
+    };
+  }
+
+  function pickKind(key: AttentionGroupKey | "all"): void {
+    fireEvent.click(screen.getByTestId(`home-attention-filter-${key}`));
+  }
+
+  function listedKinds(): Array<AttentionGroupKey> {
+    return Object.values(AttentionGroupKey).filter(
+      (key: AttentionGroupKey): boolean => {
+        return rowsOf(key).length > 0;
+      },
+    );
+  }
+
+  const EVERY_KIND: Array<AttentionGroupKey> = [
+    AttentionGroupKey.Incidents,
+    AttentionGroupKey.Alerts,
+    AttentionGroupKey.Monitors,
+    AttentionGroupKey.Slos,
+    AttentionGroupKey.Maintenance,
+  ];
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  test("goes into the address, and All takes it out again", () => {
+    openHome("?home-facets=%7B%7D", busy());
+    expect(listedKinds()).toEqual(EVERY_KIND);
+
+    pickKind(AttentionGroupKey.Alerts);
+    expect(listedKinds()).toEqual([AttentionGroupKey.Alerts]);
+    expect(window.location.search).toBe("?home-facets=%7B%7D&attention=alerts");
+
+    pickKind("all");
+    expect(listedKinds()).toEqual(EVERY_KIND);
+    expect(window.location.search).toBe("?home-facets=%7B%7D");
+  });
+
+  test("Home opens on the kind its address names, with its chip pressed", () => {
+    openHome("?attention=alerts", busy());
+
+    expect(listedKinds()).toEqual([AttentionGroupKey.Alerts]);
+    expect(screen.getByTestId("home-attention-filter-alerts")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  test("a kind nobody has heard of is every kind", () => {
+    openHome("?attention=everything", busy());
+
+    expect(listedKinds()).toEqual(EVERY_KIND);
+  });
+
+  test("with none of the kind open any more, every kind is listed, and stays so until one is picked", () => {
+    const withoutAlerts: HomeOverviewData = {
+      ...busy(),
+      activeAlerts: list<Alert>([]),
+    };
+    const update: (next: HomeOverviewData | null) => void = openHome(
+      "?attention=alerts",
+      null,
+    );
+    // Nobody knows yet that there is none.
+    expect(window.location.search).toBe("?attention=alerts");
+
+    update(withoutAlerts);
+    expect(listedKinds()).toContain(AttentionGroupKey.Incidents);
+    expect(window.location.search).toBe("");
+
+    // The next alert to open does not take the incidents off the list.
+    update(busy());
+    expect(listedKinds()).toEqual(EVERY_KIND);
+  });
+
+  test("a kind that is read after the rest is waited for", () => {
+    const exception: TelemetryException = Object.assign(
+      new TelemetryException(),
+      { _id: id(104), exceptionType: "TypeError", lastSeenAt: ago(MINUTE) },
+    );
+    const update: (next: HomeOverviewData | null) => void = openHome(
+      "?attention=exceptions",
+      busy(),
+    );
+    expect(window.location.search).toBe("?attention=exceptions");
+
+    update({
+      ...busy(),
+      unresolvedExceptions: { items: [exception], count: 1 },
+    });
+    expect(listedKinds()).toEqual([AttentionGroupKey.Exceptions]);
+
+    cleanup();
+    openHome("?attention=exceptions", {
+      ...busy(),
+      unresolvedExceptions: { items: [], count: 0 },
+    });
+    expect(listedKinds()).toEqual(EVERY_KIND);
+    expect(window.location.search).toBe("");
+  });
+});
+
 describe("nothing open", () => {
   /*
    * Each state with nothing to list is the product's empty state - the one
@@ -652,7 +1063,6 @@ describe("nothing open", () => {
         .getByTestId("home-attention-empty-state-illustration")
         .querySelector("[data-icon]"),
     ).toHaveAttribute("data-icon", IconProp.CheckCircle);
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
     expect(screen.queryByTestId("home-attention-groups")).toBeNull();
   });
 
@@ -679,6 +1089,35 @@ describe("nothing open", () => {
     expect(empty).not.toHaveTextContent(ALL_CLEAR_TITLE);
     // Nothing to create from here: the checklist and Create do that.
     expect(within(empty).queryByRole("button")).toBeNull();
+  });
+
+  test("filtered by owner: nothing matches, and the filter is cleared right there (#16266)", () => {
+    let cleared: number = 0;
+
+    render(
+      <MemoryRouter>
+        <NeedsAttention
+          data={overview()}
+          isLoading={false}
+          now={NOW}
+          isFilteredByOwner={true}
+          onClearOwnerFilter={() => {
+            cleared++;
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    const empty: HTMLElement = screen.getByTestId("home-attention-empty");
+
+    expect(empty).toHaveTextContent(OWNERS_CLEAR_HEADLINE);
+    // Never as if all were well: other teams' work is not listed.
+    expect(empty).not.toHaveTextContent(ALL_CLEAR_TITLE);
+
+    fireEvent.click(
+      within(empty).getByRole("button", { name: "Clear Filters" }),
+    );
+    expect(cleared).toBe(1);
   });
 
   test("while loading, placeholders", () => {
@@ -1129,10 +1568,6 @@ describe("the project's setup (Setup health, #6812)", () => {
       incidents.compareDocumentPosition(setup) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // The open count counts problems, never the setup.
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "1 open",
-    );
   });
 
   test("one thing is said in the singular", () => {
@@ -1152,7 +1587,6 @@ describe("the project's setup (Setup health, #6812)", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId("home-attention-empty")).toBeNull();
     expect(screen.queryByText(ALL_CLEAR_TITLE)).toBeNull();
-    expect(screen.queryByTestId("home-attention-total")).toBeNull();
   });
 
   test.each([
@@ -1330,8 +1764,8 @@ describe("product-aware empty state and non-monitor signals (#11668)", () => {
         `home-attention-group-${AttentionGroupKey.AiInsights}`,
       ),
     ).toHaveTextContent("Checkout latency regression detected");
-    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
-      "6 open",
+    expect(screen.getByTestId("home-attention-filter-all").textContent).toBe(
+      "All6",
     );
 
     /*

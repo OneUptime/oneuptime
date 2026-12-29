@@ -473,7 +473,7 @@ async fn people_are_told_once_of_their_monitors_without_a_probe() -> TestResult 
     );
     let monitors = format!("https://app.example.com/dashboard/{}/monitors", lab.project);
     let mut parts = vec![
-        format!("{monitors}/probe-disabled"),
+        format!("{monitors}/probe-disabled?filters=none"),
         "because you are an owner of these monitors".to_string(),
     ];
     for (name, monitor) in of_ada {
@@ -547,7 +547,7 @@ async fn people_get_one_message_about_all_their_monitors_of_a_probe() -> TestRes
         "API".to_string(),
         "Website".to_string(),
         format!("{monitors}/{api}"),
-        format!("{monitors}/probe-disconnected?"),
+        format!("{monitors}/probe-disconnected?filters&#x3D;none&amp;"),
         "because you are an owner of these monitors".to_string(),
     ] {
         assert!(text.contains(&part), "{part} is not in {text}");

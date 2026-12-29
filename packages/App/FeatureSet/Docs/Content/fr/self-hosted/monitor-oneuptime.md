@@ -96,6 +96,7 @@ OneUptime ajoute lui-même `/v1/traces`, `/v1/metrics` et `/v1/logs` au point de
 | — | `openTelemetryExporter.existingSecret.name` | Un Secret à vous qui contient les en-têtes, pour qu'aucune spécification de pod ne les contienne |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` pour un projet OneUptime ; vide, des totaux cumulés, pour Prometheus et la plupart des autres backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | La part des requêtes, des tâches et des exécutions planifiées dont les traces sont envoyées, de `0` à `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` nomme le flux de travail dans les métriques des exécutions de flux de travail, avec `workflow.id` et `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Le port du point de terminaison Prometheus : voir [Prometheus et Grafana](#prometheus-et-grafana) |
 
 ## Où l'envoyer
@@ -334,7 +335,7 @@ Elle lit `up`, que Prometheus enregistre à chaque collecte : un projet OneUptim
 
 Chaque métrique que OneUptime enregistre sur lui-même, classée selon ce qu'elle mesure. Les noms sont ceux d'OpenTelemetry ; collectés, un `.` devient un `_`, comme dans [Prometheus et Grafana](#prometheus-et-grafana). Un compteur ne fait que croître : lisez son taux. Un histogramme compte les valeurs par compartiments : lisez ses percentiles. Une jauge, comme un compteur bidirectionnel, est une valeur telle qu'elle est maintenant ; au format de Prometheus, un compteur bidirectionnel est une jauge.
 
-Chaque attribut prend l'une de quelques valeurs, comme le nom d'une file ou le modèle d'une route, jamais une personne ou un enregistrement. Les exceptions sont `oneuptime.telemetry.ingest.dropped.count`, qui nomme le projet et le filtre de suppression, et les métriques de notification, qui nomment un canal personnalisé. Chaque métrique porte aussi les attributs propres du service : `service.name`, et sur Kubernetes son pod, son espace de noms et son nœud.
+Chaque attribut prend l'une de quelques valeurs, comme le nom d'une file ou le modèle d'une route, jamais une personne ou un enregistrement. Les exceptions sont `oneuptime.telemetry.ingest.dropped.count`, qui nomme le projet et le filtre de suppression, et les métriques de notification, qui nomment un canal personnalisé. Tant que `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` vaut `true`, les métriques des exécutions de flux de travail nomment aussi le flux de travail : elles contiennent alors les noms des flux de travail de tous les projets de ce OneUptime, avec une série pour chacun. Chaque métrique porte aussi les attributs propres du service : `service.name`, et sur Kubernetes son pod, son espace de noms et son nœud.
 
 Une métrique apparaît dès que OneUptime l'enregistre pour la première fois : celle d'une sonde dans les sondes uniquement, et celle d'une tâche une fois qu'une tâche s'exécute.
 
@@ -575,8 +576,8 @@ Cette version enregistre les pages connectées et ce qu'elles suivent, les deman
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Compteur | `1` | `outcome`, `mode` | Exécutions de flux de travail, par `outcome` et `mode` |
-| `oneuptime.workflow.run.duration` | Histogramme | `ms` | `outcome`, `mode` | La durée de chaque exécution |
+| `oneuptime.workflow.run.count` | Compteur | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Exécutions de flux de travail, par `outcome` et `mode`, et par flux de travail quand c'est [activé](#les-paramètres) |
+| `oneuptime.workflow.run.duration` | Histogramme | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | La durée de chaque exécution |
 | `oneuptime.workflow.component.count` | Compteur | `1` | `workflow.component.id`, `outcome` | Composants de flux de travail exécutés, par `workflow.component.id` et `outcome` |
 | `oneuptime.workflow.component.duration` | Histogramme | `ms` | `workflow.component.id`, `outcome` | La durée de chacun |
 | `oneuptime.runbook.execution.count` | Compteur | `1` | `outcome` | Exécutions de runbooks, par `outcome` |
