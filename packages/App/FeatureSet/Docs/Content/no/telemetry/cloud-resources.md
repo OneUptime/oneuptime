@@ -609,10 +609,10 @@ stateDiagram-v2
     state "Rapporterer" as Reporting
     state "Rapporterer ikke" as NotReporting
     state "Arkivert" as Archived
-    [*] --> Reporting: første metrikk
-    Reporting --> NotReporting: en time<br/>uten metrikk
-    NotReporting --> Reporting: neste metrikk
-    NotReporting --> Archived: 7 dager<br/>uten metrikk
+    [*] --> Reporting: første måling
+    Reporting --> NotReporting: en time<br/>uten måling
+    NotReporting --> Reporting: neste måling
+    NotReporting --> Archived: 7 dager<br/>uten måling
     Archived --> Reporting: rapporterer igjen
 ```
 
