@@ -27,6 +27,7 @@ const TABLE_ID: string = "Monitors-table";
 const PHONE: { width: number; height: number } = { width: 390, height: 844 };
 
 const ADA: string = "Ada Lovelace";
+const ADA_EMAIL: string = "ada@acme-commerce.example";
 const NOT_RECORDED: null = null;
 
 // The fixture's monitors, newest first, and who the list says created each.
@@ -158,10 +159,21 @@ async function open(
   await settled(page);
 }
 
+// A monitor's row, and on a phone its card.
 function rowOf(page: Page, monitor: string): Locator {
   return page
-    .locator(`#${TABLE_ID}-body > tr`)
+    .locator(`#${TABLE_ID}-body > *`)
     .filter({ has: page.getByText(monitor, { exact: true }) });
+}
+
+async function rowHeights(page: Page): Promise<Array<number>> {
+  return await page
+    .locator(`#${TABLE_ID}-body > tr`)
+    .evaluateAll((rows: Array<Element>): Array<number> => {
+      return rows.map((row: Element): number => {
+        return row.getBoundingClientRect().height;
+      });
+    });
 }
 
 function creatorOf(row: Locator): Locator {
@@ -217,6 +229,16 @@ async function openFilters(page: Page): Promise<Locator> {
 
 function menu(page: Page): Locator {
   return page.getByTestId("entity-dropdown-menu");
+}
+
+// Where Ada's name and email are drawn, among the people the filter offers.
+async function offeredPerson(page: Page): Promise<[FrameBox, FrameBox]> {
+  const person: Locator = menu(page).getByRole("option", { name: ADA });
+
+  return (await boxesInOneFrame([
+    person.getByText(ADA, { exact: true }),
+    person.getByText(ADA_EMAIL, { exact: true }),
+  ])) as [FrameBox, FrameBox];
 }
 
 async function applyFilters(page: Page): Promise<void> {
@@ -288,17 +310,13 @@ test.describe("who created each monitor, and when", () => {
   }: {
     page: Page;
   }) => {
+    await open(page, { isShown: false });
+
+    const without: Array<number> = await rowHeights(page);
+
+    expect(without).toHaveLength(CREATORS.length);
     await open(page);
-
-    const heights: Array<number> = await page
-      .locator(`#${TABLE_ID}-body > tr`)
-      .evaluateAll((rows: Array<Element>): Array<number> => {
-        return rows.map((row: Element): number => {
-          return Math.round(row.getBoundingClientRect().height);
-        });
-      });
-
-    expect(new Set(heights)).toEqual(new Set([48]));
+    expect(await rowHeights(page)).toEqual(without);
 
     for (const [monitor, creator] of CREATORS) {
       if (creator === NOT_RECORDED) {
@@ -353,33 +371,55 @@ test.describe("who created each monitor, and when", () => {
     page: Page;
   }) => {
     await open(page);
-    await page
-      .locator("thead")
-      .getByRole("button", { name: "Created By" })
-      .click();
 
-    const first: Array<string> = ["Checkout API", "Orders queue depth"];
-    const people: Array<string> = ["Marketing Website", "Payments webhook"];
+    const createdBy: Locator = page.getByRole("columnheader", {
+      name: "Created By",
+    });
+    // Ada's two are together, what their assistant made first.
+    const people: Record<string, Array<string>> = {
+      ascending: [
+        "Orders queue depth",
+        "Checkout API",
+        "Marketing Website",
+        "Payments webhook",
+      ],
+      descending: [
+        "Payments webhook",
+        "Marketing Website",
+        "Orders queue depth",
+        "Checkout API",
+      ],
+    };
+    // An API key's, OneUptime's own, a workflow's, and what nobody recorded.
     const others: Array<string> = [
       "Primary Database Ping",
       "prod-web-01 is reporting",
       "Acme Retail status API",
       "Legacy status page",
     ];
+    const seen: Array<string> = ["none"];
 
-    await expect
-      .poll(async (): Promise<Array<string>> => {
-        return (await shownMonitors(page)).slice(4);
-      })
-      .toEqual(others);
+    for (const click of ["first", "second"]) {
+      await createdBy.getByRole("button").first().click();
+      await expect(createdBy).not.toHaveAttribute(
+        "aria-sort",
+        seen[seen.length - 1]!,
+      );
 
-    const shown: Array<string> = (await shownMonitors(page)).slice(0, 4);
+      const order: string = (await createdBy.getAttribute("aria-sort"))!;
 
-    // Ada's two are together, first or last of the people.
-    expect([
-      [...first, ...people],
-      [...people].reverse().concat(first),
-    ]).toContainEqual(shown);
+      await expect
+        .poll(
+          () => {
+            return shownMonitors(page);
+          },
+          { message: `the list after the ${click} click, ${order}` },
+        )
+        .toEqual([...people[order]!, ...others]);
+      seen.push(order);
+    }
+
+    expect([...seen].sort()).toEqual(["ascending", "descending", "none"]);
   });
 });
 
@@ -401,6 +441,14 @@ test.describe("the Created By filter", () => {
       "OneUptime",
     );
     await expect(menu(page).getByRole("option", { name: ADA })).toBeVisible();
+
+    // Two people of one name are told apart by their email, at the row's end.
+    const [name, email] = await offeredPerson(page);
+
+    expect(
+      Math.abs(email.y + email.height / 2 - (name.y + name.height / 2)),
+    ).toBeLessThanOrEqual(1.5);
+    expect(email.x).toBeGreaterThan(name.x + name.width);
     await screenshot(page, "record-creator-filter-open");
     await menu(page).getByRole("option", { name: "API key" }).click();
     await menu(page).getByRole("option", { name: ADA }).click();
@@ -510,7 +558,7 @@ test.describe("on a phone", () => {
     expect(page.url()).toBe(before);
   });
 
-  test("the filter's chip fits the card, and its dialog the screen", async ({
+  test("the filter names people whole, its chip fits the card, and its dialog the screen", async ({
     page,
   }: {
     page: Page;
@@ -521,6 +569,15 @@ test.describe("on a phone", () => {
 
     await createdBy.scrollIntoViewIfNeeded();
     await createdBy.getByRole("combobox").click();
+    await expect(menu(page).getByRole("option", { name: ADA })).toBeVisible();
+
+    // The name is whole, on one line, and the email under it.
+    const [name, email] = await offeredPerson(page);
+
+    expect(name.height).toBeLessThanOrEqual(24);
+    expect(email.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
+    expect(Math.abs(email.x - name.x)).toBeLessThanOrEqual(1);
+    await screenshot(page, "record-creator-filter-phone");
     await menu(page).getByRole("option", { name: "Workflow" }).click();
     await expectNoSidewaysScroll(page);
     await page.keyboard.press("Escape");

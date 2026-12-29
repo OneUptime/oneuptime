@@ -1714,27 +1714,27 @@ function sortValue(value) {
 
 /*
  * By who created them: the people by name, first or last to first, and what
- * is no person after them all, a kind at a time.
+ * is no person after them all, a kind at a time. What a row does not hold
+ * comes last, as the database has it.
  */
 function sortByCreator(rows, sort) {
   const byName = sort.createdByUser.name;
   const direction =
     (byName.direction || byName) === SortOrder.Descending ? -1 : 1;
-  const nameOf = (record) => {
-    return record.createdByUser ? sortValue(record.createdByUser) : null;
+  const compare = (first, second, way) => {
+    if (!first || !second) {
+      return first ? -1 : second ? 1 : 0;
+    }
+    return first === second ? 0 : first < second ? -way : way;
   };
   return [...rows].sort((first, second) => {
-    const [a, b] = [nameOf(first), nameOf(second)];
-    if (a === null || b === null) {
-      return a === b
-        ? String(first.createdByActorType || "~").localeCompare(
-            String(second.createdByActorType || "~"),
-          )
-        : a === null
-          ? 1
-          : -1;
-    }
-    return a.localeCompare(b) * direction;
+    return (
+      compare(
+        sortValue(first.createdByUser),
+        sortValue(second.createdByUser),
+        direction,
+      ) || compare(first.createdByActorType, second.createdByActorType, 1)
+    );
   });
 }
 
