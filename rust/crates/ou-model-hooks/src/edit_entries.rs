@@ -11,12 +11,15 @@ use crate::created_entries::{
     affected_lines, date, moment as moment_of, moment_text, select_affected,
 };
 use crate::custom_fields::dates::{calendar_day, moment};
+use crate::entry_text::{first_lines_with_link, EntryText};
 use crate::feed::{color_of, columns, text_of, BLUE_500, GRAY_500, YELLOW_500};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::js;
 use crate::record_entries::{RecordEntry, RecordFeeds, RecordName};
 use crate::report_schedule::{read_stored_recurring, IntervalType, Recurring};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
+use ou_db_pg::workspace_messaging::{
+    LessDescription, WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind,
+};
 use ou_db_pg::{find_table, relation_id, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_schema_ir::PgTableDescriptor;
@@ -639,17 +642,27 @@ fn section(heading: &str, said: MarkdownArg<'_>) -> String {
     FeedMarkdown::template(&[&opening, ""], &[said]).into_string()
 }
 
-fn text_changes(edits: &Edits, before: &PgRow, after: &PgRow, said: &mut Said) {
+/// Says the texts an edit changed of the record whose page is `page`.
+fn text_changes(edits: &Edits, page: &str, before: &PgRow, after: &PgRow, said: &mut Said) {
     for text in edits.texts {
         let now = text.held(after);
         if now == text.held(before) {
             continue;
         }
         let markdown = text.markdown(after, &now);
-        said.add(
-            WorkspaceUpdateKind::Edits,
-            section(text.heading, MarkdownArg::Markdown(&markdown)),
-        );
+        let whole = section(text.heading, MarkdownArg::Markdown(&markdown));
+        if text.column != "description" || now.is_empty() {
+            said.add(WorkspaceUpdateKind::Edits, whole);
+            continue;
+        }
+        let first_lines = first_lines_with_link(markdown.as_str(), page);
+        let first_lines = FeedMarkdown::as_markdown(&first_lines);
+        let less = LessDescription {
+            first_lines: section(text.heading, MarkdownArg::Markdown(&first_lines)),
+            none: format!("\n\n**{}** changed.", text.heading),
+        };
+        said.sections.push_description(&whole, &less);
+        said.add_kind(WorkspaceUpdateKind::Edits);
     }
 }
 
@@ -939,13 +952,17 @@ fn custom_field_changes(fields: &[CustomField], before: &PgRow, after: &PgRow, s
 /// What an edit changed, section by section, and the updates it is.
 #[derive(Debug, Default)]
 struct Said {
-    sections: String,
+    sections: EntryText,
     kinds: Vec<WorkspaceUpdateKind>,
 }
 
 impl Said {
     fn add(&mut self, kind: WorkspaceUpdateKind, section: String) {
         self.sections.push_str(&section);
+        self.add_kind(kind);
+    }
+
+    fn add_kind(&mut self, kind: WorkspaceUpdateKind) {
         if !self.kinds.contains(&kind) {
             self.kinds.push(kind);
         }
@@ -999,7 +1016,8 @@ impl RecordFeeds {
         keep_written(&mut after_written, written);
         let after_full = if is_late { &after_written } else { &after };
         let mut said = Said::default();
-        text_changes(edits, &before_written, &after_written, &mut said);
+        let page = self.link(record);
+        text_changes(edits, &page, &before_written, &after_written, &mut said);
         list_changes(edits, &before_written, &after_written, &mut said);
         if let Some(table) = edits.custom_fields {
             if before_written.get("customFields") != after_written.get("customFields") {
@@ -1040,18 +1058,21 @@ impl RecordFeeds {
             .severity_entry_type
             .filter(|_| said.kinds == [WorkspaceUpdateKind::SeverityChanges])
             .and_then(|entry_type| severity_entry(entry_type, edits, &after_written));
-        let entry = if let Some(entry) = severity {
-            entry
+        let (entry, less_description) = if let Some(entry) = severity {
+            (entry, None)
         } else {
             let name = self.name(service, record).await?;
             let has_author = user_id.is_some() || api_key.api_key_id.is_some();
             let opening = (edits.opening)(&name, has_author);
-            RecordEntry::new(edits.entry_type, format!("{opening}{}", said.sections))
-                .color(GRAY_500)
+            let text = said.sections.after(opening.as_str());
+            let entry = RecordEntry::new(edits.entry_type, text.markdown).color(GRAY_500);
+            (entry, text.less_description)
         };
         let mut entry = entry.made_by_actor(user_id, api_key);
         if edits.is_posted {
-            entry = entry.posted_with_author();
+            entry = entry
+                .posted_with_author()
+                .with_less_description(less_description);
             // A monitor's rules choose no updates: its entries go wherever its messages go.
             if !is_monitor {
                 entry = entry.as_updates(said.kinds);
@@ -1142,6 +1163,8 @@ mod tests {
     use super::*;
     use crate::DashboardUrl;
 
+    const PAGE: &str = "https://ou.test/dashboard/p/incidents/i";
+
     fn row(row: Value) -> PgRow {
         row.as_object().cloned().unwrap_or_default()
     }
@@ -1161,7 +1184,7 @@ mod tests {
             "monitors": [{ "_id": "m2", "name": "Web" }],
         }));
         let mut said = Said::default();
-        text_changes(&INCIDENT, &before, &after, &mut said);
+        text_changes(&INCIDENT, PAGE, &before, &after, &mut said);
         list_changes(&INCIDENT, &before, &after, &mut said);
         picked_changes(&INCIDENT, &before, &after, &mut said);
         let feeds = RecordFeeds {
@@ -1171,7 +1194,7 @@ mod tests {
         let record = WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i");
         monitor_changes(&feeds, &record, &before, &after, &mut said);
         assert_eq!(
-            said.sections,
+            said.sections.markdown,
             "\n\n**Title**:\n\nCheckout \\*down\\*\
              \n\n**📄 Root Cause**:\n\nA **deploy**\
              \n\n**🏷️ Labels**:\n\n- Checkout\n- eu\
@@ -1186,6 +1209,46 @@ mod tests {
                 WorkspaceUpdateKind::SeverityChanges
             ]
         );
+    }
+
+    #[test]
+    fn an_edit_of_a_description_is_said_with_as_much_of_it_as_a_rule_asks_for() {
+        let changed = |edits: &Edits, description: &str| {
+            let before = row(json!({ "title": "Slow", "description": "p99 up" }));
+            let after = row(json!({ "title": "Down", "description": description }));
+            let mut said = Said::default();
+            text_changes(edits, PAGE, &before, &after, &mut said);
+            assert_eq!(said.kinds, [WorkspaceUpdateKind::Edits]);
+            said.sections.after("✏️ Updated.")
+        };
+        let title = "✏️ Updated.\n\n**Title**:\n\nDown";
+        let said = changed(&INCIDENT, "1\n2\n3\n4\n5\n**6**");
+        assert_eq!(
+            said.markdown,
+            format!("{title}\n\n**Incident Description**:\n\n1\n2\n3\n4\n5\n**6**")
+        );
+        assert_eq!(
+            said.less_description,
+            Some(LessDescription {
+                first_lines: format!(
+                    "{title}\n\n**Incident Description**:\n\n1\n2\n3\n4\n5\n\n\
+                     [Read the full description]({PAGE})"
+                ),
+                none: format!("{title}\n\n**Incident Description** changed."),
+            })
+        );
+        // A short one is all there, and one that was emptied is said to be.
+        let short = changed(&ALERT, "Up again").less_description;
+        assert_eq!(
+            short.map(|less| less.first_lines),
+            Some(format!("{title}\n\n**Alert Description**:\n\nUp again"))
+        );
+        let emptied = changed(&ALERT, " ");
+        assert_eq!(
+            emptied.markdown,
+            format!("{title}\n\n**Alert Description**:\n\nNo description provided.")
+        );
+        assert_eq!(emptied.less_description, None);
     }
 
     #[test]
@@ -1219,7 +1282,7 @@ mod tests {
             &mut said,
         );
         assert_eq!(
-            said.sections,
+            said.sections.markdown,
             "\n\n**📝 Custom Fields**:\n\n- **Impact**: Yes\n- **Due**: 2026-12-25\n- **Team**: cleared"
         );
         assert_eq!(said.kinds, [WorkspaceUpdateKind::CustomFields]);
@@ -1236,19 +1299,20 @@ mod tests {
             "labels": [{ "_id": "l1", "name": "eu" }], "customFields": { "Team": "Web" },
         }));
         let mut said = Said::default();
-        text_changes(&MONITOR, &before, &after, &mut said);
+        text_changes(&MONITOR, PAGE, &before, &after, &mut said);
         list_changes(&MONITOR, &before, &after, &mut said);
         assert_eq!(
-            said.sections,
+            said.sections.markdown,
             "\n\n**Name**:\n\nAPI \\*v2\\*\
              \n\n**Monitor Description**:\n\nChecks\nthe \\*API\\*\
              \n\n**🏷️ Labels**:\n\n- eu"
         );
         assert_eq!(said.kinds, [WorkspaceUpdateKind::Edits]);
         let mut emptied = Said::default();
-        text_changes(&MONITOR, &after, &row(json!({ "name": "" })), &mut emptied);
+        let empty = row(json!({ "name": "" }));
+        text_changes(&MONITOR, PAGE, &after, &empty, &mut emptied);
         assert_eq!(
-            emptied.sections,
+            emptied.sections.markdown,
             "\n\n**Name**:\n\nNo name provided.\n\n**Monitor Description**:\n\nNo description provided."
         );
     }
@@ -1302,11 +1366,11 @@ mod tests {
         let record = WorkspaceRecord::new("p", WorkspaceEventType::ScheduledMaintenance, "e");
         let told = |after: &PgRow| {
             let mut said = Said::default();
-            text_changes(&MAINTENANCE, &before, after, &mut said);
+            text_changes(&MAINTENANCE, PAGE, &before, after, &mut said);
             list_changes(&MAINTENANCE, &before, after, &mut said);
             picked_changes(&MAINTENANCE, &before, after, &mut said);
             resource_changes(&feeds, &record, &before, after, after, &mut said);
-            said.sections
+            said.sections.markdown
         };
 
         let mut same = before.clone();
@@ -1419,7 +1483,7 @@ mod tests {
             &row(json!({ "changeMonitorStatusTo": { "_id": "s2", "name": "Degraded" } })),
             &mut said,
         );
-        assert!(said.sections.contains("Monitor Status Changed"));
+        assert!(said.sections.markdown.contains("Monitor Status Changed"));
 
         assert_eq!(value_text(&Value::Null), "");
         assert_eq!(value_text(&json!(["a", "", "b"])), "a, b");
