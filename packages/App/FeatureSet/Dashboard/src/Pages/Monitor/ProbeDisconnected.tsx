@@ -8,6 +8,7 @@ const DisabledMonitors: FunctionComponent<
 > = (): ReactElement => {
   return (
     <MonitorTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         isAllProbesDisconnectedFromThisMonitor: true,

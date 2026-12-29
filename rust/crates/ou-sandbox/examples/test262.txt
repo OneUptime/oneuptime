@@ -344,9 +344,6 @@ intl402/PluralRules/prototype/select/string-rounding-mode.js
 intl402/RelativeTimeFormat/constructor/constructor/options-toobject-prototype.js
 intl402/RelativeTimeFormat/constructor/supportedLocalesOf/options-toobject.js
 intl402/Segmenter/constructor/supportedLocalesOf/options-toobject.js
-intl402/String/prototype/toLocaleLowerCase/special_casing_Azeri.js
-intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js
-intl402/String/prototype/toLocaleLowerCase/special_casing_Turkish.js
 intl402/String/prototype/toLocaleUpperCase/special_casing_Lithuanian.js
 intl402/supportedLocalesOf-taint-Array-2.js
 intl402/supportedLocalesOf-taint-Array.js

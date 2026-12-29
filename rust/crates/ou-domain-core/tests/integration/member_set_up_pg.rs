@@ -42,7 +42,7 @@ struct Has {
 const ALL: Has = Has {
     memberships: 1,
     rules: 6,
-    settings: 55,
+    settings: 56,
     set_ups: 0,
     news: 1,
 };

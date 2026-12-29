@@ -33,8 +33,10 @@ probes.<name>.browserRunner:
   resources             the container's requests and limits
                         (oneuptime.probe.browserRunner.resources).
   containerSecurityContext
-                        its securityContext, laid over the chart-wide
-                        containerSecurityContext (or platform.preset's).
+                        its securityContext, laid over what every container
+                        gets by default (or platform.preset's), in place of
+                        the chart-wide containerSecurityContext. Without a
+                        seccomp profile of its own it has the probe's.
 */}}
 
 {{- define "oneuptime.probe.browserRunner.enabled" -}}
@@ -154,10 +156,17 @@ probe that sets none of its own (#12973).
 {{- $_ := set $ownSc "runAsGroup" 65532 -}}
 {{- end -}}
 {{- end -}}
+{{- /* The seccomp profile probes.<name>.containerSecurityContext gives the probe is the one its browsers are to run under: a Localhost profile that lets Chromium's own sandbox work (syntheticMonitorChromiumSandboxEnabled). */}}
+{{- $context := deepCopy ($ownSc | default $root.Values.containerSecurityContext | default dict) -}}
+{{- with ($val.containerSecurityContext | default dict).seccompProfile -}}
+{{- if not (hasKey ($runner.containerSecurityContext | default dict) "seccompProfile") -}}
+{{- $_ := set $context "seccompProfile" . -}}
+{{- end -}}
+{{- end }}
 - name: browser-runner
   image: {{ include "oneuptime.image" (dict "Values" $root.Values "ServiceName" "browser-runner") }}
   imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-  {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Own" $ownSc "Indent" 2) }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Capabilities" $root.Capabilities "Own" $context "Pod" $val.podSecurityContext "User" "probe" "Indent" 2) }}
   env:
     # 127.0.0.1: nothing outside the pod reaches it.
     - name: BIND_HOST

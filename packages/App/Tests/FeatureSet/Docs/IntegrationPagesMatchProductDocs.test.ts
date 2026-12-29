@@ -60,6 +60,26 @@ function readRust(relativePath: string): string {
   );
 }
 
+// Why a connection could not sign in to AWS (#14913), in the page's order.
+const AWS_SIGN_IN_ERRORS: Array<string> = [
+  "AWS did not let the access key sign in to the role",
+  "AWS did not let OneUptime sign in to the role",
+  "The role lets OneUptime sign in without your project's external ID",
+  "AWS did not accept the access key",
+  "This OneUptime does not let connections sign in as its own AWS identity",
+  "This server has no AWS credentials of its own that work",
+  "AWS did not accept this server's own AWS credentials",
+  "AWS did not answer while OneUptime signed in to the role",
+];
+
+// The check a connection with a role has, as the server names it.
+const AWS_ROLE_CHECK: string = "Sign in to the IAM role";
+
+const AWS_IDENTITY_SETTING: { name: string; helm: string } = {
+  name: "SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY",
+  helm: "securityEventConnections.allowServerAwsIdentity",
+};
+
 function linesWith(text: string, part: string): Array<string> {
   return text.split("\n").filter((line: string): boolean => {
     return line.includes(part);
@@ -113,6 +133,25 @@ describe("what the server and the templates do", () => {
     ]) {
       expect(connectors).toContain(said);
     }
+  });
+
+  test("the server writes what the Security Hub page quotes of signing in to AWS", () => {
+    const platform: string = readRust(
+      "ou-domain-platform/src/security_connections",
+    );
+    const connectors: string = readRust("ou-security-connectors/src");
+
+    for (const said of AWS_SIGN_IN_ERRORS) {
+      expect(platform).toContain(said);
+    }
+
+    expect(connectors).toContain(`"${AWS_ROLE_CHECK}"`);
+    expect(platform).toContain(`"${AWS_IDENTITY_SETTING.name}"`);
+    // The hosts of AWS STS that "Before you begin" lets through.
+    expect(connectors).toContain("sts.{home}.amazonaws.com{china}");
+    expect(readRust("ou-http-kit/src/aws_partition.rs")).toMatch(
+      /"cn-north-1"[\s\S]*"us-gov-west-1"[\s\S]*"us-east-1"/,
+    );
   });
 
   test("the server opens as many incidents of their own as the pages say", () => {
@@ -304,6 +343,51 @@ describe.each(LANGUAGES)(
       );
       expect(secOps[noAnswer]).toContain("`oauth2.googleapis.com`");
       expect(secOps[noAnswer + 1]).toContain("`Service account JSON`");
+    });
+
+    test("quote what the server says of signing in to AWS, and name its setting", () => {
+      const lines: Array<string> = readPage(
+        language,
+        "integrations/aws-security-hub",
+      ).split("\n");
+      const first: number = lines.findIndex((line: string): boolean => {
+        return line.includes(`\`${AWS_SIGN_IN_ERRORS[0]}\``);
+      });
+      const entry: Array<string> = lines.slice(
+        first,
+        lines.indexOf(":::", first),
+      );
+
+      // One entry has every answer, each with the column's name on its screen.
+      expect(lines[first - 1]).toMatch(/^:::details /);
+      expect(
+        entry.flatMap((line: string): Array<string> => {
+          return [...line.matchAll(/`((?:AWS|The|This) [^`]+)`/g)].map(
+            (quote: RegExpMatchArray): string => {
+              return quote[1]!;
+            },
+          );
+        }),
+      ).toEqual(AWS_SIGN_IN_ERRORS);
+
+      expect(
+        lines.filter((line: string): boolean => {
+          return line.startsWith(`| **${AWS_ROLE_CHECK}** |`);
+        }),
+      ).toHaveLength(1);
+      expect(lines).toContain(`${AWS_IDENTITY_SETTING.name}=true`);
+
+      const [group, key]: Array<string> = AWS_IDENTITY_SETTING.helm.split(".");
+
+      expect(lines[lines.indexOf(`${group}:`) + 1]).toBe(`  ${key}: true`);
+
+      for (const host of [
+        "sts.us-east-1.amazonaws.com",
+        "sts.us-gov-west-1.amazonaws.com",
+        "sts.cn-north-1.amazonaws.com.cn",
+      ]) {
+        expect(linesWith(lines.join("\n"), `\`${host}\``)).toHaveLength(1);
+      }
     });
 
     test("quote what the server says of a cloud Falcon does not have, and when to ask again", () => {

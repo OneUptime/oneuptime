@@ -186,7 +186,7 @@ export default class SecurityEventConnection extends BaseModel {
     encrypted: true,
     title: "Credentials",
     description:
-      "Provider-specific secrets (client secret, API token, secret access key) as a JSON object. Encrypted at rest and never returned by the API.",
+      "Provider-specific secrets (client secret, API token, secret access key) as a JSON object, or {} for a connection that has none. Encrypted at rest and never returned by the API.",
   })
   public secrets?: string = undefined;
 

@@ -12,6 +12,7 @@ import {
   getHomeOverviewOnServer,
 } from "../../Components/Home/HomeOverviewData";
 import {
+  HOME_REMEMBERED_FILTERS,
   HOME_URL_STATE_KEY,
   HomeOwnerFacets,
   isHomeOwnerFilterRefused,
@@ -54,6 +55,7 @@ import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnbo
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
@@ -76,7 +78,7 @@ import React, {
  *
  * It answers, top to bottom:
  *   1. Can I find or start what I came for?  Search and the create actions.
- *   2. Is anything wrong?                    The health headline and strip.
+ *   2. Is anything wrong?                    The status strip.
  *   3. Is this project set up?               Getting Started, until it is;
  *                                            then what else to set up.
  *   4. What exactly needs me?                The open work, by name.
@@ -89,7 +91,7 @@ import React, {
  * Home is the quickstart and nothing else - no search bar, no row of
  * zeros, no empty lists - so a new person meets one thing to do, not
  * eight. Only what cannot wait shows above it: an incident or anything
- * else that needs someone (the health card), and a server that is not set
+ * else that needs someone (the status strip), and a server that is not set
  * up, to its admin. Hiding the quickstart, or finishing it, brings the
  * rest of Home back, and the line left behind shows it again. Home keeps
  * the full page width in both modes so breadcrumbs, the title, and cards
@@ -105,7 +107,8 @@ import React, {
  * headline, the strip, the open work and what is coming up to what it
  * matches, such as what some people and teams own (HomeOwnerFilter). It is
  * offered to whoever may filter every kind Home counts by owner, and kept in
- * Home's address, never anywhere else: Home opens on the whole project.
+ * Home's address. Home opens as its reader left it, on the chip they set and
+ * the kind of open work they picked (#16266); a link to it, as it says.
  */
 
 /*
@@ -146,7 +149,7 @@ export interface HomeWelcome {
 }
 
 /*
- * Whether the health card's headline ends on "Create your first monitor"
+ * Whether the status strip's headline ends on "Create your first monitor"
  * (#7759): for whoever may create a monitor, unless the Welcome card
  * already offers that step - one start for one job on a page, never two
  * that lead to the same guided setup.
@@ -201,7 +204,7 @@ export const getHomeMode: (welcome: HomeWelcome) => HomeMode = (
 };
 
 /*
- * Whether the quickstart makes room for the health card above it: an open
+ * Whether the quickstart makes room for the status strip above it: an open
  * incident, or anything else that needs someone - an alert, a monitor that
  * is not operational, an SLO at risk. A first monitor that goes down while
  * its project is still being set up is said at the top, as on any Home.
@@ -287,6 +290,9 @@ const Home: FunctionComponent<ComponentProps> = (
   const isOwnerFilterRefused: boolean = useMemo((): boolean => {
     return isHomeOwnerFilterRefused();
   }, [hasPermissionSnapshot]);
+
+  // Before the chip, or Needs attention, first reads Home's address.
+  useRememberedFilters(HOME_REMEMBERED_FILTERS);
 
   const ownerFilter: UseResourceOwnersResult<Incident> =
     useResourceOwners<Incident>({
@@ -483,25 +489,27 @@ const Home: FunctionComponent<ComponentProps> = (
           </div>
           <div
             data-testid="home-deciding-health-card"
-            className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
+            className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm xl:flex"
           >
-            <div className="flex items-start gap-4 px-5 py-5 md:px-6">
-              <Skeleton className="h-11 w-11 flex-none rounded-full" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <Skeleton className="h-6 w-56 max-w-full" />
+            <div className="flex min-w-0 flex-1 items-start gap-3 bg-gray-50 px-4 py-3 md:px-5">
+              <Skeleton className="mt-0.5 h-9 w-9 flex-none rounded-full" />
+              <div className="min-w-0 flex-1 space-y-1.5 pt-1">
+                <Skeleton className="h-5 w-56 max-w-full" />
                 <Skeleton className="h-4 w-80 max-w-full" />
               </div>
             </div>
             <div
               data-testid="home-deciding-stats-strip"
-              className="grid grid-cols-2 gap-px border-t border-gray-100 bg-gray-100 xl:grid-cols-4"
+              className="grid grid-cols-2 gap-px border-t border-gray-200 bg-gray-200 md:grid-cols-4 xl:flex-none xl:grid-cols-[repeat(4,7.5rem)] xl:border-s xl:border-t-0"
             >
               {[0, 1, 2, 3].map((tileIndex: number): ReactElement => {
                 return (
-                  <div key={tileIndex} className="space-y-2 bg-white px-5 py-4">
-                    <Skeleton className="h-3 w-20" />
-                    <Skeleton className="h-7 w-12" />
-                    <Skeleton className="h-4 w-24" />
+                  <div
+                    key={tileIndex}
+                    className="flex min-h-11 items-center gap-2 bg-white px-4 py-2.5 md:flex-col md:items-start md:px-3"
+                  >
+                    <Skeleton className="h-6 w-8 flex-none" />
+                    <Skeleton className="h-4 w-20 max-w-full" />
                   </div>
                 );
               })}
@@ -614,6 +622,7 @@ const Home: FunctionComponent<ComponentProps> = (
                 activeProductsCount={activeProductsCount}
                 isFilteredByOwner={isFilteredByOwner}
                 ownerFacets={ownerFacets}
+                onClearOwnerFilter={ownerFilter.clearAllFacets}
               />
             </div>
             <div

@@ -151,12 +151,22 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 /*
  * Header batches notification-bell counts through POST /dashboard/header-counts
- * and falls back to ModelAPI.count when API.post is unavailable or fails.
+ * and falls back to ModelAPI.count when API.post is unavailable or fails. It
+ * reads what the person is on duty for with a GET: nothing here, and
+ * OnDutyInTheTopBar holds the pill they get otherwise.
  */
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
     default: {
+      get: async () => {
+        return {
+          jsonData: {},
+          isFailure: () => {
+            return false;
+          },
+        };
+      },
       post: async () => {
         return {
           data: {

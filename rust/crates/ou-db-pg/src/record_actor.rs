@@ -113,15 +113,20 @@ pub const LAST_MODIFIED_COLUMNS: [&str; 4] = [
 /// When a person turned one of a record's switches (Node's `ATTRIBUTED_SWITCHES`).
 const SWITCH_TIMES: [&str; 3] = ["archivedAt", "markedAsResolvedAt", "markedAsArchivedAt"];
 
+/// When a record was acknowledged, and by what kind of caller. The person is known by the name of
+/// the column, as `createdByUserId` is.
+const ACKNOWLEDGED_COLUMNS: [&str; 2] = ["acknowledgedAt", "acknowledgedByActorType"];
+
 /// Whether what `field` holds is OneUptime's to say, by its name: who did something to the record
-/// (`createdByUserId`, and `createdByUser` over it), when a person turned one of its switches, and
-/// what made and last changed it (Node's `UserAttribution.isDecidedByServer`).
+/// (`createdByUserId`, and `createdByUser` over it), when a person turned one of its switches or
+/// acknowledged it, and what made and last changed it (Node's `UserAttribution.isDecidedByServer`).
 pub(crate) fn is_decided_by_server(field: &str) -> bool {
     let relation = field.strip_suffix("Id").unwrap_or(field);
     relation
         .strip_suffix("ByUser")
         .is_some_and(|act| !act.is_empty())
         || SWITCH_TIMES.contains(&field)
+        || ACKNOWLEDGED_COLUMNS.contains(&field)
         || LAST_MODIFIED_COLUMNS.contains(&field)
         || ["createdByActorType", "createdByActorId"].contains(&field)
 }
@@ -243,6 +248,10 @@ mod tests {
             "createdByActorType",
             "lastModifiedByActorId",
             "lastModifiedAt",
+            "acknowledgedByUserId",
+            "acknowledgedByUser",
+            "acknowledgedByActorType",
+            "acknowledgedAt",
         ] {
             assert!(is_decided_by_server(field), "{field}");
         }

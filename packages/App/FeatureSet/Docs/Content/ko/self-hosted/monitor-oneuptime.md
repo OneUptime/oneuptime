@@ -96,6 +96,7 @@ OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직�
 | — | `openTelemetryExporter.existingSecret.name` | 헤더를 담은 직접 만든 Secret. 그러면 어떤 파드 사양에도 헤더가 들어가지 않습니다 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime 프로젝트에는 `delta`. Prometheus와 대부분의 다른 백엔드에는 비워 두어 누적 합계로 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 트레이스를 보낼 요청, 작업, 예약 실행의 비율. `0`부터 `1`까지 |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true`이면 워크플로 실행 메트릭이 워크플로를 `workflow.id`와 `workflow.name`으로 표시합니다 |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 엔드포인트의 포트. [Prometheus와 Grafana](#prometheus와-grafana)를 참고하세요 |
 
 ## 보낼 곳
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별로 정리했습니다. 이름은 OpenTelemetry의 이름이며, 스크레이프하면 [Prometheus와 Grafana](#prometheus와-grafana)에서처럼 `.`이 `_`가 됩니다. 카운터는 늘어나기만 하므로 증가율을 읽으세요. 히스토그램은 값을 버킷으로 세므로 백분위수를 읽으세요. 게이지와 업다운 카운터는 지금 시점의 값입니다. Prometheus 형식에서 업다운 카운터는 게이지입니다.
 
-각 속성은 큐 이름이나 경로 패턴처럼 몇 가지 값 중 하나만 가지며, 사람이나 레코드를 담는 일은 없습니다. 예외는 프로젝트와 드롭 필터를 담는 `oneuptime.telemetry.ingest.dropped.count`, 그리고 사용자 지정 채널을 담는 알림 메트릭입니다. 모든 메트릭에는 서비스 자체의 속성도 붙습니다. `service.name`, 그리고 Kubernetes에서는 파드, 네임스페이스, 노드입니다.
+각 속성은 큐 이름이나 경로 패턴처럼 몇 가지 값 중 하나만 가지며, 사람이나 레코드를 담는 일은 없습니다. 예외는 프로젝트와 드롭 필터를 담는 `oneuptime.telemetry.ingest.dropped.count`, 그리고 사용자 지정 채널을 담는 알림 메트릭입니다. `OPENTELEMETRY_WORKFLOW_ATTRIBUTES`가 `true`인 동안에는 워크플로 실행 메트릭이 워크플로도 담으므로, 이 OneUptime에 있는 모든 프로젝트의 워크플로 이름이 들어가고 워크플로마다 시리즈가 하나씩 생깁니다. 모든 메트릭에는 서비스 자체의 속성도 붙습니다. `service.name`, 그리고 Kubernetes에서는 파드, 네임스페이스, 노드입니다.
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
@@ -575,8 +576,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 카운터 | `1` | `outcome`, `mode` | 워크플로 실행, `outcome`과 `mode`별 |
-| `oneuptime.workflow.run.duration` | 히스토그램 | `ms` | `outcome`, `mode` | 각 실행에 걸린 시간 |
+| `oneuptime.workflow.run.count` | 카운터 | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 워크플로 실행, `outcome`과 `mode`별, [켜면](#설정) 워크플로별로도 |
+| `oneuptime.workflow.run.duration` | 히스토그램 | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 각 실행에 걸린 시간 |
 | `oneuptime.workflow.component.count` | 카운터 | `1` | `workflow.component.id`, `outcome` | 실행된 워크플로 컴포넌트, `workflow.component.id`와 `outcome`별 |
 | `oneuptime.workflow.component.duration` | 히스토그램 | `ms` | `workflow.component.id`, `outcome` | 각각에 걸린 시간 |
 | `oneuptime.runbook.execution.count` | 카운터 | `1` | `outcome` | 런북 실행, `outcome`별 |

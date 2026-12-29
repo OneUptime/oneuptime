@@ -1,5 +1,5 @@
 /*
- * The body of each card in Home's row under the health card - Needs
+ * The body of each card in Home's row under the status strip - Needs
  * attention, Your project and Upcoming maintenance (Pages/Home/Home.tsx).
  *
  * The list runs to the card's edges and down to its bottom edge, and it

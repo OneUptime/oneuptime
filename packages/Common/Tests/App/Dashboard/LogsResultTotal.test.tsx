@@ -473,7 +473,7 @@ describe("the logs explorer counts its result set (#4202)", () => {
     expect(toolbar().textContent).not.toContain("Page 1 of 2");
 
     expect(footerSummary()).toBe("Showing 1-100+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageButtons()).toEqual(["1", "2"]);
     expect(
       within(footer()).getByTestId("pagination-next-button"),
     ).not.toBeDisabled();
@@ -579,7 +579,7 @@ describe("a total that could not be counted says so", () => {
     expect(toolbarTotal()).toHaveAttribute("data-status", "unavailable");
     expect(toolbarPage()).toBe("Page 1");
     expect(footerSummary()).toBe("Showing 1-100+ logs");
-    expect(pageButtons()).toEqual([]);
+    expect(pageButtons()).toEqual(["1", "2"]);
   });
 
   test("a count that failed (500)", async () => {

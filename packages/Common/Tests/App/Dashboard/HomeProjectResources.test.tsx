@@ -281,15 +281,17 @@ describe("what the card lists", () => {
     }
   });
 
-  test("every row opens its list", async () => {
+  test("every row opens its list, whole where the list remembers filters (#16266)", async () => {
     await renderCard();
 
-    expect(hrefOf(ProjectResourceKey.Monitors)).toBe(routeOf(PageMap.MONITORS));
+    expect(hrefOf(ProjectResourceKey.Monitors)).toBe(
+      `${routeOf(PageMap.MONITORS)}?filters=none`,
+    );
     expect(hrefOf(ProjectResourceKey.StatusPages)).toBe(
       routeOf(PageMap.STATUS_PAGES),
     );
     expect(hrefOf(ProjectResourceKey.OnCallPolicies)).toBe(
-      routeOf(PageMap.ON_CALL_DUTY_POLICIES),
+      `${routeOf(PageMap.ON_CALL_DUTY_POLICIES)}?filters=none`,
     );
     expect(hrefOf(ProjectResourceKey.Slos)).toBe(routeOf(PageMap.SLOS));
     expect(hrefOf(ProjectResourceKey.Services)).toBe(routeOf(PageMap.SERVICES));

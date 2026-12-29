@@ -373,12 +373,26 @@ pub async fn post_test(
         let report = caller
             .runs
             .test(
+                caller.project_id,
                 &named.settings,
                 named.connection.as_ref(),
                 named.is_as_stored,
             )
             .await;
         Ok(json!(report))
+    })
+    .await
+}
+
+/// `GET /security-event-connection/aws-role-setup`: whether connections to AWS may sign in as this
+/// server, and what an IAM role they sign in to has to trust.
+pub async fn get_aws_role_setup(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path(params): Path<HashMap<String, String>>,
+) -> Response {
+    answered(&state, &headers, &params, |caller| async move {
+        Ok(json!(caller.runs.aws.role_setup(caller.project_id).await))
     })
     .await
 }
@@ -459,17 +473,21 @@ impl Named {
             },
             // What a save would store: tested by another rule, settings could pass that cannot be
             // saved, or a cleared credential be reported as in use.
-            Some(stored) => ConnectorSettings {
-                provider: stored.provider,
-                config: match body.get("config") {
+            Some(stored) => {
+                let config = match body.get("config") {
                     None => stored.config.clone(),
                     Some(_) => given("config", "Configuration")?,
-                },
-                secrets: merge_secrets(stored.provider.definition(), &stored.secrets, &secrets)
-                    .map_err(bad_data)?,
-                alerting_only: alerting_only.unwrap_or(stored.alerting_only),
-                blocking: stored.blocking.clone(),
-            },
+                };
+                let definition = stored.provider.definition();
+                ConnectorSettings {
+                    provider: stored.provider,
+                    secrets: merge_secrets(definition, &config, &stored.secrets, &secrets)
+                        .map_err(bad_data)?,
+                    config,
+                    alerting_only: alerting_only.unwrap_or(stored.alerting_only),
+                    blocking: stored.blocking.clone(),
+                }
+            }
         };
         let is_as_stored = stored
             .as_ref()

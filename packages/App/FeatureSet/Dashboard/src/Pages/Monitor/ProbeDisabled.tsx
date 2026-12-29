@@ -14,6 +14,7 @@ const NoProbeEnabledMonitors: FunctionComponent<
 > = (): ReactElement => {
   return (
     <MonitorTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         isNoProbeEnabledOnThisMonitor: true,

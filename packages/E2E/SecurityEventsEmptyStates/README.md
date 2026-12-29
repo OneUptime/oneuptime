@@ -40,6 +40,11 @@ Stubbed:
 - Check a log line has the server read a pasted line (`POST /security-log-lines/check`,
   #11046): answered by the server's own reading (`checkSecurityLogLines`), with those trusted
   proxies - only the private addresses.
+- What an AWS Security Hub connection may sign in with
+  (`GET /security-event-connection/aws-role-setup`, #14913), which the form asks once that
+  product is picked: `?aws=`. The form's test of one with an IAM role
+  (`POST /security-event-connection/test`) says that the role did not let it in, in the
+  server's words; no other test is modelled.
 - Which security tools and which SIEMs share a name (`GET /shared-names/<Table>`, #11021),
   which their tables ask with every read of their rows: answered from the rows as the server
   finds them (`../SuiteHelpers/SharedNameAnswers.js`) - none, each has a name of its own.
@@ -82,11 +87,12 @@ Query parameters, parsed once per page load:
 | `?cloudaudit=` | `on`: Cloud audit logs are on and not read yet. `found`: read two minutes before the pinned clock, 7 CloudTrail events found. `check-failed`: its last read failed, which the row says. Without it, Cloud audit logs are off (no record yet).                                                                                                                                                                                                                                                          |
 | `?save=`       | `fail`: the server refuses every update with its reason (a 400), so Open cases from goes back to what Your logs has and says why.                                                                                                                                                                                                                                                                                                                                                                      |
 | `?events=`     | `one`: the window holds one event - Defender's encoded PowerShell on `web-03`, by `k.morgan@acme-commerce.example` from `203.0.113.30`, twenty minutes before the pinned clock - so its row opens the event's drawer. The drawer's Connected tab asks `POST /security-case/connections` what the event names, answered from Security Operations' records (`web-03`, its staging namesake, Kai Morgan) with the server's own matching rules (`../SecurityOperations/Fixture/ConnectionsFixture.js`).    |
+| `?aws=`        | What an AWS Security Hub connection may sign in with, which its form asks the server. `server`: the server's own AWS identity too, which its operator allowed, in account `210987654321`. `no-identity`: allowed, on a server that has no AWS identity. Without it, an access key alone.                                                                                                                                                                                                               |
 
 ## What the fixture records
 
 `window.__securityEventsEmptyStatesFixture` holds `role`, `latest`, `siem`, `events`,
-`cloud`, `cloudAudit`, `listRequests` (analytics lists carry `analytics: true`),
+`cloud`, `cloudAudit`, `aws`, `listRequests` (analytics lists carry `analytics: true`),
 `countRequests`, `itemRequests` (each with the record's id and what it selected),
 `aggregateRequests`, `apiRequests` (each with the body it sent), `creates`,
 `updates` (each with the record's id and what was written) and `unhandled`.
@@ -96,7 +102,7 @@ is listed in `unhandled`; the spec's `afterEach` fails when that list is not emp
 
 ## What the spec covers
 
-`SecurityEventsEmptyStates.spec.ts` (82 tests):
+`SecurityEventsEmptyStates.spec.ts` (94 tests):
 
 - **Connections, top to bottom**: Your logs, Your OneUptime data, Your security tools, Send to
   your SIEM; the Your logs switch turns the logs on in one press and says when the first
@@ -136,6 +142,14 @@ is listed in `unhandled`; the spec's `afterEach` fails when that list is not emp
   picker shows the same icons as the tiles; the hero and card-header Add connection open the
   form with nothing chosen (a tile's choice does not stick); every Setup guide opens a new tab
   on its docs URL and never the form; hovering a tile turns its border, badge and plus indigo.
+- **How AWS Security Hub signs in** (#14913): where only an access key will do, the form asks
+  for its ID, with the IAM role under More fields and the role's external id and trust policy
+  under its field; where the server's operator allows the server's identity (`?aws=server`),
+  the two ways are cards, and the server's asks for no key and has no Credentials step, its
+  test on the Connection step; the test names the step that failed, says what to change and
+  sends no secret; a server with no AWS identity (`?aws=no-identity`) says so under its card;
+  at 1440 and 390, light and dark, and in German, Russian and Arabic at 390, nothing in the
+  form is wider than the form.
 - **Layout**, beside the side menu from md up, the grid's columns taken from the card's own
   width: at 1440 four tiles a row (the last row the two left), one size, every name on one
   line; 1280 (four columns, "Splunk Enterprise Security" wraps), 1024 (two), 768 (one) and
@@ -214,6 +228,13 @@ Screenshots (2x) land in `output/playwright/security-events-empty-states-ui/`, n
 | `connections-preselected-modal`           | Add connection after clicking the CrowdStrike Falcon tile                               |
 | `connections-tile-hover`                  | The tiles with the pointer on CrowdStrike Falcon                                        |
 | `connections-tile-focus`                  | The tiles with keyboard focus on CrowdStrike Falcon                                     |
+| `connections-aws-access-key-desktop`      | AWS Security Hub's Connection step, an access key alone                                 |
+| `connections-aws-access-key-role-desktop` | The same with More fields and the role's setup open                                     |
+| `connections-aws-choice-<look>`           | The two ways to sign in as cards: `desktop`, `dark`, `phone`, `phone-dark`              |
+| `connections-aws-server-<look>`           | The server's identity picked, with the role's setup open                                |
+| `connections-aws-server-phone-<lang>`     | The same at 390 in German, Russian or Arabic                                            |
+| `connections-aws-role-refused-desktop`    | The test of a role that does not let OneUptime in                                       |
+| `connections-aws-no-identity-desktop`     | The server's identity picked on a server that has none                                  |
 | `events-desktop`                          | Security Events at 1440                                                                 |
 | `events-dark`                             | Security Events in the dark theme                                                       |
 | `events-mobile`                           | Security Events at 390, full page                                                       |

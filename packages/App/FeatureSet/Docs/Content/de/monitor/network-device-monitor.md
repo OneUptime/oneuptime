@@ -181,6 +181,26 @@ Brauchbare Anmeldedaten sind ein v1- oder v2c-Satz mit Community-String oder ein
 
 Der Paketverlust nutzt die Reihe des [Ping-Monitors](/docs/monitor/ping-monitor), er liest sich also im ganzen Produkt gleich. Die Round-Trip-Zeit hat eine eigene Reihe, `oneuptime.monitor.ping.round.trip.time`, weil bei einem Netzwerkgerät die einfache Antwortzeit die des SNMP-Walks ist. Die **Metriken**-Seite des Geräts zeigt die Schnittstellenauslastung und die Integritäts-OIDs; die Round-Trip-Zeit der letzten Stunde zeigt die Seitenleiste des Geräts auf der Karte.
 
+### Geräte nach Standort in Diagrammen
+
+Jede Metrik eines Geräts, auch die seiner Ports, seiner OIDs und seiner SNMP-Tabellen, trägt diese Attribute:
+
+| Attribut | Was es nennt |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Das Gerät |
+| `probeId` | Die Sonde, die es abgefragt hat |
+| `siteId`, `siteName` | Den [Standort](/docs/monitor/network-sites), an dem sich das Gerät befindet |
+| `siteCode` | Den Code dieses Standorts, wenn er einen hat |
+
+So kann ein einziges Diagramm Ihre Standorte vergleichen, und ein später hinzugefügter Standort kommt von selbst dazu. Wählen Sie `siteName` unter **Gruppieren nach** im [Metrik-Explorer](/docs/telemetry/metrics-explorer) oder im Diagramm eines Dashboards, oder schreiben Sie es in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Ein Gerät, das Sie verschieben, zählt ab seiner nächsten Abfrage zum neuen Standort, und ein Standort, den Sie umbenennen, läuft als neue Linie unter seinem neuen Namen weiter. `siteId` bleibt gleich: Filtern Sie danach, wo sich ein Name ändern kann. Ein Gerät ohne Standort hat keines der drei.
+
 ### „SNMP schlägt fehl“ ist nicht „Ausgefallen“
 
 Ein Gerät, das auf Ping antwortet, dessen Walk aber fehlschlägt, ist **Up** und markiert mit **SNMP schlägt fehl**, und beide Hälften zählen:

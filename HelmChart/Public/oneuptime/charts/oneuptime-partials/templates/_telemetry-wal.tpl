@@ -9,7 +9,7 @@ YAML list of one, by Kind. The merge helpers (oneuptime.mergeExtraEnv and the
 two beside it) put it before the values' own extra entries, for the services
 that pass "TelemetryWal": their key in the values. A volume or mount of the
 values' own wins by the same name or mountPath. It renders nothing without
-telemetryWal.volume: the log is then in the container itself.
+telemetryWal.volume: the log is then in the pod's /tmp (oneuptime.scratch.entries).
 */}}
 {{- define "oneuptime.telemetryWal.mountPath" -}}
 /var/lib/oneuptime/telemetry-wal

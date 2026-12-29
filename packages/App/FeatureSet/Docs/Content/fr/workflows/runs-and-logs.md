@@ -5,6 +5,7 @@ Chaque fois qu'un flux de travail s'exécute, OneUptime enregistre ce qui s'est 
 :::cards
 - [Statuts d'exécution](#statuts-dexécution): Ce que signifient Planifié, En attente, Exécuté et les autres statuts.
 - [Lire une exécution](#lire-une-exécution): Suivez le chemin pris par une exécution, bloc par bloc.
+- [Être prévenu quand un flux de travail échoue](#être-prévenu-quand-un-flux-de-travail-échoue): Ses propriétaires sont prévenus une fois, puis une fois encore quand il fonctionne de nouveau.
 - [Dépannage](#dépannage): Un flux de travail qui ne s'est pas exécuté, un bloc qui n'a jamais tourné, une valeur arrivée vide.
 :::
 
@@ -110,6 +111,16 @@ Les deux mêmes téléchargements se trouvent dans le menu **⋯** de chaque ex�
 Les fichiers portent le nom du flux de travail, de l'exécution et de son heure de début, en UTC, si bien qu'un dossier de ces fichiers se trie par flux de travail puis par heure : `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 Un téléchargement ne contient rien que vous ne pourriez déjà lire dans l'exécution. Les secrets et les champs qu'un bloc marque comme sensibles sont masqués au moment où l'exécution est enregistrée : ils le sont donc aussi dans le fichier, et toute personne qui peut ouvrir une exécution peut la télécharger.
+
+## Être prévenu quand un flux de travail échoue
+
+Quand un flux de travail commence à échouer, ses propriétaires reçoivent un e-mail avec la raison et un lien vers ses exécutions. Ils sont prévenus une fois, pas à chaque exécution qui échoue, puis une fois encore quand il fonctionne de nouveau : une exécution s'est bien passée, et aucune n'a échoué depuis une heure. Un flux de travail sans propriétaire prévient les Propriétaires du projet. Pour être prévenu par un autre canal, ou pas du tout, changez **Flux de travail en échec** dans vos [paramètres de notification](/docs/notifications/notification-settings).
+
+Tant qu'il échoue, le flux de travail indique **En échec** à côté de **Activé** dans **Flux de travail**, et sa propre page dit depuis quand.
+
+Une exécution que quelqu'un a lancée à la main, y compris une exécution de test, ne prévient personne de son échec : la personne qui l'a lancée le voit.
+
+Sur une installation à vous, les métriques de OneUptime lui-même peuvent dire quel flux de travail a échoué, pour une alerte en dehors de OneUptime : voir [Les paramètres](/docs/self-hosted/monitor-oneuptime#les-paramètres).
 
 ## Dépannage
 

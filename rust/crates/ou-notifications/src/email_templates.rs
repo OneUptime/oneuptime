@@ -199,6 +199,7 @@ pub const TEMPLATE_SOURCES: &[(&str, &str)] = node_files!(
         "UserOnCallShiftReminder.hbs",
         "UserRemovedFromOnCallPolicy.hbs",
         "VerificationCode.hbs",
+        "WorkflowFailing.hbs",
         "XcpNgApiTokenExpiring.hbs",
     ]
 );

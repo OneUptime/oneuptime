@@ -272,6 +272,7 @@ Nulla nel sito riferisce uno stato: i suoi dispositivi hanno il polling disattiv
 
 :::cards
 - [Monitor dispositivi di rete](/docs/monitor/network-device-monitor): Aggiungi, interroga e ricevi avvisi sui dispositivi collegati a questi siti.
+- [I dispositivi per sito nei grafici](/docs/monitor/network-device-monitor#i-dispositivi-per-sito-nei-grafici): Confronta latenza, perdita di pacchetti o traffico delle porte tra i tuoi siti.
 - [Traffico di rete](/docs/monitor/network-traffic): Vedi il traffico di un sito dai record di flusso dei suoi dispositivi.
 - [Inventario](/docs/inventory/overview): I dispositivi di rete accanto a tutti gli altri tuoi asset.
 :::

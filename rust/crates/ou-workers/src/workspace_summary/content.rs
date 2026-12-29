@@ -1166,7 +1166,11 @@ fn append_kind_list_blocks(
             SummaryKind::IncidentEpisode => "incidents/episodes",
             SummaryKind::AlertEpisode => "alerts/episodes",
         };
-        let list_url = format!("{dashboard}/{}/{list_path}", content.project_id);
+        // All of them, whatever filters its reader left on the list (`RememberedFilters.ts`).
+        let list_url = format!(
+            "{dashboard}/{}/{list_path}?filters=none",
+            content.project_id
+        );
         let view_all = format!("View all {list_noun}s");
         let line = md(
             &["_And ", " more ", " in this period._  ", ""],
@@ -1738,6 +1742,18 @@ mod tests {
                 &mut blocks,
             );
             assert_eq!(blocks.len(), 2);
+            // The link opens the whole list, which remembers its reader's filters.
+            let Some(PostBlock::Markdown(more)) = blocks.last() else {
+                return Err(format!("{blocks:?}").into());
+            };
+            let list = format!(
+                "(https://oneuptime.test/dashboard/{project_id}/{}?filters=none)",
+                tables.path
+            );
+            assert!(
+                more.contains("And 5 more") && more.contains(&list),
+                "{more}"
+            );
         }
         Ok(())
     }
