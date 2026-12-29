@@ -79,12 +79,12 @@ impl ModelHooks for TimelineHooks {
         name_who_changed_state(ctx, dashboard, &mut create_by, &project_id, said).await?;
         let data = &mut create_by.data;
         let placed = place_line(ctx, names.timeline(), data, side_effects, false).await?;
-        // An incident's first state is told by the message about the new incident itself
-        // (`first_state_row`), so keep its root-written `Success` instead of queueing a second
-        // state-change notification.
-        let is_told_with_record = create_by.props.is_root
-            && data.get("subscriberNotificationStatus") == Some(&json!("Success"));
-        if self.record == Record::Incident && !is_told_with_record {
+        // An incident's first state says itself why it is not sent to subscribers
+        // (`first_state_row`), so keep its root-written `Skipped` + reason instead of
+        // overwriting or queueing a second state-change notification (#21654).
+        let says_why =
+            create_by.props.is_root && is_set(data, "subscriberNotificationStatusMessage");
+        if self.record == Record::Incident && !says_why {
             let is_told_by_note =
                 is_told_by_its_note(ctx, names.kind, &project_id, &placed.side_effects).await?;
             let skipped = SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE;
@@ -447,11 +447,12 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         )
         .await?;
         let placed = place_line(ctx, spec, data, side_effects, false).await?;
-        // A maintenance event's first state is told by the message about the event itself, so keep
-        // its root-written `Success` instead of queueing a second state-change notification.
-        let is_told_with_record = create_by.props.is_root
-            && data.get("subscriberNotificationStatus") == Some(&json!("Success"));
-        if !is_told_with_record {
+        // A maintenance event's first state says itself why it is not sent to subscribers, so
+        // keep its root-written `Skipped` + reason instead of queueing a second notification
+        // (#21654).
+        let says_why =
+            create_by.props.is_root && is_set(data, "subscriberNotificationStatusMessage");
+        if !says_why {
             let is_told_by_note =
                 is_told_by_its_note(ctx, spec.kind, &project_id, &placed.side_effects).await?;
             let skipped = SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE;

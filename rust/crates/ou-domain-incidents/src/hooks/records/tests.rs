@@ -568,7 +568,8 @@ fn the_first_state_row_carries_what_the_record_was_created_with() {
             "projectId": "p",
             "isOwnerNotified": true,
             "shouldStatusPageSubscribersBeNotified": true,
-            "subscriberNotificationStatus": "Success",
+            "subscriberNotificationStatus": "Skipped",
+            "subscriberNotificationStatusMessage": INCIDENT_FIRST_STATE_SKIPPED_MESSAGE,
             "startsAt": "2026-12-01T10:00:00.000Z",
             "stateChangeLog": {"reason": "down"},
         }))
@@ -578,7 +579,11 @@ fn the_first_state_row_carries_what_the_record_was_created_with() {
     quiet.insert("rootCause".to_string(), json!("Disk full"));
     let later = first_state_row(Record::Incident, &quiet, false);
     assert_eq!(later["shouldStatusPageSubscribersBeNotified"], json!(false));
-    assert_eq!(later["subscriberNotificationStatus"], json!("Pending"));
+    assert_eq!(later["subscriberNotificationStatus"], json!("Skipped"));
+    assert_eq!(
+        later["subscriberNotificationStatusMessage"],
+        json!(SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE)
+    );
     assert_eq!(later["rootCause"], json!("Disk full"));
     assert!(!later.contains_key("startsAt"));
     let alert = row(json!({"_id": "a", "projectId": "p", "currentAlertStateId": "s"}));

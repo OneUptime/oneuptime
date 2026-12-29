@@ -1019,6 +1019,7 @@ async fn monitor_probes_slo_monitor_secret_tik_and_sm_timeline_hooks() -> TestRe
                 "isOwnerNotified": true,
                 "shouldStatusPageSubscribersBeNotified": true,
                 "subscriberNotificationStatus": true,
+                "subscriberNotificationStatusMessage": true,
                 "startsAt": true,
             }))?),
             None,
@@ -1039,7 +1040,13 @@ async fn monitor_probes_slo_monitor_secret_tik_and_sm_timeline_hooks() -> TestRe
         tl_rows[0]["shouldStatusPageSubscribersBeNotified"],
         json!(true)
     );
-    assert_eq!(tl_rows[0]["subscriberNotificationStatus"], json!("Success"));
+    assert_eq!(tl_rows[0]["subscriberNotificationStatus"], json!("Skipped"));
+    assert_eq!(
+        tl_rows[0]["subscriberNotificationStatusMessage"],
+        json!(
+            "Notification already sent when the scheduled maintenance was created. So, maintenance event state change notification is skipped."
+        )
+    );
     assert!(tl_rows[0].get("startsAt").is_some_and(|v| !v.is_null()));
 
     // -----------------------------------------------------------------------

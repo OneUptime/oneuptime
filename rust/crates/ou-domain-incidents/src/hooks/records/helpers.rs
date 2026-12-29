@@ -1102,8 +1102,16 @@ pub(super) fn first_state_row(record: Record, created: &PgRow, is_first: bool) -
         if let Some(declared_at) = declared_at.filter(|at| !js::is_falsy(Some(at))) {
             row.insert("startsAt".to_string(), declared_at.clone());
         }
-        let status = if notifies { "Success" } else { "Pending" };
-        row.insert("subscriberNotificationStatus".to_string(), json!(status));
+        let status_message = if notifies {
+            INCIDENT_FIRST_STATE_SKIPPED_MESSAGE
+        } else {
+            SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE
+        };
+        row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
+        row.insert(
+            "subscriberNotificationStatusMessage".to_string(),
+            json!(status_message),
+        );
     }
     for (from, to) in [
         ("createdStateLog", "stateChangeLog"),

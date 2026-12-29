@@ -444,6 +444,8 @@ pub(super) const SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident.";
 pub(super) const SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident state change.";
+pub(super) const INCIDENT_FIRST_STATE_SKIPPED_MESSAGE: &str =
+    "Notification already sent when the incident was created. So, incident state change notification is skipped.";
 pub(super) const SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident episode.";
 pub(super) const SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE: &str =
