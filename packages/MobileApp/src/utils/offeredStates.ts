@@ -41,6 +41,22 @@ export interface OfferedRuleState extends ResolvedRuleState {
   onlyForLabels?: ReadonlyArray<{ _id: string }> | null | undefined;
 }
 
+/*
+ * The states OneUptime moves records into by itself: these flags on the state
+ * itself, whatever its place (as Common/Utils/StateLabels has them).
+ */
+const BUILT_IN_STATE_FLAGS: ReadonlyArray<keyof OfferedRuleState> = [
+  "isCreatedState",
+  "isAcknowledgedState",
+  "isResolvedState",
+];
+
+function isBuiltInState(state: OfferedRuleState): boolean {
+  return BUILT_IN_STATE_FLAGS.some((flag: keyof OfferedRuleState): boolean => {
+    return state[flag] === true;
+  });
+}
+
 /**
  * Whether a record with the labels `labelIds` is offered a state, by the
  * labels the state is only for. Null and undefined are labels that were not
@@ -50,12 +66,7 @@ export function isForLabels(
   state: OfferedRuleState,
   labelIds: ReadonlyArray<string> | null | undefined,
 ): boolean {
-  if (
-    !labelIds ||
-    state.isCreatedState === true ||
-    state.isAcknowledgedState === true ||
-    state.isResolvedState === true
-  ) {
+  if (!labelIds || isBuiltInState(state)) {
     return true;
   }
 
