@@ -7,7 +7,7 @@
 //! too. Hours that end before they start run overnight: a night shift's 20:00 to 06:00
 //! belongs to the day it starts on.
 
-use chrono::{DateTime, Datelike, Days, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Utc};
 use ou_model_hooks::off_hours::{read_clock, read_timezone};
 use ou_tz::Tz;
 use serde_json::Value;
@@ -91,32 +91,10 @@ pub fn is_within_working_hours(hours: &OffHours<'_>, now: DateTime<Utc>) -> bool
     (days.contains(&today) && minute >= start) || (days.contains(&yesterday) && minute < stop)
 }
 
-/// `date` at `minute_of_day` on the zone's clock, as moment-timezone builds it: the earlier
-/// of two moments when the clocks go back, and the moment after the gap when they go
-/// forward.
+/// `date` at `minute_of_day` on the zone's clock, as moment-timezone builds it (`Tz::try_moment_of`).
 fn local_moment(tz: Tz, date: NaiveDate, minute_of_day: u32) -> Option<DateTime<Utc>> {
-    let (hour, minute) = (minute_of_day / 60, minute_of_day % 60);
-    match tz.with_ymd_and_hms(date.year(), date.month(), date.day(), hour, minute, 0) {
-        LocalResult::Single(at) => Some(at.with_timezone(&Utc)),
-        LocalResult::Ambiguous(earlier, _) => Some(earlier.with_timezone(&Utc)),
-        LocalResult::None => {
-            // In the gap the clocks skip: an hour later is the first moment that exists.
-            let later = minute_of_day + 60;
-            if later >= 24 * 60 {
-                return None;
-            }
-            tz.with_ymd_and_hms(
-                date.year(),
-                date.month(),
-                date.day(),
-                later / 60,
-                later % 60,
-                0,
-            )
-            .earliest()
-            .map(|at| at.with_timezone(&Utc))
-        }
-    }
+    let local = date.and_hms_opt(minute_of_day / 60, minute_of_day % 60, 0)?;
+    tz.try_moment_of(local)
 }
 
 /// When the resources next change from `now`, and whether they run after it: the next stop
@@ -308,6 +286,21 @@ mod tests {
         assert_eq!(
             next_change(&gap_hours, utc("2026-03-08T05:00:00Z")),
             Some((utc("2026-03-08T07:30:00Z"), true))
+        );
+
+        // Australia/Lord_Howe 30-minute gap: 02:15 -> 02:45 +11:00 (2027-10-02T15:45:00Z),
+        // and Antarctica/Troll 2-hour gap: 01:30 -> 03:30 +02:00 (2026-03-29T01:30:00Z) (#21657).
+        let lord_howe = read_timezone("Australia/Lord_Howe").ok_or("lh tz")?;
+        let lh_date = NaiveDate::from_ymd_opt(2027, 10, 3).ok_or("lh date")?;
+        assert_eq!(
+            local_moment(lord_howe, lh_date, 2 * 60 + 15),
+            Some(utc("2027-10-02T15:45:00Z"))
+        );
+        let troll = read_timezone("Antarctica/Troll").ok_or("troll tz")?;
+        let troll_date = NaiveDate::from_ymd_opt(2026, 3, 29).ok_or("troll date")?;
+        assert_eq!(
+            local_moment(troll, troll_date, 60 + 30),
+            Some(utc("2026-03-29T01:30:00Z"))
         );
         Ok(())
     }

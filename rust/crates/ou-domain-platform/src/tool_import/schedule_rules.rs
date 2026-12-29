@@ -8,9 +8,7 @@ use super::types::{
     ImportedRestriction, ImportedRotation, ImportedSchedule, ImportedWeeklyWindow,
     TOOL_IMPORT_MAX_LAYERS_PER_SCHEDULE, TOOL_IMPORT_MAX_NAME_LENGTH,
 };
-use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc,
-};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use ou_tz::Tz;
 use serde_json::{json, Value};
 use std::cmp::Reverse;
@@ -481,17 +479,9 @@ pub fn made_for_groups(
     of_groups
 }
 
-/// A local time in `tz`, moved past a gap the clocks jump over, as moment does.
+/// A local time in `tz`, moved past a gap the clocks jump over, as moment does (`Tz::moment_of`).
 pub fn local_to_utc(tz: Tz, local: NaiveDateTime) -> DateTime<Utc> {
-    let mut candidate = local;
-    for _ in 0..4 {
-        match tz.from_local_datetime(&candidate) {
-            LocalResult::Single(at) => return at.with_timezone(&Utc),
-            LocalResult::Ambiguous(first, _) => return first.with_timezone(&Utc),
-            LocalResult::None => candidate += Duration::hours(1),
-        }
-    }
-    Utc.from_utc_datetime(&local)
+    tz.moment_of(local)
 }
 
 fn local_midnight(tz: Tz, date: NaiveDate) -> DateTime<Utc> {
@@ -1275,5 +1265,30 @@ mod tests {
         );
         assert_eq!(add_calendar_units(reference, "Month", 0, tz), reference);
         assert_eq!(add_calendar_units(reference, "Decade", 1, tz), reference);
+    }
+
+    #[test]
+    fn local_to_utc_uses_exact_gap_jump_for_lord_howe_and_troll(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let lord_howe: Tz = "Australia/Lord_Howe".parse()?;
+        let lh_wall = NaiveDate::from_ymd_opt(2027, 10, 3)
+            .ok_or("date")?
+            .and_hms_opt(2, 15, 0)
+            .ok_or("time")?;
+        assert_eq!(
+            local_to_utc(lord_howe, lh_wall).to_rfc3339(),
+            "2027-10-02T15:45:00+00:00"
+        );
+
+        let troll: Tz = "Antarctica/Troll".parse()?;
+        let troll_wall = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .ok_or("date")?
+            .and_hms_opt(1, 30, 0)
+            .ok_or("time")?;
+        assert_eq!(
+            local_to_utc(troll, troll_wall).to_rfc3339(),
+            "2026-03-29T01:30:00+00:00"
+        );
+        Ok(())
     }
 }

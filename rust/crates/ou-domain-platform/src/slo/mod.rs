@@ -669,14 +669,7 @@ pub(super) fn resolve_wall_time(
                 earlier
             }
         }
-        LocalResult::None => {
-            let day_before = wall.checked_sub_signed(Duration::days(1)).unwrap_or(wall);
-            let before_gap = tz.offset_from_utc_datetime(&day_before).fix();
-            let instant = wall
-                .checked_sub_signed(Duration::seconds(i64::from(before_gap.local_minus_utc())))
-                .unwrap_or(wall);
-            Utc.from_utc_datetime(&instant).with_timezone(&tz)
-        }
+        LocalResult::None => tz.moment_of(wall).with_timezone(&tz),
     }
 }
 

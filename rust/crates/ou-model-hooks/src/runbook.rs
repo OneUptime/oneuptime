@@ -30,10 +30,7 @@ use crate::runbook_step_ids::settle_step_ids;
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::{
-    DateTime, Datelike, Days, Duration as ChronoDuration, LocalResult, NaiveDate, Offset, TimeZone,
-    Utc,
-};
+use chrono::{DateTime, Datelike, Days, LocalResult, NaiveDate, TimeZone, Utc};
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     CreateBy, DatabaseRequestType, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -338,16 +335,8 @@ impl FiveFieldCron {
                             }
                         }
                         LocalResult::None => {
-                            // Skipped by spring-forward: evaluate with the pre-jump offset so
-                            // e.g. 02:30 in Berlin on spring-forward runs once at 03:30 CEST.
-                            let day_before = naive
-                                .checked_sub_signed(ChronoDuration::days(1))
-                                .unwrap_or(naive);
-                            let before = tz.offset_from_utc_datetime(&day_before).fix();
-                            if let Some(utc_naive) = naive.checked_sub_offset(before) {
-                                consider(DateTime::<Utc>::from_naive_utc_and_offset(
-                                    utc_naive, Utc,
-                                ));
+                            if let Some(inst) = tz.try_moment_of(naive) {
+                                consider(inst);
                             }
                         }
                     }

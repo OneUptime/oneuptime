@@ -11,10 +11,7 @@
 //! - Malformed hours (unknown timezone, empty windows, or end == start) -> fail open (`true`).
 //! - Overnight windows (end minute < start minute) span into the next morning/day.
 
-use chrono::{
-    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset,
-    TimeZone, Timelike, Utc,
-};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use ou_tz::Tz;
 use serde_json::{Map, Value};
 
@@ -72,23 +69,9 @@ impl ActiveWindow {
 }
 
 /// Resolves a wall-clock `NaiveDateTime` in `tz` as moment-timezone's `WorkingHours.placeOnClock`
-/// does (#11522):
-/// - a repeated fall-back wall time resolves to its first (earlier) occurrence;
-/// - a skipped spring-forward wall time resolves with the offset in force before the skip,
-///   landing after the gap by the exact jump (e.g. 02:30 -> 03:30 in `America/New_York`, or
-///   02:15 -> 02:45 in `Australia/Lord_Howe`).
+/// does (`Tz::try_moment_of`, #11522).
 fn place_on_clock(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match tz.from_local_datetime(&naive) {
-        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
-        LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
-        LocalResult::None => {
-            let day_before = naive.checked_sub_signed(Duration::days(1)).unwrap_or(naive);
-            let before = tz.offset_from_utc_datetime(&day_before).fix();
-            naive
-                .checked_sub_offset(before)
-                .map(|utc| DateTime::<Utc>::from_naive_utc_and_offset(utc, Utc))
-        }
-    }
+    tz.try_moment_of(naive)
 }
 
 /// Returns `true` if `criteria` has an active-hours restriction configured
@@ -360,6 +343,7 @@ fn parse_day_of_week(val: &Value) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
     use serde_json::json;
 
     #[test]

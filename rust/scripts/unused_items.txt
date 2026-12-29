@@ -44,6 +44,9 @@ rust/crates/ou-domain-incidents/src/maintenance_schedule.rs
 rust/crates/ou-domain-incidents/src/readiness/removal.rs
   DomainPagingMethods::new - leftover
 
+rust/crates/ou-domain-incidents/src/state_timeline.rs
+  assert_side_effect_permissions - leftover
+
 rust/crates/ou-domain-platform/src/data_observability/engines/clickhouse.rs
   read_clickhouse_name - leftover
 

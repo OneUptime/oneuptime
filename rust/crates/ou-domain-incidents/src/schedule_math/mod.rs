@@ -650,31 +650,15 @@ pub fn parse_timezone(tz: Option<&str>) -> Tz {
         .unwrap_or(Tz::UTC)
 }
 
-/// Resolves a local `NaiveDateTime` in `tz` as moment-timezone does: a time the clocks
-/// repeat (fall back) is its first occurrence, and a time they skip (spring forward) is
-/// read with the offset in force before the skip, so it lands as much later as the skip
-/// is long - 02:30 on the night New York goes from 02:00 to 03:00 is 03:30.
-///
-/// A time that, read in `tz`, is past the last moment chrono holds is that last moment.
+/// Resolves a local `NaiveDateTime` in `tz` as moment-timezone does (`Tz::moment_of`).
 fn resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
-    try_resolve_local_in_tz(tz, naive).unwrap_or(DateTime::<Utc>::MAX_UTC)
+    tz.moment_of(naive)
 }
 
 /// [`resolve_local_in_tz`], or `None` when the time, read in `tz`, is a moment chrono cannot
-/// hold.
+/// hold (`Tz::try_moment_of`).
 fn try_resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
-    match tz.from_local_datetime(&naive) {
-        chrono::LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
-        chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
-        chrono::LocalResult::None => {
-            // No zone skips twice within a day: a day earlier is before the skip.
-            let day_before = naive.checked_sub_signed(Duration::days(1)).unwrap_or(naive);
-            let before = tz.offset_from_utc_datetime(&day_before).fix();
-            naive
-                .checked_sub_offset(before)
-                .map(|utc| DateTime::<Utc>::from_naive_utc_and_offset(utc, Utc))
-        }
-    }
+    tz.try_moment_of(naive)
 }
 
 /// `at` on the wall clock of `tz`, or `None` when that is past what chrono holds.
