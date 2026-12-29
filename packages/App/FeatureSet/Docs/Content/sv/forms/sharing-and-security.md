@@ -162,7 +162,7 @@ Varje rad är något av följande:
 | --- | --- | --- |
 | En IPv4-adress | `203.0.113.7` | |
 | En IPv6-adress | `2001:db8::7` | Matchar oavsett hur den skrivs, med versaler eller med nollorna utskrivna. |
-| Ett IPv4-intervall, i CIDR-notation | `10.0.0.0/8` | IPv6-intervall stöds inte — ange varje IPv6-adress på en egen rad. |
+| Ett IPv4- eller IPv6-intervall, i CIDR-notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-intervall nekas — lämna listan tom för att tillåta alla nätverk. |
 
 En IPv4-adress måste skrivas som en sådan: skriven på IPv6-sättet, som `::ffff:203.0.113.7`, avvisas den. Listan kontrolleras varje gång den sparas — från instrumentpanelen, API:et, Terraform eller ett arbetsflöde —, och en rad som aldrig kan matcha avvisas med ett meddelande som anger den. Lämna listan tom för att tillåta alla nätverk. Så snart den har en post avvisas en begäran vars adress inte kan fastställas.
 

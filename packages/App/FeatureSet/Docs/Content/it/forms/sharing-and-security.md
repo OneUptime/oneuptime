@@ -162,7 +162,7 @@ Ogni riga è una di queste:
 | --- | --- | --- |
 | Un indirizzo IPv4 | `203.0.113.7` | |
 | Un indirizzo IPv6 | `2001:db8::7` | Corrisponde comunque sia scritto, in maiuscolo o con gli zeri per esteso. |
-| Un intervallo IPv4, in notazione CIDR | `10.0.0.0/8` | Gli intervalli IPv6 non sono supportati — elenca ogni indirizzo IPv6 su una riga a sé. |
+| Un intervallo IPv4 o IPv6, in notazione CIDR | `10.0.0.0/8`, `2001:db8::/32` | Gli intervalli `/0` vengono rifiutati — lascia l'elenco vuoto per consentire ogni rete. |
 
 Un indirizzo IPv4 deve essere scritto come tale: scritto alla maniera IPv6, come `::ffff:203.0.113.7`, viene rifiutato. L'elenco viene controllato ogni volta che viene salvato — dalla dashboard, dall'API, da Terraform o da un flusso di lavoro —, e una riga che non potrebbe mai corrispondere viene rifiutata con un messaggio che la indica. Lascia l'elenco vuoto per consentire tutte le reti. Non appena ha una voce, una richiesta il cui indirizzo non può essere determinato viene rifiutata.
 

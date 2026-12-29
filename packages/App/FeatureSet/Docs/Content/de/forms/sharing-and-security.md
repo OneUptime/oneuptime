@@ -162,7 +162,7 @@ Jede Zeile ist eines davon:
 | --- | --- | --- |
 | Eine IPv4-Adresse | `203.0.113.7` | |
 | Eine IPv6-Adresse | `2001:db8::7` | Passt, wie auch immer sie geschrieben ist, in Großbuchstaben oder mit ausgeschriebenen Nullen. |
-| Ein IPv4-Bereich in CIDR-Notation | `10.0.0.0/8` | IPv6-Bereiche werden nicht unterstützt — listen Sie jede IPv6-Adresse in einer eigenen Zeile. |
+| Ein IPv4- oder IPv6-Bereich in CIDR-Notation | `10.0.0.0/8`, `2001:db8::/32` | `/0`-Bereiche werden abgelehnt — lassen Sie die Liste leer, um alle Netzwerke zuzulassen. |
 
 Eine IPv4-Adresse muss als solche geschrieben werden: In IPv6-Schreibweise, etwa `::ffff:203.0.113.7`, wird sie abgelehnt. Die Liste wird bei jedem Speichern geprüft — aus dem Dashboard, der API, Terraform oder einem Workflow —, und eine Zeile, die nie passen könnte, wird mit einer Meldung abgelehnt, die sie nennt. Lassen Sie die Liste leer, um jedes Netz zu erlauben. Sobald sie einen Eintrag hat, wird eine Anfrage abgelehnt, deren Adresse sich nicht feststellen lässt.
 

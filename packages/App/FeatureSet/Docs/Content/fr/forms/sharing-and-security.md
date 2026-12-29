@@ -162,7 +162,7 @@ Chaque ligne est l'une de celles-ci :
 | --- | --- | --- |
 | Une adresse IPv4 | `203.0.113.7` | |
 | Une adresse IPv6 | `2001:db8::7` | Correspond quelle que soit son écriture, en majuscules ou avec ses zéros écrits en entier. |
-| Une plage IPv4, en notation CIDR | `10.0.0.0/8` | Les plages IPv6 ne sont pas prises en charge — listez chaque adresse IPv6 sur sa propre ligne. |
+| Une plage IPv4 ou IPv6, en notation CIDR | `10.0.0.0/8`, `2001:db8::/32` | Les plages `/0` sont refusées — laissez la liste vide pour autoriser tous les réseaux. |
 
 Une adresse IPv4 doit être écrite comme telle : écrite à la manière IPv6, comme `::ffff:203.0.113.7`, elle est refusée. La liste est vérifiée à chaque enregistrement — depuis le tableau de bord, l'API, Terraform ou un flux de travail —, et une ligne qui ne pourrait jamais correspondre est refusée avec un message qui la nomme. Laissez la liste vide pour autoriser tous les réseaux. Dès qu'elle a une entrée, une requête dont l'adresse ne peut pas être établie est refusée.
 

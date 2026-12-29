@@ -2312,7 +2312,7 @@
         "read": "Free",
         "update": "Scale"
       },
-      "description": "The networks this status page can be opened from, whoever it is open to: one IPv4 or IPv6 address, or one IPv4 range in CIDR notation (such as 10.0.0.0/8), per line. IPv6 ranges are not supported. Leave it empty to allow any network.",
+      "description": "The networks this status page can be opened from, whoever it is open to: one IPv4 or IPv6 address, or one IPv4 or IPv6 range in CIDR notation (such as 10.0.0.0/8 or 2001:db8::/32), per line. Leave it empty to allow any network.",
       "title": "IP Whitelist"
     },
     {

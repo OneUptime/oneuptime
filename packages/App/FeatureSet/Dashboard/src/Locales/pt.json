@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "Um Container App com uma réplica sempre ativa: cerca de US$ {{usd}} por mês.",
   "One Email for Each Resource": "Um e-mail por recurso",
   "One Helm command": "Um único comando Helm",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "Um endereço IP ou intervalo CIDR IPv4 por linha, como 203.0.113.7, 2001:db8::1 ou 10.0.0.0/8. Intervalos IPv6 não são suportados. Deixe em branco para permitir todas as redes.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "Um endereço IP ou intervalo CIDR por linha, como 203.0.113.7, 2001:db8::1, 10.0.0.0/8 ou 2001:db8::/32. Deixe em branco para permitir todas as redes.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "Um endereço IP ou intervalo por linha, como 203.0.113.0/24, ou 10.0.0.0/24 para um proxy HTTP dentro da sua rede.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "Um endereço IP, ou uma sub-rede para dar nome a todos os seus endereços. IPv4 ou IPv6.",
   "One Pull Request": "Um só pull request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Quem é proprietário deste evento. Eles recebem as atualizações ativadas em Configurações de notificação.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Você é proprietário deste monitor, e isso ativa o e-mail de Status do monitor alterado para você receber um e-mail quando o status mudar.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Você é proprietário deste monitor, mas Status do monitor alterado está desativado nas suas configurações de notificação, portanto você não recebe um e-mail quando ele cai. Acionar uma equipe exige uma política de plantão: peça a um proprietário ou administrador do projeto para configurar uma.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Você é proprietário deste monitor, mas Status do monitor alterado está desativado nas suas configurações de notificação, portanto você não recebe um e-mail quando o status muda."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Você é proprietário deste monitor, mas Status do monitor alterado está desativado nas suas configurações de notificação, portanto você não recebe um e-mail quando o status muda.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "Um segredo de relatório de entrega é gerado automaticamente ao salvar. Reabra as configurações após salvar para copiar a URL de retorno de chamada finalizada ou insira um segredo de relatório de entrega personalizado em Avançado.",
+  "Delivery Report Callback URL": "URL de retorno de chamada do relatório de entrega",
+  "Delivery Report Secret": "Segredo do relatório de entrega",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Insira este endpoint HTTPS na assinatura do tópico AWS SNS para eventos de status de entrega de SMS.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Insira este endpoint de webhook na assinatura do Azure Event Grid para relatórios de entrega de SMS."
 }

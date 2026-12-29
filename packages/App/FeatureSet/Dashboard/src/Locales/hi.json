@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "हमेशा चालू एक रेप्लिका वाला एक Container App: लगभग ${{usd}} प्रति माह।",
   "One Email for Each Resource": "हर संसाधन के लिए एक ईमेल",
   "One Helm command": "एक Helm कमांड",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "हर पंक्ति में एक IP पता या IPv4 CIDR रेंज, जैसे 203.0.113.7, 2001:db8::1 या 10.0.0.0/8। IPv6 रेंज समर्थित नहीं हैं। सभी नेटवर्क की अनुमति देने के लिए इसे खाली छोड़ें।",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "हर पंक्ति में एक IP पता या CIDR रेंज, जैसे 203.0.113.7, 2001:db8::1, 10.0.0.0/8 या 2001:db8::/32। सभी नेटवर्क की अनुमति देने के लिए इसे खाली छोड़ें।",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "हर पंक्ति में एक IP पता या रेंज, जैसे 203.0.113.0/24, या आपके नेटवर्क के अंदर के HTTP प्रॉक्सी के लिए 10.0.0.0/24।",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "एक IP पता, या कोई सबनेट ताकि उसके हर पते को नाम मिले। IPv4 या IPv6।",
   "One Pull Request": "एक पुल रिक्वेस्ट",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "इस इवेंट के स्वामी कौन हैं। वे सूचना सेटिंग्स में चालू किए गए अपडेट प्राप्त करते हैं।",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "आप इस मॉनिटर के स्वामी हैं, और यह आपके लिए मॉनिटर स्थिति बदली गई ईमेल चालू करता है ताकि इसकी स्थिति बदलने पर आपको ईमेल मिले।",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "आप इस मॉनिटर के स्वामी हैं, लेकिन आपकी सूचना सेटिंग्स में मॉनिटर स्थिति बदली गई बंद है, इसलिए इसके डाउन होने पर आपको ईमेल नहीं भेजा जाता है। टीम को पेज करने के लिए ऑन-कॉल नीति चाहिए: प्रोजेक्ट ओनर या प्रोजेक्ट एडमिन से इसे सेट करने के लिए कहें।",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "आप इस मॉनिटर के स्वामी हैं, लेकिन आपकी सूचना सेटिंग्स में मॉनिटर स्थिति बदली गई बंद है, इसलिए इसकी स्थिति बदलने पर आपको ईमेल नहीं भेजा जाता है।"
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "आप इस मॉनिटर के स्वामी हैं, लेकिन आपकी सूचना सेटिंग्स में मॉनिटर स्थिति बदली गई बंद है, इसलिए इसकी स्थिति बदलने पर आपको ईमेल नहीं भेजा जाता है।",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "सहेजने पर डिलीवरी रिपोर्ट सीक्रेट अपने आप बन जाता है। तैयार कॉलबैक URL कॉपी करने के लिए सहेजने के बाद सेटिंग्स फिर से खोलें, या उन्नत के अंतर्गत एक कस्टम डिलीवरी रिपोर्ट सीक्रेट दर्ज करें।",
+  "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
+  "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति ईवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
 }

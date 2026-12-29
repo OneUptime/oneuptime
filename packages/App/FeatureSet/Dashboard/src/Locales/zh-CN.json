@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "一个始终运行一个副本的 Container App：每月约 ${{usd}}。",
   "One Email for Each Resource": "每个资源一封邮件",
   "One Helm command": "一条 Helm 命令",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "每行一个 IP 地址或 IPv4 CIDR 范围，例如 203.0.113.7、2001:db8::1 或 10.0.0.0/8。不支持 IPv6 范围。留空则允许所有网络。",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "每行一个 IP 地址或 CIDR 范围，例如 203.0.113.7、2001:db8::1、10.0.0.0/8 或 2001:db8::/32。留空则允许所有网络。",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "每行一个 IP 地址或地址范围，例如 203.0.113.0/24，或用 10.0.0.0/24 表示你网络中的 HTTP 代理。",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "一个 IP 地址，或一个子网（为其中每个地址命名）。IPv4 或 IPv6。",
   "One Pull Request": "一个拉取请求",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "此事件由谁拥有。他们会收到自己在通知设置中开启的更新。",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "你拥有此监视器，此操作会为你开启“监视器状态已更改”电子邮件通知，以便在其状态更改时向你发送电子邮件。",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "你拥有此监视器，但你的通知设置中未开启“监视器状态已更改”，因此在其离线时你不会收到电子邮件。呼叫团队需要值班策略：请让项目所有者或项目管理员进行设置。",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "你拥有此监视器，但你的通知设置中未开启“监视器状态已更改”，因此在其状态更改时你不会收到电子邮件。"
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "你拥有此监视器，但你的通知设置中未开启“监视器状态已更改”，因此在其状态更改时你不会收到电子邮件。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "保存时会自动生成送达报告密钥。保存后重新打开设置即可复制完整的回调 URL，或在“高级”下输入自定义送达报告密钥。",
+  "Delivery Report Callback URL": "送达报告回调 URL",
+  "Delivery Report Secret": "送达报告密钥",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "请在用于接收短信送达状态事件的 AWS SNS 主题订阅中输入此 HTTPS 端点。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。"
 }

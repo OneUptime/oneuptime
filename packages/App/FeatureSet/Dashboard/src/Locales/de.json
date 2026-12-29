@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "Eine Container App mit einem ständig laufenden Replikat: etwa {{usd}} $ pro Monat.",
   "One Email for Each Resource": "Eine E-Mail pro Ressource",
   "One Helm command": "Nur ein Helm-Befehl",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "Eine IP-Adresse oder ein IPv4-CIDR-Bereich pro Zeile, etwa 203.0.113.7, 2001:db8::1 oder 10.0.0.0/8. IPv6-Bereiche werden nicht unterstützt. Leer lassen, um alle Netzwerke zuzulassen.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, etwa 203.0.113.7, 2001:db8::1, 10.0.0.0/8 oder 2001:db8::/32. Leer lassen, um alle Netzwerke zuzulassen.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "Eine IP-Adresse oder ein Bereich pro Zeile, etwa 203.0.113.0/24, oder 10.0.0.0/24 für einen HTTP-Proxy in Ihrem Netzwerk.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "Eine IP-Adresse oder ein Subnetz, um jede Adresse darin zu benennen. IPv4 oder IPv6.",
   "One Pull Request": "Ein Pull Request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Wer Eigentümer dieses Ereignisses ist. Sie erhalten Aktualisierungen, die sie in den Benachrichtigungseinstellungen eingeschaltet haben.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Dieser Monitor gehört Ihnen, und hierdurch wird die E-Mail für Überwachungsstatus geändert für Sie eingeschaltet, sodass Sie bei Statusänderungen eine E-Mail erhalten.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Dieser Monitor gehört Ihnen, aber Überwachungsstatus geändert ist in Ihren Benachrichtigungseinstellungen ausgeschaltet, daher erhalten Sie bei einem Ausfall keine E-Mail. Um ein Team zu alarmieren, wird eine Bereitschaftsrichtlinie benötigt: Bitten Sie einen Projektinhaber oder Projektadministrator, eine einzurichten.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Dieser Monitor gehört Ihnen, aber Überwachungsstatus geändert ist in Ihren Benachrichtigungseinstellungen ausgeschaltet, daher erhalten Sie bei Statusänderungen keine E-Mail."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Dieser Monitor gehört Ihnen, aber Überwachungsstatus geändert ist in Ihren Benachrichtigungseinstellungen ausgeschaltet, daher erhalten Sie bei Statusänderungen keine E-Mail.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "Ein Zustellbericht-Geheimnis wird beim Speichern automatisch erzeugt. Öffnen Sie die Einstellungen nach dem Speichern erneut, um die fertige Callback-URL zu kopieren, oder geben Sie unter Erweitert ein eigenes Zustellbericht-Geheimnis ein.",
+  "Delivery Report Callback URL": "Callback-URL für Zustellberichte",
+  "Delivery Report Secret": "Zustellbericht-Geheimnis",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Geben Sie diesen HTTPS-Endpunkt in Ihrem AWS-SNS-Themenabonnement für SMS-Zustellstatusereignisse ein.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Geben Sie diesen Webhook-Endpunkt in Ihrem Azure-Event-Grid-Abonnement für SMS-Zustellberichte ein."
 }

@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "一個一律執行一個複本的 Container App：每月約 ${{usd}}。",
   "One Email for Each Resource": "每個資源一封電子郵件",
   "One Helm command": "一個 Helm 指令",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "每行一個 IP 位址或 IPv4 CIDR 範圍，例如 203.0.113.7、2001:db8::1 或 10.0.0.0/8。不支援 IPv6 範圍。留空則允許所有網路。",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "每行一個 IP 位址或 CIDR 範圍，例如 203.0.113.7、2001:db8::1、10.0.0.0/8 或 2001:db8::/32。留空則允許所有網路。",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "每行一個 IP 位址或位址範圍，例如 203.0.113.0/24，或用 10.0.0.0/24 表示你網路中的 HTTP 代理伺服器。",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "一個 IP 位址，或一個子網路（為其中每個位址命名）。IPv4 或 IPv6。",
   "One Pull Request": "一個拉取請求",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "此事件由誰擁有。他們會收到自己在通知設定中開啟的更新。",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "你擁有此監測器，此操作會為你開啟「監測器狀態已變更」電子郵件通知，以便在其狀態變更時寄送電子郵件給你。",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "你擁有此監測器，但你的通知設定中未開啟「監測器狀態已變更」，因此在它離線時你不會收到電子郵件。呼叫團隊需要值班原則：請向專案擁有者或專案管理員要求設定。",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "你擁有此監測器，但你的通知設定中未開啟「監測器狀態已變更」，因此在其狀態變更時你不會收到電子郵件。"
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "你擁有此監測器，但你的通知設定中未開啟「監測器狀態已變更」，因此在其狀態變更時你不會收到電子郵件。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "儲存時會自動產生送達報告密鑰。儲存後重新開啟設定即可複製完整的回呼 URL，或在「進階」下輸入自訂送達報告密鑰。",
+  "Delivery Report Callback URL": "送達報告回呼 URL",
+  "Delivery Report Secret": "送達報告密鑰",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。"
 }

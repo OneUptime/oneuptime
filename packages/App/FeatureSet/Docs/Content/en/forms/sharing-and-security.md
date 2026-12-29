@@ -162,7 +162,7 @@ Each line is one of these:
 | --- | --- | --- |
 | An IPv4 address | `203.0.113.7` | |
 | An IPv6 address | `2001:db8::7` | Matches however it is written, in capitals or with its zeros spelled out. |
-| An IPv4 range, in CIDR notation | `10.0.0.0/8` | IPv6 ranges are not supported — list each IPv6 address on a line of its own. |
+| An IPv4 or IPv6 range, in CIDR notation | `10.0.0.0/8`, `2001:db8::/32` | `/0` ranges are refused — leave the list empty to allow every network. |
 
 An IPv4 address must be written as one: written the IPv6 way, such as `::ffff:203.0.113.7`, it is refused. The list is checked whenever it is saved — from the dashboard, the API, Terraform or a workflow — and a line that could never match is refused with a message that names it. Leave the list empty to allow every network. Once it has an entry, a request whose address cannot be established is refused.
 

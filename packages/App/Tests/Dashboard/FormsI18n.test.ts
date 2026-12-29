@@ -400,23 +400,24 @@ describe("the glossary's words", () => {
   });
 
   /*
-   * The Access card offers only entries the save-time check accepts, and
-   * says IPv6 ranges are refused for as long as that check refuses them.
+   * The Access card offers only entries the save-time check accepts,
+   * including both IPv4 and IPv6 CIDR ranges (#21917).
    */
-  test("the IP allowlist's help says ranges must be IPv4, as the save-time check does", () => {
+  test("the IP allowlist's help matches the IPv4 and IPv6 CIDR entries the save-time check accepts", () => {
     const text: string = FormsCopy.ipAllowlistDescription;
     const examples: Array<string> = [
       "203.0.113.7",
       "2001:db8::1",
       "10.0.0.0/8",
+      "2001:db8::/32",
     ];
 
     expect(text).toBe(
-      "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.",
+      "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.",
     );
     expect(
       text.match(
-        /(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?|[0-9a-f]+(?::[0-9a-f]*)+/gi,
+        /(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?|[0-9a-f]+(?::[0-9a-f]*)+(?:\/\d{1,3})?/gi,
       ),
     ).toEqual(examples);
 
@@ -427,16 +428,24 @@ describe("the glossary's words", () => {
       ),
       "utf8",
     );
+    const rustFormMod: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../rust/crates/ou-model-hooks/src/form/mod.rs",
+      ),
+      "utf8",
+    );
 
     expect(rustAllowlistValidator).toContain(
       "pub fn validate_form_ip_allowlist(",
     );
-    expect(rustAllowlistValidator).toContain("only IPv4 ranges are supported");
+    expect(rustAllowlistValidator).toContain("if len <= 128 {");
+    expect(rustFormMod).toContain("one IPv4 or IPv6 range");
 
     // The column's description, which the API reference shows, says it too.
     expect(
       new Form().getTableColumnMetadata("ipWhitelist")?.description,
-    ).toContain("IPv6 ranges are not supported.");
+    ).toContain("one IPv4 or IPv6 range in CIDR notation");
   });
 
   test("the submissions", () => {
@@ -725,18 +734,18 @@ describe("Forms strings in every Dashboard locale", () => {
       }
     });
 
-    // Whatever the words, the Access card's help keeps what it tells an admin.
-    test("says IP allowlist ranges must be IPv4, with the same examples", () => {
+    // Whatever the words, the Access card's help keeps the IPv4 and IPv6 examples.
+    test("keeps the CIDR and IPv4/IPv6 examples in the IP allowlist help", () => {
       const value: string = String(
         translations[FormsCopy.ipAllowlistDescription] || "",
       );
 
       for (const kept of [
-        "IPv4",
-        "IPv6",
+        "CIDR",
         "203.0.113.7",
         "2001:db8::1",
         "10.0.0.0/8",
+        "2001:db8::/32",
       ]) {
         expect([kept, value.includes(kept)]).toEqual([kept, true]);
       }

@@ -33561,7 +33561,7 @@
   "One Container App with one replica always on: about ${{usd}} a month.": "En Container App med en replik som alltid körs: cirka {{usd}} $ i månaden.",
   "One Email for Each Resource": "Ett e-postmeddelande per resurs",
   "One Helm command": "Ett Helm-kommando",
-  "One IP address or IPv4 CIDR range per line, such as 203.0.113.7, 2001:db8::1 or 10.0.0.0/8. IPv6 ranges are not supported. Leave it empty to allow every network.": "En IP-adress eller ett IPv4-CIDR-intervall per rad, till exempel 203.0.113.7, 2001:db8::1 eller 10.0.0.0/8. IPv6-intervall stöds inte. Lämna tomt för att tillåta alla nätverk.",
+  "One IP address or CIDR range per line, such as 203.0.113.7, 2001:db8::1, 10.0.0.0/8 or 2001:db8::/32. Leave it empty to allow every network.": "En IP-adress eller ett CIDR-intervall per rad, till exempel 203.0.113.7, 2001:db8::1, 10.0.0.0/8 eller 2001:db8::/32. Lämna tomt för att tillåta alla nätverk.",
   "One IP address or range a line, such as 203.0.113.0/24, or 10.0.0.0/24 for an HTTP proxy inside your network.": "En IP-adress eller ett intervall på varje rad, som 203.0.113.0/24, eller 10.0.0.0/24 för en HTTP-proxy i ditt nätverk.",
   "One IP address, or a subnet to name every address in it. IPv4 or IPv6.": "En IP-adress, eller ett delnät för att namnge varje adress i det. IPv4 eller IPv6.",
   "One Pull Request": "En pull request",
@@ -70566,5 +70566,10 @@
   "Who owns this event. They receive updates they turned on in Notification Settings.": "Vem som äger den här händelsen. De får de uppdateringar de har slagit på i Aviseringsinställningar.",
   "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.": "Du äger den här monitorn, och detta slår på e-post för Övervakningsstatus ändrad för dig så att du får e-post när dess status ändras.",
   "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.": "Du äger den här monitorn, men Övervakningsstatus ändrad är avstängt i dina aviseringsinställningar, så du får ingen e-post när den går ner. Att söka ett team kräver en jourpolicy: be en projektägare eller projektadministratör att konfigurera en.",
-  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Du äger den här monitorn, men Övervakningsstatus ändrad är avstängt i dina aviseringsinställningar, så du får ingen e-post när dess status ändras."
+  "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.": "Du äger den här monitorn, men Övervakningsstatus ändrad är avstängt i dina aviseringsinställningar, så du får ingen e-post när dess status ändras.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "En hemlighet för leveransrapporter skapas automatiskt när du sparar. Öppna inställningarna igen efter att du sparat för att kopiera den färdiga återuppringnings-URL:en, eller ange en anpassad hemlighet för leveransrapporter under Avancerat.",
+  "Delivery Report Callback URL": "Återuppringnings-URL för leveransrapporter",
+  "Delivery Report Secret": "Hemlighet för leveransrapporter",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Ange den här HTTPS-slutpunkten i din AWS SNS-ämnesprenumeration för händelser om SMS-leveransstatus.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Ange den här webhook-slutpunkten i din Azure Event Grid-prenumeration för SMS-leveransrapporter."
 }

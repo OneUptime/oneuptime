@@ -162,7 +162,7 @@ Hver linje er en av disse:
 | --- | --- | --- |
 | En IPv4-adresse | `203.0.113.7` | |
 | En IPv6-adresse | `2001:db8::7` | Passer uansett hvordan den er skrevet, med store bokstaver eller med nullene skrevet ut. |
-| Et IPv4-område, i CIDR-notasjon | `10.0.0.0/8` | IPv6-områder støttes ikke — oppgi hver IPv6-adresse på en egen linje. |
+| Et IPv4- eller IPv6-område, i CIDR-notasjon | `10.0.0.0/8`, `2001:db8::/32` | `/0`-områder avvises — la listen stå tom for å tillate alle nettverk. |
 
 En IPv4-adresse må skrives som en IPv4-adresse: skrevet på IPv6-måten, som `::ffff:203.0.113.7`, avvises den. Listen sjekkes hver gang den lagres — fra dashbordet, API-et, Terraform eller en arbeidsflyt —, og en linje som aldri kan passe, avvises med en melding som nevner den. La listen stå tom for å tillate alle nettverk. Så snart den har en oppføring, avvises en forespørsel der adressen ikke kan fastslås.
 

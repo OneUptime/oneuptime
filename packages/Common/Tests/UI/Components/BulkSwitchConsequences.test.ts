@@ -311,7 +311,9 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
       "rust/crates/ou-workflow/src/engine",
     );
 
-    expect(workflowApi).toContain("is_test_run: !wf.is_enabled,");
+    expect(workflowApi).toContain(
+      "is_test_run: !wf.is_enabled && started_by_user_id.is_some(),",
+    );
     expect(workflowEngine).toContain(
       "let is_let_in = existing_log.is_some() || req.is_test_run || is_resume;",
     );
