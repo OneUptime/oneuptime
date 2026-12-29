@@ -69,6 +69,9 @@ import {
   SharedNameValueDetail,
 } from "../Dropdown/SharedNameOptionLines";
 import OptionName from "../Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "../Dropdown/UseActiveOptionInSight";
 import { holdsSearchWords } from "../../Utils/SearchWords";
 
 /*
@@ -1482,6 +1485,25 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     searchResultsQuery === searchQuery.trim().toLowerCase() &&
     searchResults.length >= SEARCH_PAGE_SIZE;
 
+  /*
+   * The option the arrow keys are on, for the search box to name to a
+   * screen reader (aria-activedescendant) and the list to keep in sight.
+   */
+  const menuId: string = `entity-dropdown-menu-${useId()}`;
+  const getOptionElementId: (index: number) => string = (
+    index: number,
+  ): string => {
+    return `${menuId}-${activeTab}-${index}`;
+  };
+  const activeOptionId: string | undefined =
+    isOpen && highlightedIndex >= 0
+      ? getOptionElementId(highlightedIndex)
+      : undefined;
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeOptionId,
+    isListInPlace: Boolean(menuPosition),
+  });
+
   // Clamp the keyboard cursor when the visible list shrinks.
   useEffect(() => {
     const len: number =
@@ -2282,6 +2304,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
               tabIndex={props.tabIndex}
               aria-autocomplete="list"
               aria-expanded={isOpen}
+              aria-controls={isOpen ? menuId : undefined}
+              aria-activedescendant={activeOptionId}
               aria-label={props.ariaLabel}
               aria-labelledby={props.ariaLabelledby}
               aria-invalid={props.error ? true : undefined}
@@ -2334,6 +2358,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   }
                   event.preventDefault();
                   setIsOpen(true);
+                  activeOption.setPointedAt(false);
                   setHighlightedIndex((prev: number): number => {
                     const next: number = prev + 1;
                     return next >= activeLen ? 0 : next;
@@ -2346,6 +2371,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   }
                   event.preventDefault();
                   setIsOpen(true);
+                  activeOption.setPointedAt(false);
                   setHighlightedIndex((prev: number): number => {
                     if (prev <= 0) {
                       return activeLen - 1;
@@ -2425,6 +2451,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       {isOpen && !props.disabled && (
         <div
           className="fixed flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white text-sm shadow-lg"
+          id={menuId}
           data-testid="entity-dropdown-menu"
           role="listbox"
           style={{
@@ -2556,10 +2583,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     return (
                       <button
                         key={key}
+                        id={getOptionElementId(idx)}
                         type="button"
                         role="option"
                         aria-selected={isCurrentSelection || isHighlighted}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         onMouseDown={(
@@ -2797,6 +2826,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                       <div
                         key={labelId}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         className={`border-b border-gray-100 last:border-b-0 ${
@@ -2830,6 +2860,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                             />
                           </button>
                           <button
+                            id={getOptionElementId(idx)}
                             type="button"
                             role="option"
                             aria-selected={isChecked}

@@ -13,6 +13,9 @@ import { createTranslator } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import DROPDOWN_MENU_Z_INDEX from "../Dropdown/DropdownMenuZIndex";
 import OptionName from "../Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "../Dropdown/UseActiveOptionInSight";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -225,6 +228,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    activeOption.setPointedAt(false);
     setSearchText("");
     setDebouncedSearch("");
     setLoadError("");
@@ -296,6 +300,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
         const next: Array<PeoplePickerOption> = results.flat();
 
+        activeOption.setPointedAt(false);
         setRows(next);
         setActiveIndex(0);
         props.onOptionsLoaded?.(next);
@@ -390,28 +395,13 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
     clampedActiveIndex >= 0 ? visibleRows[clampedActiveIndex] : undefined;
 
   /*
-   * Keep the row the keyboard is on in view - once the list is placed at
-   * its button. Until then it is hidden where the page's flow would put it,
-   * past the page's end, and scrolling a row there into view scrolled the
-   * whole page down: the list then opened off the screen, above its button,
-   * whenever the rows arrived before the list was placed (a quick answer, a
-   * button low on the page).
+   * The rows can arrive before the list is placed (a quick answer, a button
+   * low on the page).
    */
-  const isPlaced: boolean = Boolean(popup.popupPosition);
-
-  useEffect(() => {
-    if (!activeRow || !isPlaced || typeof document === "undefined") {
-      return;
-    }
-
-    const element: HTMLElement | null = document.getElementById(
-      getOptionId(activeRow),
-    );
-
-    if (element && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "nearest" });
-    }
-  }, [activeRow ? getOptionId(activeRow) : "", isPlaced]);
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeRow ? getOptionId(activeRow) : undefined,
+    isListInPlace: Boolean(popup.popupPosition),
+  });
 
   const pick: (row: PeoplePickerOption) => Promise<void> = async (
     row: PeoplePickerOption,
@@ -457,6 +447,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      activeOption.setPointedAt(false);
       setActiveIndex(
         visibleRows.length === 0
           ? 0
@@ -467,6 +458,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
     if (event.key === "ArrowUp") {
       event.preventDefault();
+      activeOption.setPointedAt(false);
       setActiveIndex(Math.max(clampedActiveIndex - 1, 0));
       return;
     }
@@ -674,6 +666,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                         event.preventDefault();
                       }}
                       onMouseEnter={() => {
+                        activeOption.setPointedAt(true);
                         setActiveIndex(index);
                       }}
                       onClick={() => {

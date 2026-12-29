@@ -48,6 +48,9 @@ import {
   getSharedNameOptionKey,
 } from "Common/UI/Utils/SharedNameOptions";
 import OptionName from "Common/UI/Components/Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "Common/UI/Components/Dropdown/UseActiveOptionInSight";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -1951,6 +1954,25 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   const [dropdownPosition, setDropdownPosition] =
     useState<DropdownPosition | null>(null);
 
+  /*
+   * The option the arrow keys are on, for the search box to name to a
+   * screen reader (aria-activedescendant) and the list to keep in sight.
+   */
+  const menuId: string = `affected-resources-${useId()}`;
+  const getOptionElementId: (index: number) => string = (
+    index: number,
+  ): string => {
+    return `${menuId}-${activeTab}-${index}`;
+  };
+  const activeOptionId: string | undefined =
+    isListOpen && highlightedIndex >= 0
+      ? getOptionElementId(highlightedIndex)
+      : undefined;
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeOptionId,
+    isListInPlace: Boolean(dropdownPosition),
+  });
+
   const updateDropdownPosition: () => void = useCallback((): void => {
     if (!inputRef.current || typeof window === "undefined") {
       return;
@@ -2179,6 +2201,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
           disabled={props.disabled}
           aria-autocomplete="list"
           aria-expanded={isOpen}
+          aria-controls={isListOpen ? menuId : undefined}
+          aria-activedescendant={activeOptionId}
           aria-labelledby={props.ariaLabelledby}
           role="combobox"
           onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2206,6 +2230,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               }
               event.preventDefault();
               setIsOpen(true);
+              activeOption.setPointedAt(false);
               setHighlightedIndex((prev: number): number => {
                 const next: number = prev + 1;
                 return next >= activeLen ? 0 : next;
@@ -2218,6 +2243,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               }
               event.preventDefault();
               setIsOpen(true);
+              activeOption.setPointedAt(false);
               setHighlightedIndex((prev: number): number => {
                 if (prev <= 0) {
                   return activeLen - 1;
@@ -2287,6 +2313,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
       {isListOpen && (
         <div
           className="fixed flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white text-sm shadow-lg"
+          id={menuId}
           data-testid="affected-resources-dropdown"
           role="listbox"
           style={{
@@ -2586,7 +2613,10 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                              * Each result's kind, kept in view while its rows
                              * scroll under it.
                              */}
-                            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-gray-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            <div
+                              data-list-heading
+                              className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-gray-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500"
+                            >
                               <span id={headerId} className="min-w-0 truncate">
                                 {translator.translateText(cfg.pluralLabel)}
                               </span>
@@ -2616,11 +2646,14 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             </div>
                             {group.items.map((item: AffectedResourceItem) => {
                               flatIdx += 1;
+                              // This row's own place: flatIdx goes on counting.
+                              const index: number = flatIdx;
                               const isHighlighted: boolean =
-                                flatIdx === highlightedIndex;
+                                index === highlightedIndex;
                               return (
                                 <button
                                   key={`${item.type}-${item._id}`}
+                                  id={getOptionElementId(index)}
                                   type="button"
                                   role="option"
                                   aria-selected={isHighlighted}
@@ -2630,7 +2663,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                      * and mouse never disagree on which row is
                                      * about to be picked.
                                      */
-                                    setHighlightedIndex(flatIdx);
+                                    activeOption.setPointedAt(true);
+                                    setHighlightedIndex(index);
                                   }}
                                   onMouseDown={(
                                     event: React.MouseEvent<HTMLButtonElement>,
@@ -2880,6 +2914,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                       <div
                         key={labelId}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         className={`border-b border-gray-100 last:border-b-0 ${
@@ -2924,6 +2959,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                            * expand?" surprises.
                            */}
                           <button
+                            id={getOptionElementId(idx)}
                             type="button"
                             role="option"
                             aria-selected={isChecked}
