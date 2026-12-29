@@ -129,6 +129,9 @@ import ScheduledJobsHealthUtil, {
 } from "./ScheduledJobsHealth";
 import SelfHeartbeatHealthUtil, {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS,
   InstallationHealthSelfHeartbeat,
   SelfHeartbeatAttempt,
 } from "./SelfHeartbeatHealth";
@@ -2115,7 +2118,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   /*
    * The heartbeat URL did not take the last heartbeat (#12784): these are
    * the words when it did not answer; when it answered with a status that
-   * is not 2xx, INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS.
+   * is not 2xx, INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS, or, for
+   * the 401 and the 403 of a secret it requires,
+   * INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS, with a fix of its own.
    */
   [InstallationHealthFindingId.SelfHeartbeatNotTaken]: {
     title: translationKey("Heartbeat"),
@@ -9027,21 +9032,33 @@ export default class InstallationHealthUtil {
       INSTALLATION_HEALTH_WORDS[
         InstallationHealthFindingId.SelfHeartbeatNotTaken
       ];
+    const isSecretRefused: boolean = SelfHeartbeatHealthUtil.isSecretRefused(
+      attempt.statusCode,
+    );
+    const refusedWords: string = isSecretRefused
+      ? INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS
+      : INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS;
+    // Read as the guide is.
+    const installKind: ServerInstallKind | undefined =
+      facts.queueWorkers?.installKind ?? facts.installKind;
 
     return [
       InstallationHealthUtil.finding({
         id: InstallationHealthFindingId.SelfHeartbeatNotTaken,
         level: InstallationHealthLevel.Warn,
         title: catalogue.title,
-        words:
-          attempt.statusCode === null
-            ? catalogue.words
-            : INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
-        // The standalone quickstart's own (#13059), read as its guide is.
-        fix: InstallationHealthUtil.getFix(
-          InstallationHealthFindingId.SelfHeartbeatNotTaken,
-          facts.queueWorkers?.installKind ?? facts.installKind,
-        ),
+        words: attempt.statusCode === null ? catalogue.words : refusedWords,
+        // The standalone quickstart's own (#13059).
+        fix: isSecretRefused
+          ? getInstallKindWords({
+              installKind: installKind,
+              both: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+              byInstallKind: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON,
+            })
+          : InstallationHealthUtil.getFix(
+              InstallationHealthFindingId.SelfHeartbeatNotTaken,
+              installKind,
+            ),
         values:
           attempt.statusCode === null
             ? {}

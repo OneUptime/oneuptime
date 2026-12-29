@@ -1774,7 +1774,13 @@ Sull'avvio rapido autonomo, metti la stessa riga nel file `.env` accanto a `comp
 
 Ogni richiesta è un POST della versione di OneUptime che il server esegue, e nient'altro. La parte superiore di **Integrità di OneUptime** nell'Admin Dashboard mostra quando è stata inviata l'ultima e cosa ha risposto l'URL. Con `SELF_HEARTBEAT_URL` vuoto, OneUptime non ne invia nessuna.
 
-Le richieste non portano alcuna intestazione segreta, quindi crea il monitor in un progetto che non [richiede un segreto a ogni richiesta](/docs/monitor/incoming-request-monitor#richiedere-un-segreto-a-ogni-richiesta): uno che lo richiede risponde loro `401`.
+Se il progetto del monitor [richiede un segreto a ogni richiesta](/docs/monitor/incoming-request-monitor#richiedere-un-segreto-a-ogni-richiesta), o se un altro servizio chiede un token bearer, imposta anche quel segreto:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Ogni richiesta lo porta allora, come `Authorization: Bearer`, e nessun altro indirizzo lo riceve. Senza segreto, o con uno sbagliato, un progetto del genere risponde `401`, e **Integrità di OneUptime** lo segnala.
 
 ### Controlla il suo indirizzo
 
