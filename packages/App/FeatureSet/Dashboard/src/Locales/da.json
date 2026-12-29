@@ -70571,5 +70571,8 @@
   "Delivery Report Callback URL": "Callback-URL til leveringsrapporter",
   "Delivery Report Secret": "Hemmelighed til leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Angiv dette HTTPS-slutpunkt i dit AWS SNS-emneabonnement for SMS-leveringsstatushændelser.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Angiv dette webhook-slutpunkt i dit Azure Event Grid-abonnement for SMS-leveringsrapporter.",
+  "(lasts {{duration}})": "(varer {{duration}})",
+  "Check Turned Off": "Tjekket er slået fra",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Denne sonde spørger ingen websteder på internettet, om den er online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterer hvert mislykket tjek, som det er."
 }
