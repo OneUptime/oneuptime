@@ -1,9 +1,10 @@
 # AWS Security Hub
 
-[AWS Security Hub](https://aws.amazon.com/security-hub/) の検出結果を OneUptime のセキュリティイベントにインポートします。GuardDuty、Inspector、Macie、IAM Access Analyzer の検出結果、Security Hub 自身のコントロールチェック、パートナー製品の検出結果が対象です。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は、読み取り専用のアクション 1 つだけを許可した、作成したアクセスキーで読み取り、AWS では何も変更しません。エージェント、EventBridge ルール、S3 エクスポートの設定は不要です。
+[AWS Security Hub](https://aws.amazon.com/security-hub/) の検出結果を OneUptime のセキュリティイベントにインポートします。GuardDuty、Inspector、Macie、IAM Access Analyzer の検出結果、Security Hub 自身のコントロールチェック、パートナー製品の検出結果が対象です。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は、読み取り専用のアクション 1 つだけを許可したアクセスキーまたは IAM ロールで読み取り、AWS では何も変更しません。エージェント、EventBridge ルール、S3 エクスポートの設定は不要です。
 
 :::cards
 - [接続を設定する](#接続を設定する): IAM ポリシー、アクセスキー、接続のフォーム。
+- [IAM ロールにサインインする](#iam-ロールにサインインする): 別の AWS アカウントを読み取る、または OneUptime にキーを保存しない。
 - [インポートされる内容](#インポートされる内容): 各検出結果がセキュリティイベントになる仕組み。
 - [ポーリングの仕組み](#ポーリングの仕組み): 各ポーリングが読み取る時間枠と、それが前回と 10 分重なる理由。
 - [トラブルシューティング](#トラブルシューティング): 各エラーの意味と変更すべき点。
@@ -14,7 +15,7 @@
 ```mermaid title="検出結果からセキュリティイベントへ"
 flowchart TB
     finding["サービスや<br/>コントロール<br/>チェックが検出<br/>結果を作成"] --> poll["OneUptime が<br/>接続の間隔で<br/>ポーリング"]
-    poll --> sign["アクセスキーで<br/>リクエストに署名"]
+    poll --> sign["キーまたはロールで<br/>リクエストに署名"]
     sign --> list["前回以降に<br/>作成された<br/>検出結果を取得"]
     list --> event["それぞれを<br/>Detection または<br/>Compliance Finding<br/>として保存"]
 ```
@@ -27,10 +28,11 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 - 接続するリージョンで Security Hub が有効になっている AWS アカウント。Security Hub はリージョン単位です。1 つの接続が読むのは、1 つのアカウントが 1 つのリージョンに持つ検出結果です。
 - すべてのアカウントとリージョンの検出結果を 1 つの接続で読むには、Security Hub の委任管理者アカウントを、その[リージョン間集約](https://docs.aws.amazon.com/securityhub/latest/userguide/finding-aggregation.html)を有効にしたホームリージョンで使います。ホームリージョンは **Security Hub → Settings → Regions** に表示されます。
 - OneUptime のアプリと worker から `securityhub.<region>.amazonaws.com`（中国では `securityhub.<region>.amazonaws.com.cn`）への送信 HTTPS と、それらのホストの正確な時計。AWS は 5 分を超えてずれた署名のリクエストを拒否します。
+- IAM ロールにサインインする場合は、AWS STS への送信 HTTPS も必要です: `sts.us-east-1.amazonaws.com`。GovCloud リージョンでは `sts.us-gov-west-1.amazonaws.com`、中国では `sts.cn-north-1.amazonaws.com.cn`。
 
 ## 接続を設定する
 
-接続は IAM アクセスキーでリクエストに署名します。キーの ID に必要なのは `securityhub:GetFindings` という 1 つのアクションだけで、それ以外は不要です。接続が検出結果を変更することはありません。
+接続は IAM アクセスキーでリクエストに署名します。キーの ID に必要なのは `securityhub:GetFindings` という 1 つのアクションだけで、それ以外は不要です。接続が検出結果を変更することはありません。読み取る前に [IAM ロールにサインインする](#iam-ロールにサインインする)こともでき、自分のサーバーでは[キーをまったく保存しない](#oneuptime-にキーを保存しない)こともできます。
 
 :::steps
 ### 検出結果の読み取りを許可する
@@ -70,13 +72,119 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 | 設定 | 入力する内容 |
 | --- | --- |
 | **リージョン** | リージョンのコード。例: `us-east-1`、`eu-central-1`、`us-gov-west-1`。他のアカウントの検出結果を読む場合は、管理者アカウントのホームリージョン。 |
+| **OneUptime のサインイン方法** | **アクセス キー** を使うか、キーを保存しない **このサーバーの AWS ID** としてサインインします。フォームがこれを尋ねるのは、[それを許可している](#oneuptime-にキーを保存しない)サーバーだけです。 |
 | **アクセス キー ID** | キーの ID。16～128 文字の英字または数字で、通常は `AKIA` で始まる 20 文字です。一時的な認証情報では `ASIA` で始まります。 |
+| **IAM ロール ARN** | 任意。OneUptime が読み取る前に[サインインする](#iam-ロールにサインインする)ロール。アクセスキーの場合は **その他の項目** の下にあります。 |
 | **シークレット アクセス キー** | キーのシークレット。暗号化され、API から返されることはなく、再表示もされません。置き換えるには、接続の **認証情報を更新** を使います。 |
 | **セッショントークン** | 一時的な認証情報の場合のみ必要です。`ASIA` キーはこれがないと拒否され、`AKIA` キーはこれがあると拒否されます。 |
 
-`aws sts assume-role` や `aws sts get-session-token` で得た一時的な認証情報は期限切れになります（引き受けたロールでは最長 12 時間）。期限が切れると、**認証情報を更新** で新しいものを貼り付けるまでポーリングは止まります。この狭いポリシーを持つ長期キーを自分のスケジュールでローテーションすれば、無人でポーリングを続けられます。一時的な認証情報から長期キーに切り替えるには、**認証情報を更新** に新しいキーを入力し、**保存済みのセッショントークンを削除** をオンにします。
+`aws sts assume-role` や `aws sts get-session-token` で得た一時的な認証情報は期限切れになります（引き受けたロールでは最長 12 時間）。期限が切れると、**認証情報を更新** で新しいものを貼り付けるまでポーリングは止まります。無人でポーリングを続けるには、OneUptime に[自分でロールにサインインさせる](#iam-ロールにサインインする)か、この狭いポリシーを持つ長期キーを自分のスケジュールでローテーションして使います。一時的な認証情報から長期キーに切り替えるには、**認証情報を更新** に新しいキーを入力し、**保存済みのセッショントークンを削除** をオンにします。
 
 **ポーリング** ステップには、任意の **説明**、`1`～`1440` の整数で初期値 `5` の **ポーリング間隔（分）**、初期状態でオンの **有効** もあります。
+
+## IAM ロールにサインインする
+
+接続は、読み取る前に IAM ロールにサインインできます。たとえば、アクセスキーが別のアカウントのものである場合の、Security Hub 管理者アカウントのロールです。ロールの各セッションは 1 時間続き、OneUptime は終了する前に次のセッションを取得します。
+
+:::steps
+### ロールを作成する
+
+検出結果を読み取りたいアカウントで、[接続を設定する](#接続を設定する)のポリシー `OneUptimeSecurityHubRead` と、次のような信頼ポリシーを持つロールを作成します:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+フォームには、プロジェクト固有の外部 ID が入った信頼ポリシーが、コピーできる状態で用意されています。**IAM ロール ARN** の下の **AWS でロールを設定** を開いてください。アクセスキーの場合は、`123456789012` をキーの AWS アカウントに置き換えます。
+
+### OneUptime のサインインを許可する
+
+自分のロールの ARN を入れたこのポリシーを、アクセスキーのユーザー、または OneUptime サーバーの実行に使われているロールにアタッチします:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+    }
+  ]
+}
+```
+
+ほかには何も必要ありません。検出結果を読み取るのはロールです。
+
+### ロールを入力する
+
+接続のフォームの **IAM ロール ARN** にロールの ARN を入力し、**これらの設定をテスト** をクリックします。**Sign in to the IAM role** は独立したチェックなので、どちら側を直すべきかがわかります。
+:::
+
+外部 ID はプロジェクト固有のもので、秘密ではありません。OneUptime が自身のサーバーとしてサインインする場合、信頼ポリシーがその ID を要求しないロールは拒否します。サーバー上のすべてのプロジェクトが同じ ID でサインインするため、ロールの ARN を知っているどのプロジェクトでも、あなたのアカウントを読み取れてしまうからです。確認はおよそ 1 日に 1 回行われ、ロールの CloudTrail に `sts:AssumeRole` の `AccessDenied` として記録されます。
+
+## OneUptime にキーを保存しない
+
+自分で運用しているサーバーでは、接続は、サーバーがすでに持っている AWS ID でサインインできます。たとえば、Amazon EKS 上の Pod の IAM ロールです。キーは保存されず、認証情報は自動的に更新されます。Amazon EKS、ECS、EC2、および AWS の外で OneUptime をロールとして実行する方法は、[サーバーの IAM ロールでサインインする](/docs/emails/email-providers#サーバーの-iam-ロールでサインインする)で説明しています。
+
+> [!WARNING]
+> サーバーが持つ AWS ID は、すべてのプロジェクトで 1 つです。これを許可すると、どのプロジェクトであっても、接続を追加できる人は全員、その ID が読み取れる検出結果を読めるようになります。検出結果を見るべきでない人のプロジェクトがサーバーにある場合は、オフのままにしてください。OneUptime Cloud では決して許可されません。
+
+サーバーの運用者が許可するまで、これはオフです:
+
+:::tabs
+@tab Docker Compose
+`config.env` に設定してから、`npm start` を実行します:
+
+```bash title="config.env"
+SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true
+```
+@tab Kubernetes
+Helm の values に設定してから、`helm upgrade` を実行します:
+
+```yaml title="values.yaml"
+securityEventConnections:
+  allowServerAwsIdentity: true
+```
+:::
+
+接続のフォームに **OneUptime のサインイン方法** が表示されるようになります。**このサーバーの AWS ID** を選ぶと、キーは求められません。**IAM ロール ARN** がない場合は、サーバー自身のロールが検出結果を読み取るため、ポリシー `OneUptimeSecurityHubRead` が必要です。ある場合は、OneUptime は先にそのロールにサインインします。サーバーの `CLOUD_CONNECT_AWS_ACCESS_KEY_ID` に [Cloud Connect](/docs/telemetry/cloud-accounts) のアクセスキーがある場合、ロールにサインインするのはそのキーのユーザーです。
+
+設定を再びオフにすると、これらの接続は次のポーリングで停止します。続けるには、それぞれにアクセスキーを設定してください。
+
+### Terraform を使う場合
+
+[Terraform プロバイダー](/docs/terraform/index)での同じ接続です。保存するキーがないため、`secrets` は空のオブジェクトです:
+
+```hcl title="security-hub.tf"
+resource "oneuptime_security_event_connection" "security_hub" {
+  name           = "Security Hub"
+  provider_value = "aws-security-hub"
+
+  config = jsonencode({
+    region     = "us-east-1"
+    authMethod = "server-identity"
+    roleArn    = "arn:aws:iam::123456789012:role/OneUptimeSecurityHub"
+  })
+  secrets = jsonencode({})
+}
+```
+
+アクセスキーでサインインするには、`authMethod` を省略し、`config` に `accessKeyId` を追加して、`secretAccessKey` を `secrets` に入れます。`roleArn` はどちらの場合も任意です。
 
 ## インポートされる内容
 
@@ -151,7 +259,8 @@ AWS のエラーで完全に失敗した実行は、カーソルと時間枠の�
 | チェック | 確認内容 |
 | --- | --- |
 | **構成** | すべての設定が存在し、形式が正しいこと。失敗した場合はどこにも接続しません。 |
-| **Authenticate with AWS** | 過去 24 時間に作成された検出結果一件を対象に、署名付きの `GetFindings` リクエストを AWS が受け入れること。AWS は IAM ポリシーより先に署名を確認するため、ポリシーによる拒否でもこのチェックは成功します。キーは正しいということです。 |
+| **Authenticate with AWS** | 過去 24 時間に作成された検出結果一件を対象に、署名付きの `GetFindings` リクエストを AWS が受け入れること。AWS は IAM ポリシーより先に署名を確認するため、ポリシーによる拒否でもこのチェックは成功します。キーは正しいということです。ロールの場合は、ロールにサインインする ID を AWS が受け入れること。 |
+| **Sign in to the IAM role** | ロールがある場合のみ。ロールの信頼ポリシーが、プロジェクトの外部 ID を使った OneUptime のサインインを許可していること。 |
 | **Read findings** | Security Hub がそのリクエストに応答すること。ID が `securityhub:GetFindings` を呼び出せ、そのリージョンで Security Hub が有効になっています。 |
 | **Findings available to import** | 過去 24 時間と過去 7 日間に作成された検出結果の数。それぞれ 100 件の一ページ分なので、`100+` はそれ以上を意味します。7 日間に一件もない場合は失敗ではなく警告です。 |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime 側の状態。プロセスが Worker キューのジョブを取得していること、ポーリングジョブが毎分実行されていること、セキュリティイベントのストアが応答すること。 |
@@ -161,7 +270,16 @@ AWS のエラーで完全に失敗した実行は、カーソルと時間枠の�
 
 ## トラブルシューティング
 
-接続の **最終エラー** は、認証情報を伏せたうえで完全なエラーメッセージを保持し、その前に失敗したステップを示すプレフィックスを付けます。接続にエラーがある場合は、その **アクション** 列で **エラーを表示** を選んで読み、ダイアログの **エラーをコピー** でコピーします。どのメッセージも `AWS Security Hub findings request` で始まります。その後に続く内容を読んでください。
+接続の **最終エラー** は、認証情報を伏せたうえで完全なエラーメッセージを保持し、その前に失敗したステップを示すプレフィックスを付けます。接続にエラーがある場合は、その **アクション** 列で **エラーを表示** を選んで読み、ダイアログの **エラーをコピー** でコピーします。`AWS Security Hub findings request` で始まるメッセージは検出結果の読み取りに関するものです。その後に続く内容を下から探してください。それ以外は、ロールへのサインイン、またはサーバーとしてのサインインに関するものです。
+
+:::details 最終エラーにロール、アクセスキー、またはサーバーの AWS ID が表示される
+- `AWS did not let the access key sign in to the role` または `AWS did not let OneUptime sign in to the role`: ロールが存在しない、信頼ポリシーに別のアカウントや別の外部 ID が書かれている、またはサインインする ID にそのロールへの `sts:AssumeRole` が許可されていません。両方のポリシーを [IAM ロールにサインインする](#iam-ロールにサインインする)と比べてください。
+- `The role lets OneUptime sign in without your project's external ID`: **AWS でロールを設定** の `sts:ExternalId` 条件を、ロールの信頼ポリシーに追加します。その後 **接続をテスト** を実行すると、すぐにロールが再確認されます。
+- `AWS did not accept the access key`: キーの入力ミス、削除、無効化、または一時的な認証情報の期限切れです。**認証情報を更新** で新しいキーを保存してください。
+- `This OneUptime does not let connections sign in as its own AWS identity`: サーバーの設定がオフです。サーバーの運用者に[許可](#oneuptime-にキーを保存しない)を依頼するか、接続にアクセスキーを設定してください。
+- `This server has no AWS credentials of its own that work` または `AWS did not accept this server's own AWS credentials`: サーバーが IAM ロールで実行されていないか、認証情報が正しくありません。何を試したかはサーバーのログに記録されています。
+- `AWS did not answer while OneUptime signed in to the role`: OneUptime のアプリと worker から AWS STS までの DNS、ファイアウォール、プロキシを確認してください。アドレスは[前提条件](#前提条件)にあります。
+:::
 
 :::details 最終エラーに `failed (HTTP 401)` または `failed (HTTP 403)` と表示される
 AWS がリクエストを拒否しました。メッセージには AWS のエラーコード、またはコードが送られなかった場合は AWS 自身の言葉が引用されています:
@@ -187,7 +305,7 @@ AWS がリクエストを拒否しました。メッセージには AWS のエ�
 - `did not complete`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。Security Hub のエンドポイントはパブリックなので、OneUptime のアプリおよび worker と `securityhub.<region>.amazonaws.com` の間の DNS、ファイアウォール、プロキシを確認してください。
 :::
 
-:::details 最終ポーリングが Never で、最終エラーが空
+:::details 最終ポーリングがなしで、最終エラーが空
 この接続ではまだポーリングが一度も完了していません。**接続をテスト** を実行すると、その **Background workers** と **Poll scheduler** のチェックが原因を示します。セルフホスト環境でよくある原因は、ジョブを処理する別の worker デプロイがないままアプリで `DISABLE_QUEUE_WORKERS=true` になっていることです。`false` に設定するか、worker デプロイを実行します（Helm: `worker.enabled: true`）。
 :::
 
