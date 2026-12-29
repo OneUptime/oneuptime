@@ -1,11 +1,12 @@
 /*
  * The Admin Dashboard's side of Server setup (#7027), its production pages
  * from this branch: Server setup (/admin/setup), Settings > Emails
- * (/admin/settings/smtp) and Settings > Call and SMS
- * (/admin/settings/call-and-sms), over the server's answers kept in memory
- * (Fixture/Checklist.js). A link between them - Set up email, say - moves
- * within the page, as in the Admin Dashboard, so what one page did the next
- * one reads.
+ * (/admin/settings/smtp), Settings > Call and SMS
+ * (/admin/settings/call-and-sms) and Settings > Authentication
+ * (/admin/settings/authentication), over the server's answers kept in
+ * memory (Fixture/Checklist.js). A link between them - Set up email, say -
+ * moves within the page, as in the Admin Dashboard, so what one page did
+ * the next one reads.
  */
 import "Common/UI/Styles/Theme.css";
 import React from "react";
@@ -21,6 +22,7 @@ import { i18nReady } from "../../../App/FeatureSet/AdminDashboard/src/Utils/i18n
 import SetupPage from "../../../App/FeatureSet/AdminDashboard/src/Pages/Setup/Index";
 import EmailSettings from "../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/Index";
 import CallAndSmsSettings from "../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/Index";
+import AuthenticationSettings from "../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Authentication/Index";
 import Navigation from "Common/UI/Utils/Navigation";
 import { language } from "./Checklist";
 
@@ -37,6 +39,10 @@ function Fixture() {
 
   if (location.pathname.startsWith("/admin/settings/call-and-sms")) {
     return <CallAndSmsSettings />;
+  }
+
+  if (location.pathname.startsWith("/admin/settings/authentication")) {
+    return <AuthenticationSettings />;
   }
 
   return <SetupPage />;

@@ -21,10 +21,12 @@ page:
 - a member who may not turn SMS and calls on (`?as=member`): no button for it, told who can
 - a self-hosted server's master admin with no Twilio (`?as=admin`): told so, with **Set up SMS
   and calls** to the Admin Dashboard
+- a self-hosted server that adds people to teams without an invitation (`?join=on`, #14611):
+  **Invite by email** and **Invite User** say that whoever they add joins at once
 
 The fixture's query parameters this suite uses: `billing=on` (OneUptime Cloud), `seed=phones`
-(SMS and calls on, with money in the balance), `as=member`, `as=admin` and `theme=dark`. The
-reader's language is set where the Dashboard keeps it (`oneuptimeLang`).
+(SMS and calls on, with money in the balance), `as=member`, `as=admin`, `join=on` and
+`theme=dark`. The reader's language is set where the Dashboard keeps it (`oneuptimeLang`).
 
 ## Run it
 

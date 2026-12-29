@@ -9,8 +9,9 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  *
  * The production pages, against the fixture's in-page server
  * (ServerSetup/Fixture/Checklist.js): the Admin Dashboard's Server setup
- * (/admin/setup), Settings > Emails and Settings > Call and SMS, and the
- * Dashboard's "This server is not finished" card. What the component tests
+ * (/admin/setup), Settings > Emails, Settings > Call and SMS and Settings >
+ * Authentication, and the Dashboard's "This server is not finished" card.
+ * What the component tests
  * cannot show is pinned here, at a laptop's and a phone's width, light and
  * dark, in German and Persian, and never a page that scrolls sideways:
  *
@@ -27,7 +28,9 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  *     (#7028) - answered accepted, refused and not set up, each in its
  *     words;
  *   - the Dashboard's card: how many things are left, Finish setup, and
- *     Hide, which the server keeps.
+ *     Hide, which the server keeps;
+ *   - Settings > Authentication's Adding People to Teams (#14611): off
+ *     until it is turned on, which asks first.
  *
  * Screenshots land in output/playwright/server-setup-ui/, for the people who
  * review the pages.
@@ -105,8 +108,26 @@ function adminWord(language: string, english: string): string {
   return typeof words === "string" && words ? words : english;
 }
 
+// The same, for the words the Admin Dashboard keeps under a key of its own.
+function adminKey(language: string, key: string): string {
+  let words: unknown = JSON.parse(
+    fs.readFileSync(path.join(ADMIN_LOCALES, `${language}.json`), "utf8"),
+  );
+
+  for (const part of key.split(".")) {
+    words = (words as Words | undefined)?.[part];
+  }
+
+  if (typeof words !== "string") {
+    throw new Error(`${language}.json has no ${key}`);
+  }
+
+  return words;
+}
+
 interface FixtureRecord {
   posts: Array<{ url: string; body: Record<string, unknown> }>;
+  updates: Array<Record<string, unknown>>;
   unmodeled: Array<Record<string, unknown>>;
 }
 
@@ -948,3 +969,106 @@ test.describe("Settings > Emails' email log", () => {
     });
   }
 });
+
+/*
+ * SETTINGS > AUTHENTICATION'S ADDING PEOPLE TO TEAMS (#14611): people added
+ * to a team are invited until the master admin turns the switch on. Turning
+ * it on asks first, saying whose accounts it reaches; turning it off does
+ * not ask.
+ */
+const JOIN_SWITCH: string = "admin-join-without-invitation-switch";
+const JOIN_KEYS: string = "pages.settings.authentication.joinWithoutInvitation";
+const JOIN_CONFIRMATION: { title: string; description: string } = {
+  title: "Add people without an invitation?",
+  description:
+    "Anyone who may add people to a team can then add any account here without asking. Turn this on only if every account here belongs to one organization.",
+};
+
+async function openJoinSwitch(page: Page, query: string): Promise<Locator> {
+  await open(page, `/admin/settings/authentication?${query}`);
+
+  const control: Locator = page.getByTestId(JOIN_SWITCH);
+
+  await expect(control).toHaveAttribute("aria-checked", "false");
+  await control.scrollIntoViewIfNeeded();
+  return control;
+}
+
+for (const device of DEVICES) {
+  test.describe(`Adding People to Teams on a ${device.name}`, () => {
+    test.use(device.use);
+
+    for (const look of [
+      { language: "en", theme: "light" },
+      { language: "en", theme: "dark" },
+      { language: "de", theme: "light" },
+      { language: "fa", theme: "dark" },
+    ]) {
+      const name: string = `${device.name}-${look.language}-${look.theme}`;
+
+      test(`off, asked about, on, and off again: ${name}`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        const words: (key: string) => string = (key: string): string => {
+          return adminKey(look.language, `${JOIN_KEYS}${key}`);
+        };
+        const control: Locator = await openJoinSwitch(
+          page,
+          `theme=${look.theme}&lang=${look.language}`,
+        );
+        const row: Locator = page.getByTestId(`${JOIN_SWITCH}-row`);
+
+        expect(await isDark(page)).toBe(look.theme === "dark");
+        await expect(
+          page.getByRole("heading", { name: words("CardTitle"), exact: true }),
+        ).toBeVisible();
+        // A card's description is left out on a phone: the switch says the rest.
+        await expect(page.getByText(words("CardDescription"))).toBeVisible({
+          visible: device.name === "laptop",
+        });
+        await expect(control).toHaveAccessibleName(words("SwitchTitle"));
+        await expect(row).toContainText(words("SwitchOffDescription"));
+        expect(
+          await contrastOf(row.getByText(words("SwitchOffDescription"))),
+        ).toBeGreaterThanOrEqual(4.5);
+        await expectNoSidewaysScroll(page, { message: `${name}, off` });
+        await screenshot(page, `join-without-invitation-${name}-off`);
+
+        await control.click();
+
+        const dialog: Locator = page.getByRole("dialog");
+
+        await expect(dialog).toContainText(
+          adminWord(look.language, JOIN_CONFIRMATION.title),
+        );
+        await expect(dialog).toContainText(
+          adminWord(look.language, JOIN_CONFIRMATION.description),
+        );
+        expect((await recordOf(page)).updates).toEqual([]);
+        await page.screenshot({
+          path: path.join(
+            SCREENSHOTS,
+            `join-without-invitation-${name}-asked.png`,
+          ),
+        });
+        await submitDialog(page);
+        await expect(dialog).toHaveCount(0);
+        await expect(control).toHaveAttribute("aria-checked", "true");
+        await expect(row).toContainText(words("SwitchOnDescription"));
+        await expectNoSidewaysScroll(page, { message: `${name}, on` });
+        await screenshot(page, `join-without-invitation-${name}-on`);
+
+        await control.click();
+        await expect(control).toHaveAttribute("aria-checked", "false");
+        await expect(dialog).toHaveCount(0);
+        expect((await recordOf(page)).updates).toEqual([
+          { addTeamMembersWithoutInvitation: true },
+          { addTeamMembersWithoutInvitation: false },
+        ]);
+        await expectEverythingModelled(page);
+      });
+    }
+  });
+}

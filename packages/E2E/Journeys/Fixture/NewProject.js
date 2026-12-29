@@ -775,6 +775,8 @@ export function seedNewProject(options) {
     grace,
     // ?email=off: the server cannot send email yet.
     canSendEmail: options.canSendEmail !== false,
+    // ?join=on: people added to a team join it without an invitation.
+    joinsWithoutInvitation: options.joinsWithoutInvitation === true,
     // ?test=unanswered: a test page keeps paging, acknowledged by nobody.
     isTestPageAnswered: options.isTestPageAnswered !== false,
     // ?billing=on: OneUptime Cloud, which can always send.
@@ -1017,8 +1019,9 @@ export function dashboardHooks(project) {
     /*
      * TeamMemberService: an invitation by address (Users' Invite User, and
      * the on-call guided setup's "Invite by email", #7150) finds the user
-     * with that email or makes one, who has not accepted yet. Nothing is
-     * said about which it was.
+     * with that email or makes one, who has not accepted yet - or has
+     * joined, where people join without an invitation (?join=on). Nothing
+     * is said about which it was.
      */
     TeamMember: async (record, misc) => {
       const email = String(misc.email || "");
@@ -1033,7 +1036,7 @@ export function dashboardHooks(project) {
       }
       store.update(TeamMember, record._id, {
         userId: new ObjectID(user._id),
-        hasAcceptedInvitation: false,
+        hasAcceptedInvitation: project.joinsWithoutInvitation,
       });
     },
 
@@ -1541,6 +1544,10 @@ export function dashboardRoutes(project) {
           disablePushNotifications: false,
           // ?email=off: a server whose admin has not set email up yet.
           ...(project.canSendEmail ? {} : { canSendEmail: false }),
+          // ?join=on: its master admin turned invitations off (#14611).
+          ...(project.joinsWithoutInvitation
+            ? { addTeamMembersWithoutInvitation: true }
+            : {}),
         });
       },
     ],
