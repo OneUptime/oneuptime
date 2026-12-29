@@ -81,7 +81,7 @@ the gateway of kind's Docker network, at the same port.
 | `CROSSPLANE_E2E_PACKAGE` | `Crossplane/packages/provider-oneuptime-<arch>.xpkg` | The package to install. |
 | `CROSSPLANE_E2E_VERSION` | `Crossplane/provider-oneuptime/VERSION`, else `VERSION` | The package's version, tagged `v<version>`. |
 | `CROSSPLANE_E2E_CLUSTER` | `oneuptime-crossplane-e2e` | The kind cluster's name; the registry is `<cluster>-registry`. |
-| `CROSSPLANE_E2E_CROSSPLANE_VERSION` | `2.4.3` | The Crossplane Helm chart's version. |
+| `CROSSPLANE_E2E_CROSSPLANE_VERSION` | `2.5.0` | The Crossplane Helm chart's version. |
 | `CROSSPLANE_E2E_REGISTRY_IMAGE` | `registry:2.8.3` | The registry the cluster pulls the package from. |
 | `CROSSPLANE_E2E_RUN_ID` | the time | A suffix for the names it makes in OneUptime. |
 | `CROSSPLANE_E2E_WORK_DIR` | a new temporary directory | Where the kubeconfig, Helm's cache and the logs go. |
