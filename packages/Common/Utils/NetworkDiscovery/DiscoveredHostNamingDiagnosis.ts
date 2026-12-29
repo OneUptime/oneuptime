@@ -168,11 +168,12 @@ export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string =
  * under it (#3916): a pod's resolver is the cluster DNS, not the node's
  * /etc/resolv.conf, and a Docker container's can differ from its host's too,
  * so "from the probe's host" sent the operator to a lookup that could name
- * the device while the probe's could not. The probe image ships nslookup
- * (dnsutils, Probe/Dockerfile.tpl), so the advice can be followed as written.
+ * the device while the probe's could not. The probe's image has no nslookup
+ * (#22068), so the lookup is a command of its own program. Probes from before
+ * 19.1 have nslookup instead, which the docs say (probe/custom-probe).
  */
 export const NO_RECORD_TIP: string =
-  "The probe uses its own DNS server, which may not be the one you checked with. Run nslookup on this address inside the probe's container or pod to compare.";
+  "The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.";
 export const TRANSIENT_FAILURE_TIP: string =
   "Rescan to try again. If it keeps happening, check the DNS servers the probe uses, inside its container or pod.";
 
