@@ -1,25 +1,27 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   NETWORK_MAP_CLUSTER_CELL_SIZE,
-  NETWORK_MAP_COLORS,
-  NETWORK_MAP_LEGEND,
-  NetworkMapLegendEntry,
   NetworkMapMarker,
   NetworkMapSite,
   NetworkMapSiteInput,
   NetworkMapSitesResult,
-  NetworkMapStatusSummary,
   buildNetworkMapMarkers,
   countNetworkMapSitesInViewport,
+  describeNetworkMap,
   describeNetworkMapCoverage,
+  describeNetworkMapHealth,
   fitNetworkMapViewport,
   networkMapClusterCellSize,
   NETWORK_MAP_MAX_SITES_CEILING,
   networkMapPoints,
-  networkMapStatusSummary,
   resolveNetworkMapMaxSites,
   toNetworkMapSites,
 } from "../../FeatureSet/Dashboard/src/Components/Dashboard/Components/NetworkMapWidgetData";
+import {
+  SITE_HEALTH_LEGEND,
+  SiteHealth,
+  SiteHealthLegendEntry,
+} from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealth";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import {
   MapViewport,
@@ -67,6 +69,7 @@ const input: MakeInput = (
     statusColor: "#10b981",
     statusPriority: 1,
     isOperational: true,
+    isOffline: false,
     ...overrides,
   };
 };
@@ -85,7 +88,7 @@ const site: MakeSite = (
     statusName: "Operational",
     statusColor: null,
     statusPriority: 1,
-    isOperational: true,
+    health: "operational",
     ...overrides,
   };
 };
@@ -125,7 +128,7 @@ describe("toNetworkMapSites", () => {
         statusName: "Operational",
         statusColor: "#10b981",
         statusPriority: 1,
-        isOperational: true,
+        health: "operational",
       },
     ]);
   });
@@ -227,24 +230,35 @@ describe("toNetworkMapSites", () => {
   });
 
   /*
-   * isOperational is TRI-state. A site that has never been rolled up has no
-   * verdict at all, and collapsing that to `false` would paint a brand new
-   * estate entirely red.
+   * A site that has never been rolled up has no verdict at all, and
+   * collapsing that to "offline" would paint a brand new estate entirely
+   * red. An offline status and a degraded one are not the same either.
    */
-  test("keeps isOperational tri-state rather than collapsing unknown to false", () => {
+  test("tells offline, degraded and no status apart", () => {
     const result: NetworkMapSitesResult = narrow([
-      input({ id: "a", isOperational: true }),
-      input({ id: "b", isOperational: false }),
-      input({ id: "c", isOperational: undefined }),
-      input({ id: "d", isOperational: null }),
-      input({ id: "e", isOperational: "true" as unknown as boolean }),
+      input({ id: "a", isOperational: true, isOffline: false }),
+      input({ id: "b", isOperational: false, isOffline: true }),
+      input({ id: "c", isOperational: false, isOffline: false }),
+      input({ id: "d", isOperational: undefined, isOffline: undefined }),
+      input({ id: "e", isOperational: null, isOffline: null }),
+      input({ id: "f", isOperational: "true" as unknown as boolean }),
+      // From a server that does not say which status is offline.
+      input({ id: "g", isOperational: false, isOffline: undefined }),
     ]);
 
     expect(
-      result.sites.map((s: NetworkMapSite): boolean | null => {
-        return s.isOperational;
+      result.sites.map((s: NetworkMapSite): SiteHealth => {
+        return s.health;
       }),
-    ).toEqual([true, false, null, null, null]);
+    ).toEqual([
+      "operational",
+      "offline",
+      "degraded",
+      "none",
+      "none",
+      "none",
+      "offline",
+    ]);
   });
 
   test("defaults a missing or non-finite status priority to zero", () => {
@@ -338,112 +352,71 @@ describe("buildNetworkMapMarkers", () => {
   });
 
   /*
-   * An outage must never hide inside a calm cluster. Red beats everything.
+   * The rule itself is pinned in SiteHealth.test.ts, with the full map's:
+   * these hold the widget to it. An outage must never hide inside a calm
+   * cluster, and a site nothing has polled yet must never look like one
+   * (#22003).
    */
-  test("colors a cluster red when any member is down, however many are up", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true, latitude: 51.51 }),
-      site({ id: "c", isOperational: false, latitude: 51.52 }),
-    ]);
+  test("colors a cluster by the worst of the sites that have a status", () => {
+    const clusterOf: (healths: Array<SiteHealth>) => NetworkMapMarker = (
+      healths: Array<SiteHealth>,
+    ): NetworkMapMarker => {
+      const result: Array<NetworkMapMarker> = markers(
+        healths.map((health: SiteHealth, index: number): NetworkMapSite => {
+          return site({
+            id: `site-${index}`,
+            latitude: 51.5 + index * 0.01,
+            health: health,
+          });
+        }),
+      );
+      expect(result).toHaveLength(1);
+      return result[0]!;
+    };
 
-    expect(result).toHaveLength(1);
-    expect(result[0]?.colorKey).toBe("down");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.down);
-  });
-
-  test("colors a wholly healthy cluster green", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true, latitude: 51.51 }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("ok");
-  });
-
-  test("colors a cluster gray when no member carries any status at all", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: null, statusPriority: 0 }),
-      site({
-        id: "b",
-        isOperational: null,
-        statusPriority: 0,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("none");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.none);
-  });
-
-  test("colors a partly-known cluster amber", () => {
-    const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", isOperational: true }),
-      site({
-        id: "b",
-        isOperational: null,
-        statusPriority: 0,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(result[0]?.colorKey).toBe("mixed");
-    expect(result[0]?.color).toBe(NETWORK_MAP_COLORS.mixed);
+    expect(clusterOf(["operational", "operational"]).health).toBe(
+      "operational",
+    );
+    expect(clusterOf(["operational", "none", "none"]).health).toBe(
+      "operational",
+    );
+    expect(clusterOf(["operational", "degraded", "none"]).health).toBe(
+      "degraded",
+    );
+    expect(clusterOf(["operational", "degraded", "offline"]).health).toBe(
+      "offline",
+    );
+    expect(clusterOf(["none", "none"]).health).toBe("none");
   });
 
   /*
    * The legend under the map is only true if every marker obeys it. A
    * project can color its statuses anything, so painting one site's own hex
    * would make the same status one color alone, another inside a cluster,
-   * and a third on the Network Map page — which has always used this
-   * palette.
+   * and a third on the Network Map page. A marker carries its health and
+   * nothing else to be colored by.
    */
-  test("paints the palette, never the project's own status color", () => {
-    const single: Array<NetworkMapMarker> = markers([
-      site({ statusColor: "#7c3aed", isOperational: true }),
-    ]);
-
-    expect(single[0]?.colorKey).toBe("ok");
-    expect(single[0]?.color).toBe(NETWORK_MAP_COLORS.ok);
-
-    const clustered: Array<NetworkMapMarker> = markers([
-      site({ id: "a", statusColor: "#7c3aed", isOperational: true }),
-      site({
-        id: "b",
-        statusColor: "#0ea5e9",
-        isOperational: true,
-        latitude: 51.51,
-      }),
-    ]);
-
-    expect(clustered[0]?.count).toBe(2);
-    expect(clustered[0]?.color).toBe(NETWORK_MAP_COLORS.ok);
-  });
-
-  /*
-   * Every marker's color must be one the legend names, whatever the sites
-   * under it are colored.
-   */
-  test("every marker color is one the legend accounts for", () => {
-    const palette: Array<string> = Object.values(NETWORK_MAP_COLORS);
+  test("a marker is only ever a health the legend names", () => {
+    const named: Array<SiteHealth> = SITE_HEALTH_LEGEND.map(
+      (entry: SiteHealthLegendEntry): SiteHealth => {
+        return entry.health;
+      },
+    );
     const result: Array<NetworkMapMarker> = markers([
-      site({ id: "a", statusColor: "#7c3aed", isOperational: true }),
+      site({ id: "a", statusColor: "#7c3aed" }),
       site({
         id: "b",
         statusColor: "#123456",
-        isOperational: false,
+        health: "offline",
         latitude: 40,
       }),
-      site({
-        id: "c",
-        statusColor: "#abcdef",
-        isOperational: null,
-        latitude: 20,
-      }),
+      site({ id: "c", statusColor: "#abcdef", health: "none", latitude: 20 }),
     ]);
 
+    expect(result).toHaveLength(3);
     for (const marker of result) {
-      expect(palette).toContain(marker.color);
+      expect(named).toContain(marker.health);
+      expect(Object.values(marker)).not.toContain("#7c3aed");
     }
   });
 
@@ -551,7 +524,7 @@ describe("buildNetworkMapMarkers", () => {
             ids: marker.ids,
             count: marker.count,
             screenRadius: marker.screenRadius,
-            colorKey: marker.colorKey,
+            health: marker.health,
             isContainer: false,
             isApproximate: false,
             label: marker.label,
@@ -668,8 +641,21 @@ describe("buildNetworkMapMarkers", () => {
 
     const tooltip: string = markers(many)[0]?.tooltip as string;
 
-    expect(tooltip.startsWith("8 sites: ")).toBe(true);
-    expect(tooltip).toContain("+3 more");
+    expect(tooltip).toBe(
+      "8 sites · Operational · Site 0, Site 1, Site 2, Site 3, Site 4, +3 more",
+    );
+  });
+
+  test("says how many members have no status, and names the worst first", () => {
+    const [cluster]: Array<NetworkMapMarker> = markers([
+      site({ id: "a", name: "Leeds", latitude: 51.5 }),
+      site({ id: "b", name: "York", latitude: 51.501, health: "none" }),
+      site({ id: "c", name: "Hull", latitude: 51.502, health: "degraded" }),
+    ]);
+
+    expect(cluster?.tooltip).toBe(
+      "3 sites · 1 degraded · 1 operational · 1 with no status yet · Hull, Leeds, York",
+    );
   });
 
   /*
@@ -802,45 +788,43 @@ describe("buildNetworkMapMarkers", () => {
   });
 });
 
-// -- networkMapStatusSummary -----------------------------------------------
+// -- describeNetworkMapHealth, describeNetworkMap ----------------------------
 
-describe("networkMapStatusSummary", () => {
-  test("counts nothing for no sites", () => {
-    expect(networkMapStatusSummary([])).toEqual({
-      total: 0,
-      operational: 0,
-      down: 0,
-      unknown: 0,
+describe("the words over the map", () => {
+  const estate: (healths: Array<SiteHealth>) => Array<NetworkMapSite> = (
+    healths: Array<SiteHealth>,
+  ): Array<NetworkMapSite> => {
+    return healths.map((health: SiteHealth, index: number): NetworkMapSite => {
+      return site({ id: `site-${index}`, health: health });
     });
+  };
+
+  test("a healthy network is only counted", () => {
+    expect(describeNetworkMapHealth([])).toBe("0 sites");
+    expect(describeNetworkMapHealth(estate(["operational"]))).toBe("1 site");
+    // Two that nothing has polled yet are no trouble.
+    expect(
+      describeNetworkMapHealth(estate(["operational", "none", "none"])),
+    ).toBe("3 sites");
   });
 
-  test("splits sites across operational, down and unknown", () => {
-    const summary: NetworkMapStatusSummary = networkMapStatusSummary([
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: true }),
-      site({ id: "c", isOperational: false }),
-      site({ id: "d", isOperational: null }),
-    ]);
-
-    expect(summary).toEqual({
-      total: 4,
-      operational: 2,
-      down: 1,
-      unknown: 1,
-    });
+  test("what is wrong comes first, offline and degraded apart", () => {
+    expect(
+      describeNetworkMapHealth(
+        estate(["operational", "degraded", "offline", "degraded", "none"]),
+      ),
+    ).toBe("1 offline · 2 degraded");
+    expect(describeNetworkMapHealth(estate(["offline", "offline"]))).toBe(
+      "2 offline",
+    );
   });
 
-  test("the three buckets always add up to the total", () => {
-    const sites: Array<NetworkMapSite> = [
-      site({ id: "a", isOperational: true }),
-      site({ id: "b", isOperational: false }),
-      site({ id: "c", isOperational: null }),
-      site({ id: "d", isOperational: false }),
-    ];
-    const summary: NetworkMapStatusSummary = networkMapStatusSummary(sites);
-
-    expect(summary.operational + summary.down + summary.unknown).toBe(
-      summary.total,
+  test("a screen reader is told how all of the sites are", () => {
+    expect(describeNetworkMap(estate(["operational", "offline", "none"]))).toBe(
+      "World map of 3 network sites: 1 offline · 1 operational · 1 with no status yet",
+    );
+    expect(describeNetworkMap(estate(["operational"]))).toBe(
+      "World map of 1 network site: Operational",
     );
   });
 });
@@ -1130,36 +1114,5 @@ describe("networkMapClusterCellSize", () => {
     expect(world).toBeCloseTo(NETWORK_MAP_CLUSTER_CELL_SIZE, 6);
     expect(zoomed).toBeLessThan(world);
     expect(zoomed).toBeCloseTo(NETWORK_MAP_CLUSTER_CELL_SIZE / 4, 6);
-  });
-});
-
-// -- palette and legend ----------------------------------------------------
-
-describe("NETWORK_MAP_LEGEND", () => {
-  test("names every color the markers can be painted", () => {
-    expect(
-      NETWORK_MAP_LEGEND.map((entry: NetworkMapLegendEntry): string => {
-        return entry.key;
-      }).sort(),
-    ).toEqual(Object.keys(NETWORK_MAP_COLORS).sort());
-  });
-
-  test("uses the same hex for a key as the markers do", () => {
-    for (const entry of NETWORK_MAP_LEGEND) {
-      expect(entry.color).toBe(NETWORK_MAP_COLORS[entry.key]);
-      expect(entry.label.trim().length).toBeGreaterThan(0);
-    }
-  });
-
-  /*
-   * A reader scans a legend for trouble. Healthy first, then the two
-   * degrees of "look at me", then the absence of data.
-   */
-  test("orders the legend healthy-first", () => {
-    expect(
-      NETWORK_MAP_LEGEND.map((entry: NetworkMapLegendEntry): string => {
-        return entry.key;
-      }),
-    ).toEqual(["ok", "mixed", "down", "none"]);
   });
 });

@@ -112,7 +112,12 @@ Android apre il suo elenco **Accesso Non disturbare**. Attiva l'accesso per OneU
 Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono del telefono, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Un avviso critico suona al volume della sveglia del telefono, quindi tienilo alto.
 :::
 
-Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato per sentire cosa farà un avviso.
+Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato come lo silenzi di notte, per sentire cosa farà un avviso.
+
+Nelle versioni successive alla 1.8.0, un avviso critico suona come una sveglia, quindi lo senti anche su un telefono in vibrazione o in silenzioso. Fino alla 1.8.0 suona solo attraverso Non disturbare: aggiorna l'app.
+
+> [!IMPORTANT]
+> Un telefono Samsung non riproduce alcun suono di notifica su **Silenzioso** o su **Vibrazione**, quindi in quel caso nessun avviso suona. Per una notte tranquilla, lascialo su **Suono** e attiva **Non disturbare**, o una modalità come quella per il sonno, consentendovi le sveglie. La schermata **Settings** dell'app lo dice finché il telefono è su Silenzioso o su Vibrazione.
 
 ## Evitare che gli avvisi arrivino in ritardo
 
@@ -146,8 +151,11 @@ L'app non è riuscita a raggiungere `https://<your-oneuptime>/api/status`. Contr
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).
 :::
 
-:::details Gli avvisi critici restano muti con Non disturbare
-Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca. Di solito non è stato consentito l'accesso a Non disturbare: consentilo in **Impostazioni → Notifiche → Accesso Non disturbare**, poi torna all'app. Se hai scelto un suono di allarme, anche il canale di notifica di quel suono deve poter ignorare Non disturbare.
+:::details Gli avvisi critici restano muti su un telefono silenziato
+- Aggiorna l'app: fino alla versione 1.8.0, un avviso critico resta muto su un telefono in vibrazione o in silenzioso.
+- Apri **Settings** nell'app: le righe sotto **Critical On-Call Alerts** dicono che cosa tiene muti gli avvisi e aprono l'impostazione giusta. Spesso non è stato consentito l'accesso a Non disturbare: consentilo in **Impostazioni → Notifiche → Accesso Non disturbare**, poi torna all'app. Se hai scelto un suono di allarme, anche il canale di notifica di quel suono deve poter ignorare Non disturbare.
+- Consenti le sveglie in Non disturbare e in ogni modalità che lo attiva.
+- Lascia un telefono Samsung su **Suono**, non su **Silenzioso** o **Vibrazione**.
 :::
 
 :::details «App non installata» quando installi l'APK

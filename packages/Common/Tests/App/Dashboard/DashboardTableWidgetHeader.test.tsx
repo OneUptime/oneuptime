@@ -9,12 +9,14 @@ import {
 } from "@jest/globals";
 import { Mock } from "jest-mock";
 import React from "react";
-import { cleanup, render, screen } from "@testing-library/react";
-import DashboardTableComponentElement, {
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import DashboardTableComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableComponent";
+import {
   DASHBOARD_TABLE_CONTROLS_TEST_ID,
   DASHBOARD_TABLE_HEADER_TEST_ID,
   DASHBOARD_TABLE_TITLE_TEST_ID,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableComponent";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableHeader";
+import { DashboardWidgetRoomProvider } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetRoom";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import DashboardTableComponent, {
   TableColumnKind,
@@ -167,11 +169,19 @@ function classesOf(testId: string): Array<string> {
   return screen.getByTestId(testId).className.split(/\s+/);
 }
 
-async function renderTable(widgetArguments: JSONObject): Promise<void> {
+async function renderTable(
+  widgetArguments: JSONObject,
+  size: { widthInPx: number; heightInPx: number } = {
+    widthInPx: 358,
+    heightInPx: 400,
+  },
+): Promise<void> {
   render(
-    <DashboardTableComponentElement
-      {...props(tableComponent(widgetArguments))}
-    />,
+    <DashboardWidgetRoomProvider {...size}>
+      <DashboardTableComponentElement
+        {...props(tableComponent(widgetArguments))}
+      />
+    </DashboardWidgetRoomProvider>,
   );
 
   await screen.findByText("web-1");
@@ -278,5 +288,112 @@ describe("a metric table's header line", () => {
     expect(screen.getByRole("heading", { name: TITLE })).toHaveClass(
       "truncate",
     );
+  });
+});
+
+/*
+ * Three columns wide and two rows tall, a table on a laptop has 124 pixels
+ * inside its padding (issue #22008): its title, its description and its
+ * search, each on a line of its own, would leave room for no row of it.
+ */
+describe("a small metric table's header line", () => {
+  test("a short table has one line for its title, its search and its count", async () => {
+    await renderTable(
+      { tableTitle: TITLE, tableDescription: DESCRIPTION },
+      { widthInPx: 600, heightInPx: 150 },
+    );
+
+    expect(classesOf(DASHBOARD_TABLE_HEADER_TEST_ID)).not.toContain(
+      "flex-wrap",
+    );
+    expect(screen.getByRole("textbox", { name: "Search rows" })).toHaveClass(
+      "h-6",
+    );
+    // The description is under the pointer, with the title whole.
+    expect(screen.queryByText(DESCRIPTION)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: TITLE })).toHaveAttribute(
+      "title",
+      `${TITLE}\n${DESCRIPTION}`,
+    );
+    expect(
+      screen.getByTestId(DASHBOARD_TABLE_CONTROLS_TEST_ID),
+    ).toHaveTextContent("2 rows");
+  });
+
+  test("a short and narrow one has no search, and says its count as a number, the words under the pointer", async () => {
+    await renderTable(
+      { tableTitle: TITLE },
+      { widthInPx: 199, heightInPx: 150 },
+    );
+
+    const controls: HTMLElement = screen.getByTestId(
+      DASHBOARD_TABLE_CONTROLS_TEST_ID,
+    );
+
+    expect(
+      screen.queryByRole("textbox", { name: "Search rows" }),
+    ).not.toBeInTheDocument();
+    expect(controls.textContent).toBe("2");
+    expect(controls.querySelector("[title]")).toHaveAttribute(
+      "title",
+      "2 rows",
+    );
+  });
+
+  /*
+   * Typed before the window or the widget was made smaller: the box that
+   * says what the rows are searched for, and clears it, is gone, so every
+   * row is back.
+   */
+  test("a search typed while the table was larger hides nothing once its box is gone", async () => {
+    const table: React.ReactElement = (
+      <DashboardTableComponentElement
+        {...props(tableComponent({ tableTitle: TITLE }))}
+      />
+    );
+    const { rerender } = render(
+      <DashboardWidgetRoomProvider widthInPx={600} heightInPx={400}>
+        {table}
+      </DashboardWidgetRoomProvider>,
+    );
+
+    await screen.findByText("web-1");
+    fireEvent.change(screen.getByRole("textbox", { name: "Search rows" }), {
+      target: { value: "web" },
+    });
+    expect(screen.queryByText("db-1")).not.toBeInTheDocument();
+
+    rerender(
+      <DashboardWidgetRoomProvider widthInPx={199} heightInPx={150}>
+        {table}
+      </DashboardWidgetRoomProvider>,
+    );
+    expect(screen.getByText("db-1")).toBeInTheDocument();
+    expect(
+      screen.getByTestId(DASHBOARD_TABLE_CONTROLS_TEST_ID).textContent,
+    ).toBe("2");
+  });
+
+  test("a small table still draws its rows, closer together", async () => {
+    await renderTable({}, { widthInPx: 199, heightInPx: 150 });
+
+    expect(screen.getByRole("table")).toHaveClass("[&_td]:py-1");
+    expect(screen.getByText("web-1")).toBeInTheDocument();
+    expect(screen.getByText("db-1")).toBeInTheDocument();
+  });
+
+  test("a phone's tall table keeps its search and its description: it has the lines for them", async () => {
+    await renderTable(
+      { tableTitle: TITLE, tableDescription: DESCRIPTION },
+      { widthInPx: 300, heightInPx: 390 },
+    );
+
+    expect(
+      screen.getByRole("textbox", { name: "Search rows" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(
+      screen.getByTestId(DASHBOARD_TABLE_CONTROLS_TEST_ID),
+    ).toHaveTextContent("2 rows");
   });
 });

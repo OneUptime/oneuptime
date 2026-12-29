@@ -25,6 +25,7 @@ import { initReactI18next } from "react-i18next";
 import DashboardTableComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableComponent";
 import DashboardDataSourceTableComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardDataSourceTableComponent";
 import DashboardTraceTableComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTraceTableComponent";
+import { DashboardWidgetRoomProvider } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetRoom";
 import DashboardNetworkMapComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardNetworkMapComponent";
 import DashboardResourceHoneycomb, {
   HoneycombTile,
@@ -685,6 +686,7 @@ describe("a Gauge's title, centred over the gauge", () => {
   const GAUGE_PROPS: GaugeWidgetViewProps = {
     widthInPx: 400,
     heightInPx: 260,
+    isEditMode: false,
     componentId: "gauge-a",
     isLoading: false,
     hasEverLoaded: true,
@@ -902,7 +904,13 @@ describe("a Network Map widget's title", () => {
     } as unknown as DashboardNetworkMapComponent;
   }
 
-  async function drawMap(title: string | undefined): Promise<void> {
+  async function drawMap(
+    title: string | undefined,
+    size: { widthInPx: number; heightInPx: number } = {
+      widthInPx: 640,
+      heightInPx: 480,
+    },
+  ): Promise<void> {
     listMock.mockResolvedValue({
       data: [
         {
@@ -917,17 +925,23 @@ describe("a Network Map widget's title", () => {
     });
 
     render(
-      <DashboardNetworkMapComponentElement
-        {...baseProps()}
-        component={networkMapComponent(title)}
-      />,
+      <DashboardWidgetRoomProvider {...size}>
+        <DashboardNetworkMapComponentElement
+          {...baseProps()}
+          component={networkMapComponent(title)}
+        />
+      </DashboardWidgetRoomProvider>,
     );
 
     await screen.findByTestId("network-map-widget");
   }
 
+  /*
+   * It wraps where the map has room for it (DashboardWidgetHeader), each of
+   * its lines from its own start.
+   */
   test.each(["ar", "fa"])(
-    "on a %s board an English title reads left to right, cut at its own end",
+    "on a %s board an English title reads left to right, each of its lines",
     async (language: string) => {
       await inLanguage(language);
       await drawMap(ENGLISH_TITLE);
@@ -935,11 +949,21 @@ describe("a Network Map widget's title", () => {
       const title: HTMLElement = lineOf(ENGLISH_TITLE);
 
       expect(title.tagName).toBe("SPAN");
-      expectOneLineReadLeftToRight(title);
+      expect(title).toHaveAttribute("dir", "ltr");
+      expect(title).toHaveClass(
+        ...CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME.split(" "),
+      );
       // The sites' count beside it is the board's.
       expectDrawnAsItWas(screen.getByTestId("network-map-widget-summary"));
     },
   );
+
+  test("in a short map on an Arabic board it is one line, cut at its own end", async () => {
+    await inLanguage("ar");
+    await drawMap(ENGLISH_TITLE, { widthInPx: 408, heightInPx: 150 });
+
+    expectOneLineReadLeftToRight(lineOf(ENGLISH_TITLE));
+  });
 
   /*
    * As plain as the title beside it, as a list's count is: gray-300 all but
@@ -952,7 +976,7 @@ describe("a Network Map widget's title", () => {
       "network-map-widget-summary",
     );
 
-    expect(lineOf(ENGLISH_TITLE)).toHaveClass("text-gray-400");
+    expect(lineOf(ENGLISH_TITLE)).toHaveClass("text-gray-500");
     expect(summary).toHaveClass("text-gray-500");
     expect(summary).not.toHaveClass("text-gray-300");
   });

@@ -7,6 +7,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import {
   XCP_NG_HOST_STATUS_DISABLED,
   XCP_NG_HOST_STATUS_NOT_RUNNING,
@@ -25,8 +26,7 @@ export default class DashboardXcpNgHostListComponentUtil extends DashboardBaseCo
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.XcpNgHostList),
       arguments: {
         maxRows: 25,
       },

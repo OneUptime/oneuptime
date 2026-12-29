@@ -2,6 +2,7 @@
 
 use super::*;
 use ou_config::js::number_to_string;
+use std::borrow::Cow;
 
 // ============================================================================
 // 2. OTLP Decoded Signal Structures
@@ -728,3 +729,28 @@ pub struct ProfileKeyValueAndUnit {
     /// Unit string index.
     pub unit_strindex: i32,
 }
+
+/// What stores a request takes it as its own, or lent: then it copies the request where it has to
+/// change something of it.
+macro_rules! owned_or_lent {
+    ($($request:ty),+ $(,)?) => {$(
+        impl From<$request> for Cow<'_, $request> {
+            fn from(request: $request) -> Self {
+                Cow::Owned(request)
+            }
+        }
+
+        impl<'a> From<&'a $request> for Cow<'a, $request> {
+            fn from(request: &'a $request) -> Self {
+                Cow::Borrowed(request)
+            }
+        }
+    )+};
+}
+
+owned_or_lent!(
+    OtlpLogsRequest,
+    OtlpTracesRequest,
+    OtlpMetricsRequest,
+    OtlpProfilesRequest,
+);

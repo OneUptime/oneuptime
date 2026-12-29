@@ -13,13 +13,26 @@ import {
 } from "./Geo/MarkerLayout";
 import { MapLinkView, MapSiteView, SiteMapMode } from "./SiteHierarchyTypes";
 import {
+  NamedSiteHealth,
+  SiteHealth,
+  countSiteHealth,
+  describeSiteCluster,
+  describeSiteHealth,
+  describeUnitsHealth,
+  healthOfSites,
+  healthOfUnits,
+  siteHealthOf,
+  unitHealthCounts,
+} from "./SiteHealth";
+import {
   translatePlural,
   translateTemplate,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * Pure, react-free view-model for the SiteGeoMap component: projecting map
- * sites into pins, deciding cluster colors, and sizing cluster markers.
+ * sites into pins, and sizing and describing the markers. How a site, or
+ * several, are and the color of that is SiteHealth's to say.
  *
  * Kept out of the component so the logic can be imported (and unit-tested)
  * in a plain Node/TypeScript environment — see Geo/GeoProjection.ts for
@@ -92,73 +105,6 @@ export const buildPins: (sites: Array<PinnableSite>) => BuildPinsResult = (
   }
 
   return { pins, unmappableCount };
-};
-
-/*
- * Cluster color keys, mapped to Tailwind palette hexes by the component:
- *   'none'  → gray-400   (no member has a meaningful status)
- *   'ok'    → emerald-500 (every member operational)
- *   'down'  → red-500     (at least one member NOT operational)
- *   'mixed' → amber-500   (anything else — partial/unknown health)
- */
-export type ClusterColorKey = "none" | "ok" | "down" | "mixed";
-
-export interface ClusterColorMember {
-  statusPriority: number | null | undefined;
-  isOperational: boolean | null | undefined;
-}
-
-/**
- * Decide a cluster's color from its members. Checks are ordered so an
- * outage always dominates: red beats everything (never hide a down site
- * behind a calm gray), full health beats "no data", and gray is reserved
- * for clusters where no member carries a meaningful status (statusPriority
- * 0/null and no operational verdict). Everything else is mixed.
- */
-export const decideClusterColorKey: (
-  members: Array<ClusterColorMember>,
-) => ClusterColorKey = (
-  members: Array<ClusterColorMember>,
-): ClusterColorKey => {
-  if (members.length === 0) {
-    return "none";
-  }
-
-  let anyDown: boolean = false;
-  let allOperational: boolean = true;
-  let allStatusless: boolean = true;
-
-  for (const member of members) {
-    if (member.isOperational === false) {
-      anyDown = true;
-    }
-    if (member.isOperational !== true) {
-      allOperational = false;
-    }
-    const priority: number =
-      typeof member.statusPriority === "number" &&
-      Number.isFinite(member.statusPriority)
-        ? member.statusPriority
-        : 0;
-    if (
-      priority !== 0 ||
-      member.isOperational === true ||
-      member.isOperational === false
-    ) {
-      allStatusless = false;
-    }
-  }
-
-  if (anyDown) {
-    return "down";
-  }
-  if (allOperational) {
-    return "ok";
-  }
-  if (allStatusless) {
-    return "none";
-  }
-  return "mixed";
 };
 
 /*
@@ -273,82 +219,17 @@ export const formatUptimePercent: (
  * plain data, so the component is left with nothing but drawing.
  */
 
-/*
- * Health of a site or a rollup, in the vocabulary the site CARD already
- * speaks. The map reuses it deliberately: a region whose card reads "63 of
- * 63 units down" must not be a calm dot on the map above it. That
- * disagreement between the two halves of the page is what this whole
- * change is fixing.
- */
-export type HealthTone = "ok" | "warn" | "down" | "none";
-
 /**
- * Tone for a unit rollup, from the counts alone.
- *
- * Half or more of the units down is an outage, not a wobble — red. A
- * minority down is degraded — amber. This is the rule SiteCard has always
- * used for its lead figure and meter; both now read it from here so the
- * card and the marker above it can never drift apart.
+ * How one grouped marker is: a container with units in it by those units,
+ * as its card says it (so a region 3% down is amber, not the same red as one
+ * that is entirely dark), and anything else by its own reported health.
  */
-export const unitRollupTone: (rollup: {
-  totalUnits: number;
-  operationalUnits: number;
-}) => HealthTone = (rollup: {
-  totalUnits: number;
-  operationalUnits: number;
-}): HealthTone => {
-  const total: number = rollup.totalUnits;
-  if (!Number.isFinite(total) || total <= 0) {
-    return "none";
-  }
-  const operational: number = Math.min(
-    Math.max(
-      Number.isFinite(rollup.operationalUnits) ? rollup.operationalUnits : 0,
-      0,
-    ),
-    total,
-  );
-  if (operational >= total) {
-    return "ok";
-  }
-  if (operational * 2 <= total) {
-    return "down";
-  }
-  return "warn";
-};
-
-/*
- * The card's four tones onto the map's four marker colors. "warn" and
- * "mixed" are the same amber: on a card the word is about units, on a
- * marker it is about a cluster, and both mean "partly bad".
- */
-export const colorKeyForTone: (tone: HealthTone) => ClusterColorKey = (
-  tone: HealthTone,
-): ClusterColorKey => {
-  return tone === "warn" ? "mixed" : tone;
-};
-
-const toneFromOperational: (isOperational: boolean | null) => HealthTone = (
-  isOperational: boolean | null,
-): HealthTone => {
-  if (isOperational === false) {
-    return "down";
-  }
-  return isOperational === true ? "ok" : "none";
-};
-
-/**
- * Tone of one grouped marker: a container with units under it is colored by
- * its rollup (so a region 3% down is amber, not the same red as one that is
- * entirely dark), and anything else falls back to its own reported health.
- */
-export const markerToneForSite: (site: MapSiteView) => HealthTone = (
+export const markerHealthForSite: (site: MapSiteView) => SiteHealth = (
   site: MapSiteView,
-): HealthTone => {
-  if (site.isContainer && site.totalUnits > 0) {
-    return unitRollupTone(site);
-  }
-  return toneFromOperational(site.isOperational);
+): SiteHealth => {
+  return site.isContainer && site.totalUnits > 0
+    ? healthOfUnits(unitHealthCounts(site))
+    : siteHealthOf(site);
 };
 
 /**
@@ -372,6 +253,17 @@ export const markerCountForSite: (site: MapSiteView) => number = (
  * one of them.
  */
 export const GENERIC_SITE_TYPE_LABEL: string = "site";
+
+/**
+ * Whether a level's children go by that fallback, OneUptime's own word,
+ * rather than by a site type the customer wrote. OneUptime's word is
+ * translated; the customer's is drawn as they wrote it, in every language.
+ */
+export const isGenericSiteTypeLabel: (label: string) => boolean = (
+  label: string,
+): boolean => {
+  return label.trim().toLowerCase() === GENERIC_SITE_TYPE_LABEL;
+};
 
 const CONSONANT_Y_ENDING: RegExp = new RegExp("[^aeiou]y$");
 const SIBILANT_ENDING: RegExp = new RegExp("(s|x|z|ch|sh)$");
@@ -561,8 +453,26 @@ export const describeMapCoverage: (input: {
           input.siteCount,
         );
   }
-  // The project's own site type, as data: "3 regions on the map".
   const noun: string = input.childTypeLabel || GENERIC_SITE_TYPE_LABEL;
+  if (isGenericSiteTypeLabel(noun)) {
+    return input.inViewCount < input.markerCount
+      ? translatePlural(
+          {
+            one: "{{inView}} of {{count}} site in view",
+            other: "{{inView}} of {{count}} sites in view",
+          },
+          input.markerCount,
+          { inView: input.inViewCount },
+        )
+      : translatePlural(
+          {
+            one: "{{count}} site on the map",
+            other: "{{count}} sites on the map",
+          },
+          input.markerCount,
+        );
+  }
+  // The project's own site type, as data: "3 regions on the map".
   const counted: string =
     input.markerCount === 1
       ? noun.toLowerCase()
@@ -581,42 +491,15 @@ export const describeMapCoverage: (input: {
 };
 
 /**
- * One phrase describing a marker's health, in the same shape the card uses:
- * a healthy thing counts what is up, an unhealthy one counts what is down.
+ * What a marker says of its health, in the same shape the card uses: a
+ * healthy thing counts what is up, an unhealthy one counts what is not.
  */
-export const describeMarkerHealth: (site: MapSiteView) => string = (
+export const describeMarkerHealth: (site: MapSiteView) => Array<string> = (
   site: MapSiteView,
-): string => {
-  if (!site.isContainer || site.totalUnits <= 0) {
-    if (site.isOperational === true) {
-      return translateTemplate("Operational");
-    }
-    return site.isOperational === false
-      ? translateTemplate("Down")
-      : translateTemplate("No status yet");
-  }
-  const total: number = site.totalUnits;
-  const operational: number = Math.min(
-    Math.max(site.operationalUnits, 0),
-    total,
-  );
-  if (operational >= total) {
-    return translatePlural(
-      {
-        one: "{{count}} unit operational",
-        other: "{{count}} units operational",
-      },
-      total,
-    );
-  }
-  return translatePlural(
-    {
-      one: "{{down}} of {{count}} unit down",
-      other: "{{down}} of {{count}} units down",
-    },
-    total,
-    { down: total - operational },
-  );
+): Array<string> => {
+  return site.isContainer && site.totalUnits > 0
+    ? describeUnitsHealth(unitHealthCounts(site))
+    : [describeSiteHealth(siteHealthOf(site))];
 };
 
 /**
@@ -629,7 +512,7 @@ export const describeMarkerSite: (site: MapSiteView) => string = (
 ): string => {
   const parts: Array<string> = [
     `${site.name} — ${site.siteType}`,
-    describeMarkerHealth(site),
+    ...describeMarkerHealth(site),
   ];
   if (site.isContainer && site.childSiteCount > 0) {
     parts.push(
@@ -1483,7 +1366,8 @@ export interface MapMarker {
    */
   count: number;
   screenRadius: number;
-  colorKey: ClusterColorKey;
+  // What it is colored by (SITE_HEALTH_COLORS).
+  health: SiteHealth;
   // Draw as a container (a level you can open) rather than as a place.
   isContainer: boolean;
   // Position inferred from descendants — the marker says so.
@@ -1493,38 +1377,27 @@ export interface MapMarker {
   tooltip: string;
 }
 
-const clusterTooltip: (
-  cluster: GeoCluster,
-  siteById: Map<string, MapSiteView>,
-) => string = (
-  cluster: GeoCluster,
-  siteById: Map<string, MapSiteView>,
+/**
+ * Hover/accessible text for a marker in "all" mode: which site it is, where
+ * it belongs and how it is, or how the sites near each other are together.
+ */
+const describeClusterMarker: (sites: Array<MapSiteView>) => string = (
+  sites: Array<MapSiteView>,
 ): string => {
-  if (cluster.ids.length === 1) {
-    const site: MapSiteView | undefined = siteById.get(cluster.ids[0]!);
-    if (!site) {
-      return "";
-    }
-    return site.parentBreadcrumb
-      ? `${site.name} — ${site.parentBreadcrumb}`
-      : site.name;
+  const [site]: Array<MapSiteView> = sites;
+  if (site && sites.length === 1) {
+    return [
+      site.parentBreadcrumb
+        ? `${site.name} — ${site.parentBreadcrumb}`
+        : site.name,
+      describeSiteHealth(siteHealthOf(site)),
+    ].join(" · ");
   }
-  const names: Array<string> = cluster.ids
-    .slice(0, 5)
-    .map((id: string): string => {
-      return siteById.get(id)?.name || translateTemplate("Unnamed site");
-    });
-  const more: number = cluster.ids.length - names.length;
-  return more > 0
-    ? translateTemplate("{{count}} sites: {{names}}, +{{more}} more", {
-        count: cluster.totalCount,
-        names: names.join(", "),
-        more: more,
-      })
-    : translateTemplate("{{count}} sites: {{names}}", {
-        count: cluster.totalCount,
-        names: names.join(", "),
-      });
+  return describeSiteCluster(
+    sites.map((member: MapSiteView): NamedSiteHealth => {
+      return { name: member.name, health: siteHealthOf(member) };
+    }),
+  ).join(" · ");
 };
 
 export interface BuildMarkersInput {
@@ -1588,18 +1461,11 @@ export const buildMapMarkers: (input: BuildMarkersInput) => Array<MapMarker> = (
           ids: cluster.ids,
           count: cluster.totalCount,
           screenRadius: clusterRadius(cluster.totalCount),
-          colorKey: decideClusterColorKey(
-            members.map((site: MapSiteView): ClusterColorMember => {
-              return {
-                statusPriority: site.statusPriority,
-                isOperational: site.isOperational,
-              };
-            }),
-          ),
+          health: healthOfSites(countSiteHealth(members.map(siteHealthOf))),
           isContainer: false,
           isApproximate: false,
           label: "",
-          tooltip: clusterTooltip(cluster, siteById),
+          tooltip: describeClusterMarker(members),
         };
       },
     );
@@ -1625,7 +1491,7 @@ export const buildMapMarkers: (input: BuildMarkersInput) => Array<MapMarker> = (
       ids: [site.id],
       count: count,
       screenRadius: groupedMarkerRadius(count, maxCount),
-      colorKey: colorKeyForTone(markerToneForSite(site)),
+      health: markerHealthForSite(site),
       isContainer: site.isContainer,
       isApproximate: site.isDerivedLocation,
       label: showLabels ? truncateMarkerLabel(site.name) : "",

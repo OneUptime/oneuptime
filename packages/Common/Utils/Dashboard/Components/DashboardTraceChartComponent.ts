@@ -8,6 +8,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -32,8 +33,7 @@ export default class DashboardTraceChartComponentUtil extends DashboardBaseCompo
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.TraceChart),
       arguments: {
         metric: "count",
         topLimit: 10,

@@ -31,6 +31,8 @@ export interface YAxisWidthInput {
   formatter?: ((value: number) => string) | undefined;
   min?: YAxisMaxMin | undefined;
   max?: YAxisMaxMin | undefined;
+  // The width the axis keeps when its ticks are short: 64 px, as before.
+  minWidthInPx?: number | undefined;
 }
 
 // The round values above a figure an axis may step to: 85.7 -> 90, 100.
@@ -242,5 +244,6 @@ export function getYAxisWidthInPx(input: YAxisWidthInput): number {
   return getYAxisWidthForValuesInPx({
     values: values,
     formatter: input.formatter,
+    minWidthInPx: input.minWidthInPx,
   });
 }

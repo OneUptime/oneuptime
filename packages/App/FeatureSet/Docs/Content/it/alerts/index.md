@@ -125,7 +125,7 @@ Aprite l'avviso. La sua intestazione mostra il suo stato, la sua gravità, da qu
 
 - **Riconosci** dice che qualcuno se ne sta occupando. Impedisce alle policy di reperibilità dell'avviso di chiamare il livello successivo.
 - **Risolvi** lo chiude. L'avviso lascia **Avvisi attivi**, e i suoi promemoria si fermano.
-- **Cambia stato in**, nel menu **⋯** accanto, lo porta in uno stato vostro, come «In analisi».
+- **Segna come {{state}}** lo porta in uno stato vostro, come «In analisi». È il pulsante principale quando quello stato è il successivo nel vostro ordine; la freccia del pulsante principale elenca gli altri stati.
 - **Dichiara incidente** apre un nuovo incidente precompilato dall'avviso, quando il problema si rivela tale da colpire gli utenti. Vedere [Avvisi collegati](/docs/incidents/linked-alerts).
 
 Il passaggio a un altro stato chiede una conferma, con una nota privata facoltativa compressa sotto **Aggiungi una nota privata**. Risolverlo dalla sua intestazione comprime anche **Aggiungi la causa principale**: perché è successo, che diventa la causa principale dell'avviso e il riferimento con cui viene valutata l'indagine di OneUptime AI. Che cosa fa ogni stato è spiegato in [Stati e gravità degli avvisi](/docs/alerts/states-and-severities).

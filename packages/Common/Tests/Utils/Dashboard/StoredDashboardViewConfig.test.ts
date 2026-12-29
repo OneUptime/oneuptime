@@ -2,11 +2,16 @@ import { describe, expect, test } from "@jest/globals";
 import StoredDashboardViewConfig, {
   FALLBACK_WIDGET_HEIGHT_IN_DASHBOARD_UNITS,
   FALLBACK_WIDGET_WIDTH_IN_DASHBOARD_UNITS,
+  StoredComponentLayout,
 } from "../../../Utils/Dashboard/StoredDashboardViewConfig";
 import DashboardViewConfig, {
   AutoRefreshInterval,
 } from "../../../Types/Dashboard/DashboardViewConfig";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import {
+  DASHBOARD_ROW_HEIGHTS,
+  DashboardRowHeight,
+} from "../../../Types/Dashboard/DashboardRowHeight";
 import DashboardComponentType, {
   isDashboardComponentType,
 } from "../../../Types/Dashboard/DashboardComponentType";
@@ -73,7 +78,7 @@ function canonicalWidget(
     leftInDashboardUnits: 2,
     widthInDashboardUnits: 6,
     heightInDashboardUnits: 3,
-    minWidthInDashboardUnits: 3,
+    minWidthInDashboardUnits: 2,
     minHeightInDashboardUnits: 1,
     arguments: { text: "Checkout service", isBold: true },
   };
@@ -724,6 +729,87 @@ describe("widgets", () => {
       },
     );
 
+    /*
+     * A chart and a list were at least six wide and three tall, and every
+     * dashboard saved then says so of each of its widgets (issue #22008).
+     */
+    test("a widget saved with a larger minimum than its kind has now is read with the smaller one", () => {
+      const config: DashboardViewConfig = StoredDashboardViewConfig.read({
+        components: [
+          {
+            ...apiTextWidget(),
+            componentType: "Chart",
+            widthInDashboardUnits: 6,
+            heightInDashboardUnits: 3,
+            minWidthInDashboardUnits: 6,
+            minHeightInDashboardUnits: 3,
+          },
+          {
+            ...apiTextWidget(SECOND_WIDGET_ID),
+            componentType: "SomeWidgetFromANewerVersion",
+            minWidthInDashboardUnits: 6,
+            minHeightInDashboardUnits: 3,
+          },
+        ],
+      });
+
+      // Drawn where and as large as it was saved: only editing reads the minimum.
+      expect(config.components[0]).toMatchObject({
+        topInDashboardUnits: 0,
+        leftInDashboardUnits: 0,
+        widthInDashboardUnits: 6,
+        heightInDashboardUnits: 3,
+        minWidthInDashboardUnits: 3,
+        minHeightInDashboardUnits: 2,
+      });
+
+      // A kind this version does not know keeps what it was written with.
+      expect(config.components[1]).toMatchObject({
+        minWidthInDashboardUnits: 6,
+        minHeightInDashboardUnits: 3,
+      });
+    });
+
+    test("so a saved chart, made smaller, keeps the size it was given when the board is edited and read again", () => {
+      const saved: DashboardViewConfig = StoredDashboardViewConfig.read({
+        components: [
+          {
+            ...apiTextWidget(),
+            componentType: "Chart",
+            widthInDashboardUnits: 6,
+            heightInDashboardUnits: 3,
+            minWidthInDashboardUnits: 6,
+            minHeightInDashboardUnits: 3,
+          },
+        ],
+      });
+
+      const smaller: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout({
+          ...saved,
+          components: [
+            {
+              ...saved.components[0]!,
+              widthInDashboardUnits: 3,
+              heightInDashboardUnits: 2,
+            },
+          ],
+        });
+
+      expect(smaller.components[0]).toMatchObject({
+        widthInDashboardUnits: 3,
+        heightInDashboardUnits: 2,
+      });
+      expect(
+        StoredDashboardViewConfig.read(savedForm(smaller)).components[0],
+      ).toMatchObject({
+        widthInDashboardUnits: 3,
+        heightInDashboardUnits: 2,
+        minWidthInDashboardUnits: 3,
+        minHeightInDashboardUnits: 2,
+      });
+    });
+
     test("the fallback size is the size most widgets are added at", () => {
       expect(FALLBACK_WIDGET_WIDTH_IN_DASHBOARD_UNITS).toBe(6);
       expect(FALLBACK_WIDGET_HEIGHT_IN_DASHBOARD_UNITS).toBe(4);
@@ -1171,6 +1257,31 @@ describe("the board", () => {
     },
   );
 
+  // The row height its rows are drawn with (issue #22008).
+  test.each([...DASHBOARD_ROW_HEIGHTS])(
+    "the row height %s is kept",
+    (rowHeight: DashboardRowHeight) => {
+      expect(
+        StoredDashboardViewConfig.read({ components: [], rowHeight }).rowHeight,
+      ).toBe(rowHeight);
+    },
+  );
+
+  test.each([["compact"], ["Tall"], [70], [null], [{ value: "Compact" }]])(
+    "a row height of %p is dropped, so the rows are the standard ones",
+    (rowHeight: unknown) => {
+      const config: DashboardViewConfig = StoredDashboardViewConfig.read({
+        components: [],
+        rowHeight,
+      });
+
+      expect(config.rowHeight).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(config, "rowHeight")).toBe(
+        false,
+      );
+    },
+  );
+
   test("the defaults are read where the widgets are: in the API reference's envelope, or JSON text", () => {
     const inEnvelope: DashboardViewConfig = StoredDashboardViewConfig.read({
       _type: "DashboardViewConfig",
@@ -1178,11 +1289,13 @@ describe("the board", () => {
         components: [],
         timeRange: TimeRange.PAST_ONE_WEEK,
         refreshInterval: AutoRefreshInterval.ONE_MINUTE,
+        rowHeight: DashboardRowHeight.Compact,
       },
     });
 
     expect(inEnvelope.timeRange).toBe(TimeRange.PAST_ONE_WEEK);
     expect(inEnvelope.refreshInterval).toBe(AutoRefreshInterval.ONE_MINUTE);
+    expect(inEnvelope.rowHeight).toBe(DashboardRowHeight.Compact);
 
     const asText: DashboardViewConfig = StoredDashboardViewConfig.read(
       JSON.stringify({
@@ -1414,6 +1527,7 @@ describe("canonical configs read back exactly as they are", () => {
       ...config,
       timeRange: TimeRange.PAST_ONE_DAY,
       refreshInterval: AutoRefreshInterval.FIVE_MINUTES,
+      rowHeight: DashboardRowHeight.Compact,
       variables: [
         {
           id: "v1",
@@ -1615,6 +1729,38 @@ describe("the readers every board and the public sanitizer share (issue #6327)",
   });
 
   describe("getComponentLayout", () => {
+    test("takes the smaller of the stored minimum and the kind's, side by side", () => {
+      const minimumOf: (
+        componentType: string,
+        minWidthInDashboardUnits: unknown,
+        minHeightInDashboardUnits: unknown,
+      ) => [number, number] = (
+        componentType: string,
+        minWidthInDashboardUnits: unknown,
+        minHeightInDashboardUnits: unknown,
+      ): [number, number] => {
+        const layout: StoredComponentLayout =
+          StoredDashboardViewConfig.getComponentLayout({
+            componentType,
+            minWidthInDashboardUnits: minWidthInDashboardUnits as JSONObject,
+            minHeightInDashboardUnits: minHeightInDashboardUnits as JSONObject,
+          });
+
+        return [
+          layout.minWidthInDashboardUnits,
+          layout.minHeightInDashboardUnits,
+        ];
+      };
+
+      expect(minimumOf("Chart", 6, 3)).toEqual([3, 2]);
+      expect(minimumOf("Chart", "6", "3")).toEqual([3, 2]);
+      expect(minimumOf("Chart", 2, 5)).toEqual([2, 2]);
+      expect(minimumOf("Chart", undefined, undefined)).toEqual([1, 1]);
+      expect(minimumOf("Value", 1, 1)).toEqual([1, 1]);
+      expect(minimumOf("HostMetricChart", 6, 3)).toEqual([6, 3]);
+      expect(minimumOf("", 6, 3)).toEqual([6, 3]);
+    });
+
     test("reads numbers, and numbers written as text", () => {
       expect(
         StoredDashboardViewConfig.getComponentLayout({
@@ -1676,6 +1822,7 @@ describe("the readers every board and the public sanitizer share (issue #6327)",
           heightInDashboardUnits: "30",
           timeRange: TimeRange.PAST_ONE_WEEK,
           refreshInterval: AutoRefreshInterval.FIVE_MINUTES,
+          rowHeight: DashboardRowHeight.Compact,
           variables: JSON.stringify([
             { name: "cluster", type: DashboardVariableType.CustomList },
           ]),
@@ -1686,6 +1833,7 @@ describe("the readers every board and the public sanitizer share (issue #6327)",
         heightInDashboardUnits: 30,
         timeRange: TimeRange.PAST_ONE_WEEK,
         refreshInterval: AutoRefreshInterval.FIVE_MINUTES,
+        rowHeight: DashboardRowHeight.Compact,
         variables: [
           {
             id: "00000000-0000-4000-9000-000000000001",
@@ -1702,6 +1850,7 @@ describe("the readers every board and the public sanitizer share (issue #6327)",
           heightInDashboardUnits: -4,
           timeRange: "Custom",
           refreshInterval: "2s",
+          rowHeight: "Tall",
           variables: { id: "not a list" },
         }),
       ).toEqual({

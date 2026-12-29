@@ -10,6 +10,8 @@ import InstallationHealthUtil, {
 import SelfHeartbeatHealthUtil, {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_LINE,
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+  INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS,
   InstallationHealthSelfHeartbeat,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
@@ -92,6 +94,70 @@ describe("a heartbeat the URL did not take", () => {
     expect(JSON.stringify(finding)).not.toContain("ETIMEDOUT");
   });
 
+  /*
+   * A OneUptime project that requires a secret on every request answers 401
+   * without one of its secrets (#16330): what to set, not whether the URL is
+   * the right one and can be reached, which it is and can.
+   */
+  test("for want of a secret says so, and what to set on this install", () => {
+    const findingOn: (
+      statusCode: number,
+      installKind?: ServerInstallKind,
+    ) => InstallationHealthFinding = (
+      statusCode: number,
+      installKind?: ServerInstallKind,
+    ): InstallationHealthFinding => {
+      return InstallationHealthUtil.evaluate(
+        facts({
+          selfHeartbeat: heartbeat(statusCode),
+          ...(installKind ? { installKind } : {}),
+        }),
+      )[0]!;
+    };
+
+    for (const statusCode of [401, 403]) {
+      expect(findingOn(statusCode)).toMatchObject({
+        id: InstallationHealthFindingId.SelfHeartbeatNotTaken,
+        words: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS,
+        fix: INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX,
+        values: { status: String(statusCode) },
+        times: { time: AT },
+      });
+    }
+
+    const settings: Array<[ServerInstallKind, string, string]> = [
+      [
+        ServerInstallKind.DockerCompose,
+        "SELF_HEARTBEAT_SECRET in config.env",
+        "npm start",
+      ],
+      [
+        ServerInstallKind.Kubernetes,
+        "selfMonitoring.heartbeatSecret in the Helm values",
+        "helm upgrade",
+      ],
+      [
+        ServerInstallKind.DockerComposeQuickstart,
+        "SELF_HEARTBEAT_SECRET in .env beside compose.quickstart.yml",
+        "docker compose -f compose.quickstart.yml up -d",
+      ],
+    ];
+
+    for (const [installKind, setting, command] of settings) {
+      const fix: string | null = findingOn(401, installKind).fix;
+
+      expect(fix).toContain(setting);
+      expect(fix).toContain(command);
+    }
+
+    // Any other status is the URL's own trouble.
+    expect(findingOn(404).fix).toBe(
+      INSTALLATION_HEALTH_WORDS[
+        InstallationHealthFindingId.SelfHeartbeatNotTaken
+      ].fix,
+    );
+  });
+
   test("opens the install's own guide", () => {
     const finding: InstallationHealthFinding = InstallationHealthUtil.evaluate(
       facts({
@@ -168,6 +234,9 @@ describe("the card's line", () => {
     ).toEqual(["host"]);
     expect(
       getTemplatePlaceholders(INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS),
+    ).toEqual(["status", "time"]);
+    expect(
+      getTemplatePlaceholders(INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS),
     ).toEqual(["status", "time"]);
   });
 });

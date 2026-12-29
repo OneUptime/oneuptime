@@ -173,12 +173,13 @@ Så får du alla delar på en och samma version och samma inställningar:
 
 ## Anslutningar ut från ditt nätverk
 
-Fyra anslutningar görs om du inte ändrar en inställning:
+Fem anslutningar görs om du inte ändrar en inställning:
 
 - En gång om dagen frågar appen GitHubs API (`api.github.com`) om en nyare version har kommit. Den läser också de säkerhetsmeddelanden som OneUptime har publicerat, så att dina huvudadministratörer får veta när ett av dem berör den version du kör ([Uppdaterings- och säkerhetskontroller](/docs/self-hosted/update-checks)). Du stänger av det med `updateCheck.disabled: true` i Helm-chartet, eller med `DISABLE_UPDATE_CHECK=true` i `config.env` med Docker Compose.
 - En gång om dagen meddelar appen `oneuptime.com` din installations adress och vilken version den kör, så att OneUptime vet vilka installationer som fortfarande kör en version med ett säkerhetsproblem. Inget om dina användare, projekt eller övervakningsdata skickas. Du stänger av det med `instanceCheckIn.disabled: true` i Helm-chartet, eller med `DISABLE_INSTANCE_CHECK_IN=true` i `config.env` med Docker Compose.
 - Registrerar sig någon med ”Meddela mig om säkerhetsuppdateringar och nya versioner” markerad, som den är från början, skickas personens namn och e-post, eventuellt företag och telefonnummer samt din installations adress och version till `oneuptime.com`. Avmarkera den i ett nätverk utan internetåtkomst. När det dagliga anropet ovan är avstängt visar formuläret inte längre rutan, och inget skickas.
 - På Kubernetes faller sonder tillbaka på de publika resolvrarna `8.8.8.8` och `1.1.1.1` efter klustrets egen DNS. Sätt `dnsConfig.nameservers` till `[]` för att hålla alla uppslag på din egen DNS.
+- Varje sond frågar google.com, facebook.com, microsoft.com, youtube.com och apple.com om den fortfarande når internet: när den startar, var tionde minut och efter en misslyckad kontroll av en offentlig adress ([När en sond förlorar sin internetåtkomst](/docs/probe/custom-probe#när-en-sond-förlorar-sin-internetåtkomst)). Du stänger av det med `probes.<name>.internetAccessCheckEnabled: false` i Helm-chartet, eller med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` i `config.env` med Docker Compose.
 
 Allt annat ansluter bara utåt när du slår på det, och var och en har en sida som anger exakt vilka adresser som ska tillåtas:
 

@@ -41,9 +41,17 @@ export interface SiteBreadcrumbEntry {
   isUnitLevel: boolean;
 }
 
+/*
+ * How the units (the sites of a unit level: stores, floors) in a site are.
+ * The ones that no number but the total counts have no status yet, which is
+ * not the same as being down.
+ */
 export interface SiteUnitStats {
   totalUnits: number;
   operationalUnits: number;
+  // Neither operational nor offline.
+  degradedUnits: number;
+  offlineUnits: number;
 }
 
 // One child row of /network-site/children.
@@ -143,8 +151,8 @@ export interface SiteChildrenResponse {
  */
 export type SiteMapMode = "grouped" | "all";
 
-// One marker row of /network-site/map.
-export interface MapSiteView {
+// One marker row of /network-site/map, with how the units in it are.
+export interface MapSiteView extends SiteUnitStats {
   id: string;
   name: string;
   siteType: string;
@@ -152,7 +160,13 @@ export interface MapSiteView {
   latitude: number;
   longitude: number;
   statusPriority: number;
+  /*
+   * The worst of what this marker stands for: whether it is operational
+   * (null: nothing in it has a status yet) and, when it is not, whether it
+   * is offline or only degraded (null: a server that does not say).
+   */
   isOperational: boolean | null;
+  isOffline: boolean | null;
   parentBreadcrumb: string;
   /*
    * This marker stands for a level of the hierarchy rather than for one
@@ -163,8 +177,6 @@ export interface MapSiteView {
   isDerivedLocation: boolean;
   locatedDescendantCount: number;
   unlocatedDescendantCount: number;
-  totalUnits: number;
-  operationalUnits: number;
   childSiteCount: number;
 }
 
@@ -315,6 +327,36 @@ const parseDeviceHealthCounts: (value: unknown) => DeviceHealthCounts = (
   return counts;
 };
 
+/*
+ * How the units of a row are, narrowed defensively: together never more than
+ * there are. A server that only counts the operational ones has the rest
+ * read as offline, as the map drew them before it could tell.
+ */
+const parseUnitStats: (row: JSONObject) => SiteUnitStats = (
+  row: JSONObject,
+): SiteUnitStats => {
+  const totalUnits: number = Math.max(0, asFiniteNumber(row["totalUnits"], 0));
+  let uncounted: number = totalUnits;
+  const countUnits: (key: string, fallback: number) => number = (
+    key: string,
+    fallback: number,
+  ): number => {
+    const units: number = Math.min(
+      uncounted,
+      Math.max(0, asFiniteNumber(row[key], fallback)),
+    );
+    uncounted -= units;
+    return units;
+  };
+
+  return {
+    totalUnits: totalUnits,
+    operationalUnits: countUnits("operationalUnits", 0),
+    degradedUnits: countUnits("degradedUnits", 0),
+    offlineUnits: countUnits("offlineUnits", uncounted),
+  };
+};
+
 const parseChildRow: (value: unknown) => SiteChildView | null = (
   value: unknown,
 ): SiteChildView | null => {
@@ -323,7 +365,6 @@ const parseChildRow: (value: unknown) => SiteChildView | null = (
   if (!id) {
     return null;
   }
-  const unitStatsRow: JSONObject = (row["unitStats"] || {}) as JSONObject;
   const rawUptime: unknown = row["uptimePercent"];
   const rawDailyUptime: unknown = row["dailyUptimePercent"];
   return {
@@ -335,10 +376,7 @@ const parseChildRow: (value: unknown) => SiteChildView | null = (
     childSiteCount: asFiniteNumber(row["childSiteCount"], 0),
     deviceCount: asFiniteNumber(row["deviceCount"], 0),
     deviceStats: parseDeviceHealthCounts(row["deviceStats"]),
-    unitStats: {
-      totalUnits: asFiniteNumber(unitStatsRow["totalUnits"], 0),
-      operationalUnits: asFiniteNumber(unitStatsRow["operationalUnits"], 0),
-    },
+    unitStats: parseUnitStats((row["unitStats"] || {}) as JSONObject),
     uptimePercent:
       typeof rawUptime === "number" && Number.isFinite(rawUptime)
         ? rawUptime
@@ -575,10 +613,6 @@ export const parseSiteMapResponse: (
       if (latitude === null || longitude === null) {
         return null;
       }
-      const totalUnits: number = Math.max(
-        0,
-        asFiniteNumber(row["totalUnits"], 0),
-      );
       return {
         id: id,
         name: asString(row["name"], "Unnamed site"),
@@ -591,6 +625,10 @@ export const parseSiteMapResponse: (
           typeof row["isOperational"] === "boolean"
             ? (row["isOperational"] as boolean)
             : null,
+        isOffline:
+          typeof row["isOffline"] === "boolean"
+            ? (row["isOffline"] as boolean)
+            : null,
         parentBreadcrumb: asString(row["parentBreadcrumb"], ""),
         isContainer: row["isContainer"] === true,
         isDerivedLocation: row["isDerivedLocation"] === true,
@@ -602,15 +640,7 @@ export const parseSiteMapResponse: (
           0,
           asFiniteNumber(row["unlocatedDescendantCount"], 0),
         ),
-        totalUnits: totalUnits,
-        /*
-         * Clamped into its own total: a marker can never report more
-         * healthy units than it has, however the rollup arrived.
-         */
-        operationalUnits: Math.min(
-          totalUnits,
-          Math.max(0, asFiniteNumber(row["operationalUnits"], 0)),
-        ),
+        ...parseUnitStats(row),
         childSiteCount: Math.max(0, asFiniteNumber(row["childSiteCount"], 0)),
       };
     })

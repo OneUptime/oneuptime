@@ -207,7 +207,8 @@ impl MonitorExecutor {
             ssrf_policy.clone(),
         )
         .with_trusted_cas(config.trusted_cas.clone())
-        .with_proxy(config.proxy.clone());
+        .with_proxy(config.proxy.clone())
+        .with_enabled(config.internet_access_check_enabled);
         let private_network_hint = config.private_network_refusal_hint().to_string();
         let ping_program = PingProgram::default();
         Self {
@@ -304,7 +305,8 @@ impl MonitorExecutor {
     }
 
     /// Asks whether this probe reaches the internet as it starts and every `interval` after
-    /// (`ProbeEgress.start`). Runs until dropped.
+    /// (`ProbeEgress.start`). Runs until dropped, or ends at once when that is turned off
+    /// (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`).
     pub fn watch_egress(&self, interval: Duration) -> impl std::future::Future<Output = ()> + '_ {
         self.online_check.watch_egress(interval)
     }
@@ -2436,9 +2438,34 @@ mod tests {
         let icmp = IcmpCapability::looking_at(Vec::new());
         icmp.decide_at_start(&OnlineCheck::new(false, true, SsrfPolicy::default()))
             .await;
-        let exec = exec.with_icmp_capability(icmp);
+        let exec = exec.with_icmp_capability(icmp.clone());
         assert!(exec.smtp_egress_of(25).is_some());
         assert!(exec.smtp_egress_of(587).is_none());
+        // Nor does one that was told to ask nothing on the internet.
+        let exec = executor_with(&[("PROBE_INTERNET_ACCESS_CHECK_ENABLED", "false")])?
+            .with_icmp_capability(icmp);
+        assert!(exec.is_icmp_fallback_active());
+        assert!(exec.smtp_egress_of(25).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_does_not_check_its_internet_access_asks_no_reference_site() -> TestResult
+    {
+        // On OneUptime's cloud every failed check asks the sites, a self-hosted probe asks them
+        // as it starts: neither does with the check turned off.
+        for billing in ["false", "true"] {
+            let exec = executor_with(&[
+                ("BILLING_ENABLED", billing),
+                ("PROBE_INTERNET_ACCESS_CHECK_ENABLED", "false"),
+            ])?;
+            assert!(!exec.online_check.is_enabled());
+            let watch = exec.watch_egress(Duration::from_secs(600));
+            tokio::time::timeout(Duration::from_secs(1), watch).await?;
+            assert!(exec.egress_report().is_none());
+            assert_eq!(exec.online_check.check_website_references().await, None);
+        }
+        assert!(executor()?.online_check.is_enabled());
         Ok(())
     }
 

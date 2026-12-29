@@ -57,6 +57,8 @@
  *                         policy's runs (OnCallLogs.js)
  * ?page=on-call-timeline  the real timeline table of one such page
  *                         (OnCallLogs.js)
+ * ?page=on-call-run       a run's own page: what triggered it and which
+ *                         policy ran, over its timeline (OnCallLogs.js)
  *
  * ?page=create-workflow   the Workflows page's Create Workflow button and the
  *                         real "Create a workflow" dialog it opens, with the
@@ -104,6 +106,7 @@ import CreateWorkflowModal from "../../../App/FeatureSet/Dashboard/src/Component
 import IncidentSchema from "./IncidentSchema.json";
 import {
   OnCallLogsPage,
+  OnCallRunPage,
   OnCallTimelinePage,
   installOnCallLogs,
 } from "./OnCallLogs";
@@ -795,6 +798,9 @@ if (fixturePage === "create-workflow") {
 } else if (fixturePage === "on-call-timeline") {
   installOnCallLogs();
   createRoot(document.getElementById("root")).render(<OnCallTimelinePage />);
+} else if (fixturePage === "on-call-run") {
+  installOnCallLogs();
+  createRoot(document.getElementById("root")).render(<OnCallRunPage />);
 } else if (fixturePage === "builder-page") {
   installBuilderPage();
   createRoot(document.getElementById("root")).render(<BuilderPage />);

@@ -46,7 +46,7 @@ import UserOverrideCoverNotJoinedNotice from "./UserOverrideCoverNotJoinedNotice
  * "Route Alerts To User", over two steps with nothing filled in. Someone
  * covering for a colleague who read it as written set the override up
  * backwards, and the colleague on leave kept getting paged. Now it asks, in
- * the words the schedule screens already use ("Bob (covering Alice)"):
+ * the words the schedule screens already use ("Alice: Away", "Bob: Covering"):
  *
  *   - Who is away? - the person whose alerts go elsewhere, saved as
  *     overrideUserId. It starts as you: booking your own leave is the

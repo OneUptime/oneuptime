@@ -1774,7 +1774,13 @@ npm run --silent doctor -- --quiet
 
 每個請求都是一個 POST，內容只有伺服器執行的 OneUptime 版本。Admin Dashboard 中 **OneUptime 健康狀態** 的頂端會顯示上一個請求的傳送時間，以及該 URL 的回應。`SELF_HEARTBEAT_URL` 為空白時，OneUptime 不會傳送任何請求。
 
-這些請求不帶任何密鑰標頭，因此請在沒有[要求每個請求都攜帶密鑰](/docs/monitor/incoming-request-monitor#要求每個請求都攜帶密鑰)的專案中建立監測器：有此要求的專案會以 `401` 回應它們。
+如果該監測器的專案[要求每個請求都攜帶密鑰](/docs/monitor/incoming-request-monitor#要求每個請求都攜帶密鑰)，或其他服務要求 Bearer 權杖，請一併設定該密鑰：
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+此後每個請求都會以 `Authorization: Bearer` 攜帶它，而且不會傳送到其他位址。沒有密鑰或密鑰錯誤時，這樣的專案會回應 `401`，**OneUptime 健康狀態** 會指出這一點。
 
 ### 檢查它的位址
 

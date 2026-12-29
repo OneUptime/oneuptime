@@ -425,6 +425,35 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     expect(aside.parentElement).toBe(content.parentElement?.parentElement);
   });
 
+  /*
+   * The browser holds a page still when something above what is being read
+   * grows, by the first box on the screen. The sidebar's column comes first
+   * and is as tall as the page, so it was that box, and nothing beside it was
+   * held (#16271). Postmortems.spec.ts sees it in a browser.
+   */
+  test("the sidebar's column is never what the browser holds the page by, expanded or collapsed", () => {
+    render(
+      <Page sideMenu={<SideMenu sections={SAMPLE_SECTIONS} />}>
+        <div data-testid="page-main-content">Content</div>
+      </Page>,
+    );
+
+    const aside: HTMLElement = screen.getByRole("navigation");
+
+    expect(aside).toHaveClass("[overflow-anchor:none]");
+
+    fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+
+    expect(aside).toHaveAttribute("data-collapsed", "true");
+    expect(aside).toHaveClass("[overflow-anchor:none]");
+    // What is beside it can be held by.
+    expect(
+      screen
+        .getByTestId("page-main-content")
+        .closest("[class*='overflow-anchor']"),
+    ).toBeNull();
+  });
+
   test("UserPreferences boolean helpers read and write booleans reliably", () => {
     const key: string = "test-person";
 

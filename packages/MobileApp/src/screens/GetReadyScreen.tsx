@@ -44,11 +44,11 @@ import { withAlpha } from "../utils/color";
  * Opened by itself once, on a new install's first launch
  * (GetReadyFirstRun), and from Settings whenever the person wants. Three
  * steps, in the order that decides whether a page wakes them
- * (onboarding/getReady.ts): allow notifications, ring through silent mode,
- * and a test page sent to themselves and acknowledged from its
- * notification. The next step to do is marked, and its button is the
- * screen's one primary action. Not Now puts the screen away - nothing
- * nags - and each step keeps its state for the next visit.
+ * (onboarding/getReady.ts): allow notifications, ring at night, and a test
+ * page sent to themselves and acknowledged from its notification. The next
+ * step to do is marked, and its button is the screen's one primary action.
+ * Not Now puts the screen away - nothing nags - and each step keeps its
+ * state for the next visit.
  */
 
 type StepTone = "secondary" | "success" | "warning" | "danger";
@@ -265,7 +265,7 @@ export default function GetReadyScreen(): React.JSX.Element {
       isChecking: !criticalAlerts.statusMessage,
       isSupported: criticalAlerts.isSupported,
       isEnabled: criticalAlerts.isEnabled,
-      isOffInPhoneSettings: Boolean(criticalAlerts.offInPhoneSettings),
+      isOffInPhoneSettings: Boolean(criticalAlerts.phoneNotice),
     },
     testPage: {
       isAcknowledged: testPage.state.kind === "acknowledged",
@@ -314,19 +314,16 @@ export default function GetReadyScreen(): React.JSX.Element {
     if (view.step === GetReadyStep.CriticalAlerts) {
       if (
         view.state === GetReadyStepState.OffInPhoneSettings &&
-        criticalAlerts.offInPhoneSettings
+        criticalAlerts.phoneNotice
       ) {
         const label: string | undefined = getPhoneSettingsActionLabel(
-          criticalAlerts.offInPhoneSettings.place,
+          criticalAlerts.phoneNotice.place,
         );
 
         return {
           view,
-          detail: `${criticalAlerts.offInPhoneSettings.title} ${criticalAlerts.offInPhoneSettings.message}`,
-          detailTone:
-            criticalAlerts.offInPhoneSettings.tone === "danger"
-              ? "danger"
-              : "warning",
+          detail: `${criticalAlerts.phoneNotice.title} ${criticalAlerts.phoneNotice.message}`,
+          detailTone: criticalAlerts.phoneNotice.tone,
           action: label
             ? {
                 label: label,

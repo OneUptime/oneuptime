@@ -19,6 +19,7 @@ import {
 } from "./SelfMonitoringApi";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import SelfHeartbeatHealthUtil from "Common/Types/InstallationHealth/SelfHeartbeatHealth";
 import {
   SelfMonitoringOutsideHeartbeat,
   SelfMonitoringRecord,
@@ -35,6 +36,7 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import { DASHBOARD_URL } from "Common/UI/Config";
+import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
 import { writeReaderMoment } from "Common/UI/Utils/ReaderMoments";
 import Toast from "Common/UI/Utils/Toast";
@@ -134,23 +136,47 @@ const HeartbeatCard: FunctionComponent<{
   const translator: Translator = useTranslator();
   const heartbeat: SelfMonitoringOutsideHeartbeat = props.heartbeat;
 
-  const pill: ReactElement =
-    heartbeat.lastAnswered === null ? (
-      <Pill
-        text={SelfMonitoringCopy.heartbeatNoneSentYet}
-        tone={PillTone.Neutral}
-      />
-    ) : heartbeat.lastAnswered ? (
-      <Pill
-        text={SelfMonitoringCopy.heartbeatAnswered}
-        tone={PillTone.Success}
-      />
-    ) : (
+  const getPill: GetReactElementFunction = (): ReactElement => {
+    if (heartbeat.lastAnswered === null) {
+      return (
+        <Pill
+          text={SelfMonitoringCopy.heartbeatNoneSentYet}
+          tone={PillTone.Neutral}
+        />
+      );
+    }
+
+    if (heartbeat.lastAnswered) {
+      return (
+        <Pill
+          text={SelfMonitoringCopy.heartbeatAnswered}
+          tone={PillTone.Success}
+        />
+      );
+    }
+
+    // An answer that is not a 2xx is the watcher's own, not a silence.
+    if (heartbeat.lastStatusCode !== null) {
+      return (
+        <Pill
+          text={
+            translator.translateTemplate(SelfMonitoringCopy.heartbeatRefused, {
+              status: String(heartbeat.lastStatusCode),
+            }) || ""
+          }
+          isUserContent={true}
+          tone={PillTone.Danger}
+        />
+      );
+    }
+
+    return (
       <Pill
         text={SelfMonitoringCopy.heartbeatNotAnswered}
         tone={PillTone.Danger}
       />
     );
+  };
 
   return (
     <Card
@@ -181,7 +207,7 @@ const HeartbeatCard: FunctionComponent<{
                   { setsValuesApart: true },
                 )}
               </span>
-              {pill}
+              {getPill()}
             </div>
             {heartbeat.lastSentAt ? (
               <p className="text-gray-500">
@@ -189,6 +215,17 @@ const HeartbeatCard: FunctionComponent<{
                   SelfMonitoringCopy.heartbeatLastSent,
                   { time: writeMoment(heartbeat.lastSentAt) },
                   { setsValuesApart: true },
+                )}
+              </p>
+            ) : (
+              <></>
+            )}
+            {SelfHeartbeatHealthUtil.isSecretRefused(
+              heartbeat.lastStatusCode,
+            ) ? (
+              <p>
+                {translator.translateText(
+                  SelfMonitoringCopy.heartbeatNeedsSecret,
                 )}
               </p>
             ) : (

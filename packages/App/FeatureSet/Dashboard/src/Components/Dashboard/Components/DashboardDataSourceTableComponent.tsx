@@ -26,6 +26,19 @@ import {
 } from "../Utils/DataSourceWidget";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardTableHeader from "./DashboardTableHeader";
+import {
+  DashboardRowTimeLabeller,
+  getDashboardRowTimeLabeller,
+} from "../Utils/DashboardDateTime";
+import {
+  DashboardTableRoom,
+  useDashboardTableRoom,
+} from "./DashboardTableRoom";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import API from "Common/UI/Utils/API/API";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -111,6 +124,14 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  /*
+   * One line a row where there is little room, and a longer value whole
+   * under the pointer: over the lines it takes, "/api/checkout" broke in
+   * three, and left room for two rows.
+   */
+  const areRowsOneLine: boolean = isShort || isNarrow;
+  const tableRoom: DashboardTableRoom = useDashboardTableRoom();
   const [result, setResult] = useState<DataSourceTableResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -342,6 +363,30 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     [],
   );
 
+  /*
+   * A narrow widget's dates are as short as tells its rows apart, whole under
+   * the pointer: written out, one took two lines and half of the widget.
+   */
+  const rowTimeLabellers: Map<string, DashboardRowTimeLabeller> =
+    useMemo(() => {
+      const labellers: Map<string, DashboardRowTimeLabeller> = new Map();
+
+      for (const column of isNarrow ? result?.columns || [] : []) {
+        if (column.type === DataSourceTableColumnType.Date) {
+          labellers.set(
+            column.key,
+            getDashboardRowTimeLabeller(
+              visibleRows.map((row: { [key: string]: JSONValue }): string => {
+                return String(row[column.key] ?? "");
+              }),
+            ),
+          );
+        }
+      }
+
+      return labellers;
+    }, [isNarrow, result, visibleRows]);
+
   const title: string | undefined = props.component.arguments.tableTitle;
   const description: string | undefined =
     props.component.arguments.tableDescription;
@@ -415,6 +460,12 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   }
 
   const columns: Array<DataSourceTableColumn> = result?.columns || [];
+  const isTruncated: boolean =
+    Boolean(result?.truncated) || visibleRows.length < sortedRows.length;
+  const rowCountText: string = `${translator.translatePlural(
+    { one: "{{count}} row", other: "{{count}} rows" },
+    visibleRows.length,
+  )}${isTruncated ? ` ${translator.translateText("(truncated)")}` : ""}`;
 
   return (
     <div
@@ -424,39 +475,14 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      <div className="flex items-start justify-between gap-3 px-2 pt-2 pb-2 flex-shrink-0">
-        <div className="min-w-0 flex-1">
-          {title && (
-            <DashboardWidgetLine
-              as="h3"
-              text={title}
-              className="text-sm font-semibold text-gray-700 tracking-tight truncate"
-            />
-          )}
-          {/*
-           * The description, read the way its words are written (#7092): it
-           * wraps, so an English one on an Arabic or Persian board starts
-           * each of its lines at its own start, and ends at its own end.
-           */}
-          {description && (
-            <DashboardWidgetLine
-              as="p"
-              text={description}
-              className="mt-0.5 text-xs text-gray-400 whitespace-normal"
-            />
-          )}
-        </div>
-        <span className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
-          {translator.translatePlural(
-            { one: "{{count}} row", other: "{{count}} rows" },
-            visibleRows.length,
-          )}
-          {result?.truncated || visibleRows.length < sortedRows.length
-            ? ` ${translator.translateText("(truncated)")}`
-            : ""}
-        </span>
-      </div>
-      {columns.length === 0 ? (
+      <DashboardTableHeader
+        title={title}
+        description={description}
+        rowCount={rowCountText}
+        rowCountText={rowCountText}
+        rowCountNumber={translator.formatNumber(visibleRows.length)}
+      />
+      {columns.length === 0 || (isNarrow && visibleRows.length === 0) ? (
         <div className="min-h-0 flex-1">
           <DashboardWidgetEmpty
             icon={IconProp.TableCells}
@@ -464,10 +490,18 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
           />
         </div>
       ) : (
-        <div className="flex-1 overflow-auto rounded-md border border-gray-100 mx-1 mb-1">
+        <div
+          className={`flex-1 overflow-auto rounded-md border border-gray-100 ${
+            isShort ? "" : "mx-1 mb-1"
+          }`}
+        >
           {widgetColumns.resizable.styles}
           <table
-            className={`${widgetColumns.tableWidthClassName} text-sm text-left`}
+            className={`${widgetColumns.tableWidthClassName} text-sm text-left ${tableRoom.tableClassName}${
+              areRowsOneLine
+                ? " [&_td.truncate]:min-w-[6rem] [&_td.truncate]:max-w-0"
+                : ""
+            }`}
             {...widgetColumns.resizable.tableAttributes}
           >
             <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">
@@ -482,7 +516,9 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                       alignRight={
                         column.type === DataSourceTableColumnType.Number
                       }
-                      paddingClassName="px-3 py-2"
+                      paddingClassName={
+                        tableRoom.headerPaddingClassName || "px-3 py-2"
+                      }
                       sortColumn={findDashboardWidgetSortColumn(
                         sortColumns,
                         column.key,
@@ -505,19 +541,54 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                     <tr key={rowIndex} className="hover:bg-gray-50/60">
                       {columns.map(
                         (column: DataSourceTableColumn): ReactElement => {
-                          const isNumeric: boolean =
-                            column.type === DataSourceTableColumnType.Number;
+                          const text: string = formatCell(
+                            row[column.key] ?? null,
+                            column,
+                          );
+                          const shortText: string | null =
+                            rowTimeLabellers.get(column.key)?.(
+                              String(row[column.key] ?? ""),
+                            ) || null;
+
+                          /*
+                           * A figure and a date are written for their reader.
+                           * Any other value is the query's own words, read
+                           * the way they are written: over the lines it
+                           * takes, a long word broken before it pushes the
+                           * numbers out (#7524), or on one line (above).
+                           */
+                          if (
+                            column.type !== DataSourceTableColumnType.Number &&
+                            column.type !== DataSourceTableColumnType.Date
+                          ) {
+                            return (
+                              <DashboardWidgetLine
+                                key={column.key}
+                                as="td"
+                                text={text}
+                                className={`px-3 py-1.5 text-xs text-gray-600 ${
+                                  areRowsOneLine
+                                    ? "truncate"
+                                    : WIDGET_TABLE_TEXT_CELL_CLASS_NAME
+                                }`}
+                                title={areRowsOneLine ? text : undefined}
+                              />
+                            );
+                          }
+
                           return (
                             <td
                               key={column.key}
+                              title={shortText ? text : undefined}
                               className={`px-3 py-1.5 text-xs text-gray-600 ${
-                                isNumeric
+                                column.type === DataSourceTableColumnType.Number
                                   ? "text-right tabular-nums"
-                                  : // A long word breaks before it pushes the numbers out (#7524).
-                                    WIDGET_TABLE_TEXT_CELL_CLASS_NAME
+                                  : shortText
+                                    ? "whitespace-nowrap"
+                                    : WIDGET_TABLE_TEXT_CELL_CLASS_NAME
                               }`}
                             >
-                              {formatCell(row[column.key] ?? null, column)}
+                              {shortText || text}
                             </td>
                           );
                         },

@@ -230,12 +230,12 @@ function openBell(): void {
   fireEvent.click(screen.getByRole("button", { name: "View notifications" }));
 }
 
+// The mark on the bell: a number for what waits for the person, else a dot.
 function badge(): HTMLElement | null {
-  const bell: HTMLElement = screen.getByRole("button", {
-    name: "View notifications",
-  });
-
-  return bell.parentElement!.querySelector("span.rounded-full");
+  return (
+    screen.queryByTestId("notification-bell-count") ||
+    screen.queryByTestId("notification-bell-dot")
+  );
 }
 
 let navigateSpy: ReturnType<typeof jest.spyOn>;
@@ -303,8 +303,8 @@ describe("the bell asks somebody on call whom OneUptime cannot fully reach", () 
         .tenantid,
     ).toBe(PROJECT_A);
 
-    // An amber badge counts it: nothing more urgent is there.
-    expect(badge()).toHaveTextContent("1");
+    // An amber dot says it is there: nothing more urgent is.
+    expect(badge()).toBeEmptyDOMElement();
     expect(badge()).toHaveClass("bg-amber-600");
 
     openBell();
@@ -371,7 +371,7 @@ describe("the bell asks somebody on call whom OneUptime cannot fully reach", () 
     );
   });
 
-  test("an active incident outranks it in the badge, and the item still shows", async () => {
+  test("an unacknowledged incident outranks it on the bell, and the item still shows", async () => {
     readinessByProject[PROJECT_A] = { status: "NotReachable" };
     countMock.mockImplementation(async (...args: Array<unknown>) => {
       const modelType: { name?: string } | undefined = (
@@ -383,7 +383,9 @@ describe("the bell asks somebody on call whom OneUptime cannot fully reach", () 
 
     await renderHeader();
 
-    expect(badge()).toHaveClass("bg-red-500");
+    // The incidents alone: what the setup asks is no number.
+    expect(badge()).toHaveTextContent(/^2$/);
+    expect(badge()).toHaveClass("bg-red-600");
 
     openBell();
     expect(
@@ -436,7 +438,7 @@ describe("the bell asks nothing", () => {
 });
 
 describe("Hide puts it away, and fixing it takes it away", () => {
-  test("Hide puts it away for a week, in this browser, and takes it off the badge", async () => {
+  test("Hide puts it away for a week, in this browser, and takes its dot off the bell", async () => {
     readinessByProject[PROJECT_A] = { status: "NotReachable" };
 
     await renderHeader();
@@ -484,7 +486,7 @@ describe("Hide puts it away, and fixing it takes it away", () => {
 
     await renderHeader();
 
-    expect(badge()).toHaveTextContent("1");
+    expect(badge()).toHaveClass("bg-amber-600");
   });
 
   test("hidden in one project, it still asks in another", async () => {
@@ -497,14 +499,14 @@ describe("Hide puts it away, and fixing it takes it away", () => {
 
     await renderHeader(PROJECT_B);
 
-    expect(badge()).toHaveTextContent("1");
+    expect(badge()).toHaveClass("bg-amber-600");
   });
 
   test("a fresh read from the setup checklist that says they can be reached takes it away at once", async () => {
     readinessByProject[PROJECT_A] = { status: "NotReachable" };
 
     await renderHeader();
-    expect(badge()).toHaveTextContent("1");
+    expect(badge()).toHaveClass("bg-amber-600");
 
     // The checklist's Recheck, after the person verified a phone.
     await act(async () => {
@@ -552,7 +554,7 @@ describe("Hide puts it away, and fixing it takes it away", () => {
 
     const view: { rerender: (element: ReactElement) => void } =
       await renderHeader();
-    expect(badge()).toHaveTextContent("1");
+    expect(badge()).toHaveClass("bg-amber-600");
 
     selectCurrentProject(PROJECT_B);
     view.rerender(header(project(PROJECT_B)));
