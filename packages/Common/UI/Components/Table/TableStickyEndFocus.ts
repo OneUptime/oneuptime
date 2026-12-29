@@ -89,6 +89,70 @@ export const getStickyEndScrollDelta: (data: {
 };
 
 /*
+ * How much two horizontal boxes overlap, in pixels. A border's width is not
+ * content passing underneath: the hairline beside the stuck column remains
+ * until they overlap by more than a pixel.
+ */
+export const getHorizontalOverlapInPx: (
+  first: HorizontalBox,
+  second: HorizontalBox,
+) => number = (first: HorizontalBox, second: HorizontalBox): number => {
+  return Math.max(
+    0,
+    Math.min(first.right, second.right) - Math.max(first.left, second.left),
+  );
+};
+
+/*
+ * Whether a header cell before the stuck Actions cell passes under it.
+ * Read off the header rather than every row: a table's columns share their
+ * widths, so its cells say what every row's do. The reading is independent
+ * of how a browser numbers scrollLeft right to left.
+ *
+ * Where nothing is laid out yet (jsdom), true: the column cannot be shown
+ * clear of the cells it is stuck over, so it keeps their rule rather than
+ * losing it for a frame.
+ */
+export const isStickyEndOverContent: (table: HTMLElement) => boolean = (
+  table: HTMLElement,
+): boolean => {
+  const stickyEnd: Element | null = table.querySelector(
+    `thead [${TABLE_STICKY_END_ATTRIBUTE}]`,
+  );
+  const row: Element | null = stickyEnd?.parentElement || null;
+
+  if (!stickyEnd || !row) {
+    return false;
+  }
+
+  const beforeEnd: Array<Element> = Array.from(row.children).slice(
+    0,
+    Array.from(row.children).indexOf(stickyEnd),
+  );
+
+  if (beforeEnd.length === 0) {
+    return false;
+  }
+
+  const stickyBox: DOMRect = stickyEnd.getBoundingClientRect();
+
+  if (
+    !stickyBox.width &&
+    beforeEnd.every((cell: Element): boolean => {
+      return !cell.getBoundingClientRect().width;
+    })
+  ) {
+    return true;
+  }
+
+  return beforeEnd.some((cell: Element): boolean => {
+    return (
+      getHorizontalOverlapInPx(stickyBox, cell.getBoundingClientRect()) > 1
+    );
+  });
+};
+
+/*
  * The stuck Actions cell of the row (or header row) `element` is in, or
  * null when there is none, or when `element` is inside it - the column's
  * own View and ⋯ are always in sight.

@@ -310,7 +310,16 @@ export const TABLE_STICKY_END_BODY_CELL_CLASS_NAME: string =
 export const TABLE_STUCK_END_SHADOW_RIGHT_TO_LEFT_CLASS_NAME: string =
   "[&:dir(rtl)]:shadow-[8px_0_12px_-10px_rgba(15,23,42,0.18)]";
 
-export const TABLE_STUCK_END_CELL_CLASS_NAME: string = `border-l border-gray-200 shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.18)] ${TABLE_STUCK_END_SHADOW_RIGHT_TO_LEFT_CLASS_NAME}`;
+export const TABLE_STUCK_END_CELL_CLASS_NAME: string = `border-l border-s-gray-200 shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.18)] ${TABLE_STUCK_END_SHADOW_RIGHT_TO_LEFT_CLASS_NAME}`;
+
+/*
+ * No cell passes under the stuck column at the sideways scroll's end: the
+ * rule is transparent rather than absent, so it keeps its pixel of width.
+ * Taking that pixel away there would narrow the table and move the scroll's
+ * end, which can pull the rows back under the column again.
+ */
+export const TABLE_UNSTUCK_END_CELL_CLASS_NAME: string =
+  "border-l border-s-transparent";
 
 /*
  * The cell at the end of each row of a table whose columns a person sized
