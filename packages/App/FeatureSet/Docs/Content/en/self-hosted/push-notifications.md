@@ -187,22 +187,30 @@ On a build without the entitlement, iOS shows no prompt and no switch, and the a
 @tab Android
 Android has no vendor approval step, but Do Not Disturb bypass is granted by the user on a system screen rather than by an in-app prompt. When a responder turns the setting on, the app opens **Settings > Notifications > Do Not Disturb access** for them and re-checks when they return.
 
-Two mechanisms are in play, and they cover different cases:
+In versions newer than 1.8.0, the app plays a critical page as an **alarm**, at the phone's alarm volume. Whether it is heard depends on how the phone was silenced:
 
-- Every critical notification channel - `oncall_critical`, and one for each alarm sound - requests `bypassDnd`, which covers Do Not Disturb and needs the access described above.
-- The same channels use the **alarm** audio stream, which is audible on a phone whose ringer is simply muted. That half needs no permission at all.
+| The phone is on | Most Android phones | Samsung phones |
+| --- | --- | --- |
+| Do Not Disturb, or a Mode that turns it on | Rings | Rings, with the phone on Sound |
+| Vibrate or Mute | Rings | Stays silent |
+| Do Not Disturb that silences alarms too | May stay silent | May stay silent |
 
-Android freezes a channel's settings when the channel is first created, so these cannot be changed by an app update - only by shipping a new channel id.
+- **Samsung**: on Vibrate and on Mute, the phone plays no notification sound at all, so no page rings. For a quiet night, keep it on Sound and turn on Do not disturb, or a Mode such as Sleep.
+- **Do Not Disturb** lets alarms through unless somebody turned them off in it. Where they are off, a page still rings with the access described above, as long as the phone is on Sound and the Mode does not keep a list of allowed apps of its own.
+
+The app's settings screen says when something on the phone would keep a page quiet, and what to do about it. Up to version 1.8.0, a critical page rings through Do Not Disturb only, and stays silent on Vibrate and on Mute on every phone.
+
+The server does not have to be updated for this. It names the notification channel `oncall_critical`, or the chosen alarm's own, as before, and the app plays the page on the alarm channel it keeps for it. Android freezes a channel's sound when the channel is first created, so the update brings new channels, and keeps the importance, vibration and sound a responder had chosen for the old ones.
 :::
 
-To check it works, send a test notification to the device from **User Settings > Notification Methods > Push Notifications**. When the device has critical alerts enabled, the test is sent as a critical alert too - so silence the phone first, and you will hear whether a real page would reach you. The same list shows whether each device has critical alerts on and, for a phone that does not, how to turn them on.
+To check it works, send a test notification to the device from **User Settings > Notification Methods > Push Notifications**. When the device has critical alerts enabled, the test is sent as a critical alert too - so silence the phone first, the way it is silenced at night, and you will hear whether a real page would reach you. The same list shows whether each device has critical alerts on and, for a phone that does not, how to turn them on.
 
 ### Choosing the alarm sound
 
 A critical page plays the phone's own critical alert sound unless the responder picks another. In the app, **Settings > Notifications > Alarm Sound**, shown once Critical On-Call Alerts is on, offers five louder alarms made to wake people: Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and keeps getting louder. Each one can be played before it is chosen. The choice belongs to the device and is stored in `UserPush.criticalAlertSound`, and the test notification plays it too.
 
 - **iOS**: the page names the sound, and iOS plays it from the app through silent mode at the volume chosen on the same screen: 25%, 50%, 75% or 100%, the default. The volume is stored in `UserPush.criticalAlertVolume`.
-- **Android**: each alarm has a notification channel of its own (`oncall_critical_klaxon`, `oncall_critical_siren` and so on), because Android fixes a channel's sound when the channel is created. The server sends the page on the chosen alarm's channel, and it plays at the phone's alarm volume.
+- **Android**: each alarm has a notification channel of its own, because Android fixes a channel's sound when the channel is created. The server names the chosen alarm's channel (`oncall_critical_klaxon`, `oncall_critical_siren` and so on), and the page plays at the phone's alarm volume.
 
 A device keeps the system sound until it runs a version of the app that offers the choice, so an older app is never sent an alarm it does not have.
 
@@ -231,7 +239,9 @@ A push rule can send its page again until somebody acknowledges it. Under **User
 - Check the switch is on for **that** device - the setting is per device, and a reinstall or a new phone set up from scratch creates a new device registration (a phone set up from a backup of the old one takes over the old phone's registration once that no longer receives notifications, with the setting the app had)
 - Check the on-call rule for that severity under **User Settings > How to Reach Me**: a push rule set to Standard follows the phone's sound settings, whatever the device's switch says
 - **iOS**: confirm the build carries Apple's critical alerts entitlement (see above), and that Critical Alerts is allowed under iOS Settings > Notifications > OneUptime On-Call
-- **Android**: confirm the app has Do Not Disturb access under Settings > Notifications > Do Not Disturb access
+- **Android**: update OneUptime On-Call. Up to version 1.8.0, a critical page stays silent on a phone set to vibrate or mute, whatever the app's settings are
+- **Samsung**: keep the phone on Sound. On Vibrate and on Mute it plays no notification sound at all, whatever the app's settings are; Do not disturb, or a Mode such as Sleep, keeps the night quiet and lets pages ring
+- **Android**: confirm the app has Do Not Disturb access under Settings > Notifications > Do Not Disturb access, and that alarms are allowed in Do Not Disturb and in every Mode that turns it on
 - **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm Sound screen says when it is not
 - The settings screen states which of these is missing; it reads the current state back from the OS rather than trusting what the app last requested, and tells the server what it finds
 

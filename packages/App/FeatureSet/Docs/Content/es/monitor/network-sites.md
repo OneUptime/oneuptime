@@ -272,6 +272,7 @@ Nada en el sitio informa de un estado: sus dispositivos tienen el sondeo desacti
 
 :::cards
 - [Monitor de dispositivos de red](/docs/monitor/network-device-monitor): Añade, sondea y alerta sobre los dispositivos que pertenecen a estos sitios.
+- [Dispositivos por sitio en los gráficos](/docs/monitor/network-device-monitor#dispositivos-por-sitio-en-los-gráficos): Compara la latencia, la pérdida de paquetes o el tráfico de los puertos entre tus sitios.
 - [Tráfico de red](/docs/monitor/network-traffic): Ve el tráfico de un sitio a partir de los registros de flujo de sus dispositivos.
 - [Inventario](/docs/inventory/overview): Los dispositivos de red junto a todos tus demás activos.
 :::

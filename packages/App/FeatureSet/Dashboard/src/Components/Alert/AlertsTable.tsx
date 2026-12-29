@@ -85,6 +85,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
 import ObjectID from "Common/Types/ObjectID";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import LiveDuration from "../EventView/LiveDuration";
 import useEventTimelineEndDates from "../EventView/useEventTimelineEndDates";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -597,6 +605,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         return undefined;
       },
     },
+    getAcknowledgedByFacet(),
   ];
 
   /*
@@ -987,6 +996,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -1048,6 +1058,41 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
               }
 
               return <></>;
+            },
+          },
+          {
+            /*
+             * Who has it in hand (#21627), and since when under the pointer:
+             * read from the alert itself (Acknowledger). Where the list has
+             * no room for one more column it is the first to go under
+             * another, so the list keeps every column it had there; its name
+             * goes with it, as a person under "Resolved" reads as the one
+             * who resolved it.
+             */
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentAlertState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: Alert): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: Alert): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: Alert): string => {
+              return getAcknowledgedByExportValue(item, translator);
             },
           },
           {

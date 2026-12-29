@@ -21,13 +21,13 @@ import {
  * runtime pin projection in GeoProjection.ts, so a site pin projected at
  * runtime lands on its country outline.
  *
- * The map is one zoomable world view, so the geometry ships in three files:
+ * The map is one zoomable world view, so the geometry ships in five files:
  * a small overview drawn when the frame is wide, a ~6x larger detail tier
- * fetched once somebody zooms in, and the state and province lines drawn
- * inside those outlines when the frame is tighter still. All three must be
- * interchangeable — same viewBox, same coordinate space — because the map
- * swaps and stacks them under a live frame and a mismatch would visibly
- * shift every coastline.
+ * fetched once somebody zooms in, the lakes that go with each of the two, and
+ * the state and province lines drawn inside those outlines when the frame is
+ * tighter still. All of them must be interchangeable — same viewBox, same
+ * coordinate space — because the map swaps and stacks them under a live frame
+ * and a mismatch would visibly shift every coastline.
  */
 
 interface GeometryFeature {
@@ -155,6 +155,13 @@ interface BorderProbe {
   latitude: number;
   longitude: number;
   border: string;
+}
+
+// A place that is in a lake, or beside one.
+interface LakeProbe {
+  name: string;
+  latitude: number;
+  longitude: number;
 }
 
 interface Bounds {
@@ -367,9 +374,19 @@ const SUBDIVISIONS: GeometryFile = loadGeometry(
   "WorldSubdivisionsGeometry.json",
 );
 
+const LAKES: GeometryFile = loadGeometry("WorldLakesGeometry.json");
+const DETAIL_LAKES: GeometryFile = loadGeometry(
+  "WorldLakesDetailGeometry.json",
+);
+
 const TIERS: Array<[string, GeometryFile]> = [
   ["overview", OVERVIEW],
   ["detail", DETAIL],
+];
+
+const LAKE_TIERS: Array<[string, GeometryFile, GeometryFile]> = [
+  ["overview", LAKES, OVERVIEW],
+  ["detail", DETAIL_LAKES, DETAIL],
 ];
 
 describe.each(TIERS)("%s geometry", (_name: string, file: GeometryFile) => {
@@ -1012,6 +1029,142 @@ describe("subdivision geometry", () => {
 });
 
 /*
+ * The lakes. The country outlines are land from coast to coast, so without
+ * these Chicago lies in the middle of a continent and not on a shore, and a
+ * city on Lake Victoria is told by nothing from one in the savanna.
+ *
+ * They are drawn over the land in the color of the sea, all of them as one
+ * path: an island in a lake is a hole in it, through which the land shows.
+ */
+describe.each(LAKE_TIERS)(
+  "%s lakes",
+  (_name: string, file: GeometryFile, countries: GeometryFile) => {
+    // Whether a place is drawn as water: in a lake, and on no island of it.
+    const isWater: (place: LakeProbe) => boolean = (
+      place: LakeProbe,
+    ): boolean => {
+      const projected: ProjectedPoint = projectRobinson(
+        place.latitude,
+        place.longitude,
+      );
+
+      return isInsidePolygon(polygonOf(file.features[0]!.path), {
+        x: projected[0]!,
+        y: projected[1]!,
+      });
+    };
+
+    test("they are one path of closed shores in the map's own box", () => {
+      expect(file.viewBox).toBe(ROBINSON_VIEW_BOX);
+      expect(file.features).toHaveLength(1);
+
+      const { path: shores }: GeometryFeature = file.features[0]!;
+      const bounds: Bounds = pathBounds(shores);
+
+      expect(shores).not.toMatch(/L/);
+      expect(subpathClosedFlags(shores).every(Boolean)).toBe(true);
+      expect(widestHorizontalStep(shores)).toBeLessThan(20);
+      expect(bounds.minX).toBeGreaterThanOrEqual(0);
+      expect(bounds.maxX).toBeLessThanOrEqual(ROBINSON_VIEW_BOX_WIDTH);
+      expect(bounds.minY).toBeGreaterThanOrEqual(0);
+      expect(bounds.maxY).toBeLessThanOrEqual(ROBINSON_VIEW_BOX_HEIGHT);
+    });
+
+    test.each([
+      { name: "Lake Superior", latitude: 47.7, longitude: -88 },
+      { name: "Lake Michigan", latitude: 43.5, longitude: -87 },
+      { name: "Lake Huron", latitude: 44.7, longitude: -82.3 },
+      { name: "Lake Victoria", latitude: -1.2, longitude: 33 },
+      { name: "Lake Baikal", latitude: 53.4, longitude: 108.2 },
+      { name: "Lake Ladoga", latitude: 60.8, longitude: 31.5 },
+    ])("$name is water", (place: LakeProbe) => {
+      expect(isWater(place)).toBe(true);
+    });
+
+    test.each([
+      { name: "Milwaukee", latitude: 43.04, longitude: -88.2 },
+      { name: "Madison", latitude: 43.07, longitude: -89.4 },
+      { name: "Nairobi", latitude: -1.29, longitude: 36.82 },
+      { name: "Kansas City", latitude: 39.1, longitude: -94.58 },
+    ])("$name is on land", (place: LakeProbe) => {
+      expect(isWater(place)).toBe(false);
+    });
+
+    /*
+     * Water is drawn in the color the map lies on. A lake that reached past
+     * the outlines would be drawn over nothing there, and only its shore
+     * would show: a line in the sea.
+     */
+    test("they lie on the land of the outlines they go with", () => {
+      const land: Array<Polygon> = countries.features.map(
+        (feature: GeometryFeature): Polygon => {
+          return polygonOf(feature.path);
+        },
+      );
+      const shore: Array<Point> = pointsOf(file.features[0]!.path);
+      const offLand: number = shore.filter((point: Point): boolean => {
+        return !land.some((country: Polygon): boolean => {
+          return isInsidePolygon(country, point);
+        });
+      }).length;
+
+      // A border drawn down a lake and a shore on a coast miss by a hair.
+      expect(offLand / shore.length).toBeLessThan(0.05);
+    });
+  },
+);
+
+describe("the lakes of the two tiers", () => {
+  const detail: Polygon = polygonOf(DETAIL_LAKES.features[0]!.path);
+
+  const isDetailedWater: (place: LakeProbe) => boolean = (
+    place: LakeProbe,
+  ): boolean => {
+    const projected: ProjectedPoint = projectRobinson(
+      place.latitude,
+      place.longitude,
+    );
+
+    return isInsidePolygon(detail, { x: projected[0]!, y: projected[1]! });
+  };
+
+  test("a closer look brings in the lakes a country is known by", () => {
+    for (const place of [
+      { name: "Lake Geneva", latitude: 46.42, longitude: 6.55 },
+      { name: "Lake Constance", latitude: 47.6, longitude: 9.45 },
+      { name: "Lake Mälaren", latitude: 59.45, longitude: 17.1 },
+      { name: "Lake Tahoe", latitude: 39.09, longitude: -120.04 },
+    ]) {
+      expect([place.name, isDetailedWater(place)]).toEqual([place.name, true]);
+    }
+
+    expect(subpathsOf(DETAIL_LAKES.features[0]!.path).length).toBeGreaterThan(
+      subpathsOf(LAKES.features[0]!.path).length * 5,
+    );
+  });
+
+  // Somebody's site can be on it.
+  test("an island in a lake is land", () => {
+    for (const place of [
+      { name: "Manitoulin Island", latitude: 45.75, longitude: -82.2 },
+      { name: "Isle Royale", latitude: 48.0, longitude: -88.85 },
+    ]) {
+      expect([place.name, isDetailedWater(place)]).toEqual([place.name, false]);
+    }
+  });
+
+  test("both are quantized no finer than the outlines they lie on", () => {
+    for (const file of [LAKES, DETAIL_LAKES]) {
+      expect(
+        coordinateTokensOf(file.features[0]!.path).filter((token: string) => {
+          return decimalsOf(token) > 2;
+        }),
+      ).toEqual([]);
+    }
+  });
+});
+
+/*
  * Size is a product decision, not an accident: the overview is downloaded by
  * anyone who opens the map, the detail tier by anyone who zooms, and the
  * subdivisions by anyone who zooms further. A regeneration that quietly
@@ -1044,6 +1197,12 @@ describe("asset budget", () => {
     );
   });
 
+  // Each goes with outlines, and is next to nothing beside them.
+  test("the lakes add little to the outlines they are drawn on", () => {
+    expect(kilobytes("WorldLakesGeometry.json")).toBeLessThan(6);
+    expect(kilobytes("WorldLakesDetailGeometry.json")).toBeLessThan(100);
+  });
+
   /*
    * The US-only geometry that backed the deleted "United States" map mode.
    * It must not come back: a per-country geometry file is the exact thing
@@ -1062,6 +1221,8 @@ describe("asset budget", () => {
     expect(checkedIn).toEqual([
       "WorldCountriesDetailGeometry.json",
       "WorldCountriesGeometry.json",
+      "WorldLakesDetailGeometry.json",
+      "WorldLakesGeometry.json",
       "WorldSubdivisionsGeometry.json",
     ]);
   });

@@ -1669,12 +1669,16 @@ describe("the project's forms", () => {
    * address, then the preferences), which made a visitor who wanted
    * everything press Next before Subscribe. The preference fields come from
    * one helper (getSubscribePreferenceFields), followed into its file.
+   *
+   * By email there is one more choice, in sight: the page's uptime report,
+   * which goes out by email alone. Folded away, a visitor would find out that
+   * they get it from the first one (#12474).
    */
   test.each([
     [
       "EmailSubscribe.tsx",
       "Status Page > Email Subscribe",
-      ["subscriberEmail"],
+      ["subscriberEmail", "isSubscribedToReports"],
     ],
     ["SmsSubscribe.tsx", "Status Page > SMS Subscribe", ["subscriberPhone"]],
     [
@@ -1694,7 +1698,7 @@ describe("the project's forms", () => {
     ],
   ])(
     "include the status page's %s: one page, the preferences folded",
-    (file: string, name: string, contactKeys: Array<string>) => {
+    (file: string, name: string, keysInSight: Array<string>) => {
       const found: Array<FormFacts> = forms.filter(
         (form: FormFacts): boolean => {
           return (
@@ -1711,8 +1715,8 @@ describe("the project's forms", () => {
 
       expect(form.hasSteps).toBe(false);
       expect(form.uncountableReasons).toEqual([]);
-      // Where updates go, and the one folded Preferences header.
-      expect(countFormRows(form)).toBe(contactKeys.length + 1);
+      // What is in sight, and the one folded Preferences header.
+      expect(countFormRows(form)).toBe(keysInSight.length + 1);
       expect(
         form.fields
           .filter((candidate: FormFieldFacts): boolean => {
@@ -1721,7 +1725,7 @@ describe("the project's forms", () => {
           .map((candidate: FormFieldFacts): string => {
             return candidate.key;
           }),
-      ).toEqual(contactKeys);
+      ).toEqual(keysInSight);
       expect(
         form.fields
           .filter((candidate: FormFieldFacts): boolean => {

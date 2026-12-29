@@ -187,22 +187,30 @@ Su una build senza l'entitlement, iOS non mostra né la richiesta né l'interrut
 @tab Android
 Android non prevede un passaggio di approvazione del produttore, ma l'esclusione da Non disturbare viene concessa dall'utente in una schermata di sistema invece che tramite una richiesta nell'app. Quando una persona attiva l'impostazione, l'app le apre **Settings > Notifications > Do Not Disturb access** e ricontrolla al suo ritorno.
 
-Entrano in gioco due meccanismi, che coprono casi diversi:
+Nelle versioni successive alla 1.8.0, l'app riproduce un avviso critico come una **sveglia**, al volume della sveglia del telefono. Se si sente dipende da come è stato silenziato il telefono:
 
-- Ogni canale di notifica critico – `oncall_critical` e quello di ciascun suono di allarme – richiede `bypassDnd`, che copre Non disturbare e ha bisogno dell'accesso descritto sopra.
-- Gli stessi canali usano il flusso audio **sveglia**, udibile su un telefono con la suoneria semplicemente silenziata. Questa metà non ha bisogno di alcun permesso.
+| Il telefono è su | Quasi tutti i telefoni Android | Telefoni Samsung |
+| --- | --- | --- |
+| Non disturbare, o una modalità che lo attiva | Suona | Suona, con il telefono su Suono |
+| Vibrazione o Silenzioso | Suona | Resta muto |
+| Non disturbare che silenzia anche le sveglie | Può restare muto | Può restare muto |
 
-Android congela le impostazioni di un canale quando il canale viene creato per la prima volta, quindi non si possono cambiare con un aggiornamento dell'app – solo distribuendo un nuovo id di canale.
+- **Samsung**: su Vibrazione e su Silenzioso, il telefono non riproduce alcun suono di notifica, quindi nessun avviso suona. Per una notte tranquilla, lascialo su Suono e attiva Non disturbare, o una modalità come quella per il sonno.
+- **Non disturbare** lascia passare le sveglie, a meno che qualcuno non le abbia disattivate lì. Dove sono disattivate, un avviso suona comunque con l'accesso descritto sopra, purché il telefono sia su Suono e la modalità non abbia un proprio elenco di app consentite.
+
+La schermata delle impostazioni dell'app dice quando qualcosa sul telefono terrebbe muto un avviso, e che cosa fare. Fino alla versione 1.8.0, un avviso critico suona solo attraverso Non disturbare, e resta muto su Vibrazione e su Silenzioso su ogni telefono.
+
+Il server non deve essere aggiornato per questo. Indica il canale di notifica `oncall_critical`, o quello dell'allarme scelto, come prima, e l'app riproduce l'avviso sul canale sveglia che tiene per quello. Android congela il suono di un canale quando il canale viene creato per la prima volta, quindi l'aggiornamento porta canali nuovi e mantiene l'importanza, la vibrazione e il suono che qualcuno aveva scelto per quelli vecchi.
 :::
 
-Per verificare che funzioni, invia una notifica di test al dispositivo da **Impostazioni utente > Metodi di notifica > Notifiche push**. Se il dispositivo ha gli avvisi critici attivi, anche il test viene inviato come avviso critico – quindi metti prima il telefono in silenzioso, e sentirai se un avviso vero ti raggiungerebbe. Lo stesso elenco mostra se ogni dispositivo ha gli avvisi critici attivi e, per un telefono che non li ha, come attivarli.
+Per verificare che funzioni, invia una notifica di test al dispositivo da **Impostazioni utente > Metodi di notifica > Notifiche push**. Se il dispositivo ha gli avvisi critici attivi, anche il test viene inviato come avviso critico – quindi silenzia prima il telefono, come è silenziato di notte, e sentirai se un avviso vero ti raggiungerebbe. Lo stesso elenco mostra se ogni dispositivo ha gli avvisi critici attivi e, per un telefono che non li ha, come attivarli.
 
 ### Scegliere il suono di allarme
 
 Un avviso critico riproduce il suono di avviso critico del telefono, a meno che la persona non ne scelga un altro. Nell'app, **Settings > Notifications > Alarm Sound**, visibile quando Critical On-Call Alerts è attivo, offre cinque allarmi più forti pensati per svegliare: Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e diventa sempre più forte. Ognuno si può ascoltare prima di sceglierlo. La scelta appartiene al dispositivo ed è memorizzata in `UserPush.criticalAlertSound`, e anche la notifica di test la riproduce.
 
 - **iOS**: l'avviso indica il suono, e iOS lo riproduce dall'app nonostante la modalità silenziosa, al volume scelto nella stessa schermata: 25%, 50%, 75% o 100%, il valore predefinito. Il volume è memorizzato in `UserPush.criticalAlertVolume`.
-- **Android**: ogni allarme ha un proprio canale di notifica (`oncall_critical_klaxon`, `oncall_critical_siren` e così via), perché Android fissa il suono di un canale quando il canale viene creato. Il server invia l'avviso sul canale dell'allarme scelto, che suona al volume della sveglia del telefono.
+- **Android**: ogni allarme ha un proprio canale di notifica, perché Android fissa il suono di un canale quando il canale viene creato. Il server indica il canale dell'allarme scelto (`oncall_critical_klaxon`, `oncall_critical_siren` e così via), e l'avviso suona al volume della sveglia del telefono.
 
 Un dispositivo mantiene il suono di sistema finché non esegue una versione dell'app che offre la scelta, così a un'app più vecchia non viene mai inviato un allarme che non ha.
 
@@ -231,7 +239,9 @@ Una regola push può inviare di nuovo il suo avviso finché qualcuno non lo rico
 - Controlla che l'interruttore sia attivo per **quel** dispositivo – l'impostazione è per dispositivo, e una reinstallazione o un nuovo telefono configurato da zero crea una nuova registrazione del dispositivo (un telefono configurato da un backup del vecchio subentra nella registrazione del vecchio telefono non appena questo non riceve più notifiche, con l'impostazione che aveva l'app)
 - Controlla la regola di reperibilità di quella gravità in **Impostazioni utente > Come contattarmi**: una regola push impostata su «Standard» segue le impostazioni audio del telefono, qualunque cosa dica l'interruttore del dispositivo
 - **iOS**: conferma che la build abbia l'entitlement degli avvisi critici di Apple (vedi sopra), e che Critical Alerts sia consentito in iOS Settings > Notifications > OneUptime On-Call
-- **Android**: conferma che l'app abbia l'accesso a Non disturbare in Settings > Notifications > Do Not Disturb access
+- **Android**: aggiorna OneUptime On-Call. Fino alla versione 1.8.0, un avviso critico resta muto su un telefono in vibrazione o in silenzioso, qualunque siano le impostazioni dell'app
+- **Samsung**: lascia il telefono su Suono. Su Vibrazione e su Silenzioso non riproduce alcun suono di notifica, qualunque siano le impostazioni dell'app; Non disturbare, o una modalità come quella per il sonno, tiene tranquilla la notte e lascia suonare gli avvisi
+- **Android**: conferma che l'app abbia l'accesso a Non disturbare in Settings > Notifications > Do Not Disturb access, e che le sveglie siano consentite in Non disturbare e in ogni modalità che lo attiva
 - **Android**: se hai scelto un suono di allarme, anche il suo canale di notifica deve poter superare Non disturbare; la schermata Alarm Sound dell'app indica quando non può
 - La schermata delle impostazioni indica quale di questi manca; legge lo stato attuale dal sistema operativo invece di fidarsi di quanto l'app ha richiesto l'ultima volta, e comunica al server ciò che trova
 

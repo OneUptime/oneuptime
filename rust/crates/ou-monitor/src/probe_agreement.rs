@@ -443,7 +443,7 @@ impl AssignedProbeRow {
     /// Since when a result of the probe is due: since the check after its last result, or since
     /// the probe was given the monitor. That it could not run a check is no result, and is not
     /// kept as one.
-    fn result_due_at(&self, step_id: &str, interval: Option<&str>) -> Option<DateTime<Utc>> {
+    fn result_due_at(&self, step_id: &str, monitor: (Uuid, Option<&str>)) -> Option<DateTime<Utc>> {
         let of_any_step = || {
             let results = self.last_monitoring_log.as_ref()?.as_object()?.values();
             let times = results.filter_map(|result| date_at(result.get("monitoredAt")));
@@ -454,22 +454,22 @@ impl AssignedProbeRow {
             return self.assigned_at;
         };
         let in_a_minute = last + ChronoDuration::minutes(1);
-        Some(resolve_next_ping_at(interval, last, in_a_minute).next_ping_at)
+        Some(resolve_next_ping_at(monitor, last, in_a_minute).next_ping_at)
     }
 }
 
-/// When the result after the last one that an active probe had for a step was due; None when none
-/// of them had one.
+/// When the result after the last one that an active probe had for a step of the monitor, with
+/// its interval, was due; None when none of them had one.
 pub(crate) fn last_due(
     probes: &[AssignedProbeRow],
     step_id: &str,
-    interval: Option<&str>,
+    monitor: (Uuid, Option<&str>),
 ) -> Option<DateTime<Utc>> {
     let has_result =
         |probe: &&AssignedProbeRow| probe.is_active() && probe.last_checked_at(step_id).is_some();
     let probes = probes.iter().filter(has_result);
     probes
-        .filter_map(|probe| probe.result_due_at(step_id, interval))
+        .filter_map(|probe| probe.result_due_at(step_id, monitor))
         .max()
 }
 
@@ -482,13 +482,13 @@ pub(crate) fn take_out_late(
     probes: &mut Vec<AssignedProbeRow>,
     reporting: Uuid,
     step_id: &str,
-    interval: Option<&str>,
+    monitor: (Uuid, Option<&str>),
     kept_every: Duration,
     now: DateTime<Utc>,
 ) -> Vec<AssignedProbeRow> {
     let most = long_overdue(kept_every);
     let is_late = |probe: &AssignedProbeRow| {
-        let overdue = probe.result_due_at(step_id, interval).map(|due| now - due);
+        let overdue = probe.result_due_at(step_id, monitor).map(|due| now - due);
         overdue.is_some_and(|overdue| overdue.to_std().is_ok_and(|overdue| overdue >= most))
     };
     let was_late = |probe: &AssignedProbeRow| probe.probe_id == reporting && is_late(probe);
@@ -943,6 +943,50 @@ pub async fn check_probe_agreement(
 mod tests {
     use super::*;
     use crate::criteria::MetCriteria;
+    use serde_json::json;
+
+    /// The probes of a monitor that is checked once an hour do so at its own minute (#14333), here
+    /// the fortieth. Were a result due on the hour, the probe that is first would find the other
+    /// one late each time, and decide alone.
+    #[test]
+    fn a_probe_is_late_by_the_monitors_own_minute() -> Result<(), chrono::ParseError> {
+        let (berlin, paris) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let monitor = (Uuid::from_u128(40), Some("0 * * * *"));
+        let row = |probe_id: Uuid, checked_at: &str| AssignedProbeRow {
+            probe_id,
+            probe_name: "Probe".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: Some(json!({ "step": { "monitoredAt": checked_at } })),
+            assigned_at: None,
+        };
+        let at = |time: &str| time.parse::<DateTime<Utc>>();
+        for (berlin_checked_at, now, left_out) in [
+            // Berlin is the first to check at minute 40, seconds before Paris.
+            ("2026-01-05T10:40:12Z", "2026-01-05T11:40:03Z", 0),
+            // Paris did not check any more, and Berlin found that something is wrong.
+            ("2026-01-05T11:40:03Z", "2026-01-05T11:54:59Z", 0),
+            ("2026-01-05T11:40:03Z", "2026-01-05T11:55:00Z", 1),
+        ] {
+            let mut probes = vec![
+                row(berlin, berlin_checked_at),
+                row(paris, "2026-01-05T10:40:09Z"),
+            ];
+            let due = last_due(&probes, "step", monitor);
+            let checked_at = at(berlin_checked_at)?;
+            let next = at("2026-01-05T11:40:00Z")?;
+            let after_that = at("2026-01-05T12:40:00Z")?;
+            assert_eq!(due, Some(if checked_at < next { next } else { after_that }));
+            let now = at(now)?;
+            let late = take_out_late(&mut probes, berlin, "step", monitor, Duration::ZERO, now);
+            assert_eq!(
+                (late.len(), probes.len()),
+                (left_out, 2 - left_out),
+                "{now}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn pick_winner_with_no_buckets_respects_required_count() {

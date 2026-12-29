@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
+import MonitorCheckScheduleUtil from "Common/Utils/Monitor/MonitorCheckScheduleUtil";
 import MonitoringInterval, {
   getMonitoringIntervalLabel,
   getMonitoringIntervalOptions,
@@ -319,6 +320,20 @@ describe("getMonitoringIntervalLabel", () => {
     expect(getMonitoringIntervalLabel("*/5 * * * *")).toBe("Every 5 Minutes");
     expect(getMonitoringIntervalLabel("0 * * * *")).toBe("Every Hour");
     expect(getMonitoringIntervalLabel("0 0 * * 0")).toBe("Every Week");
+  });
+
+  /*
+   * The monitor's Overview words the interval itself. It used to say "Every
+   * day at 00:00 (UTC)" of a monitor that has a minute of its own (#14333).
+   */
+  test("says the same as the interval in words, for every option", () => {
+    for (const value of ALL_VALUES) {
+      const inWords: string = MonitorCheckScheduleUtil.describeInterval(value);
+
+      expect(inWords.replace("\u00A0", " ").toLowerCase()).toBe(
+        getMonitoringIntervalLabel(value)?.toLowerCase(),
+      );
+    }
   });
 
   test("puts an interval the list does not have in words, instead of nothing", () => {

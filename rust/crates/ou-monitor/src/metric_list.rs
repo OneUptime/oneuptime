@@ -299,6 +299,7 @@ mod tests {
             project_id: Uuid::nil(),
             device_id: Uuid::nil(),
             device_name: "switch-1",
+            site: None,
             probe_id: Uuid::nil(),
             is_online: true,
             report: &recorded["poll"],

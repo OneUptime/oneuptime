@@ -2241,8 +2241,8 @@ describe("MonitorOverviewPresentationUtil pulse", () => {
     );
 
     expect(overdue.pulse.nextAt).toBeUndefined();
-    // The result came at 11:43:20, so the next was due at the 11:45 run.
-    expect(overdue.pulse.overdueSeconds).toBe(900);
+    // The next was due five minutes after the last, at the monitor's own minute.
+    expect(overdue.pulse.overdueSeconds).toBe(700);
     expect(overdue.freshness).toBe(MonitorCheckFreshness.Stale);
   });
 

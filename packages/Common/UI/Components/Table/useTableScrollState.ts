@@ -94,10 +94,11 @@ export interface TableScrollState {
    * the rules their new classes need are not on the page yet, or its fonts
    * are still on their way (isWidthToTrust, below). They are measured again
    * once it can be - the next frame, or the fonts' arrival - and fold, turn
-   * into cards or scroll then. Meanwhile they are not shown (Table): on a
-   * first visit at 790px the long status pages list was painted for three
-   * frames as rows 1,283px wide in its 724px card, and at 900px the
-   * incidents list for four, 1,439px wide in 834px, before each fitted.
+   * into cards or scroll then. Meanwhile they are not shown (Table; the
+   * placeholders of a first page, measured the same, are): on a first visit
+   * at 790px the long status pages list was painted for three frames as
+   * rows 1,283px wide in its 724px card, and at 900px the incidents list
+   * for four, 1,439px wide in 834px, before each fitted.
    */
   isSettling: boolean;
 }

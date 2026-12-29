@@ -2,7 +2,7 @@
 
 Generates the checked-in SVG map geometry used by the NetworkSite map view.
 The map is a single zoomable world map — there is no per-country mode — so
-the geometry ships in three files that share one viewBox and are swapped or
+the geometry ships in five files that share one viewBox and are swapped or
 stacked at runtime as the viewport zooms:
 
 - `packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/WorldCountriesGeometry.json`
@@ -14,8 +14,12 @@ stacked at runtime as the viewport zooms:
   — **subdivisions**: the state, province and territory lines _interior_ to a
   country, drawn over the detail outlines once the viewport passes
   `SUBDIVISION_GEOMETRY_MIN_ZOOM`.
+- `packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/WorldLakesGeometry.json`
+  and `packages/App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/WorldLakesDetailGeometry.json`
+  — **lakes**, one file for each of the two outlines, drawn over them and over
+  the subdivisions in what the sea is drawn in.
 
-All three are `{ viewBox, features: [{ id, name, path }] }`, projected through
+All five are `{ viewBox, features: [{ id, name, path }] }`, projected through
 the Robinson projection into a `0 0 960 500` viewBox.
 
 Because they share the viewBox, swapping tiers never moves a pin or an
@@ -29,25 +33,30 @@ outline — it only changes how finely that outline is drawn.
 - **Subdivisions**:
   [`natural-earth-vector`](https://github.com/nvkelso/natural-earth-vector)'s
   `geojson/ne_50m_admin_1_states_provinces.geojson`.
+- **Lakes**: the same repository's `geojson/ne_110m_lakes.geojson` for the
+  overview and `geojson/ne_50m_lakes.geojson` for the detail outlines, so a
+  shore is as fine as the border it interrupts.
 
 All are derived from [Natural Earth](https://www.naturalearthdata.com/) —
 public domain. The raw sources are NOT checked in; only the projected output.
 
 The `_lakes` variant of the admin-1 file is deliberately NOT used: it cuts
-lakes out of the subdivisions, which would leave the state lines stopping at
-the shore of a Great Lake that the country outline underneath fills in as
-land.
+lakes out of the subdivisions, from another simplification pass than the lakes
+drawn here. The state lines run on across the water instead, and the lakes are
+drawn over them, so every line ends exactly at the shore the reader sees.
 
 ## Regeneration
 
-Requires only Node (no npm dependencies) and network access for the three
+Requires only Node (no npm dependencies) and network access for the five
 downloads:
 
 ```sh
 curl -L -o /tmp/countries-110m.json https://unpkg.com/world-atlas@2/countries-110m.json
 curl -L -o /tmp/countries-50m.json https://unpkg.com/world-atlas@2/countries-50m.json
 curl -L -o /tmp/admin-1-50m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_1_states_provinces.geojson
-node ./Scripts/Geo/GenerateMapGeometry.js /tmp/countries-110m.json /tmp/countries-50m.json /tmp/admin-1-50m.geojson
+curl -L -o /tmp/lakes-110m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_lakes.geojson
+curl -L -o /tmp/lakes-50m.geojson https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson
+node ./Scripts/Geo/GenerateMapGeometry.js /tmp/countries-110m.json /tmp/countries-50m.json /tmp/admin-1-50m.geojson /tmp/lakes-110m.geojson /tmp/lakes-50m.geojson
 ```
 
 Then re-run the asset tests:
@@ -91,12 +100,23 @@ boundaries **interior** to a country:
 4. Projects, simplifies and rounds exactly as above, then emits one feature
    per country whose `path` holds all of that country's internal lines.
 
+### Lakes
+
+Both political sources run their borders on across the water: Lake Michigan
+is a part of Michigan, so without this layer the Great Lakes are solid land.
+Each lake's shore, and each island in it, is projected, simplified and rounded
+exactly as above. All lakes go into the one path of one feature: nothing on
+the map asks which lake it is over, and hundreds of elements of their own
+would be laid out again at every zoom.
+
 ## Tier settings
 
 |              | Source         | `id`               | Decimals | DP tolerance | Min ring area | Output  |
 | ------------ | -------------- | ------------------ | -------- | ------------ | ------------- | ------- |
 | Overview     | countries-110m | ISO 3166-1 numeric | 1        | 0.05 px      | 0.5 px²       | ~84 KB  |
+| Its lakes    | lakes-110m     | `lakes`            | 1        | 0.05 px      | 0.5 px²       | ~3 KB   |
 | Detail       | countries-50m  | ISO 3166-1 numeric | 2        | 0.04 px      | 0.05 px²      | ~511 KB |
+| Its lakes    | lakes-50m      | `lakes`            | 2        | 0.04 px      | 0.2 px²       | ~76 KB  |
 | Subdivisions | admin-1 50m    | ISO 3166-1 alpha-3 | 2        | 0.04 px      | n/a           | ~111 KB |
 
 The country `id` is the ISO numeric code as a string, zero-padded as shipped
@@ -158,12 +178,15 @@ outline underneath does not have.
   The detail tier's threshold is 10× lower, because at zoom those specks are
   real islands. Subdivision lines have no such threshold: a short line is not
   an island nobody would miss, it is a fragment of a border, and dropping it
-  leaves a gap in the middle of a boundary.
+  leaves a gap in the middle of a boundary. A lake below its tier's threshold
+  is dropped whole; the detail lakes' is higher than the outlines', because an
+  island may have a site on it and a pond only adds speckle.
 - **Missing ISO ids**: N. Cyprus, Somaliland and Kosovo carry no ISO numeric
   id in Natural Earth; their `name` is used as the `id` so they still render
   with a stable, unique id.
 - **Holes**: a country feature's path can contain hole rings (MultiPolygon
-  interior rings). Render with `fill-rule="evenodd"` to be winding-agnostic.
+  interior rings), and an island is a hole in its lake. Render with
+  `fill-rule="evenodd"` to be winding-agnostic.
 - **Feature counts differ between files**: 177 overview countries, 239 detail
   ones — the finer source carries small states and islands the coarse one
   drops entirely. Nothing may assume the two tiers hold the same id set. The

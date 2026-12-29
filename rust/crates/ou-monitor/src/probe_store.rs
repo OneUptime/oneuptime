@@ -30,7 +30,7 @@ use ou_cache::ServerCache;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::is_shipped_secret_value;
-use ou_model_hooks::monitoring_interval::interval_in_ms;
+use ou_model_hooks::monitoring_interval::{interval_in_ms, number_of_sql};
 use ou_wire::{ErrorField, WireErrorResponse};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -588,7 +588,7 @@ fn claimable_sql(limits_synthetic: bool) -> String {
         r#""claimableOther" AS (
           SELECT {columns}
           {due_rows}
-            AND m."monitorType" <> $10
+            AND m."monitorType" <> $12
           {in_claim_order}
         ),
         "firstDue" AS (
@@ -598,9 +598,9 @@ fn claimable_sql(limits_synthetic: bool) -> String {
         ),
         "claimableSynthetic" AS (
           SELECT f.* FROM "firstDue" f
-          WHERE f."monitorType" = $10
+          WHERE f."monitorType" = $12
           ORDER BY f."dueAt" ASC, f."lastHandedOutAt" ASC
-          LIMIT $9
+          LIMIT $11
         ),
         "claimable" AS (
           SELECT u.* FROM (
@@ -620,20 +620,23 @@ fn claim_statement(limits_synthetic: bool) -> String {
         r#"
         WITH {claimable},
         "schedule" AS (
-          SELECT * FROM unnest($5::text[], $6::timestamptz[])
-            AS s("monitoringInterval", "nextPingAt")
+          SELECT * FROM unnest($5::text[], $6::int[], $7::int[])
+            AS s("monitoringInterval", "minutes", "beginAt")
         ),
         "claimed" AS (
           UPDATE "MonitorProbe" AS mp
           SET "lastPingAt" = $2,
-              "nextPingAt" = COALESCE(s."nextPingAt", $7::timestamptz)
+              "nextPingAt" = COALESCE(
+                ($8::timestamptz[])[s."beginAt" + {number_of_monitor} % s."minutes"],
+                $9::timestamptz
+              )
           FROM "claimable" c
           LEFT JOIN "schedule" s
             ON s."monitoringInterval" = c."monitoringInterval"
           WHERE mp."_id" = c."_id"
           RETURNING mp."_id", c."dueAt", c."lastHandedOutAt",
             c."monitoringInterval",
-            (s."nextPingAt" IS NOT NULL) AS "scheduled",
+            (s."beginAt" IS NOT NULL) AS "scheduled",
             c."monitorId", c."monitorProjectId", c."monitorType", c."wasUnchecked"
         ),
         "flags" AS (
@@ -653,7 +656,7 @@ fn claim_statement(limits_synthetic: bool) -> String {
                       $2 + INTERVAL '1 millisecond'
                     )
                   ORDER BY mp."nextPingAt" ASC
-                  LIMIT $8
+                  LIMIT $10
                 ) mp
                 LEFT JOIN LATERAL (
                   SELECT * FROM "Monitor" m
@@ -687,6 +690,7 @@ fn claim_statement(limits_synthetic: bool) -> String {
         ORDER BY c."dueAt" ASC NULLS FIRST, c."lastHandedOutAt" ASC
       "#,
         claimable = claimable_sql(limits_synthetic),
+        number_of_monitor = number_of_sql(r#"c."monitorId""#),
         probeable = probeable_sql("$4"),
     )
 }
@@ -1306,11 +1310,7 @@ impl PgProbeStore {
         };
         let now = now_in_ms();
         let fallback = now + Duration::minutes(1);
-        let (intervals, next_ping_ats): (Vec<String>, Vec<DateTime<Utc>>) = self
-            .schedules
-            .known_schedules(now, fallback)
-            .into_iter()
-            .unzip();
+        let next = self.schedules.known_schedules(now);
         let synthetic = synthetic_claim_limit(synthetic_limit, claim_limit);
 
         let statement = claim_statement(synthetic.is_some());
@@ -1319,8 +1319,10 @@ impl PgProbeStore {
             .bind(now)
             .bind(claim_limit)
             .bind(active_statuses())
-            .bind(intervals)
-            .bind(next_ping_ats)
+            .bind(next.intervals)
+            .bind(next.minutes)
+            .bind(next.begin_at)
+            .bind(next.next_ping_ats)
             .bind(fallback)
             .bind(SET_ASIDE_PER_CLAIM);
         if let Some(limit) = synthetic {

@@ -223,6 +223,7 @@ Ein Vorfall ist bestätigt ab dem Moment, in dem er in Ihren bestätigten Status
 - **Das SLA gilt als beantwortet**, beim ersten solchen Wechsel; spätere Status behalten diese Zeit.
 - **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Kennzahlenkachel der **Übersicht** des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.
 - **Ein Filter Bestätigt** – etwa in einem Vorfalllisten-Widget eines Dashboards – zeigt die Vorfälle in Ihrem bestätigten Status und in jedem Status danach, vor behoben.
+- **Die Vorfallliste sagt, wer ihn bestätigt hat**, in der Spalte **Bestätigt von** oder, wo die Liste keinen Platz dafür hat, unter dem Status des Vorfalls: wer diesen ersten Wechsel vorgenommen hat, im Dashboard, in der mobilen App, über eine Alarmierung, in Slack oder in Microsoft Teams. Ein API-Schlüssel, ein Workflow oder OneUptime selbst wird als solches genannt. Ein Vorfall, der behoben wurde, bevor jemand ihn bestätigt hat, nennt die Person, die ihn behoben hat, oder niemanden, wenn es keine Person war, und ein wieder offener nennt niemanden. Der Filter **Bestätigt von** über der Liste findet die Vorfälle, die eine Person bestätigt hat.
 
 Warnungen und Episoden folgen derselben Regel, mit Ihren Warnungsstatus.
 

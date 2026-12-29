@@ -1,0 +1,4 @@
+{
+  "about": "Reachable fixable Go vulnerabilities in the generated Terraform provider accepted until a date (at most 90 days ahead): see Scripts/Security/CheckGoVulncheck.js.",
+  "exceptions": []
+}
