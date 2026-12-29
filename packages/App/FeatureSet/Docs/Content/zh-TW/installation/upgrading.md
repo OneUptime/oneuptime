@@ -180,6 +180,7 @@ npm run upgrade
 
 | 版本 | 資料存放區 | 安裝方式 | 從 | 到 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm 搭配 CloudNativePG | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ npm run upgrade
 版本移動對升級以及回到舊版本的意義：
 
 - PostgreSQL 無法在另一個主要版本（無論較舊或較新）建立的資料上啟動。移動其主要版本需要傾印和還原，而沒有任何版本會替您做這件事，因此跨越這類移動回到舊版本時，需要使用移動之前的備份。Docker Compose 從 7.0.738 起一直執行 15。
-- ClickHouse 能讀取較舊的 ClickHouse 寫入的內容，但較舊的 ClickHouse 不一定能讀取較新的 ClickHouse 寫入的內容。跨越移到較新版本的移動回到舊版本（例如從 11.6.1 回到它之前的版本）時，可能需要使用升級前的 ClickHouse 備份。從 `26.7.38.18` 回到 `26.7` 則仍在同一個版本之內。
+- ClickHouse 能讀取較舊的 ClickHouse 寫入的內容，但較舊的 ClickHouse 不一定能讀取較新的 ClickHouse 寫入的內容。跨越移到較新版本的移動回到舊版本（例如從 11.6.1 回到它之前的版本）時，可能需要使用升級前的 ClickHouse 備份。從 `26.7.38.18` 回到 `26.7` 則仍在同一個版本之內；從 `26.8.80.15` 回到 `26.7.38.18` 也可行：較舊的版本能讀取較新的版本寫入的所有內容。
 - Valkey 保存的是快取值，在 19.0.0 之前的版本中還有工作佇列，而不是記錄，並且會在其引擎變更時以空白狀態啟動，如 [從 OneUptime 12 → 13 升級](#從-oneuptime-12-13-升級) 所述。回到較舊的引擎只會失去它保存的工作，除此之外沒有任何損失。
 
 `npm run rollback` 和 `helm rollback` 會連同其他部分一起把資料存放區的映像檔帶回舊版本，因此跨越表中的某一列回到舊版本時，會在較新映像檔留下的資料上啟動較舊的映像檔。
@@ -226,7 +227,7 @@ postgresql:
 
 #### 您自己的資料存放區
 
-外部的 PostgreSQL、ClickHouse 或 Valkey，也就是 OneUptime 連線使用、而非它自己的資料存放區（在 Helm 上為 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不會隨 OneUptime 一起移動版本。請執行表中最新幾列所指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更新的 26.7，以及 Valkey 9.1，或者如 [如果您執行自己的快取](#如果您執行自己的快取) 所述的 Redis 或受控快取。當升級移動了內建的資料存放區時，請在升級之前先移動您自己的。
+外部的 PostgreSQL、ClickHouse 或 Valkey，也就是 OneUptime 連線使用、而非它自己的資料存放區（在 Helm 上為 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不會隨 OneUptime 一起移動版本。請執行表中最新幾列所指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.8.80.15` 或更新的 26.8，以及 Valkey 9.1，或者如 [如果您執行自己的快取](#如果您執行自己的快取) 所述的 Redis 或受控快取。當升級移動了內建的資料存放區時，請在升級之前先移動您自己的。
 
 #### 支援的版本
 
@@ -235,11 +236,11 @@ OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 One
 | 資料存放區 | OneUptime 可執行的最舊版本 | 經過測試的最新版本 | 新安裝執行的版本 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 比最舊版本還舊的版本是需要修正的問題：OneUptime 健康狀態會指出它，以及 OneUptime 可執行的最舊版本。
-- 從某個版本生命週期結束（其專案停止修正它的那一天）的六個月前起，OneUptime 健康狀態就會發出警告，附上那一天以及應改用的版本，並在那一天之後繼續警告。依據 [PostgreSQL 的版本政策](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命週期於 2027 年 11 月 11 日結束，16 於 2028 年 11 月 9 日結束，17 於 2029 年 11 月 8 日結束。
+- 從某個版本生命週期結束（其專案停止修正它的那一天）的六個月前起，OneUptime 健康狀態就會發出警告，附上那一天以及應改用的版本，並在那一天之後繼續警告。依據 [PostgreSQL 的版本政策](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命週期於 2027 年 11 月 11 日結束，16 於 2028 年 11 月 9 日結束，17 於 2029 年 11 月 8 日結束。ClickHouse 已於 2026 年 10 月 24 日停止修正 26.7：[它的安全性政策](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)列出了它仍在修正的版本。
 - 比經過測試的最新版本還新的版本值得留意，但不需要修正：就目前所知，OneUptime 能在其上運作。
 
 取代 Valkey 的 Redis 或受控快取不會回報 Valkey 版本，OneUptime 健康狀態也不會對它做任何說明。
@@ -249,6 +250,8 @@ OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 One
 - 在 Docker Compose 上，`npm run upgrade-postgres` 會將 OneUptime 自己的 PostgreSQL 從 15 移到 17，並保留舊資料，如 [將 PostgreSQL 移到較新的主要版本](/docs/installation/docker-compose#將-postgresql-移到較新的主要版本) 所述。新安裝從一開始就執行 17：`npm start` 會在 PostgreSQL 首次啟動之前，於 `config.env` 中設定 `POSTGRES_VERSION=17`。
 - 在 Kubernetes 上，對於已有資料的安裝，chart 自己的 PostgreSQL 會保持在 15，因為 PostgreSQL 17 無法在該資料上啟動。以 `postgresOperator.cnpg.migrateFrom: standalone` 將它移到執行 17 的 CloudNativePG 時，會透過傾印和還原來複製資料，因此也能跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 所述。新安裝可以在首次啟動之前設定 `postgresql.image.tag: "17"`。
 - 您自己的 PostgreSQL 請依其提供者的說明移動。請先備份。
+
+若要將您自己的 ClickHouse 從 26.7 移到 26.8，請先備份，然後在 26.7 留下的資料上啟動 26.8，複本逐一移動。這不需要傾印和還原；如果必須回到舊版本，26.7 可以在這些資料上再次啟動。
 
 ### 發行通道
 
@@ -433,6 +436,7 @@ OneUptime 19 以 Rust 而非 Node.js 執行伺服器、探測器、Runner、CLI 
 - **從 19.0.0 起，應用程式會把接收到的遙測資料保留在磁碟上，直到 ClickHouse 將其儲存。** Docker Compose 為此提供一個磁碟區；在 Helm 上，`telemetryWal.volume` 決定每個 Pod 把資料保留在哪裡：預設為 `disk`（節點磁碟上的 `emptyDir`，容器重新啟動後仍會保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果您自行在唯讀根檔案系統上執行應用程式容器，請在 `TELEMETRY_WAL_DIR` 指定的目錄掛載一個磁碟區。沒有磁碟區時，應用程式最多在記憶體中保留 24 MiB，並在記錄中說明這一點；容器停止時，ClickHouse 尚未儲存的資料會遺失。
 - **從 19.1.0 起，Helm chart 會拿走其容器不需要的權限。** 容器以自己的使用者而不是 root 執行，不會取得更多權限，只保留所使用的能力，在 `RuntimeDefault` seccomp 設定檔下、在唯讀根檔案系統上執行，而且不持有 Kubernetes API 的權杖。PostgreSQL 和 ClickHouse 仍以 root 啟動，以便把您既有的資料交給它們自己的使用者：升級會將資料庫重新啟動一次，不會移動任何資料。您自己設定的內容保持不變。只有在您向這些 Pod 新增過內容時才需要處理：為使用 Kubernetes API 的容器設定 `automountServiceAccountToken: true`，為寫入 OneUptime 映像檔的內容設定 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。設定 `platform.preset: none` 可恢復到先前版本的 Pod。[每個容器能做什麼](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
 - **從 19.1.0 起，探測器的映像檔只包含探測器會啟動的程式。** 它不再有 shell、套件管理員、`dig`、`nslookup`、`kinit` 或 `klist`，因此您的漏洞掃描器不再列出它們帶來的內容。所有檢查都像以前一樣運作，包括對使用 Windows 整合式驗證的 SQL Server 的檢查。只有當您在探測器的容器中執行命令，或以它的映像檔為基礎建置自己的映像檔時，才需要處理。[從探測器內部測試](/docs/probe/custom-probe#從探測器內部測試)列出了在那裡可用的命令：`oneuptime lookup` 取代了 `nslookup`。您自己映像檔的 Dockerfile 仍然可以複製檔案，但不能再執行命令：請把您的憑證授權單位的憑證複製到 `/etc/ssl/certs/`。
+- **從 19.1.0 起，OneUptime 自己的 ClickHouse 執行 26.8，這是一個長期支援版本。** ClickHouse 對 26.8 的修正持續一年，對 26.7 的修正已在 10 月停止。您無需做任何事：升級會在既有資料上將 ClickHouse 重新啟動一次，也可以回到先前的版本。此外，ClickHouse 現在會在停止之前讓執行中的查詢完成，在 Docker Compose 上最多 45 秒，在 Kubernetes 上最多 90 秒，因此重新啟動不會中斷正在儲存的資料。如果您讀取 ClickHouse 自身的指標（在 `system.asynchronous_metrics` 中或透過它的 Prometheus 端點），每個 CPU 核心、磁碟和網路介面的指標有了新名稱：在它的設定中將 `asynchronous_metrics_key_values_mode` 設為 `legacy_names`，即可保留舊名稱。您自己的 ClickHouse 在您移動它之前保持不變：請參閱[您自己的資料存放區](#您自己的資料存放區)。
 - **從 19.0.0 起，如果 syslog 訊息的時間沒有指明時區，並且與到達時間相差超過 5 分鐘，則以到達時間儲存。** 這指的是傳送到 `/syslog/v1/logs` 的 RFC 3164 訊息（`Feb  5 17:32:18`）。在 18.7 及之前，其時間以 UTC 讀取，因此設定為本地時間的裝置，其日誌儲存的時間會偏差數小時。裝置的時間保留在 `syslog.deviceTime` 中。如果您自己的轉送器在訊息寫出 5 分鐘之後才傳送，請讓它傳送 RFC 5424，其時間會指明時區並被保留。
 - **如果您執行過 2026 年 12 月的 `enterprise-test` 映像檔並開啟了稽核日誌匯出，請更換工作流程中的金鑰和權杖。** 從 2026 年 12 月 14 日起，該映像檔會把工作流程的步驟依輸入的原樣寫入稽核日誌，包括標頭、本文、位址和指令碼，還會寫入 Runbook 步驟輸出的內容。匯出會把這些全部傳送出去。沒有任何正式版本這樣做過。稽核日誌現在只說明哪些步驟發生了變化，絕不說明其中輸入了什麼，該映像檔寫入的項目在傳送時也不包含這些內容。請更換輸入到步驟中的每個金鑰、權杖和密碼，把新的保存在機密的[工作流程變數](/docs/workflows/variables)中，並刪除您的目的地中那段時間的資料。
 - **2026 年 12 月的 `enterprise-test` 映像檔為稽核日誌匯出寫入的檔案使用其他名稱。** 該映像檔將它們命名為 `audit-<first entry id>-<16 characters>.ndjson`，不進行壓縮，並依日期存放，沒有依小時的資料夾。沒有任何正式版本這樣做過。檔案依照[稽核日誌匯出](/docs/configuration/audit-log-export)所述命名和壓縮，匯出會從它傳送的最後一個項目之後繼續。如果某個工作依名稱載入檔案，請讓它依那段時間檔案自己的名稱再載入一次。
