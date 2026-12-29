@@ -95,7 +95,8 @@ const GERMAN: Record<string, string> = {
   "Only for {{policy}}": "Nur für {{policy}}",
   "This override is scoped to the {{policy}} policy, so it only re-routes alerts escalating through {{policy}}.":
     "Diese Vertretung gilt nur für die Richtlinie {{policy}} und leitet nur Alarme um, die über {{policy}} eskalieren.",
-  "Global override": "Globale Vertretung",
+  "All policies": "Alle Richtlinien",
+  "This schedule": "Dieser Zeitplan",
   "Covering {{name}} and {{count}} others":
     "Vertritt {{name}} und {{count}} weitere",
   "Covering {{name}} and {{count}} others_one":
@@ -337,7 +338,10 @@ describe("user overrides in German", () => {
     expect(scope.detail).toBe(
       "Diese Vertretung gilt nur für die Richtlinie Database On-Call und leitet nur Alarme um, die über Database On-Call eskalieren.",
     );
-    expect(describeOverrideScope({}).label).toBe("Globale Vertretung");
+    expect(describeOverrideScope({}).label).toBe("Alle Richtlinien");
+    expect(
+      describeOverrideScope({ onCallDutyPolicyScheduleId: "schedule-1" }).label,
+    ).toBe("Dieser Zeitplan");
   });
 
   test("the block label keeps the override marker in front of the German words", () => {
@@ -386,6 +390,7 @@ describe("user overrides in German", () => {
           overrideId: `override-${index}`,
           // Global: the card's count does not depend on the scope.
           onCallDutyPolicyId: "",
+          onCallDutyPolicyScheduleId: "",
           originalUserId: USER_ALEX,
           originalName: "Alex Chen",
           substituteUserId: USER_SAM,
@@ -412,7 +417,7 @@ describe("user overrides in German", () => {
     );
     expect(screen.getAllByText("Abwesend")).toHaveLength(4);
     expect(screen.getAllByText("Vertritt")).toHaveLength(4);
-    expect(screen.getAllByText("Globale Vertretung")).toHaveLength(4);
+    expect(screen.getAllByText("Alle Richtlinien")).toHaveLength(4);
     expect(normalizedText(container)).not.toContain("user override");
   });
 });

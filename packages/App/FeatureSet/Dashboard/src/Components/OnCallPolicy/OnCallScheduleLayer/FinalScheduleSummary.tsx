@@ -2,6 +2,7 @@ import { ON_CALL_SECTION_LABEL_CLASS_NAME } from "../OnCallLabelClasses";
 import PersonColors, { getUserInitials } from "./LayerUserColors";
 import { usePersonColors } from "./PersonColorScope";
 import HandOffTimes from "./HandOffTimes";
+import OverrideScopePill from "./OverrideScopePill";
 import {
   formatDurationFromSeconds,
   formatHeadlineHandOffInstant,
@@ -11,7 +12,7 @@ import {
   formatWindowSpan,
 } from "./LayerSummary";
 import {
-  OverrideScopeKind,
+  OverrideScopeDescription,
   describeShiftOverride,
 } from "./OverridePresentation";
 import Dictionary from "Common/Types/Dictionary";
@@ -199,7 +200,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
 
     const described: {
       originalName: string;
-      scope: { kind: OverrideScopeKind; label: string; detail: string };
+      scope: OverrideScopeDescription;
       coveringLabel: string;
       isSkip: boolean;
     } = describeShiftOverride({
@@ -232,18 +233,7 @@ const FinalScheduleSummary: FunctionComponent<ComponentProps> = (
             : translator.translateText("Override")}
         </span>
         <span className="text-gray-700">{described.coveringLabel}</span>
-        <Pill
-          text={described.scope.label}
-          isUserContent={true}
-          tone={
-            described.scope.kind === OverrideScopeKind.Global
-              ? PillTone.Neutral
-              : PillTone.Warning
-          }
-          isDotHidden={true}
-          tooltip={described.scope.detail}
-          isTooltipUserContent={true}
-        />
+        <OverrideScopePill scope={described.scope} />
         <span className="basis-full text-[11px] text-gray-500">
           <TranslatedSentence
             template={

@@ -7,6 +7,7 @@ import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import { UserOverrideContext } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import OneUptimeDate from "Common/Types/Date";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -21,10 +22,10 @@ import { useEffect, useMemo, useState } from "react";
  * Every on-call surface answers one question — who is covering — and they must
  * all answer it the same way alert routing does. Routing resolves a schedule
  * through OnCallDutyPolicyScheduleService with the escalating policy's id, so it
- * applies GLOBAL overrides plus that policy's POLICY-SCOPED ones. Before this
- * module each dashboard surface improvised: the calendar fetched global
- * overrides only, and the per-layer cards fetched none at all, so the same page
- * could name three different people as "on call now".
+ * applies the SCHEDULE'S OWN overrides, that policy's POLICY-SCOPED ones and the
+ * GLOBAL ones. Before this module each dashboard surface improvised: the
+ * calendar fetched global overrides only, and the per-layer cards fetched none
+ * at all, so the same page could name three different people as "on call now".
  * https://github.com/OneUptime/oneuptime/issues/3411
  */
 
@@ -38,7 +39,7 @@ export enum PolicyContextState {
   Resolving = "Resolving",
   // Exactly one policy in service escalates here; its scoped overrides apply.
   SinglePolicy = "SinglePolicy",
-  // Zero, or more than one — only global overrides can apply.
+  // Zero, or more than one — no policy's own overrides can apply.
   PolicyAgnostic = "PolicyAgnostic",
 }
 
@@ -52,11 +53,12 @@ export interface ScheduleOverrideResolution {
    */
   records: Array<UserOverrideTimes>;
   /*
-   * The policy whose scoped overrides apply, or "" when policy-agnostic. Pass
-   * it as `currentOnCallDutyPolicyId` — applyOverridesToEvents drops every
-   * policy-scoped override without it, so fetching them is only half the job.
+   * What the schedule is resolved for: itself, whose own overrides apply, and
+   * the policy whose scoped overrides apply - none when policy-agnostic.
+   * Spread it into the resolver — it drops every override of a schedule or a
+   * policy it is not told about, so fetching them is only half the job.
    */
-  policyContextId: string;
+  context: UserOverrideContext;
   policyContextState: PolicyContextState;
   // Distinct policies in service escalating to this schedule. For explanatory copy only.
   attachedPolicyCount: number;
@@ -135,11 +137,12 @@ async function resolvePolicyContext(
 
 /*
  * Mirrors OnCallDutyPolicyScheduleService.fetchOverridesForSchedule: overrides
- * overlapping the window, in scope for the policy context, and targeting a user
- * who is actually on this schedule.
+ * overlapping the window, in scope for the schedule and the policy context, and
+ * targeting a user who is actually on this schedule.
  */
 async function fetchOverrides(params: {
   projectId: ObjectID;
+  scheduleId: string;
   policyContextId: string;
   scheduleUserIds: Set<string>;
   windowStart: Date;
@@ -160,6 +163,14 @@ async function fetchOverrides(params: {
         onCallDutyPolicyId: params.policyContextId
           ? new EqualToOrNull<string>(params.policyContextId)
           : new IsNull(),
+        /*
+         * And the schedule's own, never another schedule's: an override on a
+         * schedule names no policy either, so the filter above lets every one
+         * of them through.
+         */
+        onCallDutyPolicyScheduleId: params.scheduleId
+          ? new EqualToOrNull<string>(params.scheduleId)
+          : new IsNull(),
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -171,6 +182,7 @@ async function fetchOverrides(params: {
         overrideUserId: true,
         routeAlertsToUserId: true,
         onCallDutyPolicyId: true,
+        onCallDutyPolicyScheduleId: true,
         // Named on screen so a scoped override can say WHICH policy it covers.
         onCallDutyPolicy: {
           name: true,
@@ -210,7 +222,7 @@ async function fetchOverrides(params: {
  */
 const NOTHING_TO_RESOLVE: ScheduleOverrideResolution = {
   records: [],
-  policyContextId: "",
+  context: {},
   policyContextState: PolicyContextState.PolicyAgnostic,
   attachedPolicyCount: 0,
   userInfoById: {},
@@ -266,9 +278,9 @@ function useScheduleOverridesChangeCount(): number {
 
 export interface UseScheduleUserOverridesParams {
   /*
-   * The schedule being displayed. Without it there is nothing to resolve a
-   * policy context against (an unsaved schedule, say) and only global overrides
-   * can be claimed to apply.
+   * The schedule being displayed. Without it (an unsaved schedule, say) there
+   * are no overrides of its own and nothing to resolve a policy context
+   * against, and only global overrides can be claimed to apply.
    */
   onCallDutyPolicyScheduleId?: ObjectID | undefined;
   // Users appearing on the schedule's layers; overrides for anyone else are noise.
@@ -359,6 +371,7 @@ export function useScheduleUserOverrides(
       try {
         overrides = await fetchOverrides({
           projectId: projectId,
+          scheduleId: scheduleIdString,
           policyContextId: policyContextId,
           scheduleUserIds: params.scheduleUserIds,
           windowStart: new Date(windowStartMs),
@@ -426,10 +439,15 @@ export function useScheduleUserOverrides(
               endsAt: override.endsAt!,
               onCallDutyPolicyId:
                 override.onCallDutyPolicyId?.toString() || null,
+              onCallDutyPolicyScheduleId:
+                override.onCallDutyPolicyScheduleId?.toString() || null,
             };
           },
         ),
-        policyContextId,
+        context: {
+          currentOnCallDutyPolicyScheduleId: scheduleIdString || undefined,
+          currentOnCallDutyPolicyId: policyContextId || undefined,
+        },
         policyContextState: policyContextId
           ? PolicyContextState.SinglePolicy
           : PolicyContextState.PolicyAgnostic,

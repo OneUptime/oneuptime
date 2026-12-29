@@ -29,9 +29,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     the stretch the row shows - Add User Override opens with it filled in
  *     and can be shortened there before saving;
  *   - a stretch that has started is covered from now;
- *   - a shift that exists only inside one policy (a policy-scoped override
- *     made it) is covered on that policy's User Overrides page, so the cover
- *     applies to it;
+ *   - it opens on the Overrides page of the shift's schedule, where a cover
+ *     is for that schedule and no other (issue #16273) - for a shift that
+ *     exists only inside one policy too, which pages through the schedule;
  *   - a shift that has ended, or one you are covering for someone else,
  *     offers no "Get cover": overrides do not chain, so cover for cover
  *     would change nothing (as on mobile).
@@ -83,6 +83,8 @@ import {
 const CURRENT_PROJECT: string = "0d500000-0000-4000-8000-000000000001";
 const OTHER_PROJECT: string = "0d500000-0000-4000-8000-000000000002";
 const POLICY: string = "0d500000-0000-4000-8000-000000000003";
+const PRIMARY: string = "0d500000-0000-4000-8000-0000000000e1";
+const SECONDARY: string = "0d500000-0000-4000-8000-0000000000e2";
 const ME: string = "0d500000-0000-4000-8000-0000000000a1";
 const SOMEONE_ELSE: string = "0d500000-0000-4000-8000-0000000000b2";
 
@@ -94,7 +96,7 @@ function shift(
   return {
     contentHash: "hash",
     projectId: CURRENT_PROJECT,
-    scheduleId: "schedule-1",
+    scheduleId: PRIMARY,
     scheduleName: "Primary",
     scheduleTimezone: "UTC",
     userId: ME,
@@ -161,6 +163,11 @@ function readHref(href: string): {
     startsAt: params.get(USER_OVERRIDE_COVER_STARTS_AT_PARAM),
     endsAt: params.get(USER_OVERRIDE_COVER_ENDS_AT_PARAM),
   };
+}
+
+// Where cover for a shift of a schedule is added.
+function overridesPage(projectId: string, scheduleId: string): string {
+  return `/dashboard/${projectId}/on-call-duty/schedules/${scheduleId}/overrides`;
 }
 
 function coverFor(
@@ -253,7 +260,7 @@ describe("the window 'Get cover' asks for", () => {
 });
 
 describe("the Upcoming shifts card's 'Get cover'", () => {
-  test("opens Add User Override for the shift, on its project's overrides page", async () => {
+  test("opens Add User Override for the shift, on its schedule's Overrides page", async () => {
     const [row] = (await renderCard([shift({ shiftKey: "own" })], 1)) as [
       HTMLElement,
     ];
@@ -264,11 +271,34 @@ describe("the Upcoming shifts card's 'Get cover'", () => {
       endsAt: string | null;
     } = readHref(coverHref(row)!);
 
-    expect(target.path).toBe(
-      `/dashboard/${CURRENT_PROJECT}/on-call-duty/user-overrides`,
-    );
+    expect(target.path).toBe(overridesPage(CURRENT_PROJECT, PRIMARY));
     expect(target.startsAt).toBe("2026-09-01T12:00:00.000Z");
     expect(target.endsAt).toBe("2026-09-01T20:00:00.000Z");
+  });
+
+  test("each shift goes to its own schedule, so covering Secondary leaves Primary as it is", async () => {
+    const [primary, secondary] = (await renderCard(
+      [
+        shift({ shiftKey: "primary" }),
+        shift({
+          shiftKey: "secondary",
+          scheduleId: SECONDARY,
+          scheduleName: "Secondary",
+          start: "2026-09-01T14:00:00.000Z",
+          end: "2026-09-01T22:00:00.000Z",
+        }),
+      ],
+      2,
+    )) as [HTMLElement, HTMLElement];
+
+    expect(readHref(coverHref(primary)!).path).toBe(
+      overridesPage(CURRENT_PROJECT, PRIMARY),
+    );
+    expect(readHref(coverHref(secondary)!)).toEqual({
+      path: overridesPage(CURRENT_PROJECT, SECONDARY),
+      startsAt: "2026-09-01T14:00:00.000Z",
+      endsAt: "2026-09-01T22:00:00.000Z",
+    });
   });
 
   test("covers a joined row's whole stretch: what the row shows", async () => {
@@ -295,7 +325,7 @@ describe("the Upcoming shifts card's 'Get cover'", () => {
 
     expect(within(row).getAllByText("Get cover")).toHaveLength(1);
     expect(readHref(coverHref(row)!)).toEqual({
-      path: `/dashboard/${CURRENT_PROJECT}/on-call-duty/user-overrides`,
+      path: overridesPage(CURRENT_PROJECT, PRIMARY),
       startsAt: "2026-09-02T09:00:00.000Z",
       endsAt: "2026-09-05T09:00:00.000Z",
     });
@@ -323,11 +353,11 @@ describe("the Upcoming shifts card's 'Get cover'", () => {
     )) as [HTMLElement];
 
     expect(readHref(coverHref(row)!).path).toBe(
-      `/dashboard/${OTHER_PROJECT}/on-call-duty/user-overrides`,
+      overridesPage(OTHER_PROJECT, PRIMARY),
     );
   });
 
-  test("covers a shift that exists only inside one policy on that policy's page", async () => {
+  test("covers a shift that exists only inside one policy on its schedule too: the policy pages through it", async () => {
     const [row] = (await renderCard(
       [
         shift({
@@ -343,7 +373,7 @@ describe("the Upcoming shifts card's 'Get cover'", () => {
     )) as [HTMLElement];
 
     expect(readHref(coverHref(row)!).path).toBe(
-      `/dashboard/${CURRENT_PROJECT}/on-call-duty/policies/${POLICY}/user-overrides`,
+      overridesPage(CURRENT_PROJECT, PRIMARY),
     );
   });
 

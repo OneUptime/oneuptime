@@ -1,4 +1,12 @@
 import ProjectUserElement from "../../../Components/User/ProjectUserElement";
+import ScheduleOverrideFormModal from "./ScheduleOverrideFormModal";
+import {
+  SCHEDULE_OVERRIDE_ALL_POLICIES_LABEL,
+  SCHEDULE_OVERRIDE_THIS_SCHEDULE_LABEL,
+  ScheduleOverrideScope,
+  getSavedOverrideScopeKey,
+  getScheduleOverrideScopeKey,
+} from "./ScheduleOverrideScopes";
 import { USER_OVERRIDE_ROTATION_COVERS_TEXT } from "./UserOverrideForm";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
@@ -6,18 +14,17 @@ import UserOverrideFormModal, {
 } from "./UserOverrideFormModal";
 import {
   ReadUserOverride,
+  USER_OVERRIDE_SOMEONE_ELSE,
   toReadUserOverride,
 } from "./UserOverrideOverlapNotice";
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "./UserOverrideOverlapsMark";
 import { getGlobalUserOverrideLock } from "./GlobalUserOverrideLock";
-import {
-  UserOverridePolicy,
-  fetchSchedulePolicies,
-  fetchUserOverrideAddAccess,
-  getPoliciesToOffer,
-} from "./UserOverridePolicies";
+import { UserOverridePolicy, fetchSchedulePolicies } from "./UserOverridePolicies";
+import useScheduleOverrideScopes, {
+  ScheduleOverrideScopes,
+} from "./UseScheduleOverrideScopes";
 import {
   UserOverrideTeamLimit,
   getUserOverrideTeamLimit,
@@ -37,6 +44,11 @@ import {
 } from "./UserOverrideEndNow";
 import { USER_OVERRIDE_NO_USER_TEXT } from "./UserOverrideTable";
 import { formatHandOffInstant } from "../OnCallScheduleLayer/LayerSummary";
+import {
+  OverrideScopeDescription,
+  describeOverrideScope,
+} from "../OnCallScheduleLayer/OverridePresentation";
+import OverrideScopePill from "../OnCallScheduleLayer/OverrideScopePill";
 import { notifyScheduleUserOverridesChanged } from "../OnCallScheduleLayer/ScheduleOverrides";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
@@ -44,6 +56,7 @@ import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDut
 import User from "Common/Models/DatabaseModels/User";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
+import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -51,32 +64,40 @@ import OneUptimeDate from "Common/Types/Date";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  USER_OVERRIDE_COVER_ENDS_AT_PARAM,
+  USER_OVERRIDE_COVER_STARTS_AT_PARAM,
+  UserOverrideCoverWindow,
+  hasUserOverrideCoverParams,
+  readUserOverrideCoverRequest,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideCoverRequest";
 import UserOverrideEdit, {
   USER_OVERRIDE_ENDED_REFUSAL,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import UserOverrideOverlap, {
   UserOverrideOverlapNote,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import { UserOverrideScope } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import ActionButtonSchema, {
   RowActionConfirmation,
 } from "Common/UI/Components/ActionButton/ActionButtonSchema";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import Dropdown, {
-  DropdownOption,
-  DropdownValue,
-} from "Common/UI/Components/Dropdown/Dropdown";
-import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
+import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteConsequences";
+import FilterButtons, {
+  FilterButtonOption,
+} from "Common/UI/Components/FilterButtons/FilterButtons";
 import Icon from "Common/UI/Components/Icon/Icon";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Table from "Common/UI/Components/Table/Table";
+import { getFilteredEmptyStateProps } from "Common/UI/Components/Table/TableEmptyStateBuilders";
 import { getTableHeaderButtons } from "Common/UI/Components/Table/TableHeaderControls";
 import Columns from "Common/UI/Components/Table/Types/Columns";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, {
   ModelAction,
   PermissionGateResult,
@@ -93,17 +114,23 @@ import React, {
 } from "react";
 
 /*
- * SCHEDULE OVERRIDES TAB (issue #11675).
+ * SCHEDULE OVERRIDES TAB (issues #11675 and #16273).
  *
- * Shows every override affecting a schedule — both global overrides ("All
- * policies") and policy-scoped overrides ("This policy") for the on-call
- * policies that escalate to this schedule — in one place on the schedule's
- * own side menu, with scope filtering, clear scope badges, and the ability
- * to add, edit, end early, or delete overrides right from the schedule.
+ * Every override that changes who is on call for a schedule, in one place on
+ * the schedule's own side menu: its own ("This schedule"), those of each
+ * on-call policy that escalates here, and the global ones ("All policies").
+ * Each row says what it applies to and which other schedules it changes, so
+ * nobody ends one here that Primary was counting on.
+ *
+ * One added here is for this schedule, unless whoever adds it picks another
+ * under "Applies to" (ScheduleOverrideFormModal). "Get cover" on an upcoming
+ * shift, and the links in hand-off notices and shift reminders, open this
+ * page with the shift's window in its address: Add User Override opens on
+ * that window, with you away (UserOverrideCoverRequest).
  */
 
-export const SCOPE_FILTER_ALL: string = "__all_affecting__";
-export const SCOPE_FILTER_GLOBAL: string = "__all_policies__";
+// The filter's first choice; the others are a scope's own value (ScheduleOverrideScopes).
+export const SCOPE_FILTER_ALL: string = "All";
 
 export interface ComponentProps {
   onCallDutyPolicyScheduleId: ObjectID;
@@ -111,7 +138,11 @@ export interface ComponentProps {
 }
 
 type ScheduleOverrideDialog =
-  | { kind: "add" }
+  | {
+      kind: "add";
+      // A Get cover link's window, which Add opens on.
+      initialTimes?: UserOverrideCoverWindow | undefined;
+    }
   | { kind: "edit"; target: UserOverrideEditTarget };
 
 const DEFAULT_ITEMS_ON_PAGE: number = 10;
@@ -124,6 +155,7 @@ const OVERRIDE_TABLE_SELECT: Select<OnCallDutyPolicyUserOverride> = {
   overrideUserId: true,
   routeAlertsToUserId: true,
   onCallDutyPolicyId: true,
+  onCallDutyPolicyScheduleId: true,
   onCallDutyPolicy: {
     _id: true,
     name: true,
@@ -155,9 +187,6 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
   const [attachedPolicies, setAttachedPolicies] = useState<
     Array<UserOverridePolicy>
   >([]);
-  const [creatablePolicies, setCreatablePolicies] = useState<
-    Array<UserOverridePolicy>
-  >([]);
   const [scheduleUserIds, setScheduleUserIds] = useState<Set<string>>(
     new Set<string>(),
   );
@@ -176,8 +205,48 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
   const [refreshCount, setRefreshCount] = useState<number>(0);
 
   const [dialog, setDialog] = useState<ScheduleOverrideDialog | null>(null);
-  // Scope picked inside the Add Override modal: "" means All policies (global), else a policyId.
-  const [createScopePolicyId, setCreateScopePolicyId] = useState<string>("");
+
+  // Where the reader may add an override from this schedule, and why not.
+  const addable: ScheduleOverrideScopes = useScheduleOverrideScopes(
+    props.onCallDutyPolicyScheduleId.toString(),
+  );
+
+  /*
+   * The window a "Get cover" link asks to cover, read once as the page
+   * opens, until Add User Override has opened on it. The address is cleaned
+   * at once, so a reload does not open the dialog again.
+   */
+  const [coverRequest, setCoverRequest] =
+    useState<UserOverrideCoverWindow | null>(() => {
+      return readUserOverrideCoverRequest({
+        getParam: (name: string): string | null => {
+          return Navigation.getQueryStringByName(name);
+        },
+        now: OneUptimeDate.getCurrentDate(),
+      });
+    });
+
+  useEffect(() => {
+    if (
+      hasUserOverrideCoverParams((name: string): string | null => {
+        return Navigation.getQueryStringByName(name);
+      })
+    ) {
+      Navigation.setQueryString({
+        [USER_OVERRIDE_COVER_STARTS_AT_PARAM]: null,
+        [USER_OVERRIDE_COVER_ENDS_AT_PARAM]: null,
+      });
+    }
+  }, []);
+
+  const isAddable: boolean = addable.scopes.length > 0;
+
+  useEffect(() => {
+    if (coverRequest && isAddable) {
+      setDialog({ kind: "add", initialTimes: coverRequest });
+      setCoverRequest(null);
+    }
+  }, [coverRequest, isAddable]);
 
   const createGate: PermissionGateResult = PermissionGate.check(
     new OnCallDutyPolicyUserOverride(),
@@ -192,9 +261,6 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     ModelAction.Delete,
   );
 
-  const globalAddLock: string | null = getGlobalUserOverrideLock(
-    ModelAction.Create,
-  );
   const globalEditLock: string | null = getGlobalUserOverrideLock(
     ModelAction.Update,
   );
@@ -202,13 +268,13 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     ModelAction.Delete,
   );
 
-  // Team limits for global and policy-scoped overrides.
+  // Team limits: a global override, and one on a schedule or a policy, are reached by different grants.
   const globalUpdateTeamLimit: UserOverrideTeamLimit | null =
     getUserOverrideTeamLimit({
       action: ModelAction.Update,
       isGlobal: true,
     });
-  const policyUpdateTeamLimit: UserOverrideTeamLimit | null =
+  const scopedUpdateTeamLimit: UserOverrideTeamLimit | null =
     getUserOverrideTeamLimit({
       action: ModelAction.Update,
       isGlobal: false,
@@ -218,7 +284,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       action: ModelAction.Delete,
       isGlobal: true,
     });
-  const policyDeleteTeamLimit: UserOverrideTeamLimit | null =
+  const scopedDeleteTeamLimit: UserOverrideTeamLimit | null =
     getUserOverrideTeamLimit({
       action: ModelAction.Delete,
       isGlobal: false,
@@ -227,23 +293,29 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
   const allTeamIds: Array<string> | null = useMemo(() => {
     const ids: Set<string> = new Set<string>([
       ...(globalUpdateTeamLimit?.teamIds || []),
-      ...(policyUpdateTeamLimit?.teamIds || []),
+      ...(scopedUpdateTeamLimit?.teamIds || []),
       ...(globalDeleteTeamLimit?.teamIds || []),
-      ...(policyDeleteTeamLimit?.teamIds || []),
+      ...(scopedDeleteTeamLimit?.teamIds || []),
     ]);
 
     return ids.size > 0 ? Array.from(ids).sort() : null;
   }, [
     globalUpdateTeamLimit,
-    policyUpdateTeamLimit,
+    scopedUpdateTeamLimit,
     globalDeleteTeamLimit,
-    policyDeleteTeamLimit,
+    scopedDeleteTeamLimit,
   ]);
 
   const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
     teamIds: allTeamIds,
     withMembers: true,
   });
+
+  const isGlobalRow: (item: OnCallDutyPolicyUserOverride) => boolean = (
+    item: OnCallDutyPolicyUserOverride,
+  ): boolean => {
+    return getSavedOverrideScopeKey(item) === UserOverrideScope.Global;
+  };
 
   const getTeamLock: (
     item: OnCallDutyPolicyUserOverride,
@@ -252,15 +324,15 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     item: OnCallDutyPolicyUserOverride,
     action: ModelAction.Update | ModelAction.Delete,
   ): string | null => {
-    const isGlobalRow: boolean = !item.onCallDutyPolicyId;
+    const isGlobal: boolean = isGlobalRow(item);
     const limit: UserOverrideTeamLimit | null =
       action === ModelAction.Update
-        ? isGlobalRow
+        ? isGlobal
           ? globalUpdateTeamLimit
-          : policyUpdateTeamLimit
-        : isGlobalRow
+          : scopedUpdateTeamLimit
+        : isGlobal
           ? globalDeleteTeamLimit
-          : policyDeleteTeamLimit;
+          : scopedDeleteTeamLimit;
 
     return getUserOverrideTeamLock({
       action: action,
@@ -286,8 +358,28 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       setIsLoading(true);
       setError("");
 
+      const readOverrides: (
+        query: Query<OnCallDutyPolicyUserOverride>,
+      ) => Promise<Array<OnCallDutyPolicyUserOverride>> = async (
+        query: Query<OnCallDutyPolicyUserOverride>,
+      ): Promise<Array<OnCallDutyPolicyUserOverride>> => {
+        const result: ListResult<OnCallDutyPolicyUserOverride> =
+          await ModelAPI.getList<OnCallDutyPolicyUserOverride>({
+            modelType: OnCallDutyPolicyUserOverride,
+            query: { projectId: props.projectId, ...query },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: OVERRIDE_TABLE_SELECT,
+            sort: {
+              startsAt: SortOrder.Descending,
+            },
+          });
+
+        return result.data;
+      };
+
       try {
-        const [schedule, policies, layerUsersResult, globalOverridesResult] =
+        const [schedule, policies, layerUsersResult, own, global] =
           await Promise.all([
             ModelAPI.getItem<OnCallDutyPolicySchedule>({
               modelType: OnCallDutyPolicySchedule,
@@ -310,90 +402,28 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
               },
               sort: {},
             }),
-            ModelAPI.getList<OnCallDutyPolicyUserOverride>({
-              modelType: OnCallDutyPolicyUserOverride,
-              query: {
-                projectId: props.projectId,
-                onCallDutyPolicyId: new IsNull(),
-              },
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              select: OVERRIDE_TABLE_SELECT,
-              sort: {
-                startsAt: SortOrder.Descending,
-              },
+            readOverrides({
+              onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
+            }),
+            readOverrides({
+              onCallDutyPolicyId: new IsNull(),
+              onCallDutyPolicyScheduleId: new IsNull(),
             }),
           ]);
 
-        let policyOverrides: Array<OnCallDutyPolicyUserOverride> = [];
-        let offeredPolicies: Array<UserOverridePolicy> = policies;
-
-        if (policies.length > 0) {
-          const policyIds: Array<ObjectID> = policies.map(
-            (policy: UserOverridePolicy): ObjectID => {
-              return new ObjectID(policy.id);
-            },
-          );
-
-          const [policyOverridesResult, addAccess] = await Promise.all([
-            ModelAPI.getList<OnCallDutyPolicyUserOverride>({
-              modelType: OnCallDutyPolicyUserOverride,
-              query: {
-                projectId: props.projectId,
-                onCallDutyPolicyId: new Includes(policyIds),
-              },
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              select: OVERRIDE_TABLE_SELECT,
-              sort: {
-                startsAt: SortOrder.Descending,
-              },
-            }),
-            globalAddLock
-              ? fetchUserOverrideAddAccess({
-                  projectId: props.projectId.toString(),
-                  onCallDutyPolicyIds: policies.map(
-                    (policy: UserOverridePolicy): string => {
-                      return policy.id;
-                    },
-                  ),
-                }).catch(() => {
-                  return null;
-                })
-              : Promise.resolve(null),
-          ]);
-
-          policyOverrides = policyOverridesResult.data;
-
-          if (globalAddLock) {
-            offeredPolicies = addAccess
-              ? getPoliciesToOffer({
-                  policies: policies,
-                  access: addAccess,
-                })
-              : [];
-          }
-        } else if (globalAddLock) {
-          offeredPolicies = [];
-        }
+        const ofPolicies: Array<OnCallDutyPolicyUserOverride> =
+          policies.length > 0
+            ? await readOverrides({
+                onCallDutyPolicyId: new Includes(
+                  policies.map((policy: UserOverridePolicy): ObjectID => {
+                    return new ObjectID(policy.id);
+                  }),
+                ),
+              })
+            : [];
 
         if (!isCurrent) {
           return;
-        }
-
-        const mergedById: Map<string, OnCallDutyPolicyUserOverride> = new Map<
-          string,
-          OnCallDutyPolicyUserOverride
-        >();
-
-        for (const item of [
-          ...globalOverridesResult.data,
-          ...policyOverrides,
-        ]) {
-          const id: string = item._id?.toString() || "";
-          if (id && !mergedById.has(id)) {
-            mergedById.set(id, item);
-          }
         }
 
         const userIds: Set<string> = new Set<string>();
@@ -406,9 +436,8 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
 
         setScheduleTimezone(schedule?.timezone?.toString() || undefined);
         setAttachedPolicies(policies);
-        setCreatablePolicies(offeredPolicies);
         setScheduleUserIds(userIds);
-        setOverrides(Array.from(mergedById.values()));
+        setOverrides([...own, ...global, ...ofPolicies]);
       } catch (err) {
         if (!isCurrent) {
           return;
@@ -430,7 +459,6 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     props.onCallDutyPolicyScheduleId.toString(),
     props.projectId.toString(),
     refreshCount,
-    globalAddLock,
   ]);
 
   const policyNameById: Map<string, string> = useMemo(() => {
@@ -441,70 +469,28 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     return map;
   }, [attachedPolicies]);
 
-  // Compute overlap notes among active/upcoming overrides in the same scope.
+  // Two of one person that overlap in one scope, now or later: saved before the rule.
   const overlapNotes: Map<
     string,
     UserOverrideOverlapNote<ReadUserOverride>
   > = useMemo(() => {
-    const now: Date = OneUptimeDate.getCurrentDate();
-    const notes: Map<
-      string,
-      UserOverrideOverlapNote<ReadUserOverride>
-    > = new Map<string, UserOverrideOverlapNote<ReadUserOverride>>();
-
-    // Group active/upcoming overrides by scope ("" for global, policyId for policy).
-    const byScope: Map<string, Array<ReadUserOverride>> = new Map<
-      string,
-      Array<ReadUserOverride>
-    >();
-
-    for (const item of overrides) {
-      if (!item.startsAt || !item.endsAt) {
-        continue;
-      }
-
-      const endsAt: Date = OneUptimeDate.fromString(item.endsAt);
-      if (endsAt.getTime() <= now.getTime()) {
-        continue;
-      }
-
-      const scopeKey: string = (
-        item.onCallDutyPolicyId?.toString() || ""
-      ).toLowerCase();
-
-      const list: Array<ReadUserOverride> = byScope.get(scopeKey) || [];
-      list.push(toReadUserOverride(item));
-      byScope.set(scopeKey, list);
-    }
-
-    for (const scopeList of byScope.values()) {
-      const scopeNotes: Map<
-        string,
-        UserOverrideOverlapNote<ReadUserOverride>
-      > = UserOverrideOverlap.getOverlapNotes(scopeList, now);
-
-      for (const [id, note] of scopeNotes.entries()) {
-        notes.set(id, note);
-      }
-    }
-
-    return notes;
+    return UserOverrideOverlap.getOverlapNotes(
+      overrides
+        .filter((item: OnCallDutyPolicyUserOverride): boolean => {
+          return Boolean(item.startsAt && item.endsAt);
+        })
+        .map(toReadUserOverride),
+      OneUptimeDate.getCurrentDate(),
+    );
   }, [overrides]);
 
   // Filter and sort overrides for display.
   const filteredOverrides: Array<OnCallDutyPolicyUserOverride> = useMemo(() => {
     const filtered: Array<OnCallDutyPolicyUserOverride> = overrides.filter(
       (item: OnCallDutyPolicyUserOverride): boolean => {
-        const itemPolicyId: string = item.onCallDutyPolicyId?.toString() || "";
-
-        if (scopeFilter === SCOPE_FILTER_GLOBAL && itemPolicyId) {
-          return false;
-        }
-
         if (
           scopeFilter !== SCOPE_FILTER_ALL &&
-          scopeFilter !== SCOPE_FILTER_GLOBAL &&
-          itemPolicyId.toLowerCase() !== scopeFilter.toLowerCase()
+          scopeFilter !== getSavedOverrideScopeKey(item)
         ) {
           return false;
         }
@@ -572,81 +558,36 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     });
   };
 
-  // Scope options available when creating a new override from this schedule.
-  const createScopeOptions: Array<DropdownOption> = useMemo(() => {
-    const options: Array<DropdownOption> = [];
+  const filterBy: (scopeKey: string) => void = (scopeKey: string): void => {
+    setScopeFilter(scopeKey);
+    setCurrentPage(1);
+  };
 
-    if (!globalAddLock) {
-      options.push({
-        label: translator.translateText("All policies") || "All policies",
-        value: "",
+  const showEveryOverride: () => void = (): void => {
+    setOnlyScheduleUsers(false);
+    filterBy(SCOPE_FILTER_ALL);
+  };
+
+  const scopeFilters: Array<FilterButtonOption> = [
+    { label: "All", value: SCOPE_FILTER_ALL },
+    {
+      label: SCHEDULE_OVERRIDE_THIS_SCHEDULE_LABEL,
+      value: UserOverrideScope.Schedule,
+    },
+    {
+      label: SCHEDULE_OVERRIDE_ALL_POLICIES_LABEL,
+      value: UserOverrideScope.Global,
+    },
+    ...attachedPolicies.map((policy: UserOverridePolicy): FilterButtonOption => {
+      return {
+        label: policy.name,
+        value: policy.id.toLowerCase(),
         isUserContent: true,
-      });
-    }
-
-    for (const policy of creatablePolicies) {
-      const label: string =
-        attachedPolicies.length === 1
-          ? translator.translateTemplate("This policy ({{name}})", {
-              name: policy.name,
-            })
-          : translator.translateTemplate("This policy: {{name}}", {
-              name: policy.name,
-            });
-
-      options.push({
-        label: label,
-        value: policy.id,
-        isUserContent: true,
-      });
-    }
-
-    return options;
-  }, [globalAddLock, creatablePolicies, attachedPolicies.length, translator]);
-
-  const createDisabledReason: string | undefined = useMemo(() => {
-    if (!createGate.isAllowed) {
-      return createGate.disabledReason;
-    }
-
-    if (createScopeOptions.length === 0) {
-      return globalAddLock || undefined;
-    }
-
-    return undefined;
-  }, [createGate, createScopeOptions.length, globalAddLock]);
+      };
+    }),
+  ];
 
   const openAddDialog: () => void = (): void => {
-    if (createDisabledReason) {
-      return;
-    }
-
-    // Prefer the currently selected policy filter if permitted, else the single attached policy, else first available option.
-    const availableValues: Set<string> = new Set<string>(
-      createScopeOptions.map((option: DropdownOption): string => {
-        return option.value.toString();
-      }),
-    );
-
-    if (
-      scopeFilter !== SCOPE_FILTER_ALL &&
-      scopeFilter !== SCOPE_FILTER_GLOBAL &&
-      availableValues.has(scopeFilter)
-    ) {
-      setCreateScopePolicyId(scopeFilter);
-    } else if (scopeFilter === SCOPE_FILTER_GLOBAL && availableValues.has("")) {
-      setCreateScopePolicyId("");
-    } else if (
-      attachedPolicies.length === 1 &&
-      availableValues.has(attachedPolicies[0]!.id)
-    ) {
-      setCreateScopePolicyId(attachedPolicies[0]!.id);
-    } else if (createScopeOptions[0]) {
-      setCreateScopePolicyId(createScopeOptions[0].value.toString());
-    } else {
-      setCreateScopePolicyId("");
-    }
-
     setDialog({ kind: "add" });
   };
 
@@ -656,44 +597,23 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     return user?.name?.toString() || user?.email?.toString() || "";
   };
 
+  const describeScope: (
+    item: OnCallDutyPolicyUserOverride,
+  ) => OverrideScopeDescription = (
+    item: OnCallDutyPolicyUserOverride,
+  ): OverrideScopeDescription => {
+    const policyId: string = item.onCallDutyPolicyId?.toString() || "";
+
+    return describeOverrideScope({
+      onCallDutyPolicyId: policyId,
+      onCallDutyPolicyScheduleId: item.onCallDutyPolicyScheduleId?.toString(),
+      policyName:
+        item.onCallDutyPolicy?.name?.toString() ||
+        policyNameById.get(policyId.toLowerCase()),
+    });
+  };
+
   const columns: Columns<OnCallDutyPolicyUserOverride> = [
-    {
-      key: "onCallDutyPolicyId",
-      title: "Scope",
-      type: FieldType.Element,
-      disableSort: true,
-      getElement: (item: OnCallDutyPolicyUserOverride): ReactElement => {
-        const policyId: string = item.onCallDutyPolicyId?.toString() || "";
-
-        if (!policyId) {
-          return (
-            <Pill
-              text="All policies"
-              tone={PillTone.Neutral}
-              dataTestId="schedule-override-scope-all"
-            />
-          );
-        }
-
-        const policyName: string =
-          item.onCallDutyPolicy?.name?.toString() ||
-          policyNameById.get(policyId.toLowerCase()) ||
-          "";
-
-        return (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Pill
-              text="This policy"
-              tone={PillTone.Info}
-              dataTestId="schedule-override-scope-policy"
-            />
-            {policyName && (
-              <span className="text-xs text-gray-500">{policyName}</span>
-            )}
-          </div>
-        );
-      },
-    },
     {
       key: "overrideUser",
       title: "Away",
@@ -768,6 +688,22 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       },
     },
     {
+      key: "onCallDutyPolicyId",
+      title: "Applies to",
+      type: FieldType.Element,
+      disableSort: true,
+      getElement: (item: OnCallDutyPolicyUserOverride): ReactElement => {
+        const scope: OverrideScopeDescription = describeScope(item);
+
+        return (
+          <div className="flex min-w-0 flex-col items-start gap-1">
+            <OverrideScopePill scope={scope} />
+            <span className="text-xs text-gray-500">{scope.reach}</span>
+          </div>
+        );
+      },
+    },
+    {
       key: "startsAt",
       title: "Starts",
       type: FieldType.DateTime,
@@ -792,9 +728,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       getDisabledReason: (
         item: OnCallDutyPolicyUserOverride,
       ): string | undefined => {
-        const isGlobalRow: boolean = !item.onCallDutyPolicyId;
-
-        if (isGlobalRow && globalEditLock) {
+        if (globalEditLock && isGlobalRow(item)) {
           return globalEditLock;
         }
 
@@ -848,9 +782,8 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       getDisabledReason: (
         item: OnCallDutyPolicyUserOverride,
       ): string | undefined => {
-        const isGlobalRow: boolean = !item.onCallDutyPolicyId;
         return (
-          (isGlobalRow ? globalEditLock : null) ||
+          (isGlobalRow(item) ? globalEditLock : null) ||
           getTeamLock(item, ModelAction.Update) ||
           undefined
         );
@@ -915,23 +848,33 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       getDisabledReason: (
         item: OnCallDutyPolicyUserOverride,
       ): string | undefined => {
-        const isGlobalRow: boolean = !item.onCallDutyPolicyId;
         return (
-          (isGlobalRow ? globalDeleteLock : null) ||
+          (isGlobalRow(item) ? globalDeleteLock : null) ||
           getTeamLock(item, ModelAction.Delete) ||
           undefined
         );
       },
-      getConfirmation: (): RowActionConfirmation => {
+      // Whose override it is, and what else stops being covered with it.
+      getConfirmation: (
+        item: OnCallDutyPolicyUserOverride,
+      ): RowActionConfirmation => {
         return {
-          title:
-            translator.translateText("Delete override?") || "Delete override?",
-          description:
-            translator.translateText(
+          title: translator.translateTemplate(
+            "Delete the override for {{name}}?",
+            {
+              name:
+                nameOf(item.overrideUser) ||
+                translator.translateText(USER_OVERRIDE_SOMEONE_ELSE) ||
+                USER_OVERRIDE_SOMEONE_ELSE,
+            },
+          ),
+          description: joinSentences([
+            describeScope(item).detail,
+            translator.translateTemplate(
               "This removes the override immediately and returns on-call routing to the rotation.",
-            ) ||
-            "This removes the override immediately and returns on-call routing to the rotation.",
-          submitButtonText: translator.translateText("Delete") || "Delete",
+            ),
+          ]),
+          submitButtonText: "Delete",
           submitButtonType: ButtonStyleType.DANGER,
         };
       },
@@ -965,6 +908,15 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
     });
   }
 
+  // The table draws a row's buttons in the column of this type, or not at all.
+  if (actionButtons.length > 0) {
+    columns.push({
+      key: "_id",
+      title: "Actions",
+      type: FieldType.Actions,
+    });
+  }
+
   const cardButtons: Array<CardButtonSchema> = [
     {
       title: "",
@@ -981,122 +933,57 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
       title: "Add Override",
       icon: IconProp.Add,
       buttonStyle: ButtonStyleType.PRIMARY,
-      disabled: Boolean(createDisabledReason),
-      tooltip: createDisabledReason,
+      disabled: !isAddable,
+      tooltip: addable.lockedReason || undefined,
       onClick: openAddDialog,
     });
   }
 
-  const selectedCreateScopeOption: DropdownOption | undefined =
-    createScopeOptions.find((option: DropdownOption): boolean => {
-      return option.value.toString() === createScopePolicyId;
-    });
+  // Added or edited: this list, and every card that shows them, reads them again.
+  const onSaved: () => void = (): void => {
+    setDialog(null);
+    notifyScheduleUserOverridesChanged();
+    refresh();
+  };
 
-  const addModalScopePicker: ReactElement | undefined =
-    dialog?.kind === "add" && createScopeOptions.length > 0 ? (
-      <div className="mb-4" data-testid="schedule-override-scope-picker">
-        <FieldLabelElement
-          title="Scope"
-          description={
-            attachedPolicies.length > 0
-              ? "Choose whether this override applies only to a policy using this schedule or to all policies."
-              : "No on-call policies use this schedule yet, so this override applies to all policies."
-          }
-          required={true}
-        />
-        <Dropdown
-          options={createScopeOptions}
-          value={selectedCreateScopeOption}
-          onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
-            if (value !== null && !Array.isArray(value)) {
-              setCreateScopePolicyId(value.toString());
-            }
-          }}
-        />
-      </div>
-    ) : undefined;
+  const onEditOverride: (target: UserOverrideEditTarget) => void = (
+    target: UserOverrideEditTarget,
+  ): void => {
+    setDialog({ kind: "edit", target: target });
+  };
+
+  const hidesEveryOverride: boolean =
+    overrides.length > 0 && filteredOverrides.length === 0;
 
   return (
     <React.Fragment>
+      {coverRequest && !isAddable && !addable.isAsking && (
+        <Alert
+          type={AlertType.INFO}
+          dataTestId="schedule-override-cover-locked"
+          title={addable.lockedReason || ""}
+        />
+      )}
       <Card
         title="Overrides"
-        description="Temporary cover when someone is away. Shows overrides that affect this schedule across all policies or specific policies that use it."
+        description="Temporary cover when someone is away. An override for this schedule changes only who is on call here; the others can change other schedules too."
         buttons={getTableHeaderButtons(cardButtons)}
       >
-        {/* Scope filter bar */}
-        <div
-          className="mb-4 flex flex-wrap items-center justify-between gap-3"
-          data-testid="schedule-overrides-filter-bar"
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            {attachedPolicies.length > 0 && (
-              <button
-                type="button"
-                data-testid="schedule-overrides-filter-all"
-                onClick={() => {
-                  setScopeFilter(SCOPE_FILTER_ALL);
-                  setCurrentPage(1);
-                }}
-                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  scopeFilter === SCOPE_FILTER_ALL
-                    ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                    : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-                }`}
-              >
-                {translator.translateText("All affecting this schedule")}
-              </button>
-            )}
+        {overrides.length > 0 ? (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-3"
+            data-testid="schedule-overrides-filter-bar"
+          >
+            <FilterButtons
+              className="flex-wrap"
+              ariaLabel="Applies to"
+              dataTestId="schedule-overrides-filter"
+              options={scopeFilters}
+              selectedValue={scopeFilter}
+              onSelect={filterBy}
+            />
 
-            <button
-              type="button"
-              data-testid="schedule-overrides-filter-global"
-              onClick={() => {
-                setScopeFilter(SCOPE_FILTER_GLOBAL);
-                setCurrentPage(1);
-              }}
-              className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                scopeFilter === SCOPE_FILTER_GLOBAL ||
-                attachedPolicies.length === 0
-                  ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                  : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-              }`}
-            >
-              {translator.translateText("All policies")}
-            </button>
-
-            {attachedPolicies.map((policy: UserOverridePolicy) => {
-              const isSelected: boolean =
-                scopeFilter.toLowerCase() === policy.id.toLowerCase();
-              const label: string =
-                attachedPolicies.length === 1
-                  ? translator.translateTemplate("This policy ({{name}})", {
-                      name: policy.name,
-                    })
-                  : policy.name;
-
-              return (
-                <button
-                  key={policy.id}
-                  type="button"
-                  data-testid={`schedule-overrides-filter-policy-${policy.id}`}
-                  onClick={() => {
-                    setScopeFilter(policy.id);
-                    setCurrentPage(1);
-                  }}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                    isSelected
-                      ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                      : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-
-          {scheduleUserIds.size > 0 && (
-            <div className="flex items-center gap-2">
+            {scheduleUserIds.size > 0 && (
               <Toggle
                 value={onlyScheduleUsers}
                 title="Only people on this schedule"
@@ -1106,9 +993,11 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
                 }}
                 dataTestId="schedule-overrides-only-schedule-users"
               />
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        ) : (
+          <></>
+        )}
 
         <Table<OnCallDutyPolicyUserOverride>
           id="schedule-overrides-table"
@@ -1118,9 +1007,17 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
           error={error}
           singularLabel="Override"
           pluralLabel="Overrides"
+          emptyStateProps={
+            hidesEveryOverride
+              ? getFilteredEmptyStateProps({
+                  title: "No overrides match the current filters.",
+                  onClear: showEveryOverride,
+                })
+              : undefined
+          }
           noItemsMessage="No overrides yet."
           noItemsAction={
-            createGate.isAllowed && !createDisabledReason ? (
+            isAddable ? (
               <Button
                 title="Add Override"
                 icon={IconProp.Add}
@@ -1151,32 +1048,37 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
         />
       </Card>
 
-      {dialog && (
-        <UserOverrideFormModal
-          key={
-            dialog.kind === "edit"
-              ? `edit-${dialog.target.id}`
-              : `add-${createScopePolicyId || "global"}`
-          }
-          overrideToEdit={dialog.kind === "edit" ? dialog.target : undefined}
-          onCallDutyPolicyId={
-            dialog.kind === "add" && createScopePolicyId
-              ? new ObjectID(createScopePolicyId)
-              : undefined
-          }
+      {dialog?.kind === "add" && (
+        <ScheduleOverrideFormModal
+          onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+          scopes={addable.scopes}
+          initialTimes={dialog.initialTimes}
           timezone={scheduleTimezone}
-          beforeFormElement={addModalScopePicker}
           onClose={() => {
             setDialog(null);
           }}
-          onSaved={() => {
+          onSaved={(scope: ScheduleOverrideScope) => {
+            // A filter that would hide the one just added goes.
+            if (scopeFilter !== getScheduleOverrideScopeKey(scope)) {
+              filterBy(SCOPE_FILTER_ALL);
+            }
+
+            onSaved();
+          }}
+          onEditOverride={onEditOverride}
+        />
+      )}
+
+      {dialog?.kind === "edit" && (
+        <UserOverrideFormModal
+          key={dialog.target.id}
+          overrideToEdit={dialog.target}
+          timezone={scheduleTimezone}
+          onClose={() => {
             setDialog(null);
-            notifyScheduleUserOverridesChanged();
-            refresh();
           }}
-          onEditOverride={(target: UserOverrideEditTarget) => {
-            setDialog({ kind: "edit", target: target });
-          }}
+          onSaved={onSaved}
+          onEditOverride={onEditOverride}
         />
       )}
     </React.Fragment>

@@ -47,17 +47,9 @@ import SkipLayerUserModal from "./SkipLayerUserModal";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
 } from "../UserOverrides/UserOverrideFormModal";
-import {
-  GlobalUserOverrideShortcut,
-  GlobalUserOverrideShortcutKind,
-  getGlobalUserOverrideShortcut,
-} from "../UserOverrides/GlobalUserOverrideLock";
-import {
-  UserOverridePolicy,
-  fetchSchedulePolicies,
-  fetchUserOverrideAddAccess,
-  getPoliciesToOffer,
-} from "../UserOverrides/UserOverridePolicies";
+import useScheduleOverrideScopes, {
+  ScheduleOverrideScopes,
+} from "../UserOverrides/UseScheduleOverrideScopes";
 import {
   UserOverrideTeamLimit,
   getUserOverrideTeamAwayLock,
@@ -337,101 +329,30 @@ const Layers: FunctionComponent<ComponentProps> = (
     React.useState<UserOverrideEditTarget | null>(null);
 
   /*
-   * What "Skip until..." adds for the reader (GlobalUserOverrideLock). The
-   * skip applies to every on-call policy, so it takes a permission to add
-   * overrides over the whole project. Read on every render: the snapshot
-   * can land after the page first draws.
+   * Where the reader may add a "Skip until..." - and the final schedule's
+   * "Override this shift" - this schedule first (ScheduleOverrideScopes), and
+   * why nowhere: they may add no override at all, or their permission covers
+   * only some schedules and policies, and the server allows neither this
+   * schedule nor a policy that uses it - or has not answered yet. Locked,
+   * each row's button stays where it is, says why, and the dialog never opens.
    */
-  const skipShortcut: GlobalUserOverrideShortcut =
-    getGlobalUserOverrideShortcut();
-
-  const isSkipOnSomePolicies: boolean =
-    skipShortcut.kind === GlobalUserOverrideShortcutKind.SomePolicies;
-
-  /*
-   * For a reader whose permission covers only some policies: the policies
-   * that page through this schedule which the server says they may cover
-   * (UserOverridePolicies) - the skip is added on those, one override on
-   * each - or null until it has answered.
-   */
-  const [skipPolicies, setSkipPolicies] =
-    React.useState<Array<UserOverridePolicy> | null>(null);
-
-  useEffect(() => {
-    if (!isSkipOnSomePolicies) {
-      return;
-    }
-
-    let isCurrent: boolean = true;
-
-    const askServer: () => Promise<
-      Array<UserOverridePolicy>
-    > = async (): Promise<Array<UserOverridePolicy>> => {
-      const policies: Array<UserOverridePolicy> = await fetchSchedulePolicies(
-        props.onCallDutyPolicyScheduleId,
-      );
-
-      if (policies.length === 0) {
-        return [];
-      }
-
-      return getPoliciesToOffer({
-        policies: policies,
-        access: await fetchUserOverrideAddAccess({
-          projectId: props.projectId.toString(),
-          onCallDutyPolicyIds: policies.map(
-            (policy: UserOverridePolicy): string => {
-              return policy.id;
-            },
-          ),
-        }),
-      });
-    };
-
-    askServer()
-      .then((policies: Array<UserOverridePolicy>) => {
-        if (isCurrent) {
-          setSkipPolicies(policies);
-        }
-      })
-      .catch(() => {
-        // Not knowing which, it offers none: the button stays locked.
-        if (isCurrent) {
-          setSkipPolicies([]);
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [isSkipOnSomePolicies, props.onCallDutyPolicyScheduleId.toString()]);
-
-  /*
-   * Why "Skip until..." is locked for the reader, or null: they may add no
-   * override at all, or their permission covers only some policies and
-   * the server allows none of this schedule's - or has not answered yet.
-   * Locked, each row's button stays where it is, says why, and the dialog
-   * never opens.
-   */
-  let skipLockedReason: string | null = skipShortcut.reason;
-
-  if (isSkipOnSomePolicies && skipPolicies && skipPolicies.length > 0) {
-    skipLockedReason = null;
-  }
+  const addable: ScheduleOverrideScopes = useScheduleOverrideScopes(
+    props.onCallDutyPolicyScheduleId.toString(),
+  );
 
   /*
    * For a reader who manages the user overrides of their own teams' people
    * only (Manage On-Call Policy User Overrides for Own Team, issue #9884):
    * the server refuses a skip for anybody outside those teams, so "Skip
    * until..." is locked beside each of them, saying why, and stays as it
-   * is beside their teammates (UserOverrideTeamLimit). Asked as the skip
-   * would be added - a global override, or one on each policy offered.
-   * Until the teams' members are known nothing is locked for it: the
-   * server decides, and the dialog says so under "Who is away?".
+   * is beside their teammates (UserOverrideTeamLimit). Asked as the dialog
+   * opens, on this schedule. Until the teams' members are known nothing is
+   * locked for it: the server decides, and the dialog says so under "Who is
+   * away?".
    */
   const skipTeamLimit: UserOverrideTeamLimit | null = getUserOverrideTeamLimit({
     action: ModelAction.Create,
-    isGlobal: !isSkipOnSomePolicies,
+    isGlobal: false,
   });
 
   const skipTeamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
@@ -444,7 +365,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     userId: string,
   ): string | null => {
     return (
-      skipLockedReason ||
+      addable.lockedReason ||
       getUserOverrideTeamAwayLock({
         limit: skipTeamLimit,
         memberIds: skipTeamPeople.memberIds,
@@ -1923,8 +1844,7 @@ const Layers: FunctionComponent<ComponentProps> = (
         calendarEndDate: windowEnd,
         layers: layerProps,
         overrides: overrideResolution.records,
-        currentOnCallDutyPolicyId:
-          overrideResolution.policyContextId || undefined,
+        ...overrideResolution.context,
       }).events,
     );
 
@@ -1972,7 +1892,7 @@ const Layers: FunctionComponent<ComponentProps> = (
     pagedTimezone,
     coversOnlyActiveHours,
     overrideResolution.records,
-    overrideResolution.policyContextId,
+    overrideResolution.context,
     holidayCalendars.holidaysByCalendar,
   ]);
 
@@ -2453,7 +2373,7 @@ const Layers: FunctionComponent<ComponentProps> = (
               timezone={scheduleTimezone}
               holidayCalendars={holidayCalendars}
               overrides={overrideResolution.records}
-              overridePolicyContextId={overrideResolution.policyContextId}
+              overrideContext={overrideResolution.context}
               overrideUserInfo={overrideResolution.userInfoById}
               index={index}
               total={keptLayerIds.length}
@@ -2558,6 +2478,7 @@ const Layers: FunctionComponent<ComponentProps> = (
               holidaysByCalendar={holidayCalendars.holidaysByCalendar}
               onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
               overridesRefreshKey={overrideRefreshKey}
+              overrideScopes={addable}
               coversOnlyActiveHours={coversOnlyActiveHours}
             />
           )}
@@ -2566,12 +2487,13 @@ const Layers: FunctionComponent<ComponentProps> = (
 
       {saveBarAndGuards()}
 
-      {personToSkip && !skipLockedReason && (
+      {personToSkip && (
         <SkipLayerUserModal
           userId={personToSkip.userId}
           name={personToSkip.name}
           nameById={scheduleUserNameById}
-          policies={isSkipOnSomePolicies ? skipPolicies || [] : undefined}
+          onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+          scopes={addable.scopes}
           onClose={() => {
             setPersonToSkip(null);
           }}
