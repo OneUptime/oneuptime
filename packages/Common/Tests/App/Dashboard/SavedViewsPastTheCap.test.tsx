@@ -31,6 +31,7 @@ import TelemetrySavedViewState from "../../../Types/Telemetry/TelemetrySavedView
 import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
+import { searchedWords } from "../../Helpers/SearchedWords";
 
 /*
  * AN EXPLORER'S SAVED VIEWS, PAST ITS FIRST 100 (#10646).
@@ -218,9 +219,7 @@ describe("an explorer's saved views past its first 100", () => {
       },
     );
 
-    expect((searched!.query["name"] as Search<string>).toString()).toBe(
-      "WB kiosk",
-    );
+    expect(searchedWords(searched!.query, "name")).toEqual(["WB", "kiosk"]);
 
     await act(async () => {
       fireEvent.click(late);
