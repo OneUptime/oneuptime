@@ -187,22 +187,30 @@ Bij een build zonder de entitlement toont iOS geen vraag en geen schakelaar, en 
 @tab Android
 Android kent geen goedkeuringsstap van de leverancier, maar het omzeilen van Niet storen verleent de gebruiker op een systeemscherm in plaats van via een vraag in de app. Wanneer iemand de instelling aanzet, opent de app voor diegene **Settings > Notifications > Do Not Disturb access** en controleert opnieuw bij terugkomst.
 
-Er spelen twee mechanismen, en ze dekken verschillende gevallen:
+In versies na 1.8.0 speelt de app een kritieke melding af als een **wekker**, op het wekkervolume van de telefoon. Of die te horen is, hangt af van hoe de telefoon is stilgezet:
 
-- Elk kritiek meldingskanaal – `oncall_critical` en dat van elk alarmgeluid – vraagt `bypassDnd` aan, wat Niet storen dekt en de hierboven beschreven toegang nodig heeft.
-- Dezelfde kanalen gebruiken de audiostroom **wekker**, die hoorbaar is op een telefoon waarvan de beltoon alleen gedempt is. Die helft heeft helemaal geen toestemming nodig.
+| De telefoon staat op | De meeste Android-telefoons | Samsung-telefoons |
+| --- | --- | --- |
+| Niet storen, of een modus die het aanzet | Klinkt | Klinkt, als de telefoon op Geluid staat |
+| Trillen of Stil | Klinkt | Blijft stil |
+| Niet storen dat ook wekkers dempt | Blijft mogelijk stil | Blijft mogelijk stil |
 
-Android bevriest de instellingen van een kanaal wanneer het kanaal voor het eerst wordt aangemaakt, dus ze kunnen niet worden gewijzigd door een app-update – alleen door een nieuwe kanaal-id uit te brengen.
+- **Samsung**: op Trillen en op Stil speelt de telefoon helemaal geen meldingsgeluid af, dus er klinkt geen enkele oproep. Laat hem voor een rustige nacht op Geluid staan en zet Niet storen aan, of een modus zoals Slapen.
+- **Niet storen** laat wekkers door, tenzij iemand ze daarin heeft uitgezet. Waar ze uit staan, klinkt een kritieke melding toch met de hierboven beschreven toegang, zolang de telefoon op Geluid staat en de modus geen eigen lijst met toegestane apps heeft.
+
+Het instellingenscherm van de app zegt wanneer iets op de telefoon een oproep stil zou houden, en wat u eraan doet. Tot en met versie 1.8.0 klinkt een kritieke melding alleen door Niet storen heen, en blijft die op Trillen en op Stil op elke telefoon stil.
+
+De server hoeft hiervoor niet te worden bijgewerkt. Die noemt net als voorheen het meldingskanaal `oncall_critical`, of dat van het gekozen alarm, en de app speelt de melding af op het wekkerkanaal dat ze daarvoor bijhoudt. Android bevriest het geluid van een kanaal wanneer het kanaal voor het eerst wordt aangemaakt, dus de update brengt nieuwe kanalen mee en behoudt het belang, de trilling en het geluid die iemand voor de oude had gekozen.
 :::
 
-Om te controleren of het werkt, stuurt u vanuit **Gebruikersinstellingen > Meldingsmethoden > Pushmeldingen** een testmelding naar het apparaat. Wanneer het apparaat kritieke meldingen heeft ingeschakeld, wordt ook de test als kritieke melding verstuurd – zet de telefoon dus eerst op stil, dan hoort u of een echte melding u zou bereiken. Dezelfde lijst toont of elk apparaat kritieke meldingen aan heeft en, voor een telefoon waarbij dat niet zo is, hoe u ze aanzet.
+Om te controleren of het werkt, stuurt u vanuit **Gebruikersinstellingen > Meldingsmethoden > Pushmeldingen** een testmelding naar het apparaat. Wanneer het apparaat kritieke meldingen heeft ingeschakeld, wordt ook de test als kritieke melding verstuurd – zet de telefoon dus eerst stil, zoals hij 's nachts staat, dan hoort u of een echte melding u zou bereiken. Dezelfde lijst toont of elk apparaat kritieke meldingen aan heeft en, voor een telefoon waarbij dat niet zo is, hoe u ze aanzet.
 
 ### Het alarmgeluid kiezen
 
 Een kritieke melding speelt het eigen geluid van de telefoon voor kritieke meldingen af, tenzij de persoon een ander kiest. In de app biedt **Settings > Notifications > Alarm Sound**, zichtbaar zodra Critical On-Call Alerts aan staat, vijf luidere alarmen die gemaakt zijn om mensen te wekken: Klaxon, Siren, Digital alarm, Smoke alarm en Rising alarm, dat zacht begint en steeds harder wordt. Elk ervan kan worden afgespeeld voordat het wordt gekozen. De keuze hoort bij het apparaat en wordt opgeslagen in `UserPush.criticalAlertSound`, en ook de testmelding speelt hem af.
 
 - **iOS**: de melding noemt het geluid, en iOS speelt het vanuit de app af door de stille modus heen, op het volume dat op hetzelfde scherm is gekozen: 25%, 50%, 75% of 100%, de standaard. Het volume wordt opgeslagen in `UserPush.criticalAlertVolume`.
-- **Android**: elk alarm heeft een eigen meldingskanaal (`oncall_critical_klaxon`, `oncall_critical_siren` enzovoort), omdat Android het geluid van een kanaal vastlegt wanneer het kanaal wordt aangemaakt. De server stuurt de melding op het kanaal van het gekozen alarm, en die klinkt op het wekkervolume van de telefoon.
+- **Android**: elk alarm heeft een eigen meldingskanaal, omdat Android het geluid van een kanaal vastlegt wanneer het kanaal wordt aangemaakt. De server noemt het kanaal van het gekozen alarm (`oncall_critical_klaxon`, `oncall_critical_siren` enzovoort), en de melding klinkt op het wekkervolume van de telefoon.
 
 Een apparaat houdt het systeemgeluid tot er een versie van de app op draait die de keuze biedt, zodat een oudere app nooit een alarm krijgt dat hij niet heeft.
 
@@ -231,7 +239,9 @@ Een pushregel kan zijn melding opnieuw sturen tot iemand die bevestigt. Stel **H
 - Controleer of de schakelaar aan staat voor **dat** apparaat – de instelling geldt per apparaat, en een herinstallatie of een nieuwe telefoon die vanaf nul is ingericht, maakt een nieuwe apparaatregistratie aan (een telefoon die uit een back-up van de oude is ingericht, neemt de registratie van de oude telefoon over zodra die geen meldingen meer ontvangt, met de instelling die de app had)
 - Controleer de bereikbaarheidsregel voor die ernst onder **Gebruikersinstellingen > Hoe ik bereikbaar ben**: een pushregel op ‘Normaal’ volgt de geluidsinstellingen van de telefoon, wat de schakelaar van het apparaat ook zegt
 - **iOS**: controleer of de build de entitlement voor kritieke meldingen van Apple draagt (zie hierboven), en of Critical Alerts is toegestaan onder iOS Settings > Notifications > OneUptime On-Call
-- **Android**: controleer of de app toegang tot Niet storen heeft onder Settings > Notifications > Do Not Disturb access
+- **Android**: werk OneUptime On-Call bij. Tot en met versie 1.8.0 blijft een kritieke melding stil op een telefoon die op trillen of stil staat, wat de instellingen van de app ook zijn
+- **Samsung**: laat de telefoon op Geluid staan. Op Trillen en op Stil speelt hij helemaal geen meldingsgeluid af, wat de instellingen van de app ook zijn; Niet storen, of een modus zoals Slapen, houdt de nacht rustig en laat oproepen klinken
+- **Android**: controleer of de app toegang tot Niet storen heeft onder Settings > Notifications > Do Not Disturb access, en of wekkers zijn toegestaan in Niet storen en in elke modus die het aanzet
 - **Android**: als u een alarmgeluid hebt gekozen, moet ook het eigen meldingskanaal van dat geluid Niet storen mogen doorbreken; het scherm Alarm Sound van de app zegt wanneer dat niet zo is
 - Het instellingenscherm zegt welke hiervan ontbreekt; het leest de huidige status terug van het besturingssysteem in plaats van te vertrouwen op wat de app het laatst heeft gevraagd, en vertelt de server wat het aantreft
 

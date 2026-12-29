@@ -1197,8 +1197,9 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
  * The app builds are waited for but not required: a failed app build still
  * publishes the release, without that app, rather than leaving a draft
  * behind images and tags that have already gone out. The vulnerability scan
- * of the SBOMs is the same: a failed scan publishes the release without its
- * reports. So the publish's `if` is read here the way Actions reads it.
+ * of the SBOMs is required: a fixable critical, high or known exploited
+ * vulnerability, or a failed scan, holds the release back. So the publish's
+ * `if` is read here the way Actions reads it.
  */
 describe(`${RELEASE}: nothing writes the release once it is published`, () => {
   const jobs = readYaml(RELEASE).jobs;
@@ -1209,8 +1210,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     "mobile-app-ios-build",
     "android-agent-build",
   ];
-  const SCAN_JOB = "scan-sbom-vulnerabilities";
-  const OPTIONAL_JOBS = [...APP_JOBS, SCAN_JOB];
+  const OPTIONAL_JOBS = [...APP_JOBS];
 
   // A step that creates, fills or edits this repository's GitHub release.
   function writesTheRelease(step) {
@@ -1351,7 +1351,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       return !OPTIONAL_JOBS.includes(need);
     });
 
-    test("waiting for both app jobs and the scan, and requiring the rest (the checks below are not vacuous)", () => {
+    test("waiting for the app jobs and requiring the rest, including the vulnerability scan (the checks below are not vacuous)", () => {
       expect(needsOf(jobs[PUBLISH])).toEqual(
         expect.arrayContaining(OPTIONAL_JOBS),
       );
@@ -1359,6 +1359,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
         expect.arrayContaining([
           "draft-github-release",
           "generate-sboms",
+          "scan-sbom-vulnerabilities",
           "helm-chart-deploy",
         ]),
       );
@@ -1378,13 +1379,6 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     )("without that app when %s ended %s", (job, result) => {
       expect(publishRuns({ results: { [job]: result } })).toBe(true);
     });
-
-    test.each(["failure", "cancelled", "skipped"])(
-      "without the vulnerability reports when the scan ended %s",
-      (result) => {
-        expect(publishRuns({ results: { [SCAN_JOB]: result } })).toBe(true);
-      },
-    );
 
     test("without either app when both app jobs failed", () => {
       const results = Object.fromEntries(

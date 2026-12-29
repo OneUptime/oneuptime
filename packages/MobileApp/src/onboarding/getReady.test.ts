@@ -149,6 +149,15 @@ describe("each step's state", () => {
         isOffInPhoneSettings: true,
       }),
     ).toBe(GetReadyStepState.OffInPhoneSettings);
+    // On, and the phone would keep a page silent (a Samsung on Mute): not done.
+    expect(
+      critical({
+        isChecking: false,
+        isSupported: true,
+        isEnabled: true,
+        isOffInPhoneSettings: true,
+      }),
+    ).toBe(GetReadyStepState.OffInPhoneSettings);
     expect(
       critical({
         isChecking: false,

@@ -1,6 +1,20 @@
 {
-  "through": "18.8.0",
+  "through": "19.0.0",
   "releases": [
+    {
+      "version": "19.0.0",
+      "breakingChanges": [
+        "Deploy: Switch Helm chart, lean 3-container Compose, Iron Bank, and container release pipelines to Rust (#14321)",
+        "Helm: Let the queues of 18.7 run empty before you update: OneUptime keeps them in PostgreSQL, and the chart and Compose no longer run a Valkey for them (#15201)",
+        "Install: Check that a connection pooler in front of PostgreSQL keeps prepared statements before you update; a config.env of an older release works (#17481)",
+        "Kubernetes: Change node scripts/backup-check-in.js to oneuptime backup-check-in in your backup jobs and Velero's hook (#19381)",
+        "Probe: Start a browser runner beside a probe of your own that checks synthetic monitors; on Docker Compose they are checked again by themselves (#17480)",
+        "Rum: A Browser key pinned to one name records only that app: give the recorder that name or another key; a refused recorder stops and says why (#20781)",
+        "Rust: Remove legacy Node/Go backend code, TypeORM, and reflect-metadata; make Rust SSoT (#14322)",
+        "Security: Search OneUptime's sign-ins in Splunk for action success or failure, not allowed or blocked; Elastic gets event.type (#20185)",
+        "Self-Hosted: Replace the PostgreSQL, Valkey or ClickHouse certificate that the update names; certificates you made yourself are taken (#19269)"
+      ]
+    },
     {
       "version": "18.7.0",
       "breakingChanges": [

@@ -272,6 +272,7 @@ Degraded 不是運作狀態，所以也算作停擺。因此在任一策略下�
 
 :::cards
 - [網路設備監控](/docs/monitor/network-device-monitor): 新增掛在這些站點上的裝置，輪詢它們並為其設定警示。
+- [依站點繪製裝置圖表](/docs/monitor/network-device-monitor#依站點繪製裝置圖表): 比較各站點的延遲、封包遺失率或連接埠流量。
 - [網路流量](/docs/monitor/network-traffic): 從裝置的流記錄查看站點的流量。
 - [資產清單](/docs/inventory/overview): 網路裝置與你擁有的所有其他資產並列。
 :::

@@ -272,6 +272,7 @@ Nichts an dem Standort meldet einen Status: Bei seinen Geräten ist die Abfrage 
 
 :::cards
 - [Netzwerkgeräte-Überwachung](/docs/monitor/network-device-monitor): Die Geräte, die zu diesen Standorten gehören, hinzufügen, abfragen und dafür warnen.
+- [Geräte nach Standort in Diagrammen](/docs/monitor/network-device-monitor#geräte-nach-standort-in-diagrammen): Latenz, Paketverlust oder Portverkehr Ihrer Standorte vergleichen.
 - [Netzwerkverkehr](/docs/monitor/network-traffic): Den Verkehr eines Standorts aus den Flow-Datensätzen seiner Geräte sehen.
 - [Inventar](/docs/inventory/overview): Netzwerkgeräte neben jedem anderen Asset, das Sie haben.
 :::
