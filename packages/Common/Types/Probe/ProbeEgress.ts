@@ -24,6 +24,10 @@ import { translationKey } from "../Translator";
  * those of private ones. OneUptime Health says so of each probe
  * (InstallationHealth's probeFleetFindings), and a custom probe's page of
  * its own (ProbeSelfChecks).
+ *
+ * A network kept off the internet on purpose wants no probe asking those
+ * sites at all (#16655): PROBE_INTERNET_ACCESS_CHECK_ENABLED=false has it
+ * ask none of them, ever, and report every failed check as it is.
  */
 
 export const MAX_PROBE_EGRESS_ERROR_LENGTH: number = 500;
