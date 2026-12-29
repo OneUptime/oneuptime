@@ -5,6 +5,7 @@ import {
   getFilePickerLeftOutMessage,
 } from "../FilePicker/FilePickerLeftOut";
 import { translationKey, Translator } from "../../Utils/TranslateTemplate";
+import { MARKDOWN_UPLOADING_URL_PREFIX } from "../../../Utils/Markdown/MarkdownVideo";
 
 /*
  * WHAT THE MARKDOWN EDITOR SAYS OF AN IMAGE IT DID NOT PUT IN THE TEXT
@@ -272,6 +273,47 @@ export const removeUploadPlaceholder: (
     removedAt: span.start,
     removedLength: span.end - span.start,
   };
+};
+
+/*
+ * The markdown without the placeholders of uploads that have not finished:
+ * what is left of it once the page is gone, and with it the uploads - a note
+ * kept to go on with later (EventNoteDraftStorage). A placeholder kept would
+ * come back as a picture that never arrives. Read from its start once,
+ * however many there are.
+ */
+export const removeUnfinishedUploads: (text: string) => string = (
+  text: string,
+): string => {
+  const addressStart: string = `](${MARKDOWN_UPLOADING_URL_PREFIX}`;
+  let kept: string = "";
+  let readTo: number = 0;
+  let addressAt: number = text.indexOf(addressStart);
+
+  while (addressAt !== -1) {
+    const start: number = text.slice(readTo, addressAt).lastIndexOf("![");
+
+    if (start === -1) {
+      // The words of an address with no picture before them: typed by hand.
+      const next: number = addressAt + addressStart.length;
+
+      kept += text.slice(readTo, next);
+      readTo = next;
+    } else {
+      const end: number = text.indexOf(")", addressAt);
+
+      if (end === -1) {
+        break;
+      }
+
+      kept += text.slice(readTo, readTo + start);
+      readTo = end + 1;
+    }
+
+    addressAt = text.indexOf(addressStart, readTo);
+  }
+
+  return kept + text.slice(readTo);
 };
 
 /*

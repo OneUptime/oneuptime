@@ -158,11 +158,13 @@ export const PAGE_ANCHOR_RELEASING_EVENTS: ReadonlyArray<string> = [
 
 /*
  * Where in the window a place lands: its top under the sticky header
- * ("start", a setting a link names), or the middle of the window
- * ("center", one card among a grid of them - the first recommendation a
- * "Turn on N alerts" link ticked, with the cards around it in sight).
+ * ("start", a setting a link names), the middle of the window ("center",
+ * one card among a grid of them - the first recommendation a "Turn on N
+ * alerts" link ticked, with the cards around it in sight), or as near to
+ * where it is as shows all of it ("nearest", a composer opened in place,
+ * with what it is written about left where the reader has it).
  */
-export type PageAnchorViewBlock = "start" | "center";
+export type PageAnchorViewBlock = "start" | "center" | "nearest";
 
 export interface PageAnchorViewOptions {
   // How long to keep it in view; PAGE_ANCHOR_SETTLE_IN_MS when left out.
@@ -173,7 +175,7 @@ export interface PageAnchorViewOptions {
 
 /*
  * Brings a place on the page into view - its top under the sticky header,
- * or the middle of the window (options.block) - once the browser has drawn
+ * or wherever options.block says - once the browser has drawn
  * it, and again each time the page changes size while it settles (cards
  * above it loading, a fold opening, the styles of classes the page draws
  * for the first time arriving a frame late), until the settle time is up
