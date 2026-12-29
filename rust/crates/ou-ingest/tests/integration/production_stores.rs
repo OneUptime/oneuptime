@@ -1236,7 +1236,9 @@ async fn a_devices_log_session_moves_on_as_the_device_says() -> TestResult {
         Arc::new(SheddingController::new()),
     )
     .with_feed_store(Arc::new(
-        PgSecondaryFeedStore::new(pool.clone()).with_database_service(Arc::new(service)),
+        PgSecondaryFeedStore::new(pool.clone())
+            .with_database_service(Arc::new(service))
+            .with_realtime_emitter(pages.clone()),
     ));
     let app = secondary::router(state);
     // What the agent sends every minute (`LogSessionClient.kt`).
@@ -1375,6 +1377,50 @@ async fn a_devices_log_session_moves_on_as_the_device_says() -> TestResult {
     assert_eq!(
         exchange("pixel-8", json!([])).await?,
         json!({ "sessions": [] })
+    );
+
+    // A stale session settled during an exchange also announces its realtime update.
+    let stale = Uuid::new_v4();
+    let pixel8_host: Uuid =
+        sqlx::query_scalar(r#"SELECT "hostId" FROM "HostLogSession" WHERE "_id" = $1"#)
+            .bind(theirs)
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query(
+        r#"INSERT INTO "HostLogSession"
+             ("_id", "version", "projectId", "hostId", "status", "durationMinutes",
+              "minimumLevel", "createdAt", "expiresAt", "note")
+           VALUES ($1, 1, $2, $3, 'Requested', 15, 'debug', '2026-12-24T10:00:00Z',
+                   now() - interval '20 minutes', 'Stale request')"#,
+    )
+    .bind(stale)
+    .bind(project)
+    .bind(pixel8_host)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        exchange("pixel-8", json!([])).await?,
+        json!({ "sessions": [] })
+    );
+    let stale_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "HostLogSession" WHERE "_id" = $1"#)
+            .bind(stale)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stale_status, "Expired");
+    let stale_events: Vec<(String, String, String)> = pages
+        .events()
+        .into_iter()
+        .filter(|event| event.record_id == stale.to_string())
+        .map(|event| (event.table_name, event.event_type, event.record_id))
+        .collect();
+    assert_eq!(
+        stale_events,
+        vec![(
+            "HostLogSession".to_string(),
+            "update".to_string(),
+            stale.to_string(),
+        )]
     );
     Ok(())
 }

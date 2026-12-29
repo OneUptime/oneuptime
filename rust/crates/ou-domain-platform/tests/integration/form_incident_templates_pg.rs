@@ -111,24 +111,41 @@ async fn a_form_whose_records_were_deleted_uses_those_of_its_template() -> TestR
         of_template.push(vec![id]);
     }
 
-    // As a server runs, and without the database service that a server has.
-    let with_service = desk.project.platform()?;
+    // Submissions run through the hooked database service; without one, public form submission is
+    // refused rather than bypassing model hooks (#21963).
+    let with_service = router(Arc::new(desk.project.platform()?));
+    assert_eq!(desk.declare(&with_service, json!({})).await?, of_template);
+
+    let (mut deleted, mut one_left, mut left) = (json!({}), json!({}), Vec::new());
+    for (setting, table, _) in LISTS {
+        let gone = desk.add(table, true).await?;
+        let kept = desk.add(table, false).await?;
+        deleted[setting] = json!([gone]);
+        one_left[setting] = json!([gone, kept]);
+        left.push(vec![kept]);
+    }
+    assert_eq!(desk.declare(&with_service, deleted).await?, of_template);
+    assert_eq!(desk.declare(&with_service, one_left).await?, left);
+
     let mut without_service = desk.project.platform()?;
     without_service.hooked_service = None;
-    for platform in [with_service, without_service] {
-        let router = router(Arc::new(platform));
-        assert_eq!(desk.declare(&router, json!({})).await?, of_template);
-
-        let (mut deleted, mut one_left, mut left) = (json!({}), json!({}), Vec::new());
-        for (setting, table, _) in LISTS {
-            let gone = desk.add(table, true).await?;
-            let kept = desk.add(table, false).await?;
-            deleted[setting] = json!([gone]);
-            one_left[setting] = json!([gone, kept]);
-            left.push(vec![kept]);
-        }
-        assert_eq!(desk.declare(&router, deleted).await?, of_template);
-        assert_eq!(desk.declare(&router, one_left).await?, left);
-    }
+    let unhooked_router = router(Arc::new(without_service));
+    let form = desk
+        .project
+        .add_form(
+            "Report without service",
+            Target::Incident,
+            &[],
+            json!({ "incidentTemplateId": desk.template }),
+        )
+        .await?;
+    let refused = form
+        .submit(
+            &unhooked_router,
+            WayIn::Link,
+            &json!({ "title": "Should not bypass hooks", "email": "ann@example.com" }),
+        )
+        .await?;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
     Ok(())
 }

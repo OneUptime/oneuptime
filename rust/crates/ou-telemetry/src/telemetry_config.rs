@@ -253,9 +253,10 @@ impl TelemetryConfigVersions {
         self
     }
 
-    /// `kind`'s version now, or `None` while Valkey cannot say it
+    /// `kind`'s version now, or `None` while Valkey is not configured or cannot say it
     /// (`TelemetryConfigVersions.getVersion`).
     pub async fn version(&self, kind: TelemetryConfigKind) -> Option<ConfigVersion> {
+        self.cache.as_ref()?;
         let kind_generation = self.generations.get(kind.slug()).await;
         let every_project_generation = self.generations.get(&every_project_key(kind)).await;
         (is_shared_generation(&kind_generation) && is_shared_generation(&every_project_generation))
@@ -307,21 +308,20 @@ impl TelemetryConfigVersions {
             self.changed_for_every_project(kind).await;
             return;
         }
-        let version = new_generation_token();
-        let written = match &self.cache {
-            Some(cache) => {
-                let mut written = Ok(());
-                for project_id in &keys {
-                    let key = project_version_key(kind, project_id);
-                    if let Err(err) = cache.set(&key, version.clone(), GENERATION_TTL).await {
-                        written = Err(err.to_string());
-                        break;
-                    }
-                }
-                written
-            }
-            None => Err("Cache is not connected.".to_string()),
+        let Some(cache) = &self.cache else {
+            // Single-node install without Valkey (#21812): bump locally with no Valkey warning.
+            self.changed_for_every_project(kind).await;
+            return;
         };
+        let version = new_generation_token();
+        let mut written = Ok(());
+        for project_id in &keys {
+            let key = project_version_key(kind, project_id);
+            if let Err(err) = cache.set(&key, version.clone(), GENERATION_TTL).await {
+                written = Err(err.to_string());
+                break;
+            }
+        }
         if let Err(err) = written {
             let slug = kind.slug();
             let message = format!(

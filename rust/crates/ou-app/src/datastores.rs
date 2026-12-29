@@ -731,6 +731,35 @@ pub(crate) fn session_pool(env: &EnvSource) -> Option<PgPool> {
     Some(pool)
 }
 
+/// A dedicated one-connection pool for a long-lived PostgreSQL `LISTEN` session (such as
+/// `RunnerJobWaiter`), preferring [`PostgresSettings::for_sessions`] when the primary pool goes
+/// through a transaction pooler, with `idle_session_timeout = 0` so PostgreSQL does not end the
+/// idle listener and without taking a slot from the application's query pool.
+pub(crate) fn listener_pool(env: &EnvSource, primary: &PgPool) -> PgPool {
+    let mut options = match DatastoreConfig::from_env(env)
+        .postgres
+        .for_sessions(env, &mut Vec::new())
+    {
+        Some(settings) => {
+            let session = PostgresSessionSettings::from_env(env, &mut Vec::new());
+            server_postgres_options(&settings, &session)
+        }
+        None => (*primary.connect_options()).clone(),
+    };
+    let ends_idle_sessions = options
+        .get_options()
+        .is_some_and(|opts| opts.contains("idle_session_timeout"));
+    if ends_idle_sessions {
+        options = options.options([("idle_session_timeout", "0")]);
+    }
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(primary.options().get_acquire_timeout())
+        .connect_lazy_with(options);
+    follow_password_file(env, vec![pool.clone()], |_| ());
+    pool
+}
+
 /// How the server's own pool connects: as [`postgres_options`], each
 /// connection asking for `session`'s settings (`DATABASE_STATEMENT_TIMEOUT_MS`,
 /// `DATABASE_LOCK_TIMEOUT_MS` and the rest) as Node's pool did. `oneuptime
@@ -921,5 +950,62 @@ mod tests {
         );
         assert_eq!(valkey_endpoint_label(""), "Valkey");
         assert_eq!(valkey_endpoint_label("redis://:only-secret@/0"), "Valkey");
+    }
+
+    #[tokio::test]
+    async fn listener_pool_uses_one_dedicated_connection_without_idle_session_timeout() {
+        let env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "pg.internal"),
+            ("DATABASE_PORT", "5432"),
+            ("DATABASE_USERNAME", "postgres"),
+            ("DATABASE_PASSWORD", "pw"),
+            ("DATABASE_NAME", "oneuptime"),
+            ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "300000"),
+        ]);
+        let config = DatastoreConfig::from_env(&env);
+        let session = PostgresSessionSettings::from_env(&env, &mut Vec::new());
+        let primary_opts = server_postgres_options(&config.postgres, &session);
+        let primary =
+            server_pool_options(8, &config.postgres, &session).connect_lazy_with(primary_opts);
+
+        let listener = listener_pool(&env, &primary);
+        assert_eq!(listener.options().get_max_connections(), 1);
+        assert_eq!(listener.connect_options().get_host(), "pg.internal");
+        assert_eq!(listener.connect_options().get_port(), 5432);
+        let opts = listener
+            .connect_options()
+            .get_options()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            opts.contains("idle_session_timeout=0"),
+            "listener pool must disable idle_session_timeout: {opts}"
+        );
+
+        let direct_env = EnvSource::from_pairs([
+            ("DATABASE_HOST", "pgbouncer.internal"),
+            ("DATABASE_PORT", "6432"),
+            ("DATABASE_DIRECT_HOST", "pg-direct.internal"),
+            ("DATABASE_DIRECT_PORT", "5433"),
+            ("DATABASE_USERNAME", "postgres"),
+            ("DATABASE_PASSWORD", "pw"),
+            ("DATABASE_NAME", "oneuptime"),
+        ]);
+        let direct_listener = listener_pool(&direct_env, &primary);
+        assert_eq!(direct_listener.options().get_max_connections(), 1);
+        assert_eq!(
+            direct_listener.connect_options().get_host(),
+            "pg-direct.internal"
+        );
+        assert_eq!(direct_listener.connect_options().get_port(), 5433);
+        let direct_opts = direct_listener
+            .connect_options()
+            .get_options()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            direct_opts.contains("idle_session_timeout=0"),
+            "direct listener pool must disable idle_session_timeout: {direct_opts}"
+        );
     }
 }

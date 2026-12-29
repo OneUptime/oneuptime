@@ -61,6 +61,8 @@ struct Workspaces {
     topic: (String, String),
     /// Optional artificial delay on Slack channel creation to test concurrency and project isolation (#21687).
     slack_create_delay: Duration,
+    /// Optional artificial delay on Slack post delivery to test FIFO ordering behind `post_message_soon`.
+    slack_post_delay: Duration,
     next: u32,
 }
 
@@ -72,6 +74,12 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
         .to_string();
     if method == Method::POST && path == "/api/conversations.create" {
         let delay = shared.lock().slack_create_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    if method == Method::POST && path == "/api/chat.postMessage" {
+        let delay = shared.lock().slack_post_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -2616,6 +2624,85 @@ async fn later_channel_open_lock_timeout_logs_and_queues_retry_until_opened() ->
     .await?;
     let list = channels.as_array().ok_or("expected channel array")?;
     assert_eq!(list.len(), 1, "retry must open the channel: {channels}");
+    Ok(())
+}
+
+/// Regression test: `post_message_soon` finishes when `finish_queued_posts` resolves, and
+/// `archive_record_channels` waits for earlier queued posts in strict FIFO order and completes
+/// archiving before returning (preventing races such as monitor deletion reading a deleted row).
+#[tokio::test]
+async fn archive_waits_behind_post_message_soon_in_fifo_order_and_completes_before_returning(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "archiveChannelAutomatically": true,
+            }),
+        )
+        .await?;
+    let incident = world.incident("Checkout is down").await?;
+    let opened = world.open(&incident).await;
+    let channel = opened
+        .first()
+        .map(|(id, _)| id.clone())
+        .ok_or("no channel opened")?;
+    world.forget_calls();
+
+    world.workspaces.lock().slack_post_delay = Duration::from_millis(60);
+
+    // 1. `finish_queued_posts` waits until a queued `post_message_soon` has been delivered.
+    let first = WorkspaceMessage::new(incident.clone(), "First async update");
+    world.engine.post_message_soon(&first).await;
+    world.engine.finish_queued_posts().await;
+    let first_posts = world.sent("/api/chat.postMessage");
+    assert_eq!(first_posts.len(), 1, "{first_posts:?}");
+    assert!(
+        words(&first_posts[0]).contains("First async update"),
+        "{first_posts:?}"
+    );
+
+    // 2. `archive_record_channels` waits behind a queued `post_message_soon`, preserves FIFO order
+    //    (queued post -> archive farewell -> conversations.archive), and finishes before returning.
+    world.forget_calls();
+    let second = WorkspaceMessage::new(incident.clone(), "Resolved state update");
+    world.engine.post_message_soon(&second).await;
+    world
+        .engine
+        .archive_record_channels(&incident, "Archiving now.")
+        .await;
+
+    let observed: Vec<(String, String)> = world
+        .workspaces
+        .lock()
+        .calls
+        .iter()
+        .filter(|call| {
+            call.path == "/api/chat.postMessage" || call.path == "/api/conversations.archive"
+        })
+        .map(|call| (call.path.clone(), words(&call.body)))
+        .collect();
+    assert_eq!(observed.len(), 3, "{observed:?}");
+    assert_eq!(observed[0].0, "/api/chat.postMessage");
+    assert!(
+        observed[0].1.contains("Resolved state update"),
+        "{observed:?}"
+    );
+    assert_eq!(observed[1].0, "/api/chat.postMessage");
+    assert!(observed[1].1.contains("Archiving now."), "{observed:?}");
+    assert_eq!(observed[2].0, "/api/conversations.archive");
+
+    let archived: Vec<Value> = world
+        .sent("/api/conversations.archive")
+        .into_iter()
+        .map(|body| body["channel"].clone())
+        .collect();
+    assert_eq!(archived, [channel.as_str()]);
     Ok(())
 }
 

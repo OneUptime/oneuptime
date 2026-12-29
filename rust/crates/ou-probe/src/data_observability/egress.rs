@@ -198,13 +198,14 @@ impl GuardedHttpClient {
         }
     }
 
-    pub(super) async fn send(
+    async fn send_with_limit(
         &self,
         method: Method,
         raw_url: &str,
         headers: &[(String, String)],
         body: Option<Vec<u8>>,
         timeout: Option<Duration>,
+        max_response_bytes: usize,
     ) -> Result<GuardedHttpResponse, String> {
         let (parsed, pinned_ips) = validate_and_pin_url(raw_url, &self.policy).await?;
         let req_timeout = timeout.unwrap_or(self.default_timeout);
@@ -236,13 +237,16 @@ impl GuardedHttpClient {
         let unanswered = |error: reqwest::Error| unanswered_reason(&error, &[]).to_string();
         let mut resp = req.send().await.map_err(unanswered)?;
         let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(format!("HTTP {status} redirect is not followed."));
+        }
         let resp_headers = resp.headers().clone();
 
         let mut bytes = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(unanswered)? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_DO_HTTP_RESPONSE_BYTES {
+            if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
                 return Err(format!(
-                    "Response body exceeded maximum allowed size ({MAX_DO_HTTP_RESPONSE_BYTES} bytes)."
+                    "Response body exceeded maximum allowed size ({max_response_bytes} bytes)."
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -274,12 +278,20 @@ impl GuardedHttpClient {
             None
         };
         headers.extend(extra_headers.iter().cloned());
-        self.send(method, raw_url, &headers, body, timeout).await
+        self.send_with_limit(
+            method,
+            raw_url,
+            &headers,
+            body,
+            timeout,
+            MAX_DO_HTTP_RESPONSE_BYTES,
+        )
+        .await
     }
 }
 
-/// How the readers shared with the server send their requests, none of which sets TLS options or a
-/// size limit of its own.
+/// How the readers shared with the server send their requests, enforcing the probe's SSRF guard,
+/// custom CAs, redirect refusal, and response size cap.
 #[async_trait]
 impl ConnectorTransport for GuardedHttpClient {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
@@ -296,16 +308,20 @@ impl ConnectorTransport for GuardedHttpClient {
                     .finish()
             }
         });
-        let answer = GuardedHttpClient::send(
-            self,
-            request.method,
-            &request.url,
-            &headers,
-            body.map(String::into_bytes),
-            Some(request.timeout),
-        )
-        .await
-        .map_err(TransportError::new)?;
+        let max_bytes = request
+            .max_response_bytes
+            .unwrap_or(MAX_DO_HTTP_RESPONSE_BYTES);
+        let answer = self
+            .send_with_limit(
+                request.method,
+                &request.url,
+                &headers,
+                body.map(String::into_bytes),
+                Some(request.timeout),
+                max_bytes,
+            )
+            .await
+            .map_err(TransportError::new)?;
         let mut answered: BTreeMap<String, String> = BTreeMap::new();
         for (name, value) in &answer.headers {
             let Ok(value) = value.to_str() else {

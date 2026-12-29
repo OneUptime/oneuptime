@@ -517,7 +517,14 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
     ) -> Result<Value, FeedStoreError> {
         let project = Uuid::parse_str(project_id)
             .map_err(|error| FeedStoreError::Database(error.to_string()))?;
-        android_log_sessions::exchange(&self.pool, &self.service, project, request, Utc::now())
-            .await
+        android_log_sessions::exchange(
+            &self.pool,
+            &self.service,
+            self.realtime_emitter.as_deref(),
+            project,
+            request,
+            Utc::now(),
+        )
+        .await
     }
 }

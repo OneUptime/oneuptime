@@ -55,7 +55,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, watch, Semaphore};
 use uuid::Uuid;
 
 use crate::workspace_bot_posts::{ChannelRefused, NewChannel, WorkspaceBotPosts};
@@ -81,6 +81,7 @@ pub(super) enum RecordTask {
     Archive {
         record: WorkspaceRecord,
         markdown: String,
+        done: oneshot::Sender<()>,
     },
 }
 
@@ -100,6 +101,9 @@ pub(crate) struct RecordChannels {
     cards: Arc<Mutex<HashSet<String>>>,
     /// Per-record FIFO queues for async chat posts and channel archives (#21679).
     record_tasks: Arc<Mutex<HashMap<String, VecDeque<RecordTask>>>>,
+    /// Active record-task queue count, updated under [`Self::record_tasks`] so callers can wait
+    /// until every queued background delivery completes without polling or lost wakeups.
+    record_tasks_active: Arc<watch::Sender<usize>>,
     /// What waits on this server for the job queue to take it.
     owed: owed::WaitingHere,
 }
@@ -141,6 +145,7 @@ impl RecordChannels {
             topics: topic::Waiting::default(),
             cards: Arc::default(),
             record_tasks: Arc::default(),
+            record_tasks_active: Arc::new(watch::channel(0).0),
             owed: owed::WaitingHere::default(),
         }
     }
@@ -158,6 +163,9 @@ impl RecordChannels {
             let mut map = self.record_tasks.lock();
             let is_new = !map.contains_key(&key);
             map.entry(key.clone()).or_default().push_back(task);
+            if is_new {
+                let _ = self.record_tasks_active.send_replace(map.len());
+            }
             is_new
         };
         if start {
@@ -168,6 +176,12 @@ impl RecordChannels {
         }
     }
 
+    /// Waits until every background post or archive queued on [`Self::record_tasks`] has finished.
+    pub(crate) async fn finish_queued_tasks(&self) {
+        let mut rx = self.record_tasks_active.subscribe();
+        let _ = rx.wait_for(|count| *count == 0).await;
+    }
+
     async fn drain_record_tasks(&self, key: String) {
         loop {
             let next = {
@@ -175,6 +189,7 @@ impl RecordChannels {
                 let front = map.get_mut(&key).and_then(VecDeque::pop_front);
                 if front.is_none() {
                     map.remove(&key);
+                    let _ = self.record_tasks_active.send_replace(map.len());
                 }
                 front
             };
@@ -185,9 +200,14 @@ impl RecordChannels {
                 RecordTask::Post(message) => {
                     let _ = self.post_message(&message).await;
                 }
-                RecordTask::Archive { record, markdown } => {
+                RecordTask::Archive {
+                    record,
+                    markdown,
+                    done,
+                } => {
                     self.do_or_owe(owed::Owed::Archive { record, markdown })
                         .await;
+                    let _ = done.send(());
                 }
             }
         }

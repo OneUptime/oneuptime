@@ -757,7 +757,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         &router,
         "/telemetry/logs/histogram",
         json!({
-            "serviceIds": [{"_type": "ObjectID", "value": "svc-obj"}, {"value": 5}, ""],
+            "serviceIds": [{"_type": "ObjectID", "value": "svc-obj"}, ""],
             "attributes": {"http.method": "GET"}
         }),
     )
@@ -768,6 +768,14 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         "{}",
         sent()
     );
+    let (status, refused) = read(
+        &router,
+        "/telemetry/logs/histogram",
+        json!({"serviceIds": [{"value": 5}]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], "serviceIds must contain only strings.");
     let (status, refused) = read(
         &router,
         "/telemetry/logs/histogram",

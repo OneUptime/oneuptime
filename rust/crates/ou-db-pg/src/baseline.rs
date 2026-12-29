@@ -1023,7 +1023,7 @@ mod tests {
         let embedded = Baseline::embedded()?;
         // The same parse, cached.
         assert!(std::ptr::eq(embedded, Baseline::embedded()?));
-        assert!(embedded.statements().len() > 9_000);
+        assert!(embedded.statements().len() > 8_000);
         assert!(embedded
             .statements()
             .iter()

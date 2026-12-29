@@ -1182,6 +1182,8 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
         uri: &'a str,
         extra_hdrs: &'a [(&'a str, &'a str)],
         body: &'a str,
+        expected_status: StatusCode,
+        expected_retry_after: Option<&'a str>,
     }
 
     let token_hdr = [("x-oneuptime-token", "some-key")];
@@ -1192,6 +1194,8 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             uri: "/loki/api/v1/push",
             extra_hdrs: &token_hdr,
             body: "{}",
+            expected_status: StatusCode::SERVICE_UNAVAILABLE,
+            expected_retry_after: Some("5"),
         },
         ErrorRefCase {
             app: &sec_app,
@@ -1199,6 +1203,8 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             uri: "/fluentd/v1/logs",
             extra_hdrs: &token_hdr,
             body: "[]",
+            expected_status: StatusCode::SERVICE_UNAVAILABLE,
+            expected_retry_after: Some("5"),
         },
         ErrorRefCase {
             app: &sm_app,
@@ -1206,6 +1212,8 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             uri: "/source-maps/v1/upload",
             extra_hdrs: &token_hdr,
             body: "{}",
+            expected_status: StatusCode::SERVICE_UNAVAILABLE,
+            expected_retry_after: Some("5"),
         },
         ErrorRefCase {
             app: &mon_app,
@@ -1213,11 +1221,13 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             uri: "/server-monitor/secret-key/verify/some-secret",
             extra_hdrs: &[],
             body: "",
+            expected_status: StatusCode::INTERNAL_SERVER_ERROR,
+            expected_retry_after: None,
         },
     ];
 
     for case in &cases {
-        // 1. Valid X-Request-Id -> 500 with "reference": "deadbeef" + support-reference sentence
+        // 1. Valid X-Request-Id -> expected 5xx with "reference": "deadbeef" + support-reference sentence
         let mut req = Request::builder()
             .method(case.method.clone())
             .uri(case.uri)
@@ -1225,8 +1235,15 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
         for (k, v) in case.extra_hdrs {
             req = req.header(*k, *v);
         }
-        let (st, _, raw) = send(case.app, req.body(Body::from(case.body.to_string()))?).await?;
-        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "500 on {}", case.uri);
+        let (st, headers, raw) =
+            send(case.app, req.body(Body::from(case.body.to_string()))?).await?;
+        assert_eq!(st, case.expected_status, "status on {}", case.uri);
+        assert_eq!(
+            headers.get("retry-after").and_then(|v| v.to_str().ok()),
+            case.expected_retry_after,
+            "retry-after on {}",
+            case.uri
+        );
         let parsed: Value = serde_json::from_slice(&raw)?;
         assert_eq!(parsed["reference"], "deadbeef", "reference on {}", case.uri);
         let msg = parsed
@@ -1244,8 +1261,15 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
             for (k, v) in case.extra_hdrs {
                 req = req.header(*k, *v);
             }
-            let (st, _, raw) = send(case.app, req.body(Body::from(case.body.to_string()))?).await?;
-            assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "500 on {}", case.uri);
+            let (st, headers, raw) =
+                send(case.app, req.body(Body::from(case.body.to_string()))?).await?;
+            assert_eq!(st, case.expected_status, "status on {}", case.uri);
+            assert_eq!(
+                headers.get("retry-after").and_then(|v| v.to_str().ok()),
+                case.expected_retry_after,
+                "retry-after for {bad_hdr:?} on {}",
+                case.uri
+            );
             let parsed: Value = serde_json::from_slice(&raw)?;
             assert_eq!(
                 parsed.get("reference"),

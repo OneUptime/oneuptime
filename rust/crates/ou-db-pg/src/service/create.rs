@@ -637,7 +637,7 @@ impl PgService {
         if let Some(job) = on_create.job.take() {
             return (Some(job), None);
         }
-        if !table.workflow_create || !on_create.starts_workflows {
+        if !table.workflow_create || !on_create.starts_workflows || self.primary_pool().is_none() {
             return (None, None);
         }
         let create_tenant_id = Self::event_tenant_id(table, stored_row, props);

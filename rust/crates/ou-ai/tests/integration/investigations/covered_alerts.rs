@@ -149,7 +149,7 @@ async fn a_storm_of_fifty_alerts_is_one_message_in_every_chat_product() -> TestR
     let model = ScriptedModel::that_reads("NO_CODE_FIX");
     hosts.world.work_off(run, &model).await?;
 
-    let posted = chat.take();
+    let posted = chat.take().await;
     assert_eq!(places(&posted), in_every_product("alerts"), "{posted:#?}");
     let own = hosts.analysis_of(&first).await?;
     assert!(!own.contains("**Covered**"), "{own}");

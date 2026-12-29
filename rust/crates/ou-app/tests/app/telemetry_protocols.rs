@@ -834,18 +834,22 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         .bind(installation.project)
         .fetch_one(&installation.pool)
         .await?;
-        let record = |index: u32| {
+        let chunk_body = |index: u32| {
             let envelope = json!({
                 "v": 1, "appIdentifier": "shop", "sessionId": "s-1", "tabId": "t",
                 "chunkIndex": index, "payloadEncoding": "identity", "payloadBytes": 2,
                 "consentState": "Granted",
             });
+            format!("{envelope}\n[]")
+        };
+        let first_frame_bytes = i64::try_from(chunk_body(0).len())?;
+        let record = |index: u32| {
             let request = Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry/session-replay/v1/chunk")
                 .header("x-oneuptime-token", &installation.key)
                 .header("x-oneuptime-app-identifier", "shop")
-                .body(Body::from(format!("{envelope}\n[]")));
+                .body(Body::from(chunk_body(index)));
             let router = &installation.server.router;
             async move { send(router, request?).await }
         };
@@ -901,7 +905,19 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         assert!(valkey.get(&session).await?.is_some());
         let day = daily_project_byte_key(&project, Utc::now());
         let month = monthly_application_byte_key(&project, &application.to_string(), Utc::now());
-        for (counter, bytes) in [(&day, 999_998), (&month, 1_288_490_187)] {
+        let initial_bytes = first_frame_bytes.to_string();
+        assert_eq!(
+            valkey.get(&day).await?.as_deref(),
+            Some(initial_bytes.as_str())
+        );
+        assert_eq!(
+            valkey.get(&month).await?.as_deref(),
+            Some(initial_bytes.as_str())
+        );
+        for (counter, bytes) in [
+            (&day, 1_000_000 - first_frame_bytes),
+            (&month, 1_288_490_189 - first_frame_bytes),
+        ] {
             counters.increment(counter, bytes, 600).await?;
         }
         run_job(&workers, budgets).await?;

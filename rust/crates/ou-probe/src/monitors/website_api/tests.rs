@@ -590,11 +590,29 @@ async fn zero_retry_delay_retries_immediately() {
 async fn invalid_custom_headers_are_dropped_and_an_explicit_content_type_wins(
 ) -> Result<(), crate::test_support::BoxError> {
     let base = spawn_edge_case_http().await?;
+
+    // Invalid header names fail explicitly naming the offending token (#21665).
+    let bad_cfg = api(
+        format!("{base}/echo-headers"),
+        Method::POST,
+        &[("bad header", "x"), ("x-good", "1")],
+        ApiRequestBody::Json(json!({ "a": 1 })),
+    );
+    let bad_res = execute_http_monitor(&bad_cfg).await;
+    assert!(!bad_res.is_online);
+    assert!(
+        bad_res.failure_cause.contains("bad header"),
+        "expected invalid header token in failure cause, got: {}",
+        bad_res.failure_cause
+    );
+
+    // Blank header names are dropped, control characters in values are stripped,
+    // and an explicit Content-Type wins over the JSON default.
     let cfg = api(
         format!("{base}/echo-headers"),
         Method::POST,
         &[
-            ("bad header", "x"),
+            ("   ", "dropped"),
             ("content-type", "application/vnd.api+json"),
             ("x-bad-value", "a\nb"),
             ("x-good", "1"),
@@ -606,7 +624,7 @@ async fn invalid_custom_headers_are_dropped_and_an_explicit_content_type_wins(
     let seen = res.json().ok_or("missing body")?;
     assert_eq!(seen["content-type"], json!("application/vnd.api+json"));
     assert_eq!(seen["x-good"], json!("1"));
-    assert!(seen.get("x-bad-value").is_none());
+    assert_eq!(seen["x-bad-value"], json!("ab"));
     Ok(())
 }
 

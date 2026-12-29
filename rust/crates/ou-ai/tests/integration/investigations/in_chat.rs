@@ -25,7 +25,7 @@ async fn the_analysis_of_an_incident_and_of_an_alert_arrives_in_all_four_chat_pr
         let run = world
             .investigate(record, &ScriptedModel::that_reads("NO_CODE_FIX"))
             .await?;
-        let posted = chat.take();
+        let posted = chat.take().await;
         assert_eq!(places(&posted), in_every_product("findings"), "{posted:#?}");
         for message in &posted {
             for said in ["Automated Root Cause Analysis", "A leak in the pool"] {
@@ -58,7 +58,7 @@ async fn an_analysis_without_a_cause_is_on_the_timeline_and_calls_nobody() -> Te
             let before = world.analyses_of(record).await?.len();
             world.investigate(record, &model).await?;
             assert_eq!(world.analyses_of(record).await?.len(), before + 1);
-            let posted = chat.take();
+            let posted = chat.take().await;
             assert!(posted.is_empty(), "{posted:#?}");
         }
     }
@@ -75,7 +75,7 @@ async fn an_analysis_nobody_could_judge_is_told() -> TestResult {
     world
         .investigate(&incident, &ScriptedModel::that_reads("I cannot say."))
         .await?;
-    assert_eq!(places(&chat.take()), [("Slack", "findings")]);
+    assert_eq!(places(&chat.take().await), [("Slack", "findings")]);
     Ok(())
 }
 
@@ -97,12 +97,12 @@ async fn a_private_incident_s_analysis_goes_where_its_other_entries_go() -> Test
     );
     let fix = RecordEntry::new("AutoRemediation", "A fix of it was proposed.").posted();
     assert!(installed_record_feeds().write(&db, &private, fix).await);
-    let of_a_fix = chat.take();
+    let of_a_fix = chat.take().await;
     assert_eq!(places(&of_a_fix), [("Slack", "private-findings")]);
 
     world
         .investigate(&private, &ScriptedModel::that_reads("NO_CODE_FIX"))
         .await?;
-    assert_eq!(places(&chat.take()), places(&of_a_fix));
+    assert_eq!(places(&chat.take().await), places(&of_a_fix));
     Ok(())
 }

@@ -901,9 +901,10 @@ async fn a_mysql_store_s_certificate_is_checked_for_its_name() -> Result<(), Tes
 
 #[tokio::test]
 async fn an_answer_of_clickhouse_is_read_up_to_a_limit() -> TestResult {
+    let limit = super::egress::MAX_DO_HTTP_RESPONSE_BYTES;
     let app = Router::new().route(
         "/",
-        post(|| async { format!("{}{}", " ".repeat(64 * 1024 * 1024), r#"{"data":[]}"#) }),
+        post(move || async move { format!("{}{}", " ".repeat(limit), r#"{"data":[]}"#) }),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://reader:chpass@{}/dbo", listener.local_addr()?);
@@ -919,10 +920,10 @@ async fn an_answer_of_clickhouse_is_read_up_to_a_limit() -> TestResult {
     )
     .await
     .err();
-    assert_eq!(
-        refused.as_deref(),
-        Some("ClickHouse's answer while checking the connection was larger than 64\u{a0}MB, so it was not read.")
+    let expected = format!(
+        "ClickHouse could not be reached while checking the connection: Response body exceeded maximum allowed size ({limit} bytes)."
     );
+    assert_eq!(refused.as_deref(), Some(expected.as_str()));
     Ok(())
 }
 

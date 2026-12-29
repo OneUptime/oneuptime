@@ -1229,7 +1229,7 @@ mod tests {
         let (edges, written, _) = read_databricks_lineage_rows(&[lr1, lr2], "main");
         assert_eq!(edges.len(), 2);
         assert_eq!(edges[0].upstream_database.as_deref(), Some("raw_cat"));
-        assert_eq!(written.get("s.dst"), Some(&50));
+        assert_eq!(written.get(&data_table_key("s", "dst")), Some(&50));
 
         // DatabricksApi: OAuth token exchange + cache + SQL polling (PENDING -> SUCCEEDED + chunk 1) +
         // busy FAILED + plain CANCELED + missing warehouse + OAuth error + transport error!

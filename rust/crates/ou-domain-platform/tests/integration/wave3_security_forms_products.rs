@@ -12,12 +12,17 @@ use ou_crypto::sign_hs256_jwt;
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason,
 };
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_incident_hooks, IncidentsHookDeps,
+};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::{
     FORM_CAPTCHA_TOKEN_MESSAGE, FORM_CAPTCHA_TOKEN_TOO_LONG_MESSAGE, FORM_SUBMISSION_BODY_MESSAGE,
 };
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_security::rate_limit::{
     DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     PublicDashboardRateLimit, PublicDashboardRateLimitConfig, RateLimitStore, RateLimitStoreError,
@@ -594,6 +599,26 @@ async fn seed_incident_state_and_severity(pool: &PgPool, project_id: Uuid) -> Te
     Ok(severity_id)
 }
 
+fn hooked_form_service(pool: &PgPool, encryption_secret: &str) -> TestResult<Arc<PgService>> {
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_incident_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
+    Ok(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: encryption_secret.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )))
+}
+
 #[tokio::test]
 async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers_and_other_submitters(
 ) -> TestResult {
@@ -604,13 +629,17 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         token_signing_key: secret.to_string(),
         ..PlatformConfig::default()
     };
+    let hooked_service = hooked_form_service(&pool, &config.encryption_secret)?;
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
-    let state = Arc::new(PlatformDomainState::with_components(
-        config,
-        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-    ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            config,
+            Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+        )
+        .with_hooked_service(hooked_service),
+    );
     let router = common::router(Arc::clone(&state));
 
     // Seed project + two forms (one open public form, one requireSignIn form) directly in PG.
@@ -1069,13 +1098,17 @@ async fn a_form_without_questions_is_submitted_like_any_other() -> TestResult {
         captcha: CaptchaVerifier::new(true, Some("test-hcaptcha-secret".to_string())),
         ..PlatformConfig::default()
     };
+    let captcha_service = hooked_form_service(&pool, &captcha_cfg.encryption_secret)?;
     let captcha_store = Arc::new(PgPlatformStore::new(pool.clone(), &captcha_cfg));
-    let captcha_state = Arc::new(PlatformDomainState::with_components(
-        captcha_cfg,
-        Arc::clone(&captcha_store) as Arc<dyn PlatformStore>,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-    ));
+    let captcha_state = Arc::new(
+        PlatformDomainState::with_components(
+            captcha_cfg,
+            Arc::clone(&captcha_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+        )
+        .with_hooked_service(captcha_service),
+    );
     let captcha_router = common::router(captcha_state);
     let resp_no_captcha = send_json(
         &captcha_router,
@@ -1098,13 +1131,15 @@ async fn a_form_without_questions_is_submitted_like_any_other() -> TestResult {
 
     // 2. One submission an hour, whoever sends it. What is refused before does not count.
     let rl_cfg = PlatformConfig::default();
+    let rl_service = hooked_form_service(&pool, &rl_cfg.encryption_secret)?;
     let rl_store = Arc::new(PgPlatformStore::new(pool.clone(), &rl_cfg));
     let mut rl_state = PlatformDomainState::with_components(
         rl_cfg,
         Arc::clone(&rl_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-    );
+    )
+    .with_hooked_service(rl_service);
     rl_state.form_rate_limit = FormRateLimit::new(
         Arc::new(InMemoryRateLimitStore::new()),
         FormRateLimitConfig {
@@ -1174,13 +1209,17 @@ async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_block
         is_billing_enabled: true,
         ..PlatformConfig::default()
     };
+    let hooked_service = hooked_form_service(&pool, &config.encryption_secret)?;
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
-    let state = Arc::new(PlatformDomainState::with_components(
-        config,
-        Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-    ));
+    let state = Arc::new(
+        PlatformDomainState::with_components(
+            config,
+            Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+        )
+        .with_hooked_service(hooked_service),
+    );
     let router = common::router(Arc::clone(&state));
 
     struct Case {

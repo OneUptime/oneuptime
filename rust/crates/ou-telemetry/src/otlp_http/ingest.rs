@@ -47,11 +47,16 @@ impl OtlpIngestService {
             .service_resolver
             .resolve_primary_entity(project_id, attributes, filing, batch)
             .await?;
-        // When the resource had no usable service.name (e.g. named only via
-        // x-oneuptime-service-name header or Docker/Podman container.name) and
-        // resolved to a Service, feed the resolved service name into `texts`
-        // before deriving entityKeys, scalarEntityKeys and Inventory items (#21756).
-        if resolved.entity.entity_type == SERVICE_ENTITY_TYPE {
+        // When the service name came from a fallback/external source (pinned key,
+        // x-oneuptime-service-name header, or Docker/Podman container.name) rather
+        // than a resource `service.name` attribute and the resource had no usable
+        // `service.name`, feed the resolved service name into `texts` before deriving
+        // entityKeys, scalarEntityKeys and Inventory items (#21756). Resources whose
+        // `service.name` attribute was overwritten by a trailing blank or non-scalar
+        // value keep Node's last-wins `attribute_texts` result without minting a
+        // phantom service entity.
+        if resolved.entity.entity_type == SERVICE_ENTITY_TYPE && resolved.service_name_from_fallback
+        {
             let has_usable_service_name = texts.get("service.name").is_some_and(|name| {
                 let trimmed = name.trim();
                 !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("unknown_service")

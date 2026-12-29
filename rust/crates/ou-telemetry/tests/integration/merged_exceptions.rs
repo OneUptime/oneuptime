@@ -126,14 +126,25 @@ async fn an_exception_without_a_fingerprint_stops_no_other_merge() -> TestResult
     assert_eq!(project.state(nameless).await?, (true, 1));
     assert_eq!(project.state(other).await?, (true, 1));
 
-    // Only the second read is told the fingerprints: PostgreSQL takes no text with a zero in it.
+    // Only the second read is told the fingerprints: PostgreSQL rejects NUL bytes in the
+    // fingerprint filter (logging `UNREAD`), while the subsequent upsert sanitizes NUL to
+    // U+FFFD so the batch still lands (#21944).
     let (logged, _guard) = Logged::start();
     let refused = [project.occurrence("merged\0")];
     let saved = save_or_update_telemetry_exceptions_batch(&pool, &refused, Utc::now()).await;
-    assert!(saved.is_err());
+    assert!(saved.is_ok(), "{saved:?}");
     let said = logged.with(UNREAD);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(&project.id.to_string()), "{said:?}");
+    let sanitized_saved: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "fingerprint" = $2"#,
+    )
+    .bind(project.id)
+    .bind("merged\u{FFFD}")
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sanitized_saved, 1);
     Ok(())
 }
 

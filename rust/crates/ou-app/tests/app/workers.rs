@@ -903,6 +903,16 @@ fn health_names_the_queues_that_wait_and_who_should_take_their_jobs() -> TestRes
         )
         .execute(pool)
         .await?;
+        // Queue waits are measured from when OneUptime resumed after its last stop (#21815), so
+        // reflect that the server has been up while these jobs sat waiting.
+        sqlx::query(
+            r#"UPDATE "InstanceReceivingPeriod"
+               SET "startedAt" = NOW() - INTERVAL '2 hours',
+                   "lastReceivingAt" = NOW()
+               WHERE "deletedAt" IS NULL"#,
+        )
+        .execute(pool)
+        .await?;
         let said = |health: &Value, id: &str| -> Option<[String; 3]> {
             let finding = health["findings"]
                 .as_array()?

@@ -9,10 +9,12 @@
 use crate::secondary_stores::FeedStoreError;
 use chrono::{DateTime, Datelike, Duration, SecondsFormat, Utc};
 use ou_config::js;
-use ou_db_pg::{DbError, PgRow, PgService};
+use ou_db_pg::{
+    find_table, relation_id, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService,
+    RealtimeEvent, RealtimeEventEmitter,
+};
 use ou_model_hooks::host_log_sessions::{
-    move_session_on, settle_stale_sessions, ACTIVE_STATUSES, CANCELLED, MAX_SESSIONS_FOR_DEVICE,
-    STATUSES,
+    active_sessions, stale_change, ACTIVE_STATUSES, CANCELLED, MAX_SESSIONS_FOR_DEVICE, STATUSES,
 };
 use ou_telemetry::correlation::canonicalize_entity_value;
 use ou_telemetry::inventory::js::parse_js_date;
@@ -167,12 +169,53 @@ fn write_error(error: DbError) -> FeedStoreError {
     FeedStoreError::Database(error.to_string())
 }
 
+const LOG_SESSION_TABLE: &str = "HostLogSession";
+
+/// Moves `id` forward while its status is still `from` and tells listening pages directly:
+/// `HostLogSession` enables realtime update events (`enableRealtimeEventsOn.update`) without an
+/// update workflow trigger (`workflow_update = false`), so generic `PgService` updates stay silent
+/// (#21901) and the device-exchange writer announces its update directly.
+async fn move_session_and_announce(
+    service: &PgService,
+    realtime: Option<&dyn RealtimeEventEmitter>,
+    project: Uuid,
+    id: Uuid,
+    from: &str,
+    change: PgRow,
+) -> Result<(), FeedStoreError> {
+    let table = find_table(LOG_SESSION_TABLE).ok_or_else(|| {
+        FeedStoreError::Database("HostLogSession table metadata missing.".to_string())
+    })?;
+    let query = Map::from_iter([
+        ("_id".to_string(), Value::String(id.to_string())),
+        ("status".to_string(), Value::String(from.to_string())),
+    ]);
+    let updated = service
+        .update_one_by(table, query, change, &InteractionProps::root())
+        .await
+        .map_err(write_error)?;
+    if updated > 0 {
+        if let Some(realtime) = realtime {
+            realtime
+                .emit_realtime(RealtimeEvent {
+                    table_name: LOG_SESSION_TABLE.to_string(),
+                    event_type: DatabaseRequestType::Update.verb().to_string(),
+                    record_id: id.to_string(),
+                    tenant_id: Some(project.to_string()),
+                })
+                .await;
+        }
+    }
+    Ok(())
+}
+
 /// One exchange with a device: what became of the sessions it has is written down, what it went
 /// quiet on is ended, and the sessions open for it are the answer. The device is found by its
 /// `host.name` in the key's project; one OneUptime has not heard from yet has none.
 pub(crate) async fn exchange(
     pool: &PgPool,
     service: &PgService,
+    realtime: Option<&dyn RealtimeEventEmitter>,
     project: Uuid,
     request: &DeviceLogSessions,
     now: DateTime<Utc>,
@@ -204,14 +247,30 @@ pub(crate) async fn exchange(
             continue;
         };
         if let Some(change) = report.change(&from, began_at, now) {
-            move_session_on(service, report.id, &from, change)
-                .await
-                .map_err(write_error)?;
+            move_session_and_announce(service, realtime, project, report.id, &from, change).await?;
         }
     }
-    settle_stale_sessions(service, &host.to_string(), now)
+    for session in active_sessions(service, &host.to_string())
         .await
-        .map_err(write_error)?;
+        .map_err(write_error)?
+    {
+        let (Some((status, message)), Some(from), Some(id)) = (
+            stale_change(&session, now),
+            session.get("status").and_then(Value::as_str),
+            session
+                .get("_id")
+                .and_then(relation_id::read)
+                .and_then(|id| Uuid::parse_str(&id).ok()),
+        ) else {
+            continue;
+        };
+        let change = PgRow::from_iter([
+            ("status".to_string(), json!(status)),
+            ("statusMessage".to_string(), json!(message)),
+            ("endedAt".to_string(), json!(now.to_rfc3339())),
+        ]);
+        move_session_and_announce(service, realtime, project, id, from, change).await?;
+    }
     open_sessions(pool, project, host, now).await
 }
 

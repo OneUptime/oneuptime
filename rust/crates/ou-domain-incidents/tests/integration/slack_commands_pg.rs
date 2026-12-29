@@ -211,7 +211,9 @@ impl Chat {
             "trigger_id": "the-trigger",
             "actions": [button],
         });
-        self.interacts(&pressed).await
+        let answered = self.interacts(&pressed).await?;
+        ou_notifications::router::finish_slack_background_actions().await;
+        Ok(answered)
     }
 
     /// The Home tab of `account`, as it is drawn when they open it.

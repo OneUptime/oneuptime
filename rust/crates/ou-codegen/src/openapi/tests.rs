@@ -1789,3 +1789,42 @@ fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn protected_columns_only_describe_presence_filters_and_never_sort() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+
+    for (model, field) in [
+        ("Dashboard", "masterPassword"),
+        ("DataProduct", "badgeToken"),
+        ("IoTDeviceCredential", "secretKey"),
+        ("StatusPageSubscriber", "subscriberWebhook"),
+    ] {
+        let query_props = &schemas[format!("{model}QuerySchema")]["properties"];
+        assert_eq!(
+            query_props[field]["$ref"], "#/components/schemas/QueryFilterPresence",
+            "{model}.{field} must only describe presence filters"
+        );
+        let sort_props = &schemas[format!("{model}SortSchema")]["properties"];
+        assert!(
+            sort_props.get(field).is_none(),
+            "{model}.{field} must not appear in SortSchema"
+        );
+    }
+
+    // Unfilterable sign-in secret columns must not appear in QuerySchema or SortSchema at all.
+    assert!(
+        schemas["UserTotpAuthQuerySchema"]["properties"]
+            .get("twoFactorOtpUrl")
+            .is_none(),
+        "UserTotpAuth.twoFactorOtpUrl must not appear in QuerySchema"
+    );
+    assert!(
+        schemas["UserTotpAuthSortSchema"]["properties"]
+            .get("twoFactorOtpUrl")
+            .is_none(),
+        "UserTotpAuth.twoFactorOtpUrl must not appear in SortSchema"
+    );
+    Ok(())
+}

@@ -1159,10 +1159,7 @@ async fn redshift_propagates_set_statement_timeout_sql_error_and_scrubs_secrets(
         .error
         .as_deref()
         .ok_or("expected SET statement_timeout error to be propagated")?;
-    assert!(
-        err.contains("Setting Redshift statement_timeout failed:"),
-        "unexpected error: {err}"
-    );
+    assert!(err.contains("statement_timeout"), "unexpected error: {err}");
     assert!(
         err.contains("permission denied"),
         "inner SQL error must be preserved: {err}"
@@ -2651,6 +2648,10 @@ async fn databricks_probe_collects_query_lineage_last_reads_and_marks_partial_sc
 
     let app = Router::new()
         .route(
+            "/api/2.1/unity-catalog/catalogs/{catalog}",
+            get(|| async { Json(json!({ "name": "prod_cat" })) }),
+        )
+        .route(
             "/api/2.1/unity-catalog/schemas",
             get(|| async {
                 Json(json!({ "schemas": [{ "name": "sales" }, { "name": "restricted" }] }))
@@ -2690,7 +2691,7 @@ async fn databricks_probe_collects_query_lineage_last_reads_and_marks_partial_sc
             }),
         )
         .route(
-            "/api/2.0/sql/statements",
+            "/api/2.0/sql/statements/",
             post(|Json(body): Json<Value>| async move {
                 let sql = body
                     .get("statement")

@@ -520,7 +520,9 @@ async fn terminate_postgres_backend(
     let blocking: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
              SELECT 1 FROM pg_stat_activity w
-             WHERE w.pid <> pg_backend_pid() AND $1::int = ANY(pg_blocking_pids(w.pid))
+             WHERE w.datname = current_database()
+               AND w.pid <> pg_backend_pid()
+               AND $1::int = ANY(pg_blocking_pids(w.pid))
            ) AND $1::int <> pg_backend_pid()"#,
     )
     .bind(pid)

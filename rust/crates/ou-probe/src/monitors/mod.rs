@@ -2117,7 +2117,7 @@ mod tests {
             json!({
                 "monitorDestination": { "_type": "URL", "value": format!("http://{addr}/echo") },
                 "requestType": "PUT",
-                "requestHeaders": { "x-test": "1", "x-number": 5, "x-otp": "{{monitorSecrets.OTP}}" },
+                "requestHeaders": { "x-test": "1", "x-number": 5, "x-null": null, "x-otp": "{{monitorSecrets.OTP}}" },
                 "requestBody": { "a": 1 },
                 "totpSecrets": { "OTP": "JBSWY3DPEHPK3PXP" }
             }),
@@ -2127,7 +2127,8 @@ mod tests {
         let echoed = answered(&res).ok_or("missing body")?;
         assert_eq!(echoed["method"], json!("PUT"));
         assert_eq!(echoed["headers"]["x-test"], json!("1"));
-        assert_eq!(echoed["headers"]["x-number"], Value::Null);
+        assert_eq!(echoed["headers"]["x-number"], json!("5"));
+        assert_eq!(echoed["headers"]["x-null"], Value::Null);
         // The generated TOTP code reached the server and is redacted from the result.
         assert_eq!(echoed["headers"]["x-otp"], json!("******"));
         assert_eq!(echoed["body"], json!(r#"{"a":1}"#));

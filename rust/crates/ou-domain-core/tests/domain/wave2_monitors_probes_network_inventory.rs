@@ -513,8 +513,9 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(refused["message"], "This capture has already finished.");
 
-    // MonitorTemplateChange lifecycle: start -> get -> stop -> retry
-    let (st, started) = send_req(
+    // MonitorTemplateChange lifecycle: omitting monitor targets is refused (#21675),
+    // and explicit allLinkedToTemplate runs start -> get -> stop -> retry.
+    let (st_missing, missing_err) = send_req(
         &app,
         Method::POST,
         "/api/monitor-template-change/start",
@@ -522,40 +523,53 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         Some(json!({ "monitorTemplateId": MTPL_1 })),
     )
     .await?;
+    assert_eq!(st_missing, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_err["message"],
+        "Select the monitors to change, then try again."
+    );
+
+    let (st, started) = send_req(
+        &app,
+        Method::POST,
+        "/api/monitor-template-change/start",
+        auth,
+        Some(json!({ "monitorTemplateId": MTPL_1, "allLinkedToTemplate": true })),
+    )
+    .await?;
     assert!(st.is_success());
-    if let Some(cid) = started
+    let cid = started
         .get("change")
         .and_then(|c| c.get("id"))
         .and_then(Value::as_str)
-    {
-        let (st_g, _) = send_req(
-            &app,
-            Method::GET,
-            format!("/api/monitor-template-change/change/{cid}").as_str(),
-            auth,
-            None,
-        )
-        .await?;
-        assert!(st_g.is_success());
-        let (st_s, _) = send_req(
-            &app,
-            Method::POST,
-            format!("/api/monitor-template-change/change/{cid}/stop").as_str(),
-            auth,
-            Some(json!({})),
-        )
-        .await?;
-        assert!(st_s.is_success());
-        let (st_r, _) = send_req(
-            &app,
-            Method::POST,
-            format!("/api/monitor-template-change/change/{cid}/retry").as_str(),
-            auth,
-            Some(json!({})),
-        )
-        .await?;
-        assert!(st_r.is_success());
-    }
+        .ok_or("expected template change id")?;
+    let (st_g, _) = send_req(
+        &app,
+        Method::GET,
+        format!("/api/monitor-template-change/change/{cid}").as_str(),
+        auth,
+        None,
+    )
+    .await?;
+    assert!(st_g.is_success());
+    let (st_s, _) = send_req(
+        &app,
+        Method::POST,
+        format!("/api/monitor-template-change/change/{cid}/stop").as_str(),
+        auth,
+        Some(json!({})),
+    )
+    .await?;
+    assert!(st_s.is_success());
+    let (st_r, _) = send_req(
+        &app,
+        Method::POST,
+        format!("/api/monitor-template-change/change/{cid}/retry").as_str(),
+        auth,
+        Some(json!({})),
+    )
+    .await?;
+    assert!(st_r.is_success());
 
     Ok(())
 }

@@ -58,6 +58,12 @@ pub const REFERS_TO_NOTHING_MESSAGE: &str = "A record this one refers to does no
 /// row of Node's has such an ID.
 pub const NOT_A_UUID_MESSAGE: &str = "Every ID a record names must be a UUID.";
 
+/// What a caller is told when PostgreSQL refuses unwriteable data (such as a
+/// NUL byte in text or JSONB, or another SQLSTATE class `22` / `54000`
+/// refusal): never leaks raw driver text to callers, while returning `400` so
+/// retry loops do not replay an unwriteable write.
+pub const UNWRITEABLE_DATA_MESSAGE: &str = "The request contains data that cannot be stored.";
+
 /// Postgres's `foreign_key_violation`.
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 
@@ -274,6 +280,10 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
 /// A write through the server's records that failed, as the caller hears of it.
 fn not_written(error: DbError) -> DomainError {
     match error {
+        DbError::DatabaseRefusal(_) => {
+            tracing::warn!(%error, "ou-domain-core rejected unwriteable record write");
+            DomainError::BadData(UNWRITEABLE_DATA_MESSAGE.to_string())
+        }
         DbError::Database(_) => {
             tracing::warn!(%error, "ou-domain-core could not write a record");
             DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
@@ -331,15 +341,11 @@ fn failed(err: sqlx::Error) -> DomainError {
         ));
     }
     match PostgresErrorTranslator::translate_sqlx(&err, None) {
+        DbError::DatabaseRefusal(_) => {
+            tracing::warn!(error = %err, "ou-domain-core rejected unwriteable data exception.");
+            DomainError::BadData(UNWRITEABLE_DATA_MESSAGE.to_string())
+        }
         DbError::Database(_) => {
-            if err
-                .as_database_error()
-                .and_then(|e| e.code())
-                .is_some_and(|code| code.starts_with("22"))
-            {
-                tracing::warn!(error = %err, "ou-domain-core rejected unwriteable data exception.");
-                return DomainError::BadData(err.to_string());
-            }
             tracing::warn!(error = %err, "ou-domain-core could not read or write its database.");
             DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
         }
@@ -436,6 +442,12 @@ mod tests {
             DomainError::QueryTimeout(_)
         ));
         assert!(matches!(
+            not_written(DbError::DatabaseRefusal(
+                "unsupported Unicode escape sequence".into()
+            )),
+            DomainError::BadData(ref m) if m == UNWRITEABLE_DATA_MESSAGE
+        ));
+        assert!(matches!(
             not_written(DbError::Database("boom".into())),
             DomainError::ServiceUnavailable(ref m) if m == STORE_UNAVAILABLE_MESSAGE
         ));
@@ -464,7 +476,10 @@ mod tests {
             .await
             .err()
             .ok_or("expected 22P05")?;
-        assert!(matches!(failed(bad_nul_jsonb), DomainError::BadData(_)));
+        assert!(matches!(
+            failed(bad_nul_jsonb),
+            DomainError::BadData(ref m) if m == UNWRITEABLE_DATA_MESSAGE
+        ));
 
         let nn_err = sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")

@@ -2231,7 +2231,14 @@ mod tests {
             database: Some("default".to_string()),
         };
         let ch_dbg = format!("{ch_conn:?}");
-        assert!(ch_dbg.contains("[REDACTED]"));
+        assert!(
+            ch_dbg.contains(".."),
+            "expected non-exhaustive redacted Debug output: {ch_dbg}"
+        );
+        assert!(
+            !ch_dbg.contains("password"),
+            "password field must not appear in {ch_dbg}"
+        );
         assert!(!ch_dbg.contains("clickhouse-secret-pw-444"));
         Ok(())
     }

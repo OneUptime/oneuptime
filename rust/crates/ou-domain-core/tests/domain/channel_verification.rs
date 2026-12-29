@@ -857,9 +857,13 @@ async fn verification_status_and_resend_report_cannot_send_reason() -> TestResul
         .assert_error(StatusCode::BAD_REQUEST, reason);
 
     // 2. Balance too low under billing.
+    // `upsert_project` intentionally does not overwrite balance columns on conflict so
+    // concurrent charges are never clobbered (#21963), so update via the dedicated balance writer.
     project.enable_sms_notifications = true;
-    project.sms_or_call_balance_cents = 50;
-    fx.store.upsert_project(project.clone()).await?;
+    fx.store.upsert_project(project).await?;
+    fx.store
+        .set_project_balance_and_reset_flags(PROJECT, "SmsOrCall", 50, false)
+        .await?;
     let st = status(&fx, VerificationChannelKind::Sms, sms_id).await?;
     st.assert_ok();
     let reason = st.json["cannotSendReason"]
@@ -871,8 +875,9 @@ async fn verification_status_and_resend_report_cannot_send_reason() -> TestResul
     );
 
     // 3. No Twilio account configured anywhere.
-    project.sms_or_call_balance_cents = 5000;
-    fx.store.upsert_project(project).await?;
+    fx.store
+        .set_project_balance_and_reset_flags(PROJECT, "SmsOrCall", 5000, false)
+        .await?;
     let mut global = fx.store.get_global_config().await?;
     global.twilio_configured = false;
     fx.store.set_global_config(global).await?;

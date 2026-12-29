@@ -259,20 +259,36 @@ async fn versions_are_kept_under_the_keys_node_names() -> TestResult {
 #[tokio::test]
 async fn without_valkey_or_while_it_does_not_answer_no_version_is_known() -> TestResult {
     let clock = ManualClock::new();
+    let (logged, _guard) = Logged::start();
+    // Single-node install without Valkey (#21812): no shared version is known, and local changes
+    // count without Valkey warnings or retry loops.
     let versions = TelemetryConfigVersions::new(None, None, clock.clone())
         .with_resend_after(vec![Duration::from_millis(1)]);
     assert_eq!(versions.version(KIND).await, None);
     assert_eq!(versions.project_version(KIND, "p").await, None);
-    // A change that cannot be told is let go after the last time it was tried.
+    versions.changed(KIND, &["p".into()]).await;
+    assert!(!versions.has_pending_resend());
+    assert!(
+        logged.with("Valkey did not take").is_empty(),
+        "{:?}",
+        logged.lines()
+    );
+
+    // With Valkey refusing writes: a change that cannot be told is let go after the last try,
+    // and an empty resend schedule falls back to Node's defaults (told again at least once).
+    let valkey = TestValkey::new();
+    valkey.refuse_writes(true);
+    let versions = TelemetryConfigVersions::new(Some(valkey.clone()), None, clock.clone())
+        .with_resend_after(vec![Duration::from_millis(1)]);
     versions.changed(KIND, &["p".into()]).await;
     eventually(|| !versions.has_pending_resend()).await?;
-    // Told again at least once: no times to tell it again are Node's.
-    let versions =
-        TelemetryConfigVersions::new(None, None, clock.clone()).with_resend_after(Vec::new());
+
+    let versions = TelemetryConfigVersions::new(Some(valkey.clone()), None, clock.clone())
+        .with_resend_after(Vec::new());
     versions.changed(KIND, &["p".into()]).await;
     assert!(versions.has_pending_resend());
 
-    let valkey = TestValkey::new();
+    valkey.refuse_writes(false);
     let versions = versions_on(&valkey, &clock);
     valkey.refuse_reads_of(Some("telemetry-config"));
     assert_eq!(versions.version(KIND).await, None);
@@ -294,11 +310,14 @@ async fn a_change_valkey_did_not_take_is_told_it_again() -> TestResult {
     valkey.refuse_writes(true);
     versions.changed(KIND, &["p".into(), "P".into()]).await;
     assert!(versions.has_pending_resend());
-    let said = logged.with("Valkey did not take");
+    let said = logged.with("Telemetry configuration: Valkey did not take");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains(
         "Telemetry configuration: Valkey did not take which projects' log-scrub-rules changed, so every project's log-scrub-rules is read again: "
     ));
+    let gen_said =
+        logged.with("Generations of projects' telemetry configuration: Valkey did not take");
+    assert_eq!(gen_said.len(), 1, "{gen_said:?}");
     clock.advance(Duration::from_secs(2));
     valkey.refuse_writes(false);
     eventually(|| !versions.has_pending_resend()).await?;

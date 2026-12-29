@@ -170,7 +170,11 @@ fn build_json_error_body(
     request_id: Option<&str>,
 ) -> Value {
     let mut body = Map::new();
-    if status == StatusCode::INTERNAL_SERVER_ERROR && message == UNEXPLAINED_SERVER_ERROR_MESSAGE {
+    if matches!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE
+    ) && message == UNEXPLAINED_SERVER_ERROR_MESSAGE
+    {
         let (msg, reference) = unexplained_server_error_parts(request_id);
         body.insert(field.to_string(), Value::String(msg));
         if let Some(r) = reference {

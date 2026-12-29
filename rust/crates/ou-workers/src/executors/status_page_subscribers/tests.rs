@@ -3519,6 +3519,19 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
         .execute(&pool)
         .await?;
 
+    // `RecordFeeds::write` queues workspace posts asynchronously via `post_message_soon` (#21679),
+    // so wait deterministically for queued Slack deliveries to reach the local mock server.
+    async fn wait_for_slack_posts(posts: &SlackPosts, expected: usize) -> Vec<(String, String)> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = posts.lock().await.clone();
+            if snapshot.len() >= expected || tokio::time::Instant::now() >= deadline {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     // 1. IncidentPublicNote with failing email transport -> IncidentFeed (red) + Slack workspace post!
     let fail_note_id = Uuid::new_v4();
     seed_row(
@@ -3568,7 +3581,7 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     let counted = "**Acme Status**: nothing sent; 1 email failed.";
     assert!(note_feeds[0].2.contains(counted), "{}", note_feeds[0].2);
     {
-        let posts = slack_posts.lock().await;
+        let posts = wait_for_slack_posts(&slack_posts, 1).await;
         assert_eq!(
             posts.len(),
             1,
@@ -3618,7 +3631,7 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     .await?;
     assert_eq!(tl_status, "Failed");
     {
-        let posts = slack_posts.lock().await;
+        let posts = wait_for_slack_posts(&slack_posts, 2).await;
         assert_eq!(
             posts.len(),
             2,
@@ -3654,6 +3667,7 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     .await?;
     assert_eq!(processed_note_ok, 1);
     assert_eq!(ok_sent.lock().await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         slack_posts.lock().await.len(),
         2,
@@ -3702,6 +3716,7 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     .fetch_one(&pool)
     .await?;
     assert_eq!(inc2_feed_count, 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         slack_posts.lock().await.len(),
         2,
