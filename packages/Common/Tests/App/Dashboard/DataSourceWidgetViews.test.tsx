@@ -69,6 +69,7 @@ const baseGaugeProps: GaugeWidgetViewProps = {
   widthInPx: 400,
   heightInPx: 260,
   componentId: "gauge-a",
+  isEditMode: false,
   isLoading: false,
   hasEverLoaded: true,
   error: null,
