@@ -2640,7 +2640,7 @@ test.describe("keyboard only", () => {
     await page.keyboard.press("Enter");
 
     const item: Locator = page.getByRole("button", {
-      name: "2 Active Incidents",
+      name: "2 Unacknowledged Incidents",
     });
 
     await page.keyboard.press("Tab");
@@ -2648,9 +2648,7 @@ test.describe("keyboard only", () => {
     expect(await focusRingOf(item)).not.toBe("none");
 
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("keyboard-log")).toHaveText(
-      "bell:active-incidents",
-    );
+    await expect(page.getByTestId("keyboard-log")).toHaveText("bell:incidents");
     await expect(item).toBeHidden();
 
     // Open again, and leave with Escape: the focus is back on the bell.
@@ -2761,7 +2759,7 @@ test.describe("keyboard only", () => {
 
         await page.getByRole("button", { name: "View notifications" }).click();
         await expect(
-          page.getByRole("button", { name: "2 Active Incidents" }),
+          page.getByRole("button", { name: "2 Unacknowledged Incidents" }),
         ).toBeVisible();
         await expectNoAxeViolations(page, {
           include: ['[data-testid="bell-holder"]'],

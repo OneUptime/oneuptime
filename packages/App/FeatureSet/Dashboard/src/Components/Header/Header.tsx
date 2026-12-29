@@ -1,7 +1,3 @@
-import {
-  getLiveProjectIds,
-  getLiveProjectsKey,
-} from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { getUnresolvedExceptionsListRoute } from "../../Utils/ExceptionsCoveringTimeRange";
@@ -13,11 +9,14 @@ import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
 import Upgrade from "./Upgrade";
 import UserProfile from "./UserProfile";
-import { listenToHeaderCountChanges } from "./HeaderLiveCounts";
+import { readHeaderCounts } from "./HeaderLiveCounts";
 import {
-  ActiveIncidentsView,
-  getActiveIncidentsRoute,
-} from "../Incident/ActiveIncidentsView";
+  getUnacknowledgedItems,
+  readNonNegativeCount,
+} from "./UnacknowledgedWork";
+import useUnacknowledgedWork, {
+  UnacknowledgedWorkState,
+} from "./useUnacknowledgedWork";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -31,11 +30,8 @@ import {
 import { APP_API_URL, BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import User from "Common/UI/Utils/User";
-import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
-import Incident from "Common/Models/DatabaseModels/Incident";
-import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import Project from "Common/Models/DatabaseModels/Project";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
@@ -44,7 +40,7 @@ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException"
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import { getUnresolvedExceptionsClauses } from "Common/Types/Telemetry/UnresolvedExceptions";
-import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
+import { BELL_KINDS } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ObjectID from "Common/Types/ObjectID";
 import ProductKey from "Common/Types/Product/ProductKey";
@@ -66,9 +62,7 @@ import React, {
   useCallback,
 } from "react";
 import { useTranslation } from "react-i18next";
-import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
 import ProjectUtil from "Common/UI/Utils/Project";
-import Alert from "Common/Models/DatabaseModels/Alert";
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
@@ -115,21 +109,6 @@ export interface ComponentProps {
 }
 
 /*
- * How often, at most, a count in the header is read again while records of
- * its kind keep changing (CoalescedRefresh). The first change is counted at
- * once; a burst of them - a bulk action's - once more five seconds later.
- */
-export const HEADER_COUNT_REFRESH_INTERVAL_IN_MS: number = 5000;
-
-// One coalesced read per count the bell shows (CoalescedRefresh).
-interface HeaderCountRefreshes {
-  incidents: CoalescedRefresh;
-  alerts: CoalescedRefresh;
-  alertEpisodes: CoalescedRefresh;
-  incidentEpisodes: CoalescedRefresh;
-}
-
-/*
  * The widths an entry of the header's right rail is drawn from (see the
  * rail below): from md (768px), where the phone's menu stops, for Search and
  * Help; from lg (1024px) for Upgrade and Ask AI.
@@ -139,24 +118,19 @@ export const FROM_TABLET_WIDTH_CLASS_NAME: string =
 export const FROM_LAPTOP_WIDTH_CLASS_NAME: string =
   "max-lg:hidden items-center lg:flex";
 
-const readNonNegativeCount: (value: unknown) => number = (
-  value: unknown,
-): number => {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : 0;
-};
-
 const DashboardHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { t } = useTranslation();
   // The server's off list rides in the current project's products answer.
   const products: ProjectProductsState = useProjectProducts();
-  const [incidentsCount, setIncidentsCount] = useState<number>(0);
-  const [alertsCount, setAlertsCount] = useState<number>(0);
-  const [alertEpisodesCount, setAlertEpisodesCount] = useState<number>(0);
-  const [incidentEpisodesCount, setIncidentEpisodesCount] = useState<number>(0);
+  const {
+    work: unacknowledgedWork,
+    startRead: startUnacknowledgedRead,
+    readAlone: readUnacknowledgedAlone,
+  }: UnacknowledgedWorkState = useUnacknowledgedWork({
+    projects: props.projects,
+  });
   const [invitationsCount, setInvitationsCount] = useState<number>(0);
   const [securityCasesCount, setSecurityCasesCount] = useState<number>(0);
   const [securityApprovalsCount, setSecurityApprovalsCount] =
@@ -168,104 +142,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] =
     useState<number>(0);
   const [aiInsightsCount, setAiInsightsCount] = useState<number>(0);
-
-  const fetchIncidentsCount: PromiseVoidFunction =
-    useCallback(async (): Promise<void> => {
-      try {
-        const count: number = await ModelAPI.count<Incident>({
-          modelType: Incident,
-          query: {
-            currentIncidentState: {
-              /*
-               * In the state new ones start in - not "the state numbered
-               * 1": states are dragged into any order, and the first one
-               * need not be where new ones start.
-               */
-              isCreatedState: true,
-            },
-          },
-          requestOptions: {
-            isMultiTenantRequest: true,
-          },
-        });
-        setIncidentsCount(count);
-      } catch {
-        setIncidentsCount(0);
-      }
-    }, []);
-
-  const fetchAlertsCount: PromiseVoidFunction =
-    useCallback(async (): Promise<void> => {
-      try {
-        const count: number = await ModelAPI.count<Alert>({
-          modelType: Alert,
-          query: {
-            currentAlertState: {
-              /*
-               * In the state new ones start in - not "the state numbered
-               * 1": states are dragged into any order, and the first one
-               * need not be where new ones start.
-               */
-              isCreatedState: true,
-            },
-          },
-          requestOptions: {
-            isMultiTenantRequest: true,
-          },
-        });
-        setAlertsCount(count);
-      } catch {
-        setAlertsCount(0);
-      }
-    }, []);
-
-  /*
-   * The episodes count what the page the bell opens lists - Active Alert
-   * Episodes, Active Incident Episodes: episodes nobody has acknowledged yet
-   * (in the state new ones start in), from every project the person belongs
-   * to, as the incidents and alerts counts do. They used to count every
-   * unresolved episode of the open project only, so the bell said "3 Active
-   * Alert Episodes" and the page it opened listed one.
-   */
-  const fetchAlertEpisodesCount: PromiseVoidFunction =
-    useCallback(async (): Promise<void> => {
-      try {
-        const count: number = await ModelAPI.count<AlertEpisode>({
-          modelType: AlertEpisode,
-          query: {
-            currentAlertState: {
-              isCreatedState: true,
-            },
-          },
-          requestOptions: {
-            isMultiTenantRequest: true,
-          },
-        });
-        setAlertEpisodesCount(count);
-      } catch {
-        setAlertEpisodesCount(0);
-      }
-    }, []);
-
-  const fetchIncidentEpisodesCount: PromiseVoidFunction =
-    useCallback(async (): Promise<void> => {
-      try {
-        const count: number = await ModelAPI.count<IncidentEpisode>({
-          modelType: IncidentEpisode,
-          query: {
-            currentIncidentState: {
-              isCreatedState: true,
-            },
-          },
-          requestOptions: {
-            isMultiTenantRequest: true,
-          },
-        });
-        setIncidentEpisodesCount(count);
-      } catch {
-        setIncidentEpisodesCount(0);
-      }
-    }, []);
 
   const fetchInvitationsCount: PromiseVoidFunction =
     useCallback(async (): Promise<void> => {
@@ -285,112 +161,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         setInvitationsCount(0);
       }
     }, []);
-
-  /*
-   * Each count is read again when a record of its kind changes, in any of
-   * the projects it counts (HeaderLiveCounts) - at most once every
-   * HEADER_COUNT_REFRESH_INTERVAL_IN_MS (CoalescedRefresh). A bulk action
-   * that resolves thousands of alerts sends an event for every one, and each
-   * used to read the count again while the action ran. One refresh per
-   * count for the header's whole life, shared by every project's changes:
-   * the projects heard can change, and a burst stays one read.
-   */
-  const countRefreshesRef: MutableRefObject<HeaderCountRefreshes | null> =
-    useRef<HeaderCountRefreshes | null>(null);
-
-  useEffect(() => {
-    const refreshes: HeaderCountRefreshes = {
-      incidents: new CoalescedRefresh({
-        refresh: fetchIncidentsCount,
-        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-      }),
-      alerts: new CoalescedRefresh({
-        refresh: fetchAlertsCount,
-        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-      }),
-      alertEpisodes: new CoalescedRefresh({
-        refresh: fetchAlertEpisodesCount,
-        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-      }),
-      incidentEpisodes: new CoalescedRefresh({
-        refresh: fetchIncidentEpisodesCount,
-        minIntervalInMs: HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-      }),
-    };
-
-    countRefreshesRef.current = refreshes;
-
-    return () => {
-      countRefreshesRef.current = null;
-      refreshes.incidents.stop();
-      refreshes.alerts.stop();
-      refreshes.alertEpisodes.stop();
-      refreshes.incidentEpisodes.stop();
-    };
-  }, [
-    fetchIncidentsCount,
-    fetchAlertsCount,
-    fetchAlertEpisodesCount,
-    fetchIncidentEpisodesCount,
-  ]);
-
-  /*
-   * The projects whose changes the counts hear: every project the person
-   * belongs to, the open one first (Utils/LiveProjects). Read on every
-   * render, so the projects loading after the header - the first page of a
-   * session - and the project opened without a reload are heard; the rooms
-   * are joined again only when the projects themselves change.
-   */
-  const countProjectIds: Array<string> = getLiveProjectIds({
-    projects: props.projects,
-    currentProjectId: ProjectUtil.getCurrentProjectId(),
-  });
-
-  const countSubscriptionKey: string = getLiveProjectsKey(countProjectIds);
-
-  useEffect(() => {
-    if (countProjectIds.length === 0) {
-      return undefined;
-    }
-
-    // The header's refreshes as they are when a change is heard.
-    const stopListening: Array<() => void> = [
-      listenToHeaderCountChanges({
-        modelType: Incident,
-        projectIds: countProjectIds,
-        onChange: () => {
-          countRefreshesRef.current?.incidents.request();
-        },
-      }),
-      listenToHeaderCountChanges({
-        modelType: Alert,
-        projectIds: countProjectIds,
-        onChange: () => {
-          countRefreshesRef.current?.alerts.request();
-        },
-      }),
-      listenToHeaderCountChanges({
-        modelType: AlertEpisode,
-        projectIds: countProjectIds,
-        onChange: () => {
-          countRefreshesRef.current?.alertEpisodes.request();
-        },
-      }),
-      listenToHeaderCountChanges({
-        modelType: IncidentEpisode,
-        projectIds: countProjectIds,
-        onChange: () => {
-          countRefreshesRef.current?.incidentEpisodes.request();
-        },
-      }),
-    ];
-
-    return () => {
-      for (const stop of stopListening) {
-        stop();
-      }
-    };
-  }, [countSubscriptionKey]);
 
   /*
    * Why the policies the person is on duty for could not be read
@@ -453,18 +223,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     const runFallbackCounts: () => void = (): void => {
       if (!hasLoadedBaselineFallbackRef.current) {
         hasLoadedBaselineFallbackRef.current = true;
-        fetchIncidentsCount().catch(() => {
-          // ignore
-        });
-        fetchAlertsCount().catch(() => {
-          // ignore
-        });
-        fetchAlertEpisodesCount().catch(() => {
-          // ignore
-        });
-        fetchIncidentEpisodesCount().catch(() => {
-          // ignore
-        });
+        void readUnacknowledgedAlone(BELL_KINDS);
         fetchInvitationsCount().catch(() => {
           // ignore
         });
@@ -626,85 +385,57 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
      * during rolling upgrades or if the batched endpoint is unavailable.
      */
     const fetchBatchedCounts: PromiseVoidFunction = async (): Promise<void> => {
-      if (typeof API.post !== "function") {
+      const takeInUnacknowledged: (counts: JSONObject) => void =
+        startUnacknowledgedRead();
+      const counts: JSONObject | null = await readHeaderCounts({
+        includeSecurityEvents: isSecurityEventsBellActive,
+        includeDataSecurity: isDataSecurityBellActive,
+        includeDataObservability: isDataObservabilityBellActive,
+        includeExceptions: isExceptionsBellActive,
+        includeAiInsights: isAiInsightsBellActive,
+      });
+
+      if (isCancelled) {
+        return;
+      }
+
+      if (!counts) {
         runFallbackCounts();
         return;
       }
 
-      try {
-        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-          await API.post<JSONObject>({
-            url: URL.fromString(APP_API_URL.toString()).addRoute(
-              DASHBOARD_HEADER_COUNTS_ROUTE,
-            ),
-            data: {
-              includeSecurityEvents: isSecurityEventsBellActive,
-              includeDataSecurity: isDataSecurityBellActive,
-              includeDataObservability: isDataObservabilityBellActive,
-              includeExceptions: isExceptionsBellActive,
-              includeAiInsights: isAiInsightsBellActive,
-            },
-            headers: ModelAPI.getCommonHeaders(),
-          });
-
-        if (isCancelled) {
-          return;
-        }
-
-        if (
-          !response ||
-          response instanceof HTTPErrorResponse ||
-          response.isFailure()
-        ) {
-          runFallbackCounts();
-          return;
-        }
-
-        const counts: JSONObject = (response.data || {}) as JSONObject;
-        setIncidentsCount(readNonNegativeCount(counts["incidentsCount"]));
-        setAlertsCount(readNonNegativeCount(counts["alertsCount"]));
-        setAlertEpisodesCount(
-          readNonNegativeCount(counts["alertEpisodesCount"]),
-        );
-        setIncidentEpisodesCount(
-          readNonNegativeCount(counts["incidentEpisodesCount"]),
-        );
-        setInvitationsCount(readNonNegativeCount(counts["invitationsCount"]));
-        setSecurityCasesCount(
-          isSecurityEventsBellActive
-            ? readNonNegativeCount(counts["securityCasesCount"])
-            : 0,
-        );
-        setSecurityApprovalsCount(
-          isSecurityEventsBellActive
-            ? readNonNegativeCount(counts["securityApprovalsCount"])
-            : 0,
-        );
-        setDataSecurityIssuesCount(
-          isDataSecurityBellActive
-            ? readNonNegativeCount(counts["dataSecurityIssuesCount"])
-            : 0,
-        );
-        setDataObservabilityIssuesCount(
-          isDataObservabilityBellActive
-            ? readNonNegativeCount(counts["dataObservabilityIssuesCount"])
-            : 0,
-        );
-        setUnresolvedExceptionsCount(
-          isExceptionsBellActive
-            ? readNonNegativeCount(counts["unresolvedExceptionsCount"])
-            : 0,
-        );
-        setAiInsightsCount(
-          isAiInsightsBellActive
-            ? readNonNegativeCount(counts["aiInsightsCount"])
-            : 0,
-        );
-      } catch {
-        if (!isCancelled) {
-          runFallbackCounts();
-        }
-      }
+      takeInUnacknowledged(counts);
+      setInvitationsCount(readNonNegativeCount(counts["invitationsCount"]));
+      setSecurityCasesCount(
+        isSecurityEventsBellActive
+          ? readNonNegativeCount(counts["securityCasesCount"])
+          : 0,
+      );
+      setSecurityApprovalsCount(
+        isSecurityEventsBellActive
+          ? readNonNegativeCount(counts["securityApprovalsCount"])
+          : 0,
+      );
+      setDataSecurityIssuesCount(
+        isDataSecurityBellActive
+          ? readNonNegativeCount(counts["dataSecurityIssuesCount"])
+          : 0,
+      );
+      setDataObservabilityIssuesCount(
+        isDataObservabilityBellActive
+          ? readNonNegativeCount(counts["dataObservabilityIssuesCount"])
+          : 0,
+      );
+      setUnresolvedExceptionsCount(
+        isExceptionsBellActive
+          ? readNonNegativeCount(counts["unresolvedExceptionsCount"])
+          : 0,
+      );
+      setAiInsightsCount(
+        isAiInsightsBellActive
+          ? readNonNegativeCount(counts["aiInsightsCount"])
+          : 0,
+      );
     };
 
     void fetchBatchedCounts();
@@ -719,11 +450,9 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
     isDataObservabilityBellActive,
     isExceptionsBellActive,
     isAiInsightsBellActive,
-    fetchIncidentsCount,
-    fetchAlertsCount,
-    fetchAlertEpisodesCount,
-    fetchIncidentEpisodesCount,
     fetchInvitationsCount,
+    startUnacknowledgedRead,
+    readUnacknowledgedAlone,
   ]);
 
   const translator: Translator = useTranslator();
@@ -922,69 +651,16 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
 
   const buildNotificationItems: () => Array<NotificationItem> =
     (): Array<NotificationItem> => {
-      const items: Array<NotificationItem> = [];
+      const items: Array<NotificationItem> = getUnacknowledgedItems(
+        unacknowledgedWork,
+        translator,
+      );
 
-      // Incidents - ERROR type
-      items.push({
-        id: "incidents",
-        icon: IconProp.Alert,
-        title: t(
-          incidentsCount === 1
-            ? "header.incidentsActiveOne"
-            : "header.incidentsActiveOther",
-          { count: incidentsCount },
-        ),
-        count: incidentsCount,
-        alertType: HeaderAlertType.ERROR,
-        tooltip: t("header.incidentsTooltip"),
-      });
-
-      // Alerts - ERROR type
-      items.push({
-        id: "alerts",
-        icon: IconProp.ExclaimationCircle,
-        title: t(
-          alertsCount === 1
-            ? "header.alertsActiveOne"
-            : "header.alertsActiveOther",
-          { count: alertsCount },
-        ),
-        count: alertsCount,
-        alertType: HeaderAlertType.ERROR,
-        tooltip: t("header.alertsTooltip"),
-      });
-
-      // Alert Episodes - ERROR type
-      items.push({
-        id: "alertEpisodes",
-        icon: IconProp.SquareStack3D,
-        title: t(
-          alertEpisodesCount === 1
-            ? "header.alertEpisodesOne"
-            : "header.alertEpisodesOther",
-          { count: alertEpisodesCount },
-        ),
-        count: alertEpisodesCount,
-        alertType: HeaderAlertType.ERROR,
-        tooltip: t("header.alertEpisodesTooltip"),
-      });
-
-      // Incident Episodes - ERROR type
-      items.push({
-        id: "incidentEpisodes",
-        icon: IconProp.SquareStack3D,
-        title: t(
-          incidentEpisodesCount === 1
-            ? "header.incidentEpisodesOne"
-            : "header.incidentEpisodesOther",
-          { count: incidentEpisodesCount },
-        ),
-        count: incidentEpisodesCount,
-        alertType: HeaderAlertType.ERROR,
-        tooltip: t("header.incidentEpisodesTooltip"),
-      });
-
-      // Product-gated attention signals (#11668)
+      /*
+       * Product-gated attention signals (#11668). Open until somebody closes
+       * them, and nobody's in particular: none of them is red, which says
+       * that something waits for the reader (NotificationItem.ts).
+       */
       if (securityCasesCount > 0) {
         items.push({
           id: "securityCases",
@@ -996,7 +672,8 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             { count: securityCasesCount },
           ),
           count: securityCasesCount,
-          alertType: HeaderAlertType.ERROR,
+          alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.securityCasesTooltip"),
         });
       }
@@ -1013,6 +690,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: securityApprovalsCount,
           alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.securityApprovalsTooltip"),
         });
       }
@@ -1028,7 +706,8 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             { count: dataSecurityIssuesCount },
           ),
           count: dataSecurityIssuesCount,
-          alertType: HeaderAlertType.ERROR,
+          alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.dataSecurityIssuesTooltip"),
         });
       }
@@ -1045,6 +724,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: dataObservabilityIssuesCount,
           alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.dataObservabilityIssuesTooltip"),
         });
       }
@@ -1061,6 +741,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: unresolvedExceptionsCount,
           alertType: HeaderAlertType.WARNING,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.unresolvedExceptionsTooltip"),
         });
       }
@@ -1077,11 +758,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: aiInsightsCount,
           alertType: HeaderAlertType.INFO,
+          section: NotificationBellSection.InThisProject,
           tooltip: t("header.aiInsightsTooltip"),
         });
       }
 
-      // On-Call Policies - SUCCESS type
+      // The policies the person is on duty for.
       if (props.selectedProject && currentOnCallPolicies.length > 0) {
         items.push({
           id: "oncall",
@@ -1094,6 +776,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: currentOnCallPolicies.length,
           alertType: HeaderAlertType.SUCCESS,
+          section: NotificationBellSection.OnCall,
           tooltip: t("header.onDutyTooltip"),
         });
       }
@@ -1123,7 +806,6 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         });
       }
 
-      // Invitations - INFO type
       items.push({
         id: "invitations",
         icon: IconProp.Folder,
@@ -1135,10 +817,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         ),
         count: invitationsCount,
         alertType: HeaderAlertType.INFO,
+        section: NotificationBellSection.Information,
         tooltip: t("header.invitationsTooltip"),
       });
 
-      // Trial Days - INFO type (only if showTrialButton is true)
       if (showTrialButton && trialDaysRemaining > 0) {
         items.push({
           id: "trial",
@@ -1151,11 +833,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           ),
           count: trialDaysRemaining,
           alertType: HeaderAlertType.INFO,
+          section: NotificationBellSection.Information,
           tooltip: t("header.trialTooltip"),
         });
       }
 
-      // Add Card Details - INFO type (only if showAddCardButton is true)
       if (showAddCardButton) {
         items.push({
           id: "addcard",
@@ -1163,6 +845,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           title: t("header.addCardDetails"),
           count: 1,
           alertType: HeaderAlertType.INFO,
+          section: NotificationBellSection.Information,
           tooltip: t("header.addCardTooltip"),
         });
       }
@@ -1178,35 +861,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   const handleNotificationItemClick: (item: NotificationItem) => void = (
     item: NotificationItem,
   ): void => {
+    if (item.onClick) {
+      item.onClick();
+      return;
+    }
+
     switch (item.id) {
-      case "incidents":
-        /*
-         * Active Incidents lists every incident not resolved yet (#12604):
-         * the bell opens it on the ones it counts, nobody acknowledged yet.
-         */
-        Navigation.navigate(
-          getActiveIncidentsRoute(ActiveIncidentsView.NotAcknowledged),
-        );
-        break;
-      case "alerts":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(RouteMap[PageMap.ACTIVE_ALERTS]!),
-        );
-        break;
-      case "alertEpisodes":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(
-            RouteMap[PageMap.ACTIVE_ALERT_EPISODES]!,
-          ),
-        );
-        break;
-      case "incidentEpisodes":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(
-            RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES]!,
-          ),
-        );
-        break;
       case "securityCases":
         Navigation.navigate(
           RouteUtil.populateRouteParams(RouteMap[PageMap.SECURITY_CASES]!),

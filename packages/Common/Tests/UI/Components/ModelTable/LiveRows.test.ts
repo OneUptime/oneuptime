@@ -218,7 +218,7 @@ describe("how often a list reads again", () => {
     const header: string = fs.readFileSync(
       path.join(
         __dirname,
-        "../../../../../App/FeatureSet/Dashboard/src/Components/Header/Header.tsx",
+        "../../../../../App/FeatureSet/Dashboard/src/Components/Header/HeaderLiveCounts.ts",
       ),
       "utf8",
     );

@@ -1,5 +1,8 @@
 import NotificationBell from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationBell";
-import { NotificationItem } from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationItem";
+import {
+  NotificationBellSection,
+  NotificationItem,
+} from "../../../UI/Components/HeaderAlert/NotificationBell/NotificationItem";
 import HeaderAlert, {
   HeaderAlertType,
 } from "../../../UI/Components/HeaderAlert/HeaderAlert";
@@ -39,11 +42,12 @@ type User = ReturnType<typeof userEvent.setup>;
 describe("the notification bell, from the keyboard", () => {
   const items: Array<NotificationItem> = [
     {
-      id: "active-incidents",
+      id: "incidents",
       icon: IconProp.Alert,
-      title: "2 Active Incidents",
+      title: "2 Unacknowledged Incidents",
       count: 2,
       alertType: HeaderAlertType.ERROR,
+      section: NotificationBellSection.WaitingForYou,
     },
     {
       id: "on-call",
@@ -51,6 +55,7 @@ describe("the notification bell, from the keyboard", () => {
       title: "You are on call",
       count: 1,
       alertType: HeaderAlertType.SUCCESS,
+      section: NotificationBellSection.OnCall,
     },
   ];
 
@@ -69,7 +74,7 @@ describe("the notification bell, from the keyboard", () => {
     await user.tab();
 
     const first: HTMLElement = screen.getByRole("button", {
-      name: "2 Active Incidents",
+      name: "2 Unacknowledged Incidents",
     });
 
     expect(first).toHaveFocus();
@@ -105,13 +110,13 @@ describe("the notification bell, from the keyboard", () => {
     await user.click(bell);
     await user.tab();
     expect(
-      screen.getByRole("button", { name: "2 Active Incidents" }),
+      screen.getByRole("button", { name: "2 Unacknowledged Incidents" }),
     ).toHaveFocus();
 
     await user.keyboard("{Escape}");
 
     expect(
-      screen.queryByRole("button", { name: "2 Active Incidents" }),
+      screen.queryByRole("button", { name: "2 Unacknowledged Incidents" }),
     ).not.toBeInTheDocument();
     expect(bell).toHaveFocus();
     expect(bell).toHaveAttribute("aria-expanded", "false");
