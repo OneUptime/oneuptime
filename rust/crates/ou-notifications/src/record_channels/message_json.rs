@@ -2,8 +2,9 @@
 //! queue and is posted from there (Node's `WorkspaceMarkdownNotificationJSON`).
 
 use ou_db_pg::workspace_messaging::{
-    SloChanges, WorkspaceButton, WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
+    LessDescription, SloChanges, WorkspaceButton, WorkspaceChannelToSkip, WorkspaceEventType,
+    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use serde_json::{json, Map, Value};
 
@@ -64,6 +65,12 @@ pub(crate) fn to_json(message: &WorkspaceMessage) -> Value {
     set("eventType", json!(record.event_type.as_str()));
     set("recordId", json!(record.id));
     set("markdown", json!(message.markdown));
+    if let Some(less) = &message.less_description {
+        set(
+            "lessDescription",
+            json!({ "firstLines": less.first_lines, "none": less.none }),
+        );
+    }
     if record.slo_changes != SloChanges::default() {
         set(
             "sloChanges",
@@ -216,6 +223,13 @@ pub(crate) fn from_json(json: &Value) -> Option<WorkspaceMessage> {
     // Empty for one that is all buttons.
     let markdown = json.get("markdown")?.as_str()?;
     let mut message = WorkspaceMessage::new(record, markdown);
+    message.less_description = json.get("lessDescription").and_then(|less| {
+        let part = |key: &str| less.get(key).and_then(Value::as_str).map(str::to_string);
+        Some(LessDescription {
+            first_lines: part("firstLines")?,
+            none: part("none")?,
+        })
+    });
     message.notification_text = text("notificationText");
     message.author_user_id = text("authorUserId");
     message.author_api_key_name = text("authorApiKeyName");
@@ -360,6 +374,10 @@ mod tests {
         full.record = full.record.with_slo_changes(SloChanges {
             policy_changes: vec!["Entered a tier".to_string()],
             status_change: Some("Became At Risk".to_string()),
+        });
+        full.less_description = Some(LessDescription {
+            first_lines: "Down…".to_string(),
+            none: String::new(),
         });
         full.notification_text = Some("Ana owns it".to_string());
         full.author_user_id = Some("u1".to_string());

@@ -110,6 +110,8 @@ Um canal que uma regra cria recebe o nome do seu registro: o incidente INC-42 re
 
 Um canal que uma regra cria para um incidente, um alerta, um episódio ou um evento de manutenção diz no seu cabeçalho em que ponto está o registro, como um canal do Slack diz no seu tópico: veja [Tópicos de canal](/docs/workspace-connections/slack#tópicos-de-canal). O Mattermost registra no canal cada mudança do cabeçalho. Para deixar o cabeçalho com as pessoas, desative **Manter o cabeçalho do canal atualizado** em **Mais campos**, na etapa **Destino** da regra.
 
+A mensagem que anuncia um registro traz a descrição inteira dele. Para manter as longas fora de um canal, escolha **Primeiras linhas** ou **Sem descrição** em **Descrição nas mensagens** na regra: veja [Descrições nas mensagens](/docs/workspace-connections/slack#descrições-nas-mensagens).
+
 Para publicar em um canal existente, informe o nome dele como aparece no endereço do canal, como `incidents` para `chat.example.com/team/channels/incidents`, ou o nome de exibição dele. O OneUptime entra sozinho em um canal público na primeira vez que publica nele. Adicione o bot a um canal privado no Mattermost antes que uma regra publique nele. Quando o bot está em mais de uma equipe, uma regra também escolhe a equipe em que os canais dela estão: consulte [Mais de uma equipe](#mais-de-uma-equipe).
 
 As pessoas entram no canal de uma regra pela conta do Mattermost que conectaram, ou então pela conta do Mattermost que tem o endereço de e-mail delas, quando o seu servidor mostra endereços de e-mail ao bot (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). O OneUptime nomeia quem não conseguiu adicionar em uma única mensagem no canal, com um link para conectar a conta.
