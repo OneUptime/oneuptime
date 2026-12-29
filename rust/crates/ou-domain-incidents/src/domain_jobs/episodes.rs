@@ -9,10 +9,18 @@ use crate::episode_causes::{
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::record_on_call::RecordStateChange;
+use crate::rules::load_state_definitions;
 use ou_db_pg::PgService;
 use ou_runtime::job_failures::one_failed;
 use sqlx::postgres::PgRow;
 use sqlx::PgPool;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(test)]
+static PAGE_MEMBER_SUMMARY_QUERIES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static LOCKED_MEMBER_STATE_QUERIES: AtomicUsize = AtomicUsize::new(0);
 
 // ============================================================================
 // 1. Episode Auto-Resolve & Auto-Acknowledge (`#14418` Finding 5)
@@ -210,12 +218,57 @@ impl AutoResolveEpisodeRow {
     }
 }
 
+/// Summarizes each episode's non-deleted member states for an entire page in a single `GROUP BY`
+/// query: `(member_count, has_null_state, distinct_state_ids)`. Episodes with zero active members
+/// are absent from the returned map (#21656).
+async fn page_member_state_summaries(
+    pool: &PgPool,
+    tables: &EpisodeTables,
+    ep_ids: &[Uuid],
+) -> Result<HashMap<Uuid, (i64, bool, Vec<Uuid>)>, sqlx::Error> {
+    if ep_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    #[cfg(test)]
+    PAGE_MEMBER_SUMMARY_QUERIES.fetch_add(1, Ordering::Relaxed);
+    let rows: Vec<(Uuid, i64, bool, Vec<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT m."{ep_col}" AS ep_id,
+                  COUNT(*)::bigint AS member_count,
+                  COALESCE(BOOL_OR(r."{rec_state_col}" IS NULL), FALSE) AS has_null_state,
+                  COALESCE(
+                      array_agg(DISTINCT r."{rec_state_col}")
+                          FILTER (WHERE r."{rec_state_col}" IS NOT NULL),
+                      '{{}}'::uuid[]
+                  ) AS state_ids
+           FROM "{member_table}" m
+           JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+           WHERE m."{ep_col}" = ANY($1) AND m."deletedAt" IS NULL
+           GROUP BY m."{ep_col}""#,
+        ep_col = tables.ep_col,
+        rec_state_col = tables.rec_state_col,
+        member_table = tables.member_table,
+        rec_table = tables.rec_table,
+        rec_col = tables.rec_col,
+    )))
+    .bind(ep_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(ep_id, count, has_null_state, state_ids)| {
+            (ep_id, (count, has_null_state, state_ids))
+        })
+        .collect())
+}
+
 /// The states of the records in the episode.
 async fn member_states(
     pool: &PgPool,
     tables: &EpisodeTables,
     ep_id: Uuid,
 ) -> Result<Vec<Uuid>, String> {
+    #[cfg(test)]
+    LOCKED_MEMBER_STATE_QUERIES.fetch_add(1, Ordering::Relaxed);
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT r."{rec_state_col}"
            FROM "{member_table}" m
@@ -461,29 +514,33 @@ async fn auto_resolve_single_episode(
     deps: &ExecutorDeps,
     tables: &EpisodeTables,
     row: &AutoResolveEpisodeRow,
+    states: &[StateDefinition],
+    member_summary: Option<&(i64, bool, Vec<Uuid>)>,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
-    let states = load_state_definitions(&deps.pool, tables.state_table, row.project_id)
-        .await
-        .map_err(|e| e.to_string())?;
     let Some(cur_sid) = row.current_state_id else {
         return Ok(false);
     };
-    if is_resolved_among(&states, &cur_sid.to_string()) {
+    if is_resolved_among(states, &cur_sid.to_string()) {
         return Ok(false);
     }
 
-    // Fast path without taking resolution locks when the pre-lock check needs no all*ResolvedAt
-    // write and no resolution transition.
-    let members = member_states(&deps.pool, tables, row.ep_id).await?;
-    if members.is_empty() {
+    // Fast path without taking resolution locks or issuing per-episode queries when the
+    // page-batched member summary shows no `all*ResolvedAt` write and no resolution transition.
+    let (member_count, has_null_state, distinct_states) = match member_summary {
+        Some((count, has_null_state, state_ids)) => (*count, *has_null_state, state_ids.as_slice()),
+        None => (0, false, &[][..]),
+    };
+    if member_count == 0 {
         if row.all_resolved_at.is_none() {
             return Ok(false);
         }
     } else {
-        let any_unresolved = members
-            .iter()
-            .any(|sid| !is_resolved_among(&states, &sid.to_string()));
+        let any_unresolved = has_null_state
+            || distinct_states.is_empty()
+            || distinct_states
+                .iter()
+                .any(|sid| !is_resolved_among(states, &sid.to_string()));
         if any_unresolved {
             if row.all_resolved_at.is_none() {
                 return acknowledge_with_its_records(
@@ -491,8 +548,8 @@ async fn auto_resolve_single_episode(
                     &deps.service,
                     tables,
                     row,
-                    &states,
-                    &members,
+                    states,
+                    distinct_states,
                 )
                 .await;
             }
@@ -505,8 +562,8 @@ async fn auto_resolve_single_episode(
                 &deps.service,
                 tables,
                 row,
-                &states,
-                &members,
+                states,
+                distinct_states,
             )
             .await;
         }
@@ -526,7 +583,7 @@ async fn auto_resolve_single_episode(
 
     let outcome: Result<LockedAutoResolveOutcome, String> = async {
         let Some(fresh) =
-            read_open_episode_under_lock(&deps.pool, tables, row.ep_id, &states).await?
+            read_open_episode_under_lock(&deps.pool, tables, row.ep_id, states).await?
         else {
             return Ok(LockedAutoResolveOutcome::Done);
         };
@@ -539,7 +596,7 @@ async fn auto_resolve_single_episode(
         }
         let any_unresolved = members
             .iter()
-            .any(|sid| !is_resolved_among(&states, &sid.to_string()));
+            .any(|sid| !is_resolved_among(states, &sid.to_string()));
         if any_unresolved {
             if fresh.all_resolved_at.is_some() {
                 tables.write_all_resolved_at(deps, row.ep_id, None).await?;
@@ -605,7 +662,7 @@ async fn auto_resolve_single_episode(
                 &deps.service,
                 tables,
                 &updated,
-                &states,
+                states,
                 &members,
             )
             .await
@@ -625,6 +682,7 @@ pub async fn auto_resolve_episodes(
     let tables = EpisodeTables::for_kind(is_incident);
     let mut after_id: Option<Uuid> = None;
     let mut transitioned = 0u64;
+    let mut states_by_project: HashMap<Uuid, Vec<StateDefinition>> = HashMap::new();
 
     loop {
         if deadline.has_passed() {
@@ -648,14 +706,61 @@ pub async fn auto_resolve_episodes(
             break;
         }
 
+        let mut page_rows = Vec::with_capacity(rows.len());
+        let mut missing_projects: Vec<Uuid> = Vec::new();
         for row in &rows {
             let episode_row = AutoResolveEpisodeRow::read(row).map_err(failed)?;
+            if !states_by_project.contains_key(&episode_row.project_id) {
+                missing_projects.push(episode_row.project_id);
+            }
+            page_rows.push(episode_row);
+        }
+
+        missing_projects.sort();
+        missing_projects.dedup();
+        if !missing_projects.is_empty() {
+            let loaded = load_state_definitions_for_projects(
+                &deps.pool,
+                tables.state_table,
+                &missing_projects,
+            )
+            .await
+            .map_err(failed)?;
+            states_by_project.extend(loaded);
+        }
+
+        let candidate_ids: Vec<Uuid> = page_rows
+            .iter()
+            .filter(|episode_row| {
+                let Some(cur_sid) = episode_row.current_state_id else {
+                    return false;
+                };
+                let states = states_by_project
+                    .get(&episode_row.project_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                !is_resolved_among(states, &cur_sid.to_string())
+            })
+            .map(|episode_row| episode_row.ep_id)
+            .collect();
+        let member_summaries = page_member_state_summaries(&deps.pool, &tables, &candidate_ids)
+            .await
+            .map_err(failed)?;
+
+        for episode_row in &page_rows {
             after_id = Some(episode_row.ep_id);
             if deadline.has_passed() {
                 break;
             }
+            let states = states_by_project
+                .get(&episode_row.project_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let summary = member_summaries.get(&episode_row.ep_id);
 
-            match auto_resolve_single_episode(deps, &tables, &episode_row, now).await {
+            match auto_resolve_single_episode(deps, &tables, episode_row, states, summary, now)
+                .await
+            {
                 Ok(true) => transitioned = transitioned.saturating_add(1),
                 Ok(false) => {}
                 Err(err) => {
@@ -740,6 +845,7 @@ pub async fn resolve_inactive_episodes(
 
     let mut after_id: Option<Uuid> = None;
     let mut resolved = 0u64;
+    let mut states_by_project: HashMap<Uuid, Vec<StateDefinition>> = HashMap::new();
 
     loop {
         if deadline.has_passed() {
@@ -777,6 +883,21 @@ pub async fn resolve_inactive_episodes(
             break;
         }
 
+        let mut missing_projects: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<Uuid, _>("projectId").ok())
+            .filter(|pid| !states_by_project.contains_key(pid))
+            .collect();
+        missing_projects.sort();
+        missing_projects.dedup();
+        if !missing_projects.is_empty() {
+            let loaded =
+                load_state_definitions_for_projects(&deps.pool, state_table, &missing_projects)
+                    .await
+                    .map_err(failed)?;
+            states_by_project.extend(loaded);
+        }
+
         for row in &rows {
             let ep_id: Uuid = row.try_get("_id").map_err(failed)?;
             after_id = Some(ep_id);
@@ -788,13 +909,14 @@ pub async fn resolve_inactive_episodes(
             let grouping_rule_id: Option<Uuid> = row.try_get("groupingRuleId").ok().flatten();
             let grouping_key: Option<String> = row.try_get("groupingKey").ok().flatten();
             let timeout_mins: i32 = row.try_get("timeoutMins").unwrap_or(0);
+            let states = states_by_project
+                .get(&project_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
 
             let res: Result<bool, String> = async {
-                let states = load_state_definitions(&deps.pool, state_table, project_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 if let Some(cur_sid) = current_state_id {
-                    if is_resolved_among(&states, &cur_sid.to_string()) {
+                    if is_resolved_among(states, &cur_sid.to_string()) {
                         return Ok(false);
                     }
                 }
@@ -828,7 +950,7 @@ pub async fn resolve_inactive_episodes(
                     let still_inactive = match fresh {
                         Some((st, res_at, last_act)) => {
                             res_at.is_none()
-                                && st.is_none_or(|s| !is_resolved_among(&states, &s.to_string()))
+                                && st.is_none_or(|s| !is_resolved_among(states, &s.to_string()))
                                 && last_act + ChronoDuration::minutes(i64::from(timeout_mins))
                                     <= now
                         }
@@ -1234,6 +1356,252 @@ mod tests {
         );
 
         pool.close().await;
+        Ok(())
+    }
+
+    async fn table_scans(pool: &PgPool, relname: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(pool)
+            .await?;
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(pool)
+            .await?;
+        sqlx::query_scalar(
+            r#"SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+               FROM pg_stat_user_tables
+               WHERE relname = $1"#,
+        )
+        .bind(relname)
+        .fetch_one(pool)
+        .await
+    }
+
+    /// `auto_resolve_episodes` and `check_sla_breaches` must load project states once per project
+    /// and batch episode member reads per page instead of querying per open episode or SLA
+    /// (#21656).
+    #[tokio::test]
+    async fn auto_resolve_episodes_and_check_sla_breaches_batch_reads_per_page(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (pg, seed_pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Batch Perf', 'batch-perf')"#,
+        )
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+
+        let alert_created = Uuid::new_v4();
+        let alert_resolved = Uuid::new_v4();
+        let alert_sev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AlertState"
+               ("_id", "version", "projectId", "name", "color", "order",
+                "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES
+                 ($1, 1, $3, 'Created', '#ff0000', 1, TRUE, FALSE, FALSE),
+                 ($2, 1, $3, 'Resolved', '#00ff00', 3, FALSE, FALSE, TRUE)"#,
+        )
+        .bind(alert_created)
+        .bind(alert_resolved)
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1)"#,
+        )
+        .bind(alert_sev)
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+
+        // Seed 25 open alert episodes in the same project: 15 empty, 9 with an open alert, and
+        // 1 whose sole alert is already resolved (so it transitions to Resolved).
+        let mut resolved_ep = Uuid::nil();
+        for idx in 0..25_i32 {
+            let ep_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "AlertEpisode"
+                   ("_id", "version", "projectId", "title", "episodeNumber",
+                    "episodeNumberWithPrefix", "currentAlertStateId", "alertSeverityId",
+                    "alertCount", "isManuallyCreated", "isPrivate",
+                    "isOwnerNotifiedOfEpisodeCreation", "isOnCallPolicyExecuted",
+                    "isFlapping", "reopenCount", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 0, FALSE, FALSE, FALSE, FALSE,
+                           FALSE, 0, 'System', NOW(), NOW())"#,
+            )
+            .bind(ep_id)
+            .bind(project_id)
+            .bind(format!("Episode {idx}"))
+            .bind(idx + 1)
+            .bind(format!("#{idx}"))
+            .bind(alert_created)
+            .bind(alert_sev)
+            .execute(&seed_pool)
+            .await?;
+
+            if idx >= 15 {
+                let alert_state = if idx == 24 {
+                    resolved_ep = ep_id;
+                    alert_resolved
+                } else {
+                    alert_created
+                };
+                add_open_alert_member(
+                    &seed_pool,
+                    project_id,
+                    ep_id,
+                    alert_state,
+                    alert_sev,
+                    idx + 1,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            }
+        }
+
+        // Seed 25 open IncidentSla rows in the same project (still On Track).
+        let inc_created = Uuid::new_v4();
+        let inc_resolved = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState"
+               ("_id", "version", "projectId", "name", "slug", "color", "order",
+                "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES
+                 ($1, 1, $3, 'Created', 'created', '#ff0000', 1, TRUE, FALSE, FALSE),
+                 ($2, 1, $3, 'Resolved', 'resolved', '#00ff00', 3, FALSE, FALSE, TRUE)"#,
+        )
+        .bind(inc_created)
+        .bind(inc_resolved)
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1)"#,
+        )
+        .bind(inc_sev)
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+        let sla_rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentSlaRule"
+               ("_id", "version", "projectId", "name", "order", "isEnabled",
+                "responseTimeInMinutes", "resolutionTimeInMinutes")
+               VALUES ($1, 1, $2, 'High SLA', 1, TRUE, 120, 360)"#,
+        )
+        .bind(sla_rule)
+        .bind(project_id)
+        .execute(&seed_pool)
+        .await?;
+        for idx in 0..25_i32 {
+            let inc_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Incident"
+                   ("_id", "version", "projectId", "title", "slug", "incidentNumber",
+                    "incidentNumberWithPrefix", "currentIncidentStateId", "incidentSeverityId",
+                    "declaredAt", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, NOW(), 'System', NOW(), NOW())"#,
+            )
+            .bind(inc_id)
+            .bind(project_id)
+            .bind(format!("Incident {idx}"))
+            .bind(format!("inc-{idx}-{inc_id}"))
+            .bind(idx + 1)
+            .bind(format!("#{idx}"))
+            .bind(inc_created)
+            .bind(inc_sev)
+            .execute(&seed_pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentSla"
+                   ("_id", "version", "projectId", "incidentId", "incidentSlaRuleId", "slaStartedAt",
+                    "responseDeadline", "resolutionDeadline", "status",
+                    "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, NOW(), NOW() + INTERVAL '2 hours',
+                           NOW() + INTERVAL '6 hours', 'On Track', 'System', NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(inc_id)
+            .bind(sla_rule)
+            .execute(&seed_pool)
+            .await?;
+        }
+        seed_pool.close().await;
+
+        let single_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(pg.url())
+            .await?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(single_pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let deps = ExecutorDeps::new(
+            single_pool.clone(),
+            service,
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+
+        let alert_state_before = table_scans(&single_pool, "AlertState").await?;
+        let batch_member_before = PAGE_MEMBER_SUMMARY_QUERIES.load(Ordering::Relaxed);
+        let per_ep_member_before = LOCKED_MEMBER_STATE_QUERIES.load(Ordering::Relaxed);
+        let transitioned = auto_resolve_episodes(
+            &deps,
+            &JobDeadline::with_timeout(Duration::from_secs(30)),
+            false,
+        )
+        .await?;
+        let alert_state_delta = table_scans(&single_pool, "AlertState").await? - alert_state_before;
+        let batch_member_delta =
+            PAGE_MEMBER_SUMMARY_QUERIES.load(Ordering::Relaxed) - batch_member_before;
+        let per_ep_member_delta =
+            LOCKED_MEMBER_STATE_QUERIES.load(Ordering::Relaxed) - per_ep_member_before;
+
+        assert_eq!(
+            transitioned, 1,
+            "only the resolved episode should transition"
+        );
+        // Open-episode query JOIN + 1 batched state-definition read + 1 transition reference check
+        // (constant O(1) across 25 episodes, vs 25+ unbatched reads).
+        assert!(
+            alert_state_delta <= 4,
+            "AlertState must be read in O(1) per page, not per episode (delta={alert_state_delta})"
+        );
+        assert!(
+            (1..=2).contains(&batch_member_delta),
+            "page_member_state_summaries must batch all 25 episodes into one query (delta={batch_member_delta})"
+        );
+        assert!(
+            per_ep_member_delta <= 3,
+            "per-episode member_states must run only for episodes actually resolving, not all 25 (delta={per_ep_member_delta})"
+        );
+        let timeline_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AlertEpisodeStateTimeline"
+               WHERE "alertEpisodeId" = $1 AND "alertStateId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(resolved_ep)
+        .bind(alert_resolved)
+        .fetch_one(&single_pool)
+        .await?;
+        assert_eq!(timeline_count, 1);
+
+        let inc_state_before = table_scans(&single_pool, "IncidentState").await?;
+        let sla_updated =
+            check_sla_breaches(&deps, &JobDeadline::with_timeout(Duration::from_secs(30))).await?;
+        let inc_state_delta = table_scans(&single_pool, "IncidentState").await? - inc_state_before;
+        assert_eq!(sla_updated, 0);
+        assert!(
+            inc_state_delta <= 2,
+            "IncidentState must be read once per project across all open SLAs (delta={inc_state_delta})"
+        );
+
+        single_pool.close().await;
         Ok(())
     }
 }
