@@ -1,7 +1,7 @@
 # ADR-002: Zero-Broker Local-Disk WAL & Native Postgres Job Queue vs. Optional External Brokers
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
+- **Status:** Accepted (rows reach ClickHouse as lines of JSON, not as `RowBinary`: [ADR-007](ADR-007-rows-as-lines-of-json.md))
+- **Date:** 2026-12-11 (amended 2026-12-29)
 - **Tracking:** `#13708` (Parent: `#13707`, Master Epic: `#13706`)
 
 ## Context
@@ -14,7 +14,7 @@ At the same time, telemetry ingestion (OTLP logs, traces, metrics, profiles, RUM
 
 1. **Telemetry Ingest Buffering (`ou-db-ch`):**
    - Introduce an `IngestBuffer` trait behind which all telemetry ingest pipelines write batched ClickHouse payloads.
-   - Make **`LocalDiskWal` (bounded, fsync-durable, CRC32-framed local-disk ring buffer + in-process Rust batcher → ClickHouse RowBinary)** the default implementation everywhere—requiring **zero external message brokers** for self-hosted and single-node installs.
+   - Make **`LocalDiskWal` (bounded, fsync-durable, CRC32-framed local-disk ring buffer + in-process Rust batcher → ClickHouse `JSONEachRow`)** the default implementation everywhere—requiring **zero external message brokers** for self-hosted and single-node installs.
    - Enforce a strict configurable disk budget (`max_bytes`): when full during prolonged ClickHouse downtime, return explicit backpressure (`429 Too Many Requests` / `503 Service Unavailable` with `Retry-After`) rather than growing unboundedly in memory or filling the host disk.
    - Keep `IngestBuffer` cleanly trait-abstracted so an optional **NATS JetStream or Kafka** implementation can be plugged in later for multi-AZ OneUptime Cloud deployments without changing ingest handlers or self-hosted defaults.
 2. **Control-Plane Background Jobs (`ou-jobs`):**

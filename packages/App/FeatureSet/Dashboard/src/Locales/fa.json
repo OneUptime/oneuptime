@@ -70574,5 +70574,11 @@
   "Deleted incident episode": "اپیزود حادثه حذف‌شده",
   "Deleted on-call policy": "سیاست آنکال حذف‌شده",
   "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "این پراب از هیچ سایتی در اینترنت نمی‌پرسد که آنلاین است یا نه (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، پس هر بررسی ناموفق را همان‌طور که هست گزارش می‌دهد.",
-  "for {{name}}": "به‌جای {{name}}"
+  "for {{name}}": "به‌جای {{name}}",
+  "{{count}} thread above": "{{count}} رشته گفتگو در بالا",
+  "{{count}} thread below": "{{count}} رشته گفتگو در پایین",
+  "{{count}} threads above": "{{count}} رشته گفتگو در بالا",
+  "{{count}} threads above_one": "{{count}} رشته گفتگو در بالا",
+  "{{count}} threads below": "{{count}} رشته گفتگو در پایین",
+  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین"
 }

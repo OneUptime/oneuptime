@@ -70574,5 +70574,11 @@
   "Deleted incident episode": "Episodio di incidenti eliminato",
   "Deleted on-call policy": "Policy di reperibilità eliminata",
   "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Questa sonda non chiede a nessun sito su internet se è online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), quindi segnala ogni controllo non riuscito così com'è.",
-  "for {{name}}": "sostituisce {{name}}"
+  "for {{name}}": "sostituisce {{name}}",
+  "{{count}} thread above": "{{count}} thread più in alto",
+  "{{count}} thread below": "{{count}} thread più in basso",
+  "{{count}} threads above": "{{count}} thread più in alto",
+  "{{count}} threads above_one": "{{count}} thread più in alto",
+  "{{count}} threads below": "{{count}} thread più in basso",
+  "{{count}} threads below_one": "{{count}} thread più in basso"
 }

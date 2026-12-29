@@ -70574,5 +70574,11 @@
   "Deleted incident episode": "Verwijderde incidentepisode",
   "Deleted on-call policy": "Verwijderd bereikbaarheidsbeleid",
   "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Deze sonde vraagt geen enkele site op het internet of ze online is (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), dus meldt ze elke mislukte controle zoals die is.",
-  "for {{name}}": "neemt waar voor {{name}}"
+  "for {{name}}": "neemt waar voor {{name}}",
+  "{{count}} thread above": "{{count}} discussie hierboven",
+  "{{count}} thread below": "{{count}} discussie hieronder",
+  "{{count}} threads above": "{{count}} discussies hierboven",
+  "{{count}} threads above_one": "{{count}} discussie hierboven",
+  "{{count}} threads below": "{{count}} discussies hieronder",
+  "{{count}} threads below_one": "{{count}} discussie hieronder"
 }

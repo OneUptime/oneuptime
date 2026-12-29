@@ -1330,12 +1330,13 @@ test.describe("On-call logs: a run's own page", () => {
       .locator("table tbody tr")
       .filter({ hasText: "Jane Doe" });
 
+    // "Actions" is there for a screen reader alone.
     await expect(page.locator("table thead th")).toHaveText([
       "Escalation Rule",
       "Started At",
       "Notification Sent To",
       "Status",
-      "",
+      "Actions",
     ]);
 
     const cells: Locator = acknowledged.locator("td");
@@ -1346,10 +1347,17 @@ test.describe("On-call logs: a run's own page", () => {
     await expect(cells.nth(3)).toContainText("Acknowledged At");
 
     // Whole, and clear of the row's button.
+    const statusText: Locator = page.getByText("Successfully Acknowledged");
     const [status, button] = (await boxesInOneFrame([
-      page.getByText("Successfully Acknowledged"),
+      statusText,
       acknowledged.getByRole("button", { name: "View Status Message" }),
     ])) as [FrameBox, FrameBox];
+
+    expect(
+      await statusText.evaluate((element: Element): number => {
+        return element.scrollWidth - element.clientWidth;
+      }),
+    ).toBeLessThanOrEqual(0);
 
     expect(status.x + status.width).toBeLessThanOrEqual(button.x + 0.5);
     await expectNoSidewaysScroll(page);

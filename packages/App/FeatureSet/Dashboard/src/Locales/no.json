@@ -70574,5 +70574,11 @@
   "Deleted incident episode": "Slettet hendelsesepisode",
   "Deleted on-call policy": "Slettet vaktpolicy",
   "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Denne sonden spør ingen nettsteder på internett om den er tilkoblet (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterer hver mislykket sjekk som den er.",
-  "for {{name}}": "dekker for {{name}}"
+  "for {{name}}": "dekker for {{name}}",
+  "{{count}} thread above": "{{count}} tråd ovenfor",
+  "{{count}} thread below": "{{count}} tråd nedenfor",
+  "{{count}} threads above": "{{count}} tråder ovenfor",
+  "{{count}} threads above_one": "{{count}} tråd ovenfor",
+  "{{count}} threads below": "{{count}} tråder nedenfor",
+  "{{count}} threads below_one": "{{count}} tråd nedenfor"
 }
