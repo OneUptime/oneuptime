@@ -389,7 +389,7 @@ async fn every_way_of_holding(kind: Kind) -> TestResult {
     }
     // Somebody else's, in an episode of theirs: the episode's people answer for all of it.
     if let Some(episode) = kind.episode.copied() {
-        let title = "Somebody's, in their episode".to_string();
+        let title = "Of somebody, in their episode".to_string();
         let grouped_in = world.record(episode, &title, None).await?;
         world.hold(episode, grouped_in, Held::ByTheirTeam).await?;
         let record = world.record(kind, &title, Some(grouped_in)).await?;
