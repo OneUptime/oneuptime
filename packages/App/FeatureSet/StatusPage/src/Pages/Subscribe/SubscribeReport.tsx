@@ -1,3 +1,4 @@
+import { StatusPageReportsSettings } from "./SubscribePageUtils";
 import StatusPageSubscriber from "Common/Models/DatabaseModels/StatusPageSubscriber";
 import OneUptimeDate from "Common/Types/Date";
 import EventInterval from "Common/Types/Events/EventInterval";
@@ -9,7 +10,6 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import StatusPageReportScheduleUtil, {
-  StatusPageReportScheduleColumns,
   StatusPageReportScheduleFacts,
 } from "Common/Utils/StatusPage/ReportSchedule";
 import React from "react";
@@ -28,12 +28,6 @@ import React from "react";
  * Offered only on a page that sends reports, whose public settings then hold
  * them (statusPage.reports).
  */
-
-export interface StatusPageReportsSettings
-  extends StatusPageReportScheduleColumns {
-  // Whether a new subscriber who does not choose gets them.
-  sendReportsToNewSubscribers?: boolean | undefined;
-}
 
 /*
  * How often, with what a report is. One of a unit is a sentence of its own:
