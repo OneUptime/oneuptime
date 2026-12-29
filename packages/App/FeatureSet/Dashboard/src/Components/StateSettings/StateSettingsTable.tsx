@@ -359,18 +359,14 @@ export const getStateSettingsColumns: <T extends BaseModel>(data: {
 
 /**
  * The create and edit form: a name, a description and a colour - nothing
- * about the order, which is set by dragging the rows - and, folded, the
- * labels an incident or alert state is only for. Most states are for every
- * record, and so is each one OneUptime moves records into by itself: its form
- * has no such field, told by its flags, which the pages have their edit
- * form read too (editFormAlsoReads).
+ * about the order, which is set by dragging the rows.
  */
 export const getStateSettingsFormFields: <T extends BaseModel>(
   copy: StateSettingsPageCopy,
 ) => Array<ModelField<T>> = <T extends BaseModel>(
   copy: StateSettingsPageCopy,
 ): Array<ModelField<T>> => {
-  const fields: Array<ModelField<T>> = [
+  return [
     {
       field: selectField<T>("name"),
       title: StateSettingsSharedCopy.nameFieldTitle,
@@ -400,12 +396,29 @@ export const getStateSettingsFormFields: <T extends BaseModel>(
       placeholder: StateSettingsSharedCopy.colorFieldPlaceholder,
     },
   ];
+};
 
+/**
+ * What the forms of the incident and alert states ask after those: the labels
+ * a state is only for, folded. Most states are for every record, and so is
+ * each one OneUptime moves records into by itself: its form has no such
+ * field, told by its flags, which the pages have their edit form read too
+ * (editFormAlsoReads).
+ */
+export const getStateOnlyForLabelsFormFields: <T extends BaseModel>(
+  copy: StateSettingsPageCopy,
+) => Array<ModelField<T>> = <T extends BaseModel>(
+  copy: StateSettingsPageCopy,
+): Array<ModelField<T>> => {
   const onlyForLabels: StateSettingsOnlyForLabelsCopy | undefined =
     copy.onlyForLabels;
 
-  if (onlyForLabels) {
-    fields.push({
+  if (!onlyForLabels) {
+    return [];
+  }
+
+  return [
+    {
       field: selectField<T>(ONLY_FOR_LABELS_COLUMN),
       title: onlyForLabels.fieldTitle,
       description: onlyForLabels.fieldDescription,
@@ -421,8 +434,6 @@ export const getStateSettingsFormFields: <T extends BaseModel>(
       showIf: (values: FormValues<T>): boolean => {
         return !StateLabelsUtil.isBuiltInState(values);
       },
-    });
-  }
-
-  return fields;
+    },
+  ];
 };

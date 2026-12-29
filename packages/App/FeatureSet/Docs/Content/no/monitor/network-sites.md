@@ -112,7 +112,7 @@ En monitor av hvilken som helst type kan være på en lokasjon, på én om gange
 
 Lokasjonens oversikt teller monitorene i en flis ved siden av enhetene. Trykk på hvor mange som er offline, for å se hvilke, og hva som satte statusen deres. Verktøytipset på kartet sier det samme på én linje, for eksempel "2 enheter · 1 av 4 monitorer offline". Den som ikke kan lese monitorer, ser lokasjonens status uten dem.
 
-Metrikkene en monitor skriver, har lokasjonen som `siteId`, `siteName` og `siteCode`, [slik en enhets metrikker har](/docs/monitor/network-device-monitor#enheter-etter-lokasjon-i-diagrammer), så ett diagram kan romme begge.
+Målingene en monitor skriver, har lokasjonen som `siteId`, `siteName` og `siteCode`, [slik en enhets målinger har](/docs/monitor/network-device-monitor#enheter-etter-lokasjon-i-diagrammer), så ett diagram kan romme begge.
 
 > [!NOTE]
 > **Nettverkslokasjon** tilbys i prosjekter som bruker Nettverk: de som har en lokasjon eller en nettverksenhet.

@@ -3,6 +3,7 @@ import Route from "Common/Types/API/Route";
 import { STATE_SETTINGS_COPY } from "../../../Components/StateSettings/StateSettingsCopy";
 import { getStateSettingsDeleteLockedReason } from "../../../Components/StateSettings/StateSettingsRows";
 import {
+  getStateOnlyForLabelsFormFields,
   getStateSettingsColumns,
   getStateSettingsFormFields,
 } from "../../../Components/StateSettings/StateSettingsTable";
@@ -112,9 +113,14 @@ const AlertStatesPage: FunctionComponent<
           rows: rows,
         })}
         viewPageRoute={Navigation.getCurrentRoute()}
-        formFields={getStateSettingsFormFields<AlertState>(
-          STATE_SETTINGS_COPY[StateListType.AlertState],
-        )}
+        formFields={[
+          ...getStateSettingsFormFields<AlertState>(
+            STATE_SETTINGS_COPY[StateListType.AlertState],
+          ),
+          ...getStateOnlyForLabelsFormFields<AlertState>(
+            STATE_SETTINGS_COPY[StateListType.AlertState],
+          ),
+        ]}
         showRefreshButton={true}
       />
       {archive.element}
