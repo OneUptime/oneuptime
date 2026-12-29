@@ -299,9 +299,8 @@ async function renderLoaded(kind: HeaderKind): Promise<void> {
 
 /*
  * The ids of the state actions in the header's action row, in DOM order.
- * A row can hold no button at all: a resolved record is offered no action,
- * and - its states compared by their places - no state after Resolved in the
- * More actions menu either.
+ * A row can hold no button at all: a resolved record is offered no action
+ * while the project has no state after Resolved.
  */
 function stateActionIds(kind: HeaderKind): Array<string> {
   // A record with nothing left to do has no actions group at all.

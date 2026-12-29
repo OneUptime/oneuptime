@@ -264,13 +264,23 @@ next, and how to change it last.
   call as the tile counts them, on those of its range that failed, Status and Seen At set in the
   list's own filters (`LlmCallsRoute`), each failed call saying its error under its status. Enforced by
   [ErrorRateTilesOpenFailuresGuard](../../packages/App/Tests/Dashboard/ErrorRateTilesOpenFailuresGuard.test.ts).
+- **The main button is the record's next state.** The header of an incident, an alert, an episode or a
+  scheduled maintenance event shows its track, and its one primary button is the state that track
+  shows next, in the project's own order; until the record is acknowledged it is Acknowledge, which is
+  what stops the paging. The next named move after it (Resolve, or the end of a maintenance) keeps an
+  outline button beside it, and every other state is under the chevron joined to the main button,
+  in order, never in a ⋯ menu. With a state of the project's own between Acknowledged and Resolved,
+  the button said Resolve while the track beside it showed that state as next (#16340). Every header
+  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
+  by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
 - **Raw IDs go in a small copy line, not the grid.** A record's own ID and when it was created sit in
   one "ID" line under the other fields, with a copy button. Every record's own page ends its first
   details card with that line, saying who created the record and who last modified it: fourteen
   overviews and a dozen more record pages, an API key's among them, said neither (#10461). A
   details card declares the `_id` field as `FieldType.ObjectID`; a page with no details card draws
   `RecordActivityLine` at the foot of its first card. A page of something nobody creates or edits,
-  such as a trace, is listed in the guard with why. Enforced by
+  such as a trace, is listed in the guard with why. So is a card about a moment, whose own time is
+  what happened then and stays a field: when an on-call run was triggered (#16336). Enforced by
   [RecordIdLineGuard](../../packages/App/Tests/RecordIdLineGuard.test.ts).
 - **A record's details are edited in one place.** Enforced by
   [ResourceDetailsOnePlaceGuard](../../packages/Common/Tests/UI/Components/Forms/ResourceDetailsOnePlaceGuard.test.ts).

@@ -8,6 +8,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 
 const DataSourceSection: ComponentArgumentSection = {
@@ -33,8 +34,7 @@ export default class DashboardChartComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.Chart),
       arguments: {
         metricQueryConfig: {
           metricAliasData: {

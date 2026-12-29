@@ -73,6 +73,16 @@ its card and each row's value stays whole at the start of the line, on a solid g
 ruled off on its cells' side, left to right and right to left. The dark theme draws it
 with nothing white. Its screenshots are `grid-*.png`.
 
+`StatusPageDayBars.spec.ts` reads the 90-day strips off the painted page, pixel by pixel,
+in a Chromium started at the screen's own scale (90% to 300%; Playwright's
+`deviceScaleFactor` rounds to CSS pixels, as no real screen does) while its window goes
+from 1280 pixels wide to 390: every bar and every gap is the same whole number of the
+screen's pixels, with none blurred, the names over the bars and the dates under them
+start and end with them, and what is left over is shared by both ends (#14992). The
+strip is laid out once, from its first frame, and again when the page is zoomed; each
+bar still answers the pointer, a tap and the arrow keys; it runs left to right on a
+Persian page; and a browser without CSS `round()` draws a row that fills its card.
+
 `StatusPageName.spec.ts` opens the page with `logo=none`, as a page made by Create
 Status Page or the guided setup is: its header names it where the logo would be, a
 link to its Overview beside the header's links, at 390 and 1280 pixels, light and

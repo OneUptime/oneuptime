@@ -32,6 +32,7 @@ use chrono::{DateTime, Utc};
 use fred::interfaces::KeysInterface;
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, WalConfig};
+use ou_runtime::turns::out_of_the_way;
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore,
     InMemoryQueueShedder, InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, QueueShedder,
@@ -39,7 +40,7 @@ use ou_telemetry::auth::{
     TelemetryIngestionSwitch,
 };
 use ou_telemetry::decompress::{
-    decompress_payload_with_limit, parse_single_encoding, ContentEncoding,
+    decompress_payload_with_limit, parse_single_encoding, unpack_out_of_the_way, ContentEncoding,
     MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_ZSTD_WINDOW_BYTES,
 };
 use ou_telemetry::otlp_http::{
@@ -272,13 +273,12 @@ impl WorkerJobHandler for TelemetryConsumer {
                 return Ok(());
             };
             let encoding = resolve_content_encoding(data, &bytes)?;
-            let plain = decompress_payload_with_limit(
-                &bytes,
-                encoding,
-                MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-                MAX_ZSTD_WINDOW_BYTES,
-            )
-            .map_err(|err| {
+            let unpack = |max_bytes| {
+                decompress_payload_with_limit(&bytes, encoding, max_bytes, MAX_ZSTD_WINDOW_BYTES)
+            };
+            let unpacking =
+                unpack_out_of_the_way(bytes.len(), MAX_DECOMPRESSED_OTLP_BODY_BYTES, unpack);
+            let plain = unpacking.await.map_err(|err| {
                 HandlerError::failed_because(format!(
                     "Telemetry ({telemetry_type}): staged payload decompression failed for {key}: {err}"
                 ), &err)
@@ -336,10 +336,10 @@ impl TelemetryConsumer {
             let telemetry_type = meta.telemetry_type;
             HandlerError::Failed(format!("Telemetry ({telemetry_type}): {why}"))
         };
-        let staged = input
-            .plain_bytes
-            .map(serde_json::from_slice::<Value>)
-            .transpose()
+        let staged = input.plain_bytes;
+        let read = || staged.map(serde_json::from_slice::<Value>).transpose();
+        let staged = out_of_the_way(staged.map_or(0, <[u8]>::len), read)
+            .await
             .map_err(|err| refused(format!("malformed staged JSON payload: {err}")))?;
         let Some(payload) = staged.as_ref().or(input.inline_value) else {
             return Ok(());

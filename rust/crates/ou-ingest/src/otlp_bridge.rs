@@ -503,11 +503,11 @@ pub fn materialize_otlp_profiles_to_json(
 
 /// Ingests an [`OtlpLogsRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer.
-pub async fn ingest_otlp_logs(
+pub async fn ingest_otlp_logs<'a>(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    req: &OtlpLogsRequest,
+    req: impl Into<Cow<'a, OtlpLogsRequest>>,
     payload_bytes: u64,
     over_budget: OverBudget,
 ) -> Result<usize, Response> {
@@ -536,7 +536,7 @@ pub async fn ingest_otlp_logs(
     }
     let rows = materialize_otlp_logs_to_json(
         &policy.project_id,
-        req,
+        &req.into(),
         policy.pinned_service_name.as_deref(),
         svc_hdr,
         Utc::now(),
@@ -550,12 +550,12 @@ pub async fn ingest_otlp_logs(
 /// (e.g., AWS Firehose, GCP Pub/Sub, Syslog UDP/TCP listener), that arrived at
 /// `payload_bytes`. Its sender cannot be told of a budget, so over one that is
 /// used up it is dropped.
-pub async fn ingest_otlp_logs_raw(
+pub async fn ingest_otlp_logs_raw<'a>(
     state: &TelemetryState,
     project_id: &str,
     source_id: &str,
     service_name_override: Option<&str>,
-    req: &OtlpLogsRequest,
+    req: impl Into<Cow<'a, OtlpLogsRequest>>,
     payload_bytes: u64,
 ) -> Result<usize, WireCodecError> {
     let Some(counted) = count_unanswered_batch(
@@ -577,8 +577,13 @@ pub async fn ingest_otlp_logs_raw(
             .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
         return Ok(stats.accepted_rows);
     }
-    let rows =
-        materialize_otlp_logs_to_json(project_id, req, None, service_name_override, Utc::now());
+    let rows = materialize_otlp_logs_to_json(
+        project_id,
+        &req.into(),
+        None,
+        service_name_override,
+        Utc::now(),
+    );
     let count = rows.len();
     write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
     Ok(count)
@@ -588,13 +593,13 @@ pub async fn ingest_otlp_logs_raw(
 /// [`ingest_otlp_metrics_raw`] does metrics: logs a background job read itself (an Azure
 /// connection's event hubs), that came to `payload_bytes`. Its sender cannot be told of a
 /// budget, so over one that is used up they are dropped.
-pub async fn ingest_otlp_logs_into(
+pub async fn ingest_otlp_logs_into<'a>(
     buffer: &dyn IngestBuffer,
     otlp_service: Option<&OtlpIngestService>,
     project_id: &str,
     source_id: &str,
     service_name_override: Option<&str>,
-    req: &OtlpLogsRequest,
+    req: impl Into<Cow<'a, OtlpLogsRequest>>,
     payload_bytes: u64,
 ) -> Result<usize, WireCodecError> {
     if let Some(svc) = otlp_service {
@@ -616,8 +621,13 @@ pub async fn ingest_otlp_logs_into(
             .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
         return Ok(stats.accepted_rows);
     }
-    let rows =
-        materialize_otlp_logs_to_json(project_id, req, None, service_name_override, Utc::now());
+    let rows = materialize_otlp_logs_to_json(
+        project_id,
+        &req.into(),
+        None,
+        service_name_override,
+        Utc::now(),
+    );
     let count = rows.len();
     write_ch_rows(buffer, "LogItemV3", &rows).await?;
     Ok(count)
@@ -626,11 +636,11 @@ pub async fn ingest_otlp_logs_into(
 /// Ingests an [`OtlpTracesRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer (writing both `SpanItemV3`
 /// and extracted `ExceptionItemV3`).
-pub async fn ingest_otlp_traces(
+pub async fn ingest_otlp_traces<'a>(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    req: &OtlpTracesRequest,
+    req: impl Into<Cow<'a, OtlpTracesRequest>>,
     payload_bytes: u64,
     over_budget: OverBudget,
 ) -> Result<usize, Response> {
@@ -658,7 +668,7 @@ pub async fn ingest_otlp_traces(
     }
     let (span_rows, exc_rows) = materialize_otlp_traces_to_json(
         &policy.project_id,
-        req,
+        &req.into(),
         policy.pinned_service_name.as_deref(),
         svc_hdr,
         Utc::now(),
@@ -671,11 +681,11 @@ pub async fn ingest_otlp_traces(
 
 /// Ingests an [`OtlpMetricsRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer.
-pub async fn ingest_otlp_metrics(
+pub async fn ingest_otlp_metrics<'a>(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    req: &OtlpMetricsRequest,
+    req: impl Into<Cow<'a, OtlpMetricsRequest>>,
     payload_bytes: u64,
     over_budget: OverBudget,
 ) -> Result<usize, Response> {
@@ -703,7 +713,7 @@ pub async fn ingest_otlp_metrics(
     }
     let rows = materialize_otlp_metrics_to_json(
         &policy.project_id,
-        req,
+        &req.into(),
         policy.pinned_service_name.as_deref(),
         svc_hdr,
         Utc::now(),
@@ -716,13 +726,13 @@ pub async fn ingest_otlp_metrics(
 /// Ingests an [`OtlpMetricsRequest`] directly to an `IngestBuffer` or `OtlpIngestService`
 /// (used by MQTT, Firehose and Azure Event Hubs), that arrived at `payload_bytes`. Its sender
 /// cannot be told of a budget, so over one that is used up it is dropped.
-pub async fn ingest_otlp_metrics_raw(
+pub async fn ingest_otlp_metrics_raw<'a>(
     buffer: &dyn IngestBuffer,
     otlp_service: Option<&OtlpIngestService>,
     project_id: &str,
     source_id: &str,
     service_name_override: Option<&str>,
-    req: &OtlpMetricsRequest,
+    req: impl Into<Cow<'a, OtlpMetricsRequest>>,
     payload_bytes: u64,
 ) -> Result<usize, WireCodecError> {
     if let Some(svc) = otlp_service {
@@ -744,8 +754,13 @@ pub async fn ingest_otlp_metrics_raw(
             .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
         return Ok(stats.accepted_rows);
     }
-    let rows =
-        materialize_otlp_metrics_to_json(project_id, req, None, service_name_override, Utc::now());
+    let rows = materialize_otlp_metrics_to_json(
+        project_id,
+        &req.into(),
+        None,
+        service_name_override,
+        Utc::now(),
+    );
     let count = rows.len();
     write_ch_rows(buffer, "MetricItemV3", &rows).await?;
     Ok(count)
@@ -753,11 +768,11 @@ pub async fn ingest_otlp_metrics_raw(
 
 /// Ingests an [`OtlpProfilesRequest`] through the budget gate and full `OtlpIngestService`
 /// (when wired) or canonical ClickHouse V3 buffer materializer.
-pub async fn ingest_otlp_profiles(
+pub async fn ingest_otlp_profiles<'a>(
     state: &TelemetryState,
     policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    req: &OtlpProfilesRequest,
+    req: impl Into<Cow<'a, OtlpProfilesRequest>>,
     payload_bytes: u64,
     over_budget: OverBudget,
 ) -> Result<usize, Response> {
@@ -785,7 +800,7 @@ pub async fn ingest_otlp_profiles(
     }
     let (profiles, samples, stacks) = materialize_otlp_profiles_to_json(
         &policy.project_id,
-        req,
+        &req.into(),
         policy.pinned_service_name.as_deref(),
         svc_hdr,
         Utc::now(),

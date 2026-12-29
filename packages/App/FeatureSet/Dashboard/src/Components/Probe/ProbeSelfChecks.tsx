@@ -56,9 +56,10 @@ import React, {
  *     (#12967, Types/Probe/ProbeClockSkew) - left out until OneUptime has
  *     compared it, for five minutes after an upgrade;
  *   - Internet Access: Connected; Lost, with when and why, what it holds
- *     meanwhile and the fix; or Not Reached, for a probe that has not
- *     reached the internet since it started and reports every failed check
- *     (#12957, Types/Probe/ProbeEgress) - left out until it has asked;
+ *     meanwhile and the fix; Not Reached, for a probe that has not reached
+ *     the internet since it started and reports every failed check (#12957,
+ *     Types/Probe/ProbeEgress); or Check Turned Off, for one told not to
+ *     ask (#16655) - left out until it has asked;
  *   - Other Probes, only when it failed most of its checks of monitors
  *     other probes saw up in the last ten minutes (#12957,
  *     Types/Probe/ProbeDisagreement);
@@ -99,6 +100,8 @@ export const PROBE_SELF_CHECKS_COPY: {
   internetFailing: string;
   internetNotReached: string;
   internetNotReachedWords: string;
+  internetTurnedOff: string;
+  internetTurnedOffWords: string;
   internetLostAt: string;
   internetNotHolding: string;
   internetFix: string;
@@ -150,6 +153,10 @@ export const PROBE_SELF_CHECKS_COPY: {
   internetNotReached: translationKey("Not Reached"),
   internetNotReachedWords: translationKey(
     "This probe has not reached the internet since it started, so it reports every failed check as it is, as an air-gapped probe should.",
+  ),
+  internetTurnedOff: translationKey("Check Turned Off"),
+  internetTurnedOffWords: translationKey(
+    "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.",
   ),
   internetLostAt: translationKey("Lost at {{time}}: {{error}}"),
   internetNotHolding: translationKey(
@@ -302,6 +309,8 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
   const clock: ProbeClockSelfCheck = ProbeSelfChecksUtil.getClock(selfChecks);
   const internet: ProbeInternetAccessSelfCheck =
     ProbeSelfChecksUtil.getInternetAccess(selfChecks);
+  const isInternetCheckOff: boolean =
+    internet.state === ProbeSelfCheckState.TurnedOff;
 
   if (icmp.state === ProbeSelfCheckState.NotReported) {
     return (
@@ -562,13 +571,19 @@ const ProbeSelfChecksElement: FunctionComponent<ComponentProps> = (
           ) : (
             <>
               <Statusbubble
-                text={PROBE_SELF_CHECKS_COPY.internetNotReached}
+                text={
+                  isInternetCheckOff
+                    ? PROBE_SELF_CHECKS_COPY.internetTurnedOff
+                    : PROBE_SELF_CHECKS_COPY.internetNotReached
+                }
                 color={Gray500}
                 shouldAnimate={false}
               />
-              <p className="text-sm text-gray-700">
+              <p className="break-words text-sm text-gray-700">
                 {translator.translateText(
-                  PROBE_SELF_CHECKS_COPY.internetNotReachedWords,
+                  isInternetCheckOff
+                    ? PROBE_SELF_CHECKS_COPY.internetTurnedOffWords
+                    : PROBE_SELF_CHECKS_COPY.internetNotReachedWords,
                 )}
               </p>
             </>

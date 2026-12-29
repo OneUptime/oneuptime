@@ -349,7 +349,7 @@ describe("an incident's Change state dialog", () => {
 
   function pickFromMenu(name: string): HTMLElement {
     fireEvent.click(
-      screen.getByRole("button", { name: SPANISH["More actions"]! }),
+      screen.getByRole("button", { name: SPANISH["Change State"]! }),
     );
     fireEvent.click(
       within(screen.getByRole("menu")).getByRole("menuitem", { name: name }),
@@ -362,7 +362,7 @@ describe("an incident's Change state dialog", () => {
     await renderHeader();
 
     fireEvent.click(
-      screen.getByRole("button", { name: SPANISH["More actions"]! }),
+      screen.getByRole("button", { name: SPANISH["Change State"]! }),
     );
 
     const choices: Array<string> = within(screen.getByRole("menu"))

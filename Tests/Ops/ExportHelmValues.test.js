@@ -1287,6 +1287,7 @@ const OWN_VALUES = {
   LATEST_RELEASE_CHECK_URL: "https://updates.example.com/latest",
   SECURITY_ADVISORIES_CHECK_URL: "https://updates.example.com/advisories",
   SELF_HEARTBEAT_URL: "https://heartbeat.example.com/ping",
+  SELF_HEARTBEAT_SECRET: "heartbeat-secret",
   SERVER_PRODUCTS: "monitoring",
   LOG_LEVEL: "WARN",
   APP_LOG_LEVEL: "DEBUG",
@@ -1317,6 +1318,7 @@ const OWN_VALUES = {
   GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "536870912",
   GLOBAL_PROBE_1_SHM_SIZE: "768m",
   GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: "false",
+  GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: "false",
   GLOBAL_PROBE_1_SEND_RECENT_LOGS: "false",
   POSTGRES_SHM_SIZE: "2g",
   VALKEY_MAX_MEMORY: "700mb",
@@ -1530,6 +1532,10 @@ const WHERE = {
   GLOBAL_PROBE_1_NO_PROXY: { env: "NO_PROXY", workload: "probe-one" },
   GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE: {
     env: "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+    workload: "probe-one",
+  },
+  GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: {
+    env: "PROBE_INTERNET_ACCESS_CHECK_ENABLED",
     workload: "probe-one",
   },
   GLOBAL_PROBE_1_SEND_RECENT_LOGS: {

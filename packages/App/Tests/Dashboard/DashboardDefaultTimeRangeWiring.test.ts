@@ -4,9 +4,10 @@ import path from "path";
 
 /*
  * Issue #5080's wiring: a dashboard's saved default time range and
- * auto-refresh, the viewer's own picks remembered in their browser, and a
- * way back - on both dashboard shells, the one inside OneUptime
- * (DashboardView) and the public one (DashboardViewPage).
+ * auto-refresh (and, since issue #22008, its row height), the viewer's own
+ * picks remembered in their browser, and a way back - on both dashboard
+ * shells, the one inside OneUptime (DashboardView) and the public one
+ * (DashboardViewPage).
  *
  * The behaviour is tested where it lives (Common/Tests: the vocabulary, the
  * browser memory, the address, the shared hook, the picker's Default
@@ -60,6 +61,8 @@ const PUBLIC_SHELL: string =
   "App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage.tsx";
 const TOOLBAR: string =
   "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardToolbar.tsx";
+const CANVAS: string =
+  "App/FeatureSet/Dashboard/src/Components/Dashboard/Canvas/Index.tsx";
 const HOOK: string = "Common/UI/Utils/UseDashboardViewerSettings.ts";
 const PICKS: string = "Common/UI/Utils/DashboardViewerPicks.ts";
 const REMEMBERED_CHOICE: string = "Common/UI/Utils/RememberedChoice.ts";
@@ -100,6 +103,36 @@ describe.each([
 
     expect(code).toContain(handsTheDefault);
   });
+});
+
+/*
+ * The dashboard's row height (issue #22008) is honoured by the one canvas
+ * that draws a board, for each shell that draws one: while viewing and
+ * editing, in full screen, in a playlist and on the public page.
+ */
+describe("the dashboard's row height", () => {
+  test("the canvas lays its board out with the row height the config names", () => {
+    const canvas: string = readCode(CANVAS);
+
+    expect(canvas).toContain(
+      "rowHeight: props.dashboardViewConfig?.rowHeight,",
+    );
+    expect(canvas.split("DashboardBoardLayoutUtil.getLayout(").length - 1).toBe(
+      1,
+    );
+  });
+
+  test.each([AUTHENTICATED_SHELL, PUBLIC_SHELL])(
+    "%s hands its canvas the config it loaded, whole",
+    (shell: string) => {
+      const code: string = readCode(shell);
+
+      expect(code).toContain(
+        "<DashboardCanvas dashboardViewConfig={dashboardViewConfig}",
+      );
+      expect(code.split("<DashboardCanvas").length - 1).toBe(1);
+    },
+  );
 });
 
 describe("the dashboard inside OneUptime", () => {

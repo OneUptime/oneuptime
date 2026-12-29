@@ -23,11 +23,12 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_config::js_json;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_runtime::turns::out_of_the_way;
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wait_for_share};
 use ou_telemetry::decompress::{
-    decompress_payload_with_limit, gunzip, ContentEncoding, DecompressError,
+    decompress_payload_with_limit, gunzip, unpack_out_of_the_way, ContentEncoding, DecompressError,
 };
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
@@ -571,6 +572,36 @@ pub fn decode_http_body(
         "snappy" if allow_snappy => snappy_decompress(raw, max_decoded_bytes),
         other => Err(WireCodecError::UnsupportedEncoding(other.to_string())),
     }
+}
+
+/// [`decode_http_body`] out of the way of the server's other requests, unless the body is little.
+pub async fn unpack_http_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_wire_bytes: usize,
+    max_decoded_bytes: usize,
+    allow_snappy: bool,
+) -> Result<Vec<u8>, WireCodecError> {
+    let unpack = |max_decoded_bytes| {
+        decode_http_body(
+            headers,
+            raw,
+            max_wire_bytes,
+            max_decoded_bytes,
+            allow_snappy,
+        )
+    };
+    if is_sent_plain(headers) {
+        out_of_the_way(raw.len(), || unpack(max_decoded_bytes)).await
+    } else {
+        unpack_out_of_the_way(raw.len(), max_decoded_bytes, unpack).await
+    }
+}
+
+/// Whether the headers of a request say that its body is not packed.
+fn is_sent_plain(headers: &HeaderMap) -> bool {
+    let encoding = header_str(headers, "content-encoding").unwrap_or("").trim();
+    encoding.is_empty() || encoding.eq_ignore_ascii_case("identity")
 }
 
 /// Why [`read_body_within`] stopped reading a body.
@@ -1355,7 +1386,7 @@ pub async fn write_ch_rows(
     if rows.is_empty() {
         return Ok(());
     }
-    buffer.append(&ndjson_record(table, rows)).await
+    buffer.append(&ndjson_record(table, rows).await).await
 }
 
 /// [`write_ch_rows`] of what OneUptime worked out itself from what it was sent: no telemetry a
@@ -1368,19 +1399,27 @@ pub(crate) async fn write_own_rows(
     if rows.is_empty() {
         return Ok(());
     }
-    buffer.append_own(&ndjson_record(table, rows)).await
+    buffer.append_own(&ndjson_record(table, rows).await).await
 }
 
-fn ndjson_record(table: &str, rows: &[Value]) -> WalRecord {
-    let mut payload = Vec::with_capacity(rows.len() * 128);
-    for row in rows {
-        // A `Value` always serializes: its Display is its compact JSON.
-        payload.extend_from_slice(row.to_string().as_bytes());
-        payload.push(b'\n');
-    }
+/// About how much there is to go over in so many rows, which nobody has counted.
+pub(crate) fn about_bytes(rows: usize) -> usize {
+    rows.saturating_mul(1024)
+}
+
+async fn ndjson_record(table: &str, rows: &[Value]) -> WalRecord {
+    let lines = || {
+        let mut payload = Vec::with_capacity(rows.len() * 128);
+        for row in rows {
+            // A `Value` always serializes: its Display is its compact JSON.
+            payload.extend_from_slice(row.to_string().as_bytes());
+            payload.push(b'\n');
+        }
+        payload
+    };
     WalRecord {
         table: table.to_string(),
-        payload,
+        payload: out_of_the_way(about_bytes(rows.len()), lines).await,
     }
 }
 
@@ -1525,9 +1564,13 @@ pub(crate) fn read_json(
     Ok(js_json::from_slice(text).ok())
 }
 
-/// [`read_json`] of a request's body, with the answer to one that takes too much.
-pub(crate) fn read_json_http(body: &[u8]) -> Result<Option<Value>, Response> {
-    read_json(body, &mut Unpacked::default()).map_err(too_large_http)
+/// [`read_json`] of a request's body, out of the way of the server's other requests, with the
+/// answer to one that takes too much.
+pub(crate) async fn read_json_http(body: &[u8]) -> Result<Option<Value>, Response> {
+    let read = || read_json(body, &mut Unpacked::default());
+    out_of_the_way(body.len(), read)
+        .await
+        .map_err(too_large_http)
 }
 
 /// The answer to a request that comes to too much.
@@ -1537,20 +1580,21 @@ pub(crate) fn too_large_http(err: UnpackedTooLarge) -> Response {
 
 /// Decodes an HTTP request body (respecting `Content-Encoding` and max sizes),
 /// mapping codec errors directly to standard HTTP error responses.
-pub fn decode_body_http(
+pub async fn decode_body_http(
     headers: &HeaderMap,
     raw: &[u8],
     max_wire_bytes: usize,
     max_decoded_bytes: usize,
     allow_snappy: bool,
 ) -> Result<Vec<u8>, Response> {
-    decode_http_body(
+    unpack_http_body(
         headers,
         raw,
         max_wire_bytes,
         max_decoded_bytes,
         allow_snappy,
     )
+    .await
     .map_err(map_wire_codec_error)
 }
 
@@ -1587,14 +1631,15 @@ pub(crate) async fn read_body_http(
     max_bytes: usize,
     allow_snappy: bool,
 ) -> Result<Vec<u8>, Response> {
-    let encoding = header_str(headers, "content-encoding").unwrap_or("").trim();
-    let unpack = || decode_http_body(headers, raw, max_bytes, max_bytes, allow_snappy);
-    let body = if encoding.is_empty() || encoding.eq_ignore_ascii_case("identity") {
-        wait_for_room(raw.len()).await.map(|()| unpack())
+    let unpacking = unpack_http_body(headers, raw, max_bytes, max_bytes, allow_snappy);
+    let body = if is_sent_plain(headers) {
+        wait_for_room(raw.len()).await.map_err(too_large_http)?;
+        unpacking.await
     } else {
-        unpack_in_room(async { unpack().map(with_its_length) }).await
+        let unpacking = async { unpacking.await.map(with_its_length) };
+        unpack_in_room(unpacking).await.map_err(too_large_http)?
     };
-    body.map_err(too_large_http)?.map_err(map_wire_codec_error)
+    body.map_err(map_wire_codec_error)
 }
 
 /// [`read_body_http`] of a body that is packed with snappy though its headers do not say so, or
@@ -1603,8 +1648,9 @@ pub(crate) async fn read_snappy_or_raw_http(
     raw: &[u8],
     max_bytes: usize,
 ) -> Result<Vec<u8>, Response> {
+    let unpack = |max_bytes| snappy_decompress(raw, max_bytes);
     let unpacking = async {
-        let unpacked = snappy_decompress(raw, max_bytes);
+        let unpacked = unpack_out_of_the_way(raw.len(), max_bytes, unpack).await;
         Ok(with_its_length(unpacked.unwrap_or_else(|_| raw.to_vec())))
     };
     let body = unpack_in_room(unpacking).await.map_err(too_large_http)?;
@@ -1646,6 +1692,7 @@ mod tests {
     use axum::http::HeaderValue;
     use flate2::write::GzEncoder;
     use flate2::Compression;
+    use ou_runtime::testing::OtherWork;
     use ou_telemetry::decode_budget::TelemetryDecodeByteBudget;
     use serde_json::json;
     use std::io::Write as _;
@@ -1799,6 +1846,62 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn others_go_on_while_a_large_body_is_unpacked(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        const MAX_BYTES: usize = 32 * 1024 * 1024;
+        let unpacks = async {
+            let others = OtherWork::begin();
+            for (length, goes_on) in [(1_000, false), (MAX_BYTES, true)] {
+                let body = vec![b' '; length];
+                let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+                gzip.write_all(&body)?;
+                for (encoding, sent) in [
+                    ("", &body),
+                    ("identity", &body),
+                    ("gzip", &gzip.finish()?),
+                    ("snappy", &snappy_compress_block(&body)),
+                ] {
+                    let mut headers = HeaderMap::new();
+                    headers.insert("content-encoding", HeaderValue::from_static(encoding));
+                    let unpack =
+                        || unpack_http_body(&headers, sent, MAX_BYTES * 2, MAX_BYTES, true);
+                    let unpacked = unpack().await.map(|unpacked| unpacked == body);
+                    assert_eq!(unpacked.ok(), Some(true), "{length} bytes, {encoding:?}");
+                    let went_on = others.goes_on_during(unpack).await;
+                    assert_eq!(went_on, goes_on, "{length} bytes, {encoding:?}");
+                }
+            }
+            Ok(())
+        };
+        tokio::spawn(unpacks).await?
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn others_go_on_while_much_json_is_read_and_many_rows_are_written(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let works = async {
+            let others = OtherWork::begin();
+            for (count, goes_on) in [(10, false), (20_000, true)] {
+                let rows = vec![json!({"name": "a"}); count];
+                let body = Value::from(rows.clone()).to_string().into_bytes();
+                let read = || read_json_http(&body);
+                let is_read = read().await.map_err(|_| "it was refused")?;
+                assert_eq!(is_read, Some(Value::from(rows.clone())));
+                let went_on = others.goes_on_during(read).await;
+                assert_eq!(went_on, goes_on, "{count} objects are read");
+
+                let write = || ndjson_record("LogItemV3", &rows);
+                let written = write().await.payload;
+                assert_eq!(written, "{\"name\":\"a\"}\n".repeat(count).into_bytes());
+                let went_on = others.goes_on_during(write).await;
+                assert_eq!(went_on, goes_on, "{count} rows are written");
+            }
+            Ok(())
+        };
+        tokio::spawn(works).await?
     }
 
     #[test]

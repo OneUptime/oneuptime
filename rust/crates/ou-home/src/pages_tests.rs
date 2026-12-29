@@ -13,6 +13,7 @@ use regex_automata::meta::Regex;
 use serde_json::Value;
 use tower::ServiceExt;
 
+use crate::catalog::home_catalog;
 use crate::{build_home_router, HomeServerConfig, HomeState};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -423,5 +424,44 @@ async fn no_page_claims_what_is_no_longer_said() -> TestResult {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+    Ok(())
+}
+
+/// The values.yaml of an air-gapped install is the one the chart's own suite renders and holds to
+/// what the page says of it (`HelmChart/Tests/suites/air-gapped.sh`).
+#[test]
+fn the_air_gapped_values_are_the_ones_the_chart_is_tested_with() -> TestResult {
+    let file = std::fs::read_to_string(repository("HelmChart/Tests/air-gapped-values.yaml"))?;
+    let values: Vec<&str> = file.lines().filter(|line| !line.starts_with('#')).collect();
+    let values = values.join("\n");
+    assert!(values.contains("internetAccessCheckEnabled: false"));
+    let air_gapped = &home_catalog().air_gapped;
+    assert_eq!(air_gapped.hub["valuesYaml"].as_str(), Some(values.as_str()));
+    assert!(air_gapped
+        .hub_markdown
+        .contains(&format!("```yaml\n{values}\n```")));
+    Ok(())
+}
+
+/// How many things reach out by themselves is said in a sentence above the table that lists them,
+/// on the page and in its Markdown.
+#[tokio::test]
+async fn the_air_gapped_page_counts_the_connections_it_lists() -> TestResult {
+    let site = site()?;
+    let on_its_own = home_catalog().air_gapped.hub["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|connection| connection["onByDefault"] == true)
+        .count();
+    let count = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven"]
+        .get(on_its_own)
+        .ok_or("a longer count")?;
+    let sentence = format!("{count} things reach out on their own unless you change a setting.");
+    let page = text(&site, "/enterprise/air-gapped").await?;
+    let markdown = text(&site, "/enterprise/air-gapped.md").await?;
+    assert!(page.contains(&sentence), "{sentence}");
+    assert!(markdown.contains(&sentence), "{sentence}");
+    assert_eq!(markdown.matches(" (on by default) | ").count(), on_its_own);
     Ok(())
 }

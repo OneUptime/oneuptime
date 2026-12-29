@@ -107,6 +107,25 @@ describe("parseProbeReplicaDiagnostics", () => {
     expect(parseProbeReplicaDiagnostics({ instanceId: "   " }, NOW)).toBeNull();
   });
 
+  test("keeps that a probe does not check its internet access, and only that (#16655)", () => {
+    const read: (said: unknown) => ProbeReplicaDiagnostics | null = (
+      said: unknown,
+    ): ProbeReplicaDiagnostics | null => {
+      return parseProbeReplicaDiagnostics(
+        { instanceId: "replica-1", internetAccessCheckEnabled: said },
+        NOW,
+      );
+    };
+
+    expect(read(false)?.internetAccessCheckEnabled).toBe(false);
+
+    // One that checks it, or is from before it could be turned off.
+    for (const said of [true, undefined, null, "false", 0]) {
+      expect(read(said)).not.toBeNull();
+      expect(read(said)).not.toHaveProperty("internetAccessCheckEnabled");
+    }
+  });
+
   test("bounds string lengths, clamps negative/invalid numbers, and defaults missing fields safely", () => {
     const parsed: ProbeReplicaDiagnostics | null = parseProbeReplicaDiagnostics(
       {

@@ -207,11 +207,13 @@ Bruk dem til én side som blander tilstanden til infrastrukturen din med telemet
 
 ### Network Map
 
-Nettverkslokasjonene dine tegnet på verdenskartet, hver festet på sin egen breddegrad og lengdegrad og farget etter monitorstatusen som er samlet på den. Lokasjoner nær hverandre deler en markør med antallet skrevet inni; en markør som står for nøyaktig én lokasjon, åpner den lokasjonen når du klikker på den.
+Nettverkslokasjonene dine tegnet på verdenskartet, hver festet på sin egen breddegrad og lengdegrad og farget etter hvordan det står til med den. Lokasjoner nær hverandre deler en markør med antallet skrevet inni; en markør som står for nøyaktig én lokasjon, åpner den lokasjonen når du klikker på den.
+
+En markør er rød når en lokasjon i den er offline, ravgul når ingen er offline, men en er redusert, grønn når alle lokasjonene i den som har en status, er i drift, og grå når ingen av dem har en status ennå. En lokasjon uten status endrer aldri fargen på en markør: pek på markøren for å lese hvor mange av lokasjonene som ikke har en ennå. Tegnforklaringen under kartet nevner fargene, og (i) på slutten av den sier når en markør får hver av dem.
 
 Kartet rammer seg selv inn rundt lokasjonene det tegnet: et nettverk innenfor ett land fyller rammen med det landet, og ett spredt over kontinenter åpnes på hele verden. Det finnes ingen kontroller for å zoome eller panorere: en dashbordflis er et bilde, og siden Network Map under Network er der du går gjennom hierarkiet.
 
-Over kartet står det hvor mange lokasjoner som er nede, fordi en rød prikk på to piksler blant to hundre grønne ikke er noe noen leser på dashbordavstand. Under det forteller en dekningslinje hva kartet ikke viser: lokasjoner uten koordinater, og om radgrensen ble nådd.
+Over kartet står det hvor mange lokasjoner som er offline, og hvor mange som er redusert, fordi en rød prikk på to piksler blant to hundre grønne ikke er noe noen leser på dashbordavstand. Under det forteller en dekningslinje hva kartet ikke viser: lokasjoner uten koordinater, og om radgrensen ble nådd.
 
 **Innstillinger**: tittel, kart- eller listevisning, høyeste antall tegnede lokasjoner, om lokasjonsnavn skal skrives, og filtre etter lokasjonstype og etter status. Lokasjonsnavn forsvinner automatisk når kartet blir for fullt til at de kan leses; verktøytipset navngir fortsatt hver markør.
 

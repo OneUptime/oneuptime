@@ -5119,6 +5119,33 @@
                         "string",
                         "null"
                     ]
+                },
+                "heartbeatSecret": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one. No address but heartbeatUrl's is sent it."
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the heartbeat's secret, in place of heartbeatSecret (#16330).",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "heartbeatSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds it. Empty: heartbeatSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -5398,6 +5425,13 @@
                                 "null"
                             ],
                             "description": "Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. Unset uses the probe's own default (true). Set to false to report every failed check as it is."
+                        },
+                        "internetAccessCheckEnabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe checks that it reaches the internet, by asking google.com and four other well-known sites. Unset uses the probe's own default (true). Set to false on a network that is kept off the internet: the probe then asks none of them, and reports every failed check as it is."
                         },
                         "sendRecentLogs": {
                             "type": [

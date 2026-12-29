@@ -1,0 +1,122 @@
+# PROBE_INTERNET_ACCESS_CHECK_ENABLED defaults to true in the probe itself: it
+# asks well-known sites whether it is online. In a cluster kept off the
+# internet, probes.<name>.internetAccessCheckEnabled: false has it ask none
+# (#16655). The chart renders the setting only when it is a boolean, so an
+# unset value leaves the probe's own default and an extraEnv entry alone.
+suite: probe internet access check
+templates:
+  - templates/probe.yaml
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves the check on the probe's own default unless told otherwise
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+          any: true
+
+  - it: turns the check off
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.internetAccessCheckEnabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: says so when the check is turned on by hand
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.internetAccessCheckEnabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+            value: "true"
+          count: 1
+
+  - it: takes null for unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.internetAccessCheckEnabled: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+          any: true
+
+  - it: does not turn it off for a second probe that leaves it unset
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.one.internetAccessCheckEnabled: false
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+          any: true
+
+  - it: turns it off for a second probe alone
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-two
+    set:
+      probes.two.enabled: true
+      probes.two.name: Probe Two
+      probes.two.ports.http: 3874
+      probes.two.internetAccessCheckEnabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: keeps an extraEnv entry once while the value is unset
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraEnv:
+        - name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+          value: "false"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+            value: "false"
+          count: 1
+
+  - it: refuses a value that is no boolean
+    set:
+      probes.one.internetAccessCheckEnabled: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/probes/one/internetAccessCheckEnabled': got string, want null or boolean

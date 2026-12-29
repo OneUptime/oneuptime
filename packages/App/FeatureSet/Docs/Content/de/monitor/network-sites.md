@@ -101,6 +101,17 @@ Jede Aktion ist ein Dialog und ein Speichern für die ganze Auswahl, und jeder S
 
 **Netzwerk → Karte** zeigt Ihre Standorte auf einer Karte, auf den Bereich zugeschnitten, wo sie liegen; klicken Sie auf einen Standort, um hineinzugehen. Ein Standort mit Standorten darunter zeigt diese, auf der Karte und als Graph der Verbindungen zwischen ihnen. Ein Standort ohne Standorte darunter, aber mit eigenen Geräten, oder ein Standort, dessen Typ auf Einheitenebene liegt, öffnet die Live-Topologie dieser Geräte.
 
+Die Farbe einer Markierung sagt, wie es den Standorten dahinter geht:
+
+| Farbe | Ein Standort oder mehrere nahe beieinander | Eine Gruppe, etwa eine Region |
+| --- | --- | --- |
+| Grün | Jeder Standort, der einen Status hat, ist betriebsbereit. | Jede Einheit, die einen Status hat, ist betriebsbereit. |
+| Bernstein | Mindestens einer ist beeinträchtigt, keiner ist offline. | Einige Einheiten sind offline oder beeinträchtigt, aber weniger als die Hälfte ist offline. |
+| Rot | Mindestens einer ist offline. | Mindestens die Hälfte der Einheiten, die einen Status haben, ist offline. |
+| Grau | Noch keiner hat einen Status. | Noch keine Einheit hat einen Status. |
+
+Ein Standort oder eine Einheit ohne Status wurde noch nicht geprüft, und das ist kein Zeichen für Probleme: Die Farbe einer Markierung, die auch für andere steht, ändert sich dadurch nie, und der Tooltip der Markierung sagt, wie viele es sind. Das [Widget Netzwerkkarte](/docs/dashboards/widgets#netzwerkkarte) eines Dashboards färbt seine Markierungen genauso, wobei jede für die Standorte steht, die nahe beieinander liegen.
+
 Ein Projekt ohne Standorte hat trotzdem eine Karte: Die Karte zeigt stattdessen die Topologie seiner Geräte, und das Gruppieren von Geräten in Standorte setzt sie nach ihrer Lage auf die Karte.
 
 ## Überwachungsstandards

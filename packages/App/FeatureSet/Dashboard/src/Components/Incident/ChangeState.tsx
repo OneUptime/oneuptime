@@ -42,14 +42,14 @@ import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
-import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
   EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
 import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
@@ -435,12 +435,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  const resolvedState: IncidentState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    }) || undefined;
-
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
       list: StateListType.IncidentState,
@@ -724,20 +718,17 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     }
   };
 
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.Incident,
+    states: incidentStates,
+    currentStateId: currentStateId,
+    translator: translator,
+  });
+
   useEventTriageShortcuts({
     isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
-    onAcknowledge:
-      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
-        ? () => {
-            openModalForState(ackState.id!.toString());
-          }
-        : undefined,
-    onResolve:
-      canChangeState && resolvedState?.id && !isResolvedStateId(currentStateId)
-        ? () => {
-            openModalForState(resolvedState.id!.toString());
-          }
-        : undefined,
+    stateActions: canChangeState ? actions : [],
+    onStateAction: openModalForState,
     onPostUpdate: props.onPostUpdate,
   });
 
@@ -775,39 +766,6 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         />
       </>
     );
-  }
-
-  const actions: Array<EventStateAction> = [];
-
-  if (ackState && !isAcknowledgedStateId(currentStateId)) {
-    actions.push({
-      stateId: ackState.id?.toString() || "",
-      label: "Acknowledge",
-      icon: IconProp.Check,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "incident-acknowledge-btn",
-      shortcutKey: "A",
-    });
-
-    if (resolvedState) {
-      actions.push({
-        stateId: resolvedState.id?.toString() || "",
-        label: "Resolve",
-        icon: IconProp.CheckCircle,
-        buttonStyle: ButtonStyleType.OUTLINE,
-        id: "incident-resolve-btn",
-        shortcutKey: "R",
-      });
-    }
-  } else if (resolvedState && !isResolvedStateId(currentStateId)) {
-    actions.push({
-      stateId: resolvedState.id?.toString() || "",
-      label: "Resolve",
-      icon: IconProp.CheckCircle,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "incident-resolve-btn",
-      shortcutKey: "R",
-    });
   }
 
   const durationStartsAt: Date | undefined =

@@ -682,7 +682,7 @@ describe("5. the monitor criteria and recommendations show status and severity c
   );
 });
 
-describe("6. the Change state to menu shows each state's colour", () => {
+describe("6. the main button's menu of states shows each state's colour", () => {
   test("the header's state menu items get the state's colour", () => {
     const source: string = readDashboardSource(
       "Components/EventView/EventStatusPanel.tsx",

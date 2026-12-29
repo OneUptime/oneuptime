@@ -125,7 +125,7 @@ Reglene, eierne, feeden og den første tilstanden skjer likevel i begge tilfelle
 
 - **Bekreft** sier at noen tar seg av det. Det hindrer varselets vaktpolicyer i å tilkalle neste nivå.
 - **Løs** lukker det. Varselet forlater **Aktive varsler**, og påminnelsene stopper.
-- **Endre tilstand til**, i menyen **⋯** ved siden av, flytter det til en egen tilstand, som "Under undersøkelse".
+- **Merk som {{state}}** flytter det til en egen tilstand, som "Under undersøkelse". Det er hovedknappen når den tilstanden er den neste i rekkefølgen din; pilen på hovedknappen viser de andre tilstandene.
 - **Erklær hendelse** åpner en ny hendelse, forhåndsutfylt fra varselet, når det viser seg at problemet rammer brukerne. Se [Koblede varsler](/docs/incidents/linked-alerts).
 
 Et bytte til en annen tilstand ber deg bekrefte, med et valgfritt privat notat sammenfoldet under **Legg til et privat notat**. Når du løser det fra toppen, er også **Legg til rotårsaken** sammenfoldet: hvorfor det skjedde, som blir varselets rotårsak, og som undersøkelsen til OneUptime AI måles mot. Hva hver tilstand gjør, står på [Varseltilstander og alvorlighetsgrader](/docs/alerts/states-and-severities).

@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import { drawnActionLabel } from "./DocsDashboardLabels";
+import { dashboardTranslator, drawnActionLabel } from "./DocsDashboardLabels";
 import { INCIDENT_POSTMORTEM_PUBLISHING_FORM_FIELDS } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/IncidentPostmortemForm";
 
 /*
@@ -575,6 +575,53 @@ describe("the Postmortem page's docs", () => {
           retired,
           named: item.includes(`**${drawnActionLabel(language, retired)}**`),
         }).toEqual({ retired, named: false });
+      }
+    },
+  );
+
+  /*
+   * Beside a long postmortem the comments scroll along as it is read, and
+   * two buttons count the open threads out of view (#16271). The postmortems
+   * page quotes them with figures, so each language's is held to what its
+   * Dashboard draws for those figures, in its own digits.
+   */
+  test.each(LANGUAGES)(
+    'the %s postmortems page quotes "3 threads above" and "4 threads below" as the Dashboard draws them',
+    (language: string) => {
+      const page: string = readDoc(language, "incidents/postmortems.md");
+      const buttons: string = compact(
+        readSource(
+          "Components/Postmortem/Document/PostmortemCommentsElsewhere.tsx",
+        ),
+      );
+
+      for (const { one, other, count } of [
+        {
+          one: "{{count}} thread above",
+          other: "{{count}} threads above",
+          count: 3,
+        },
+        {
+          one: "{{count}} thread below",
+          other: "{{count}} threads below",
+          count: 4,
+        },
+      ]) {
+        expect(buttons).toContain(
+          compact(
+            `{ one: translationKey("${one}"), other: translationKey("${other}"), }`,
+          ),
+        );
+
+        const drawn: string = dashboardTranslator(language).translatePlural(
+          { one: one, other: other },
+          count,
+        );
+
+        expect({
+          drawn,
+          quoted: page.includes(`**${drawn}**`),
+        }).toEqual({ drawn, quoted: true });
       }
     },
   );
