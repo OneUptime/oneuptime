@@ -1,163 +1,135 @@
-import BadDataException from "../../../Types/Exception/BadDataException";
-import ObjectID from "../../../Types/ObjectID";
 import UserOverrideAddAccessUtil, {
-  USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES,
-  USER_OVERRIDE_ADD_ACCESS_ROUTE,
   UserOverrideAddAccess,
 } from "../../../Types/OnCallDutyPolicy/UserOverrideAddAccess";
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * The question the shortcuts that would add a global override ask the
- * server, and its answer: where the caller may add a user override
- * (Types/OnCallDutyPolicy/UserOverrideAddAccess). The server reads the
- * question strictly; the Dashboard reads the answer so that nothing it does
- * not plainly say grants anything.
+ * The question a page asks the server before it offers to add a user
+ * override away from a policy's own page, and its answer: where the caller
+ * may add one (Types/OnCallDutyPolicy/UserOverrideAddAccess). The server
+ * reads the question strictly (oncall_api's own tests); the Dashboard reads
+ * the answer so that nothing it does not plainly say grants anything.
  */
 
 const POLICY_A: string = "0dd20000-0000-4000-8000-0000000000a2";
 const POLICY_B: string = "0dd20000-0000-4000-8000-0000000000b2";
+const SCHEDULE_A: string = "0dd20000-0000-4000-8000-0000000000a3";
+const SCHEDULE_B: string = "0dd20000-0000-4000-8000-0000000000b3";
 
-const ids: (list: Array<ObjectID>) => Array<string> = (
-  list: Array<ObjectID>,
-): Array<string> => {
-  return list.map((id: ObjectID): string => {
-    return id.toString();
-  });
+const NOWHERE: UserOverrideAddAccess = {
+  global: false,
+  onCallDutyPolicyIds: [],
+  onCallDutyPolicyScheduleIds: [],
 };
 
-describe("the route", () => {
-  test("is add-access, under the user override API", () => {
-    expect(USER_OVERRIDE_ADD_ACCESS_ROUTE).toBe("/add-access");
-  });
-});
-
-describe("parseRequest", () => {
-  test("reads the policies asked about, in order", () => {
+describe("the question", () => {
+  test("names the policies and the schedules, each under its own key", () => {
     expect(
-      ids(
-        UserOverrideAddAccessUtil.parseRequest(
-          UserOverrideAddAccessUtil.requestToJSON([POLICY_A, POLICY_B]),
-        ),
-      ),
-    ).toEqual([POLICY_A, POLICY_B]);
-  });
-
-  test("asks about each policy once, however it is written", () => {
-    expect(
-      ids(
-        UserOverrideAddAccessUtil.parseRequest({
-          onCallDutyPolicyIds: [
-            POLICY_A,
-            ` ${POLICY_A.toUpperCase()} `,
-            POLICY_B,
-          ],
-        }),
-      ),
-    ).toEqual([POLICY_A, POLICY_B]);
-  });
-
-  test("no body, no list or an empty list asks about no policy", () => {
-    expect(UserOverrideAddAccessUtil.parseRequest(undefined)).toEqual([]);
-    expect(UserOverrideAddAccessUtil.parseRequest({})).toEqual([]);
-    expect(
-      UserOverrideAddAccessUtil.parseRequest({ onCallDutyPolicyIds: null }),
-    ).toEqual([]);
-    expect(
-      UserOverrideAddAccessUtil.parseRequest({ onCallDutyPolicyIds: [] }),
-    ).toEqual([]);
-  });
-
-  test.each([
-    ["a list that is not one", { onCallDutyPolicyIds: POLICY_A }],
-    ["an object for a list", { onCallDutyPolicyIds: { 0: POLICY_A } }],
-    ["an id that is not one", { onCallDutyPolicyIds: ["policy-a"] }],
-    ["an empty id", { onCallDutyPolicyIds: [""] }],
-    ["an id that is not text", { onCallDutyPolicyIds: [12] }],
-    ["an id as an object", { onCallDutyPolicyIds: [{ value: POLICY_A }] }],
-  ])("refuses %s", (_name: string, body: unknown) => {
-    expect(() => {
-      return UserOverrideAddAccessUtil.parseRequest(body);
-    }).toThrow(BadDataException);
-  });
-
-  test(`takes up to ${USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES} policies, and refuses one more`, () => {
-    const policies: Array<string> = [];
-
-    for (let i: number = 0; i < USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES; i++) {
-      policies.push(ObjectID.generate().toString());
-    }
-
-    expect(
-      UserOverrideAddAccessUtil.parseRequest({
-        onCallDutyPolicyIds: policies,
+      UserOverrideAddAccessUtil.requestToJSON({
+        onCallDutyPolicyIds: [POLICY_A, POLICY_B],
+        onCallDutyPolicyScheduleIds: [SCHEDULE_A],
       }),
-    ).toHaveLength(USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES);
+    ).toEqual({
+      onCallDutyPolicyIds: [POLICY_A, POLICY_B],
+      onCallDutyPolicyScheduleIds: [SCHEDULE_A],
+    });
+  });
 
-    // The same policy again is still one.
+  test("asked about none, says so: only whether a global one may be added", () => {
     expect(
-      UserOverrideAddAccessUtil.parseRequest({
-        onCallDutyPolicyIds: [...policies, policies[0]],
+      UserOverrideAddAccessUtil.requestToJSON({
+        onCallDutyPolicyIds: [],
+        onCallDutyPolicyScheduleIds: [],
       }),
-    ).toHaveLength(USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES);
-
-    expect(() => {
-      return UserOverrideAddAccessUtil.parseRequest({
-        onCallDutyPolicyIds: [...policies, ObjectID.generate().toString()],
-      });
-    }).toThrow(BadDataException);
+    ).toEqual({ onCallDutyPolicyIds: [], onCallDutyPolicyScheduleIds: [] });
   });
 });
 
 describe("the answer", () => {
-  test("goes out and comes back as it was", () => {
-    const access: UserOverrideAddAccess = {
-      global: false,
-      onCallDutyPolicyIds: [POLICY_A],
-    };
-
+  test("is read as the server writes it", () => {
     expect(
-      UserOverrideAddAccessUtil.resultFromJSON(
-        JSON.parse(
-          JSON.stringify(UserOverrideAddAccessUtil.resultToJSON(access)),
-        ),
-      ),
-    ).toEqual(access);
+      UserOverrideAddAccessUtil.resultFromJSON({
+        global: true,
+        onCallDutyPolicyIds: [POLICY_A],
+        onCallDutyPolicyScheduleIds: [SCHEDULE_A, SCHEDULE_B],
+      }),
+    ).toEqual({
+      global: true,
+      onCallDutyPolicyIds: [POLICY_A],
+      onCallDutyPolicyScheduleIds: [SCHEDULE_A, SCHEDULE_B],
+    });
   });
 
   test("grants nothing it does not plainly say", () => {
-    expect(UserOverrideAddAccessUtil.resultFromJSON(undefined)).toEqual({
-      global: false,
-      onCallDutyPolicyIds: [],
-    });
-    expect(UserOverrideAddAccessUtil.resultFromJSON([POLICY_A])).toEqual({
-      global: false,
-      onCallDutyPolicyIds: [],
-    });
+    expect(UserOverrideAddAccessUtil.resultFromJSON(undefined)).toEqual(
+      NOWHERE,
+    );
+    expect(UserOverrideAddAccessUtil.resultFromJSON(null)).toEqual(NOWHERE);
+    expect(UserOverrideAddAccessUtil.resultFromJSON([POLICY_A])).toEqual(
+      NOWHERE,
+    );
     expect(
       UserOverrideAddAccessUtil.resultFromJSON({
         global: "true",
         onCallDutyPolicyIds: POLICY_A,
+        onCallDutyPolicyScheduleIds: { 0: SCHEDULE_A },
       }),
-    ).toEqual({ global: false, onCallDutyPolicyIds: [] });
+    ).toEqual(NOWHERE);
     expect(
       UserOverrideAddAccessUtil.resultFromJSON({
         global: 1,
         onCallDutyPolicyIds: [POLICY_A, "", 7, null, { id: POLICY_B }],
+        onCallDutyPolicyScheduleIds: [" ", SCHEDULE_A, undefined, true],
       }),
-    ).toEqual({ global: false, onCallDutyPolicyIds: [POLICY_A] });
+    ).toEqual({
+      global: false,
+      onCallDutyPolicyIds: [POLICY_A],
+      onCallDutyPolicyScheduleIds: [SCHEDULE_A],
+    });
   });
 
-  test("names a policy whatever case either side writes it in", () => {
+  test("names a policy or a schedule whatever case either side writes it in", () => {
     const access: UserOverrideAddAccess = {
       global: false,
       onCallDutyPolicyIds: [POLICY_A.toUpperCase()],
+      onCallDutyPolicyScheduleIds: [SCHEDULE_A.toUpperCase()],
     };
 
-    expect(UserOverrideAddAccessUtil.mayAddOn(access, POLICY_A)).toBe(true);
-    expect(UserOverrideAddAccessUtil.mayAddOn(access, ` ${POLICY_A} `)).toBe(
+    expect(UserOverrideAddAccessUtil.mayAddOnPolicy(access, POLICY_A)).toBe(
       true,
     );
-    expect(UserOverrideAddAccessUtil.mayAddOn(access, POLICY_B)).toBe(false);
+    expect(
+      UserOverrideAddAccessUtil.mayAddOnPolicy(access, ` ${POLICY_A} `),
+    ).toBe(true);
+    expect(UserOverrideAddAccessUtil.mayAddOnPolicy(access, POLICY_B)).toBe(
+      false,
+    );
+    expect(UserOverrideAddAccessUtil.mayAddOnSchedule(access, SCHEDULE_A)).toBe(
+      true,
+    );
+    expect(UserOverrideAddAccessUtil.mayAddOnSchedule(access, SCHEDULE_B)).toBe(
+      false,
+    );
+  });
+
+  test("a policy grants nothing on a schedule, a schedule nothing on a policy, and a global override neither", () => {
+    const access: UserOverrideAddAccess = {
+      global: true,
+      onCallDutyPolicyIds: [POLICY_A],
+      onCallDutyPolicyScheduleIds: [SCHEDULE_A],
+    };
+
+    expect(UserOverrideAddAccessUtil.mayAddOnSchedule(access, POLICY_A)).toBe(
+      false,
+    );
+    expect(UserOverrideAddAccessUtil.mayAddOnPolicy(access, SCHEDULE_A)).toBe(
+      false,
+    );
+    expect(
+      UserOverrideAddAccessUtil.mayAddOnSchedule(
+        { ...NOWHERE, global: true },
+        SCHEDULE_A,
+      ),
+    ).toBe(false);
   });
 });

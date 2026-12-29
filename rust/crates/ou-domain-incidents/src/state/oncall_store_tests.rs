@@ -161,6 +161,7 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
             project_id: proj.clone(),
             record: UserOverrideRecord {
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 override_user_id: user_id.clone(),
                 route_alerts_to_user_id: None,
                 starts_at: now,

@@ -518,8 +518,56 @@
         "update": []
       },
       "billingAccessControl": null,
-      "description": "ID of the on-call policy this override applies to. Leave it empty for a global override, which applies to every on-call policy.",
+      "description": "ID of the on-call policy this override applies to. Leave it empty for an override on an on-call schedule, or for a global override, which applies to every on-call policy.",
       "title": "On-Call Policy ID"
+    },
+    {
+      "name": "onCallDutyPolicyScheduleId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateOnCallDutyPolicyUserOverride",
+          "ManageTeamOnCallDutyPolicyUserOverride"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadOnCallDutyPolicyUserOverride"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the on-call schedule this override applies to: the shifts of the user who is away on this schedule, and nothing else, whichever on-call policies page it, now or later. An override is on a schedule, on an on-call policy, or on neither for a global override, never on both.",
+      "title": "On-Call Schedule ID"
     },
     {
       "name": "overrideUserId",
@@ -838,9 +886,43 @@
       "joinTable": null,
       "nullable": true,
       "onDelete": "CASCADE",
-      "description": "The on-call policy this override applies to. Empty for a global override, which applies to every on-call policy.",
+      "description": "The on-call policy this override applies to. Empty for an override on an on-call schedule, and for a global override, which applies to every on-call policy.",
       "title": "On-Call Policy",
       "manyToOneRelationColumn": "onCallDutyPolicyId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateOnCallDutyPolicyUserOverride",
+          "ManageTeamOnCallDutyPolicyUserOverride"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadOnCallDutyPolicyUserOverride"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicySchedule",
+      "relationType": "many-to-one",
+      "targetTable": "OnCallDutyPolicySchedule",
+      "joinColumn": "onCallDutyPolicyScheduleId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The on-call schedule this override applies to: the shifts of the user who is away on this schedule, and nothing else, whichever on-call policies page it. Empty for an override on an on-call policy, and for a global override.",
+      "title": "On-Call Schedule",
+      "manyToOneRelationColumn": "onCallDutyPolicyScheduleId",
       "accessControl": {
         "create": [
           "ProjectOwner",
@@ -988,6 +1070,15 @@
     {
       "name": null,
       "columns": [
+        "onCallDutyPolicyScheduleId"
+      ],
+      "unique": false,
+      "whereClause": "\"onCallDutyPolicyScheduleId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
         "overrideUserId"
       ],
       "unique": false,
@@ -1013,7 +1104,7 @@
       "synchronize": true
     }
   ],
-  "tableDescription": "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call policy applies to that policy only; one without a policy applies to every on-call policy. One person's overrides on the same policy, or their global ones, may not overlap in time.",
+  "tableDescription": "While someone is away, a user override sends the alerts that would page them to the person who covers, for a set time. With nobody named to cover, it skips them instead: each of their turns in an on-call schedule goes to the next person in the rotation. An override on an on-call schedule applies to their shifts on that schedule only, whichever on-call policies page it. An override on an on-call policy applies to that policy only. One on neither applies to every on-call policy. Where several apply at once, the one on the schedule is used, then the one on the policy, then the one for every policy. One person's overrides on the same schedule, on the same policy, or for every policy, may not overlap in time.",
   "recordsInSentence": "user overrides",
   "fieldOrder": [
     "_id",
@@ -1032,6 +1123,8 @@
     "projectId",
     "onCallDutyPolicy",
     "onCallDutyPolicyId",
+    "onCallDutyPolicySchedule",
+    "onCallDutyPolicyScheduleId",
     "createdByUser",
     "createdByUserId",
     "overrideUser",

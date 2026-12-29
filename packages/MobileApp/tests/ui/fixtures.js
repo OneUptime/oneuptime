@@ -355,8 +355,13 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       mutations.push({ path: url.pathname, projectId, body });
       return reply(feed);
     }
+    // Where the reader may arrange cover: everywhere they ask about.
+    if (url.pathname === "/api/on-call-duty-policy-user-override/add-access") {
+      return reply({ global: true, onCallDutyPolicyIds: body.onCallDutyPolicyIds || [], onCallDutyPolicyScheduleIds: body.onCallDutyPolicyScheduleIds || [] });
+    }
     if (url.pathname === "/api/on-call-duty-policy-user-override") {
       const override = { ...body.data, _id: "override-1", overrideUser: user, routeAlertsToUser: { _id: "responder-2", name: "Priya Shah", email: "priya@example.test" } };
+      if (override.onCallDutyPolicyScheduleId) { override.onCallDutyPolicySchedule = { _id: override.onCallDutyPolicyScheduleId, name: "Engineering primary" }; }
       overrides.set(projectId, [override]);
       mutations.push({ path: url.pathname, projectId, body });
       return reply({ data: override });

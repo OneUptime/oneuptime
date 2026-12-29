@@ -1,12 +1,19 @@
 import UserOverrideOverlap, {
   USER_OVERRIDE_CONFLICT_COVERED_GLOBALLY,
   USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY,
+  USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE,
   USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY,
   USER_OVERRIDE_CONFLICT_SKIPPED_ON_POLICY,
+  USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE,
   USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
   USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
+  USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE,
+  USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+  USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
   USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
+  USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE,
   USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
+  USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE,
   USER_OVERRIDE_OVERLAPS_COVERED,
   USER_OVERRIDE_OVERLAPS_LABEL,
   USER_OVERRIDE_OVERLAPS_SKIPPED,
@@ -36,17 +43,20 @@ const CAROL: string = "7630cccc-0000-4000-8000-000000000003";
 const KIM: string = "7630cccc-0000-4000-8000-000000000004";
 const PAYMENTS: string = "7630cccc-0000-4000-8000-0000000000b1";
 const SEARCH: string = "7630cccc-0000-4000-8000-0000000000b2";
+const PRIMARY: string = "7630cccc-0000-4000-8000-0000000000c1";
+const SECONDARY: string = "7630cccc-0000-4000-8000-0000000000c2";
 
 const at: (time: string) => Date = (time: string): Date => {
   return new Date(`2026-11-13T${time}:00.000Z`);
 };
 
-// Jane, covered by Bob on Payments - unless told otherwise.
+// Jane, covered by Bob on Payments - unless told otherwise, or on a schedule.
 const override: (data: {
   id?: string | undefined;
   away?: string | undefined;
   cover?: string | null | undefined;
   policy?: string | null | undefined;
+  schedule?: string | undefined;
   from: string;
   until: string;
   addedAt?: string | undefined;
@@ -55,6 +65,7 @@ const override: (data: {
   away?: string | undefined;
   cover?: string | null | undefined;
   policy?: string | null | undefined;
+  schedule?: string | undefined;
   from: string;
   until: string;
   addedAt?: string | undefined;
@@ -63,7 +74,11 @@ const override: (data: {
     id: data.id || null,
     overrideUserId: data.away || JANE,
     routeAlertsToUserId: data.cover === undefined ? BOB : data.cover,
-    onCallDutyPolicyId: data.policy === undefined ? PAYMENTS : data.policy,
+    onCallDutyPolicyId:
+      data.policy === undefined && !data.schedule
+        ? PAYMENTS
+        : data.policy || null,
+    onCallDutyPolicyScheduleId: data.schedule || null,
     startsAt: at(data.from),
     endsAt: at(data.until),
     createdAt: data.addedAt ? at(data.addedAt) : null,
@@ -170,6 +185,39 @@ describe("which overrides may not overlap", () => {
     ).toBe(false);
   });
 
+  // #16273: a schedule's own overrides meet only one another.
+  test("two on one schedule do, in whatever case it is written", () => {
+    expect(
+      UserOverrideOverlap.isConflict(
+        override({ schedule: SECONDARY, from: "14:00", until: "15:00" }),
+        override({
+          schedule: SECONDARY.toUpperCase(),
+          cover: null,
+          from: "13:00",
+          until: "17:00",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("one on a schedule meets none on another schedule, on a policy, or a global one", () => {
+    const onSecondary: UserOverrideTimes = override({
+      schedule: SECONDARY,
+      from: "14:00",
+      until: "15:00",
+    });
+
+    for (const other of [
+      override({ schedule: PRIMARY, from: "13:00", until: "17:00" }),
+      override({ from: "13:00", until: "17:00" }),
+      override({ policy: null, from: "13:00", until: "17:00" }),
+    ]) {
+      expect(UserOverrideOverlap.isSameScope(onSecondary, other)).toBe(false);
+      expect(UserOverrideOverlap.isConflict(onSecondary, other)).toBe(false);
+      expect(UserOverrideOverlap.isConflict(other, onSecondary)).toBe(false);
+    }
+  });
+
   test("somebody else's do not", () => {
     expect(
       UserOverrideOverlap.isConflict(
@@ -259,6 +307,96 @@ describe("the overlaps of one override among others", () => {
         return other.id || "";
       }),
     ).toEqual(["early", "search", "late", "skip"]);
+  });
+
+  /*
+   * #16273: the same person's on a schedule. Whoever adds any of the three
+   * is told of the ones in the other scopes; two of one scope that are for
+   * different schedules, or different policies, never meet.
+   */
+  describe("beside overrides on schedules", () => {
+    const everywhere: Array<UserOverrideTimes> = [
+      ...others,
+      override({
+        id: "secondary-skip",
+        schedule: SECONDARY,
+        cover: null,
+        from: "12:00",
+        until: "18:00",
+      }),
+      override({
+        id: "secondary",
+        schedule: SECONDARY,
+        from: "15:00",
+        until: "16:00",
+      }),
+      override({
+        id: "primary",
+        schedule: PRIMARY,
+        from: "13:00",
+        until: "14:00",
+      }),
+      override({
+        id: "primary-kim",
+        schedule: PRIMARY,
+        away: KIM,
+        from: "13:00",
+        until: "14:00",
+      }),
+    ];
+
+    const named: (overrides: Array<UserOverrideTimes>) => Array<string> = (
+      overrides: Array<UserOverrideTimes>,
+    ): Array<string> => {
+      return overrides.map((other: UserOverrideTimes): string => {
+        return other.id || "";
+      });
+    };
+
+    test("on a schedule: its own keep it from being saved, and every policy's and the global ones are said", () => {
+      const onSecondary: UserOverrideTimes = override({
+        schedule: SECONDARY,
+        from: "12:00",
+        until: "18:00",
+      });
+
+      expect(
+        named(UserOverrideOverlap.getConflicts(onSecondary, everywhere)),
+      ).toEqual(["secondary", "secondary-skip"]);
+      expect(
+        named(
+          UserOverrideOverlap.getOtherScopeOverlaps(onSecondary, everywhere),
+        ),
+      ).toEqual(["early", "search", "late", "skip", "global"]);
+    });
+
+    test("on a policy: the schedules' come before the global one", () => {
+      expect(
+        named(UserOverrideOverlap.getConflicts(candidate, everywhere)),
+      ).toEqual(["early", "late", "skip"]);
+      expect(
+        named(UserOverrideOverlap.getOtherScopeOverlaps(candidate, everywhere)),
+      ).toEqual(["primary", "secondary", "secondary-skip", "global"]);
+    });
+
+    test("globally: the schedules' come first, then the policies'", () => {
+      expect(
+        named(
+          UserOverrideOverlap.getOtherScopeOverlaps(
+            override({ policy: null, from: "12:00", until: "18:00" }),
+            everywhere,
+          ),
+        ),
+      ).toEqual([
+        "primary",
+        "secondary",
+        "secondary-skip",
+        "early",
+        "search",
+        "late",
+        "skip",
+      ]);
+    });
   });
 });
 
@@ -416,7 +554,7 @@ describe("the time an edit adds", () => {
 });
 
 describe("which of two is used where they overlap", () => {
-  test("a policy's cover, a policy's skip, a global cover, a global skip, in that order", () => {
+  test("a schedule's, then a policy's, then a global one - and in each, a cover before a skip", () => {
     const shuffled: Array<UserOverrideTimes> = [
       override({
         id: "global-skip",
@@ -438,6 +576,19 @@ describe("which of two is used where they overlap", () => {
         until: "18:00",
       }),
       override({ id: "policy-cover", from: "12:00", until: "18:00" }),
+      override({
+        id: "schedule-skip",
+        schedule: SECONDARY,
+        cover: null,
+        from: "13:00",
+        until: "18:00",
+      }),
+      override({
+        id: "schedule-cover",
+        schedule: SECONDARY,
+        from: "14:00",
+        until: "18:00",
+      }),
     ];
 
     expect(
@@ -446,7 +597,14 @@ describe("which of two is used where they overlap", () => {
         .map((one: UserOverrideTimes): string => {
           return one.id || "";
         }),
-    ).toEqual(["policy-cover", "policy-skip", "global-cover", "global-skip"]);
+    ).toEqual([
+      "schedule-cover",
+      "schedule-skip",
+      "policy-cover",
+      "policy-skip",
+      "global-cover",
+      "global-skip",
+    ]);
   });
 
   test("of two alike, the one that starts first", () => {
@@ -671,6 +829,18 @@ describe("the lists' Overlaps mark, for overlaps saved before the rule", () => {
           until: "17:00",
         }),
         override({ id: "kim", away: KIM, from: "13:00", until: "17:00" }),
+        override({
+          id: "secondary",
+          schedule: SECONDARY,
+          from: "13:00",
+          until: "17:00",
+        }),
+        override({
+          id: "primary",
+          schedule: PRIMARY,
+          from: "13:00",
+          until: "17:00",
+        }),
       ],
       NOON,
     );
@@ -727,6 +897,41 @@ describe("what the refusal says", () => {
     );
   });
 
+  test("a cover, and a skip, on a schedule: on this schedule", () => {
+    const cover: UserOverrideSentence = UserOverrideOverlap.getConflictSentence(
+      {
+        conflict: override({
+          schedule: SECONDARY,
+          from: "13:00",
+          until: "17:00",
+        }),
+        awayName: "Jane",
+        coverName: "Bob",
+        ...times,
+      },
+    );
+    const skip: UserOverrideSentence = UserOverrideOverlap.getConflictSentence({
+      conflict: override({
+        schedule: SECONDARY,
+        cover: null,
+        from: "13:00",
+        until: "17:00",
+      }),
+      awayName: "Jane",
+      coverName: "",
+      ...times,
+    });
+
+    expect(cover.template).toBe(USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE);
+    expect(fill(cover)).toBe(
+      "Jane is already covered by Bob on this schedule from 1:00 PM to 5:00 PM.",
+    );
+    expect(skip.template).toBe(USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE);
+    expect(fill(skip)).toBe(
+      "Jane is already away on this schedule from 1:00 PM to 5:00 PM, with the next person in the rotation covering.",
+    );
+  });
+
   test("a global cover, and a global skip: on every policy", () => {
     const cover: UserOverrideSentence = UserOverrideOverlap.getConflictSentence(
       {
@@ -759,55 +964,138 @@ describe("what the refusal says", () => {
   });
 });
 
+/*
+ * Two scopes at once: which of the two is used, and where. The note is the
+ * only thing on the page that says so, so each of the pairs has its own.
+ */
 describe("the dialog's note on an overlap the rule allows", () => {
-  const times: { from: string; until: string } = {
-    from: "1:00 PM",
-    until: "5:00 PM",
+  const ON_SCHEDULE: UserOverrideTimes = override({
+    schedule: SECONDARY,
+    from: "13:00",
+    until: "17:00",
+  });
+  const ON_POLICY: UserOverrideTimes = override({
+    from: "13:00",
+    until: "17:00",
+  });
+  const GLOBAL: UserOverrideTimes = override({
+    policy: null,
+    from: "13:00",
+    until: "17:00",
+  });
+
+  const note: (data: {
+    override: UserOverrideTimes;
+    other: UserOverrideTimes;
+    policyName?: string;
+    scheduleName?: string;
+  }) => UserOverrideSentence = (data: {
+    override: UserOverrideTimes;
+    other: UserOverrideTimes;
+    policyName?: string;
+    scheduleName?: string;
+  }): UserOverrideSentence => {
+    return UserOverrideOverlap.getOtherScopeNote({
+      override: data.override,
+      other: data.other,
+      awayName: "Jane",
+      policyName: data.policyName || "",
+      scheduleName: data.scheduleName || "",
+      from: "1:00 PM",
+      until: "5:00 PM",
+    });
   };
 
-  test("on a policy, under a global one: this override is used here", () => {
-    const sentence: UserOverrideSentence =
-      UserOverrideOverlap.getOtherScopeNote({
-        other: override({ policy: null, from: "13:00", until: "17:00" }),
-        awayName: "Jane",
-        policyName: "",
-        ...times,
-      });
-
-    expect(sentence.template).toBe(USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY);
-    expect(fill(sentence)).toBe(
+  test.each([
+    [
+      "on a policy, over a global one: this one is used on the policy",
+      { override: ON_POLICY, other: GLOBAL },
+      USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
       "Jane also has a global override from 1:00 PM to 5:00 PM. On this policy, this override is used while both apply.",
-    );
-  });
-
-  test("a global one over a policy's own: that policy's is used there, named", () => {
-    const sentence: UserOverrideSentence =
-      UserOverrideOverlap.getOtherScopeNote({
-        other: override({ from: "13:00", until: "17:00" }),
-        awayName: "Jane",
-        policyName: "Payments",
-        ...times,
-      });
-
-    expect(sentence.template).toBe(USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL);
-    expect(fill(sentence)).toBe(
+    ],
+    [
+      "a global one, under a policy's own: that policy's is used there, named",
+      { override: GLOBAL, other: ON_POLICY, policyName: "Payments" },
+      USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
       "Jane also has an override on Payments from 1:00 PM to 5:00 PM. On that policy, that override is used while both apply.",
-    );
-  });
-
-  test("a policy the reader can't name is one policy", () => {
-    const sentence: UserOverrideSentence =
-      UserOverrideOverlap.getOtherScopeNote({
-        other: override({ from: "13:00", until: "17:00" }),
-        awayName: "Jane",
-        policyName: "",
-        ...times,
-      });
-
-    expect(sentence.template).toBe(
+    ],
+    [
+      "a policy the reader can't name is one policy",
+      { override: GLOBAL, other: ON_POLICY },
       USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
-    );
-    expect(fill(sentence)).toContain("an override on one policy");
+      "Jane also has an override on one policy from 1:00 PM to 5:00 PM. On that policy, that override is used while both apply.",
+    ],
+    [
+      "on a schedule, over a global one: this one is used on the schedule",
+      { override: ON_SCHEDULE, other: GLOBAL },
+      USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE,
+      "Jane also has a global override from 1:00 PM to 5:00 PM. On this schedule, this override is used while both apply.",
+    ],
+    [
+      "on a schedule, over a policy's own: this one is used on the schedule",
+      { override: ON_SCHEDULE, other: ON_POLICY, policyName: "Payments" },
+      USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE,
+      "Jane also has an override on Payments from 1:00 PM to 5:00 PM. On this schedule, this override is used while both apply.",
+    ],
+    [
+      "over a policy the reader can't name",
+      { override: ON_SCHEDULE, other: ON_POLICY },
+      USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE,
+      "Jane also has an override on one policy from 1:00 PM to 5:00 PM. On this schedule, this override is used while both apply.",
+    ],
+    [
+      "on a policy, under a schedule's own: that schedule's is used there, named",
+      { override: ON_POLICY, other: ON_SCHEDULE, scheduleName: "Secondary" },
+      USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+      "Jane also has an override on the schedule Secondary from 1:00 PM to 5:00 PM. On that schedule, that override is used while both apply.",
+    ],
+    [
+      "a global one, under a schedule's own: the same",
+      { override: GLOBAL, other: ON_SCHEDULE, scheduleName: "Secondary" },
+      USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+      "Jane also has an override on the schedule Secondary from 1:00 PM to 5:00 PM. On that schedule, that override is used while both apply.",
+    ],
+    [
+      "a schedule the reader can't name is one schedule",
+      { override: GLOBAL, other: ON_SCHEDULE },
+      USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
+      "Jane also has an override on one schedule from 1:00 PM to 5:00 PM. On that schedule, that override is used while both apply.",
+    ],
+  ])(
+    "%s",
+    (
+      _name: string,
+      data: {
+        override: UserOverrideTimes;
+        other: UserOverrideTimes;
+        policyName?: string;
+        scheduleName?: string;
+      },
+      template: string,
+      said: string,
+    ) => {
+      const sentence: UserOverrideSentence = note(data);
+
+      expect(sentence.template).toBe(template);
+      expect(fill(sentence)).toBe(said);
+    },
+  );
+
+  test("each says which of the two paging uses", () => {
+    for (const [one, other] of [
+      [ON_POLICY, GLOBAL],
+      [GLOBAL, ON_POLICY],
+      [ON_SCHEDULE, GLOBAL],
+      [GLOBAL, ON_SCHEDULE],
+      [ON_SCHEDULE, ON_POLICY],
+      [ON_POLICY, ON_SCHEDULE],
+    ] as Array<[UserOverrideTimes, UserOverrideTimes]>) {
+      expect(
+        fill(note({ override: one, other: other })).includes(
+          "this override is used",
+        ),
+      ).toBe(UserOverrideOverlap.compareUse(one, other) < 0);
+    }
   });
 });
 

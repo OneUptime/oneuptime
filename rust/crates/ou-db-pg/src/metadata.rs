@@ -15,6 +15,7 @@ mod tests;
 
 pub use owners_and_billing::*;
 
+use crate::owned_scope::owned_through;
 use crate::props::DatabaseRequestType;
 use ou_schema_ir::{
     find_pg_table, is_after_create_column_kept_from_updates, pg_tables, PgColumnDescriptor,
@@ -524,6 +525,21 @@ pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule>
         parent_relation: rel.property_name.to_string(),
         parent_fk_column: fk.to_string(),
         parent_table: rel.target_table.to_string(),
+    })
+}
+
+/// The other record a row of `table` may belong to instead of its parent, and is read through then
+/// ([`crate::owned_scope::OwnedThrough::or_on`]): an override on an on-call schedule is read
+/// through the schedule, and through no policy.
+pub fn other_parent_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule> {
+    let other = owned_through(table.table_name)?.or_on?;
+    let relation = table.relations().iter().find(|relation| {
+        relation.relation_type == "many-to-one" && relation.join_column == Some(other.key)
+    })?;
+    Some(ParentAccessRule {
+        parent_relation: relation.property_name.to_string(),
+        parent_fk_column: other.key.to_string(),
+        parent_table: relation.target_table.to_string(),
     })
 }
 

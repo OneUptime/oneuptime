@@ -1539,6 +1539,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
         },
     };
     let inputs = ScheduleInputs {
+        schedule_id: Uuid::new_v4().to_string(),
         layers: vec![layer],
         layer_count: 1,
         assigned_user_count: 1,
@@ -1549,6 +1550,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
     let overrides = vec![
         UserOverrideRecord {
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             override_user_id: s.user_named.to_string(),
             route_alerts_to_user_id: Some(s.user_email_only.to_string()),
             starts_at: now - ChronoDuration::hours(1),
@@ -1556,6 +1558,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
         },
         UserOverrideRecord {
             on_call_duty_policy_id: Some(pol_id.to_string()),
+            on_call_duty_policy_schedule_id: None,
             override_user_id: s.user_named.to_string(),
             route_alerts_to_user_id: None,
             starts_at: now + ChronoDuration::hours(6),

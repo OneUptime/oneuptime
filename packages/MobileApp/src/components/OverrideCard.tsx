@@ -10,6 +10,11 @@ import { useTheme } from "../theme";
 import { radius, spacing, touchTarget } from "../theme/tokens";
 import { formatShiftWindow, formatTimeUntil } from "../utils/duration";
 import { displayNameForUser } from "./RosterScheduleCard";
+import {
+  describeOverrideScope,
+  getOverrideScope,
+  getOverrideScopeIds,
+} from "../oncall/overrideScope";
 import type { OnCallOverrideItem } from "../api/types";
 import AppText from "./AppText";
 import Card from "./Card";
@@ -140,8 +145,14 @@ export default function OverrideCard({
             {endsIn ? ` · ends ${endsIn}` : ""}
           </MetaLine>
         ) : null}
-        <MetaLine iconName="git-branch-outline">
-          {override.onCallDutyPolicy?.name || "All on-call policies"}
+        <MetaLine
+          iconName={
+            getOverrideScope(getOverrideScopeIds(override)) === "schedule"
+              ? "calendar-outline"
+              : "git-branch-outline"
+          }
+        >
+          {describeOverrideScope(override)}
         </MetaLine>
       </View>
       {hasActions || lockedReason ? (

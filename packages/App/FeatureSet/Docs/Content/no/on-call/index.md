@@ -109,7 +109,7 @@ Mens du har vakt for en policy, i et hvilket som helst av prosjektene dine, stå
 :::
 
 :::details En person på ferie blir fortsatt tilkalt
-Legg til en brukeroverstyring med personen under **Hvem er borte?**. En under **Vakt → Tidsplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
+Legg til en brukeroverstyring med personen under **Hvem er borte?**. En på siden **Overstyringer** for en vaktplan gjelder bare for den vaktplanen; en under **Vakt → Tidsplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
 :::
 
 ## Neste steg

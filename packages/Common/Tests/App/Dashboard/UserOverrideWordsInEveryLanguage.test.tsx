@@ -83,12 +83,19 @@ import {
 import UserOverrideOverlap, {
   USER_OVERRIDE_CONFLICT_COVERED_GLOBALLY,
   USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY,
+  USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE,
   USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY,
   USER_OVERRIDE_CONFLICT_SKIPPED_ON_POLICY,
+  USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE,
   USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
   USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
+  USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE,
+  USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+  USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
   USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
+  USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE,
   USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
+  USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE,
   USER_OVERRIDE_OVERLAPS_COVERED,
   USER_OVERRIDE_OVERLAPS_LABEL,
   USER_OVERRIDE_OVERLAPS_SKIPPED,
@@ -111,6 +118,7 @@ jest.setTimeout(30000);
 
 const PROJECT_ID: string = "7631b000-0000-4000-8000-000000000001";
 const POLICY_ID: string = "7631b000-0000-4000-8000-000000000002";
+const SCHEDULE_ID: string = "7631b000-0000-4000-8000-000000000003";
 const ALEX: string = "7631b000-0000-4000-8000-0000000000a1";
 const SAM: string = "7631b000-0000-4000-8000-0000000000b1";
 
@@ -148,6 +156,18 @@ const THAT_ONE: UserOverrideTimes = {
   id: "7631b000-0000-4000-8000-000000000102",
   startsAt: OneUptimeDate.fromString("2026-11-20T15:00:00.000Z"),
   endsAt: OneUptimeDate.fromString("2026-11-20T19:00:00.000Z"),
+};
+
+// The same two for every policy, and on one schedule (issue #16273).
+const FOR_EVERY_POLICY: UserOverrideTimes = {
+  ...THAT_ONE,
+  onCallDutyPolicyId: null,
+};
+
+const ON_THE_SCHEDULE: UserOverrideTimes = {
+  ...THAT_ONE,
+  onCallDutyPolicyId: null,
+  onCallDutyPolicyScheduleId: SCHEDULE_ID,
 };
 
 // The mark's two sentences, for each reason and for either one used.
@@ -189,8 +209,10 @@ const MARK_SENTENCES: ReadonlyArray<{
 const CONFLICT_SENTENCES: ReadonlyArray<UserOverrideSentence> = [
   THAT_ONE,
   { ...THAT_ONE, routeAlertsToUserId: null },
-  { ...THAT_ONE, onCallDutyPolicyId: null },
-  { ...THAT_ONE, onCallDutyPolicyId: null, routeAlertsToUserId: null },
+  FOR_EVERY_POLICY,
+  { ...FOR_EVERY_POLICY, routeAlertsToUserId: null },
+  ON_THE_SCHEDULE,
+  { ...ON_THE_SCHEDULE, routeAlertsToUserId: null },
 ].map((conflict: UserOverrideTimes): UserOverrideSentence => {
   return UserOverrideOverlap.getConflictSentence({
     conflict: conflict,
@@ -201,20 +223,29 @@ const CONFLICT_SENTENCES: ReadonlyArray<UserOverrideSentence> = [
   });
 });
 
-// Every note on an overlap the rule allows.
+// Every note on an overlap the rule allows: the other one in another scope.
 const NOTE_SENTENCES: ReadonlyArray<UserOverrideSentence> = [
-  { other: { ...THAT_ONE, onCallDutyPolicyId: null }, policyName: "" },
-  { other: THAT_ONE, policyName: "Primary On-Call" },
-  { other: THAT_ONE, policyName: "" },
+  { override: THIS_ONE, other: FOR_EVERY_POLICY },
+  { override: FOR_EVERY_POLICY, other: THAT_ONE, policyName: "Primary" },
+  { override: FOR_EVERY_POLICY, other: THAT_ONE },
+  { override: ON_THE_SCHEDULE, other: FOR_EVERY_POLICY },
+  { override: ON_THE_SCHEDULE, other: THAT_ONE, policyName: "Primary" },
+  { override: ON_THE_SCHEDULE, other: THAT_ONE },
+  { override: THIS_ONE, other: ON_THE_SCHEDULE, scheduleName: "Weeknights" },
+  { override: THIS_ONE, other: ON_THE_SCHEDULE },
 ].map(
   (data: {
+    override: UserOverrideTimes;
     other: UserOverrideTimes;
-    policyName: string;
+    policyName?: string;
+    scheduleName?: string;
   }): UserOverrideSentence => {
     return UserOverrideOverlap.getOtherScopeNote({
+      override: data.override,
       other: data.other,
       awayName: "Alex Chen",
-      policyName: data.policyName,
+      policyName: data.policyName || "",
+      scheduleName: data.scheduleName || "",
       from: "20 Nov 15:00",
       until: "20 Nov 19:00",
     });
@@ -235,14 +266,21 @@ const NEW_WORDS: ReadonlyArray<string> = Array.from(
     USER_OVERRIDE_ENDS_TEXT,
     USER_OVERRIDE_EDIT_THAT_OVERRIDE,
     "Edit the override for {{name}}",
+    USER_OVERRIDE_CONFLICT_COVERED_ON_SCHEDULE,
+    USER_OVERRIDE_CONFLICT_SKIPPED_ON_SCHEDULE,
     USER_OVERRIDE_CONFLICT_COVERED_ON_POLICY,
     USER_OVERRIDE_CONFLICT_SKIPPED_ON_POLICY,
     USER_OVERRIDE_CONFLICT_COVERED_GLOBALLY,
     USER_OVERRIDE_CONFLICT_SKIPPED_GLOBALLY,
     USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
+    USER_OVERRIDE_NOTE_GLOBAL_UNDER_SCHEDULE,
+    USER_OVERRIDE_NOTE_POLICY_UNDER_SCHEDULE,
+    USER_OVERRIDE_NOTE_UNNAMED_POLICY_UNDER_SCHEDULE,
     USER_OVERRIDE_NOTE_GLOBAL_UNDER_POLICY,
     USER_OVERRIDE_NOTE_POLICY_OVER_GLOBAL,
     USER_OVERRIDE_NOTE_UNNAMED_POLICY_OVER_GLOBAL,
+    USER_OVERRIDE_NOTE_OVER_SCHEDULE,
+    USER_OVERRIDE_NOTE_OVER_UNNAMED_SCHEDULE,
     USER_OVERRIDE_OVERLAPS_LABEL,
     USER_OVERRIDE_OVERLAPS_COVERED,
     USER_OVERRIDE_OVERLAPS_SKIPPED,
@@ -277,8 +315,19 @@ const fill: (
 };
 
 describe("the words of editing an override and of its overlaps", () => {
-  test("are the thirty keys this change adds, each a key of the Dashboard's English", () => {
-    expect(NEW_WORDS).toHaveLength(30);
+  test("are thirty-seven sentences, each a key of the Dashboard's English", () => {
+    expect(NEW_WORDS).toHaveLength(37);
+
+    // Every note and conflict has its own sentence: no scope borrows another's.
+    expect(
+      new Set<string>(
+        [...CONFLICT_SENTENCES, ...NOTE_SENTENCES].map(
+          (sentence: UserOverrideSentence): string => {
+            return sentence.template;
+          },
+        ),
+      ).size,
+    ).toBe(CONFLICT_SENTENCES.length + NOTE_SENTENCES.length);
 
     for (const key of NEW_WORDS) {
       expect({ key: key, english: EN[key] }).toEqual({
