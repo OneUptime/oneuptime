@@ -30,7 +30,7 @@ use ou_cache::{DistributedLock, RenewableLockGuard, ServerCache};
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgService, PgServiceConfig, RealtimeEventEmitter, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -692,13 +692,26 @@ pub trait DataPipelineFirstSeen: Send + Sync + std::fmt::Debug {
 }
 
 /// Production PostgreSQL implementation of [`SecondaryFeedStore`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgSecondaryFeedStore {
     pool: PgPool,
     /// Writes what a device says of its log sessions, so that a page that shows them follows.
     service: Arc<PgService>,
+    /// Announces direct realtime updates (such as `HostLogSession` status transitions).
+    realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
     /// What a pipeline recorded for the first time is handed to: its project's owner rules.
     first_seen: Option<Arc<dyn DataPipelineFirstSeen>>,
+}
+
+impl fmt::Debug for PgSecondaryFeedStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgSecondaryFeedStore")
+            .field("pool", &self.pool)
+            .field("service", &self.service)
+            .field("has_realtime_emitter", &self.realtime_emitter.is_some())
+            .field("first_seen", &self.first_seen)
+            .finish()
+    }
 }
 
 impl PgSecondaryFeedStore {
@@ -711,6 +724,7 @@ impl PgSecondaryFeedStore {
         Self {
             pool,
             service: Arc::new(service),
+            realtime_emitter: None,
             first_seen: None,
         }
     }
@@ -719,6 +733,16 @@ impl PgSecondaryFeedStore {
     /// workflows and the audit log.
     pub fn with_database_service(mut self, service: Arc<PgService>) -> Self {
         self.service = service;
+        self
+    }
+
+    /// The same, announcing direct realtime updates (e.g. `HostLogSession` updates) through
+    /// `realtime_emitter`.
+    pub fn with_realtime_emitter(
+        mut self,
+        realtime_emitter: Arc<dyn RealtimeEventEmitter>,
+    ) -> Self {
+        self.realtime_emitter = Some(realtime_emitter);
         self
     }
 

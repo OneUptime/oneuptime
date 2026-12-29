@@ -352,7 +352,7 @@ async fn after_hours_away_the_first_look_opens_nothing() -> TestResult {
     Ok(())
 }
 
-/// OneUptime was away for two hours, and an agent of a release before 18.8 may pause for more than
+/// OneUptime was away for two hours, and an agent of a release before 19.0 may pause for more than
 /// five minutes before it reports again (#18698). Its server is called offline once it had that
 /// time. Nobody waits for the server of a newer agent, which asks again within two minutes, or for
 /// one that was silent before OneUptime was away.
@@ -369,7 +369,7 @@ async fn a_server_is_not_called_offline_before_its_agent_had_the_time_to_report(
         (None, before, 380, true),
         // The report came in the last moment.
         (Some("18.7.6"), 350, 380, false),
-        (Some("18.8.0"), before, 310, true),
+        (Some("19.0.0"), before, 310, true),
         (Some("18.7.6"), -AWAY - 600, 150, true),
     ] {
         for is_queued in [false, true] {

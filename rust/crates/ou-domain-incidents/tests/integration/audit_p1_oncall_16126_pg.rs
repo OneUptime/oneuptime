@@ -2295,13 +2295,39 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     .await?;
     assert_eq!(st_disc, StatusCode::BAD_REQUEST, "{disc_body}");
 
-    // Connect repo via GitHub App installation, still missing LlmProvider -> CodeTaskGate refuses 400!
+    // Connect repo via GitHub App installation, but without binding on Project -> CodeTaskGate still refuses 400!
     sqlx::query(
         r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '123456' WHERE "_id" = $1"#,
     )
     .bind(repo_id)
     .execute(&pool)
     .await?;
+    let (st_unbound, unbound_body) = send_router_json(
+        &app,
+        Method::POST,
+        "/incident-postmortem-action-item/start-code-task",
+        &owner_jwt,
+        project_id,
+        Some(json!({
+            "kind": "PullRequest",
+            "actionItemId": item_id.to_string(),
+            "repositoryId": repo_id.to_string(),
+        })),
+    )
+    .await?;
+    assert_eq!(st_unbound, StatusCode::BAD_REQUEST, "{unbound_body}");
+    assert!(
+        unbound_body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("GitHub App")),
+        "expected unbound GitHub App refusal, got: {unbound_body}"
+    );
+
+    // Bind installation on Project, still missing LlmProvider -> CodeTaskGate refuses 400!
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = '123456' WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
     let (st_no_llm, no_llm_body) = send_router_json(
         &app,
         Method::POST,
@@ -2316,9 +2342,12 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     )
     .await?;
     assert_eq!(st_no_llm, StatusCode::BAD_REQUEST, "{no_llm_body}");
-    assert!(no_llm_body["message"]
-        .as_str()
-        .is_some_and(|m| m.contains("LLM provider")));
+    assert!(
+        no_llm_body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("LLM provider")),
+        "expected missing LLM provider refusal, got: {no_llm_body}"
+    );
 
     // Add LlmProvider + online Project Runner -> Gate passes and creates a claimable CodeRequest!
     sqlx::query(

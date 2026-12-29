@@ -637,7 +637,7 @@ async fn with_any_parts_that_a_poll_did_not_read_keep_their_records() -> TestRes
 
 #[tokio::test]
 async fn the_most_ports_a_walk_reads_are_judged_in_the_time_of_one_pass() -> TestResult {
-    let is_bad = |n: usize| n % 4_096 == 0;
+    let is_bad = |n: usize| n.is_multiple_of(4_096);
     let ports: Vec<Value> = (1..=MOST_PORTS)
         .map(|n| {
             let mut port = port(n, !is_bad(n));

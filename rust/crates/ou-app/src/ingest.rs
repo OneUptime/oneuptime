@@ -1127,6 +1127,14 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
         )),
     };
     shedding.set_queue_shedder(Some(queue_shedder));
+    let mut feed_store = PgSecondaryFeedStore::new(context.datastores.postgres.clone())
+        .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
+            context.database.service(),
+        )))
+        .with_database_service(context.database.service());
+    if let Some(emitter) = context.database.realtime_model_emitter() {
+        feed_store = feed_store.with_realtime_emitter(emitter);
+    }
     let mut state = TelemetryState::postgres(
         key_store,
         Arc::new(
@@ -1143,13 +1151,7 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
             .env
             .get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"),
     )
-    .with_feed_store(Arc::new(
-        PgSecondaryFeedStore::new(context.datastores.postgres.clone())
-            .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
-                context.database.service(),
-            )))
-            .with_database_service(context.database.service()),
-    ))
+    .with_feed_store(Arc::new(feed_store))
     .with_kubernetes_costs(KubernetesCostTable::new(
         &context.datastores.clickhouse,
         ou_cache::redis_semaphore::Semaphore::from_backend(context.datastores.cache.as_deref()),

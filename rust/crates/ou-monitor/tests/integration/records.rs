@@ -2782,7 +2782,7 @@ async fn monitor_evaluation_defers_state_change_feeds_on_resolve_and_timeline_re
     assert!(!down.incidents_opened.is_empty());
     assert!(!down.alerts_opened.is_empty());
 
-    let up_check = node.scenario("online-resolves")?["check"].clone();
+    let up_check = check_of(&node, monitor_id, true, 12.5)?;
     let up = evaluator
         .evaluate_probe_response(&up_check, at + chrono::Duration::seconds(10))
         .await?;

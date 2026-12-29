@@ -717,7 +717,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
 }
 
 /// A probe that was started while OneUptime was away registers once its pause is over: within two
-/// minutes from 18.8 on, and within six in the releases before (#18698). One that was silent before
+/// minutes from 19.0 on, and within six in the releases before (#18698). One that was silent before
 /// is not waited for.
 #[tokio::test]
 async fn live_pg_a_probe_started_in_an_outage_has_the_time_to_register(
@@ -733,7 +733,7 @@ async fn live_pg_a_probe_started_in_an_outage_has_the_time_to_register(
     )
     .await?;
     let probes = [
-        ("new", Some("18.8.0")),
+        ("new", Some("19.0.0")),
         ("old", Some("18.7.6")),
         ("says no release", None),
         ("silent before", Some("18.7.6")),

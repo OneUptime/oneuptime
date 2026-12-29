@@ -433,11 +433,13 @@ mod tests {
                 assert!(html.contains(said), "{said}: {html}");
             }
             let titles = [&email.subject, &told.push_title];
-            let texts = [&told.sms_message, &told.call_message, &whatsapp];
-            for said in titles.into_iter().chain(texts) {
+            let own_texts = [&told.sms_message, &told.call_message];
+            for said in titles.into_iter().chain(own_texts) {
                 assert!(said.contains(starts_in), "{said}");
             }
-            for said in texts.into_iter().chain([&told.push_body]) {
+            // WhatsApp template parameters collapse whitespace (including NBSP) to plain spaces (#21870).
+            assert!(whatsapp.contains("starts in 2 hours"), "{whatsapp}");
+            for said in own_texts.into_iter().chain([&whatsapp, &told.push_body]) {
                 assert!(said.contains(at), "{said}");
             }
             let own = [&told.sms_message, &told.call_message, &told.push_body];
@@ -448,7 +450,7 @@ mod tests {
                 }
             }
             // WhatsApp lets no other sentence through than one that says it is open.
-            let since = "has been open for 6\u{a0}days since it was planned";
+            let since = "has been open for 6 days since it was planned";
             assert!(whatsapp.contains(since), "{whatsapp}");
 
             // Once it has started, it reads as it always has.
@@ -462,10 +464,14 @@ mod tests {
             }
             assert!(!html.contains("Starts In:"), "{html}");
             let whatsapp = told.whatsapp.ok_or("no WhatsApp message")?.preview_text;
-            for said in [&told.sms_message, &told.call_message, &whatsapp] {
+            for said in [&told.sms_message, &told.call_message] {
                 let open_for = "has been open for 20\u{a0}minutes.";
                 assert!(said.contains(open_for), "{said}");
             }
+            assert!(
+                whatsapp.contains("has been open for 20 minutes."),
+                "{whatsapp}"
+            );
             assert!(email.subject.contains("is still Scheduled"));
             assert!(told.push_title.ends_with("is still open"));
         }
