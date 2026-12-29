@@ -1,0 +1,946 @@
+{
+  "className": "StatusPageCustomField",
+  "sourceFile": "packages/Common/Models/DatabaseModels/StatusPageCustomField.ts",
+  "tableName": "StatusPageCustomField",
+  "singularName": "Status Page Custom Field",
+  "pluralName": "Status Page Custom Fields",
+  "crudApiPath": "/status-page-custom-field",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateStatusPageCustomField"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "StatusPageAdmin",
+      "StatusPageMember",
+      "StatusPageViewer",
+      "ReadStatusPageCustomField"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditStatusPageCustomField"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteStatusPageCustomField"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "customFieldType",
+      "sqlType": "varchar",
+      "columnType": "Custom Field Type",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What kind of value the field holds, such as Text, Number or Dropdown.",
+      "title": "Custom Field Type"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditStatusPageCustomField"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description of this custom field that will help you remember",
+      "title": "Description"
+    },
+    {
+      "name": "dropdownOptions",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditStatusPageCustomField"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Options and optional colors for dropdown fields, in the order they are listed. Plain one-per-line values remain supported. Records store an option as its text: changing an option here keeps the values records already hold. To rename an option and move those values with it, send the renames with the update, in miscDataProps: {\"renamedDropdownOptions\": [{\"from\": \"Old text\", \"to\": \"New text\"}]}. \"to\" must be one of the options.",
+      "title": "Dropdown Options",
+      "example": "Option 1\nOption 2\nOption 3"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "mapFromCustomFieldName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditStatusPageCustomField"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Name of the custom field on the related resource this field copies its value from.",
+      "title": "Map Value From Field",
+      "example": "Vendor"
+    },
+    {
+      "name": "mapFromResourceType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditStatusPageCustomField"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Related resource this field copies its value from. Empty means values are entered by hand.",
+      "title": "Map Value From",
+      "allowedValues": [
+        "Monitor"
+      ],
+      "example": "Monitor"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditStatusPageCustomField"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Any friendly name of this object",
+      "title": "Name"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateStatusPageCustomField"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageCustomField"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Manage custom fields on your status page",
+  "recordsInSentence": "status page custom fields",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "customFieldType",
+    "dropdownOptions",
+    "mapFromResourceType",
+    "mapFromCustomFieldName",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

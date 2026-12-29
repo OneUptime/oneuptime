@@ -1,0 +1,1006 @@
+{
+  "className": "WorkflowVersion",
+  "sourceFile": "packages/Common/Models/DatabaseModels/WorkflowVersion.ts",
+  "tableName": "WorkflowVersion",
+  "singularName": "Workflow Version",
+  "pluralName": "Workflow Versions",
+  "crudApiPath": "/workflow-version",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": false,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": "workflow",
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CanAccessIfCanReadOn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "OwnedThrough",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "WorkflowAdmin",
+      "WorkflowMember",
+      "WorkflowViewer",
+      "ReadWorkflow"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "changeCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "How many changes this version made, counted before its lines were cut to 25.",
+      "title": "Number of Changes",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "changes",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What this version changed from the version before it, one plain line per change: steps added, removed or reconfigured, connections made or removed, steps moved. A setting is named, never quoted. At most 25 lines.",
+      "title": "Changes"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who saved this version.",
+      "title": "Saved by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "graph",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The workflow's graph as this version saved it: its steps, where each one sits, and their connections.",
+      "title": "Workflow Graph"
+    },
+    {
+      "name": "graphFingerprint",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "SHA-256 of the graph without what only the builder's canvas keeps (which card is selected, how big each one is). Two versions with the same graph have the same fingerprint.",
+      "title": "Graph Fingerprint"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "restoredFromVersionNumber",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "For a Restored version: the number of the earlier version it put back.",
+      "title": "Restored From Version"
+    },
+    {
+      "name": "savedThrough",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "AskAi when Ask AI saved this version for the person in Saved by User: each change Ask AI makes is a version of its own. Empty when the person saved it themselves, or the API did.",
+      "title": "Saved Through",
+      "allowedValues": [
+        "AskAi",
+        "PostmortemEditor"
+      ],
+      "example": "AskAi"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "versionNumber",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The version's number: one more than the version before it. Only the newest 100 versions of a workflow are kept.",
+      "title": "Version"
+    },
+    {
+      "name": "versionType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What made this version: Created (the workflow as it was created), Changed (changes saved in the builder, by Ask AI or through the API), Restored (an earlier version put back) or Earlier (the workflow as it was when version history began).",
+      "title": "Version Type",
+      "allowedValues": [
+        "Created",
+        "Changed",
+        "Restored",
+        "Earlier"
+      ]
+    },
+    {
+      "name": "workflowId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the workflow this is a version of.",
+      "title": "Workflow ID"
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "The person who saved this version. Empty for a save made through the API without a person, and for the workflow as it was when version history began.",
+      "title": "Saved by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "workflow",
+      "relationType": "many-to-one",
+      "targetTable": "Workflow",
+      "joinColumn": "workflowId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The workflow this is a version of.",
+      "title": "Workflow",
+      "manyToOneRelationColumn": "workflowId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "workflowId",
+        "versionNumber"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Every saved version of a workflow's graph: who saved it, when, and what it changed, so an earlier one can be looked at and restored.",
+  "recordsInSentence": "workflow versions",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "workflow",
+    "workflowId",
+    "versionNumber",
+    "versionType",
+    "graph",
+    "graphFingerprint",
+    "changes",
+    "changeCount",
+    "restoredFromVersionNumber",
+    "createdByUser",
+    "createdByUserId",
+    "savedThrough"
+  ]
+}

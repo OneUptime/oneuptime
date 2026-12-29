@@ -1,0 +1,2216 @@
+{
+  "className": "DataReconciliation",
+  "sourceFile": "packages/Common/Models/DatabaseModels/DataReconciliation.ts",
+  "tableName": "DataReconciliation",
+  "singularName": "Data Reconciliation",
+  "pluralName": "Data Reconciliations",
+  "crudApiPath": "/data-reconciliation",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableMCP",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "EditDataAsset",
+      "DataObservabilityAdmin",
+      "DataObservabilityMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "TelemetryViewer",
+      "ReadDataAsset",
+      "DataObservabilityAdmin",
+      "DataObservabilityMember",
+      "DataObservabilityViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "EditDataAsset",
+      "DataObservabilityAdmin",
+      "DataObservabilityMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "EditDataAsset",
+      "DataObservabilityAdmin",
+      "DataObservabilityMember"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Free",
+    "read": "Free",
+    "update": "Free",
+    "delete": "Free",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "comparedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the later of the two compared values was read.",
+      "title": "Compared At"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Why the two must agree, and what to do when they do not.",
+      "title": "Description"
+    },
+    {
+      "name": "difference",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The target's value less the source's, at the latest comparison.",
+      "title": "Difference"
+    },
+    {
+      "name": "differencePercent",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The difference as a percentage of the source's value, at the latest comparison.",
+      "title": "Difference (%)"
+    },
+    {
+      "name": "intervalInMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often both sides are read and compared: every 15 minutes, hour, 6 hours or day.",
+      "title": "Interval (Minutes)"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "monitorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Metrics monitor that alerts when the two drift.",
+      "title": "Monitor ID"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What the reconciliation is called, as its alert names it.",
+      "title": "Name",
+      "example": "Orders: app vs warehouse"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "sourceColumnName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For Sum or Distinct Count: the column of the source table.",
+      "title": "Source Column",
+      "example": "amount"
+    },
+    {
+      "name": "sourceCustomSql",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For Custom SQL: a read-only query of the source's database returning one number, as value.",
+      "title": "Source Custom SQL"
+    },
+    {
+      "name": "sourceDataAssetId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the source table the reconciliation reads.",
+      "title": "Source Table ID"
+    },
+    {
+      "name": "sourceDataCheckId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the data check that reads the source, made and kept by the reconciliation.",
+      "title": "Source Check ID"
+    },
+    {
+      "name": "sourceMeasure",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What is measured of the source table.",
+      "title": "Source Measure",
+      "allowedValues": [
+        "Row Count",
+        "Sum",
+        "Distinct Count",
+        "Custom SQL"
+      ],
+      "example": "Row Count"
+    },
+    {
+      "name": "sourceValue",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The source's value at the latest comparison.",
+      "title": "Source Value"
+    },
+    {
+      "name": "status",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "In Step, Drifted, Waiting for both sides to be read together, or Failed when a side's check could not run.",
+      "title": "Status",
+      "allowedValues": [
+        "In Step",
+        "Drifted",
+        "Waiting",
+        "Failed"
+      ],
+      "example": "In Step"
+    },
+    {
+      "name": "statusChangedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the status last changed.",
+      "title": "Status Changed At"
+    },
+    {
+      "name": "statusMessage",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Why the reconciliation is waiting or failed.",
+      "title": "Status Message"
+    },
+    {
+      "name": "targetColumnName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For Sum or Distinct Count: the column of the target table.",
+      "title": "Target Column",
+      "example": "amount"
+    },
+    {
+      "name": "targetCustomSql",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "For Custom SQL: a read-only query of the target's database returning one number, as value.",
+      "title": "Target Custom SQL"
+    },
+    {
+      "name": "targetDataAssetId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the target table the reconciliation reads.",
+      "title": "Target Table ID"
+    },
+    {
+      "name": "targetDataCheckId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the data check that reads the target, made and kept by the reconciliation.",
+      "title": "Target Check ID"
+    },
+    {
+      "name": "targetMeasure",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "What is measured of the target table.",
+      "title": "Target Measure",
+      "allowedValues": [
+        "Row Count",
+        "Sum",
+        "Distinct Count",
+        "Custom SQL"
+      ],
+      "example": "Row Count"
+    },
+    {
+      "name": "targetValue",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The target's value at the latest comparison.",
+      "title": "Target Value"
+    },
+    {
+      "name": "tolerance",
+      "sqlType": "decimal",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How far apart the two may be before they have drifted: 0 means they must agree exactly.",
+      "title": "Tolerance"
+    },
+    {
+      "name": "toleranceType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How the tolerance is read: Absolute, an amount, or Percent, of the source's value.",
+      "title": "Tolerance Type",
+      "allowedValues": [
+        "Absolute",
+        "Percent"
+      ],
+      "example": "Percent"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "monitor",
+      "relationType": "many-to-one",
+      "targetTable": "Monitor",
+      "joinColumn": "monitorId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The Metrics monitor that alerts when the two drift.",
+      "title": "Monitor",
+      "manyToOneRelationColumn": "monitorId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "sourceDataAsset",
+      "relationType": "many-to-one",
+      "targetTable": "DataAsset",
+      "joinColumn": "sourceDataAssetId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The source table the reconciliation reads.",
+      "title": "Source Table",
+      "manyToOneRelationColumn": "sourceDataAssetId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "sourceDataCheck",
+      "relationType": "many-to-one",
+      "targetTable": "DataCheck",
+      "joinColumn": "sourceDataCheckId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The data check that reads the source, made and kept by the reconciliation.",
+      "title": "Source Check",
+      "manyToOneRelationColumn": "sourceDataCheckId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "targetDataAsset",
+      "relationType": "many-to-one",
+      "targetTable": "DataAsset",
+      "joinColumn": "targetDataAssetId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The target table the reconciliation reads.",
+      "title": "Target Table",
+      "manyToOneRelationColumn": "targetDataAssetId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "EditDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "targetDataCheck",
+      "relationType": "many-to-one",
+      "targetTable": "DataCheck",
+      "joinColumn": "targetDataCheckId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The data check that reads the target, made and kept by the reconciliation.",
+      "title": "Target Check",
+      "manyToOneRelationColumn": "targetDataCheckId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadDataAsset",
+          "DataObservabilityAdmin",
+          "DataObservabilityMember",
+          "DataObservabilityViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "monitorId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "sourceDataAssetId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "sourceDataCheckId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "targetDataAssetId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "targetDataCheckId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_DATARECONCILIATION_PROJECT_NAME_KEY",
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "One measure of two tables - rows, a sum, distinct values, a query's number - compared, in one database or two, with a tolerance, and an alert when they drift.",
+  "recordsInSentence": "data reconciliations",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "intervalInMinutes",
+    "toleranceType",
+    "tolerance",
+    "sourceDataAsset",
+    "sourceDataAssetId",
+    "sourceMeasure",
+    "sourceColumnName",
+    "sourceCustomSql",
+    "sourceDataCheck",
+    "sourceDataCheckId",
+    "sourceValue",
+    "targetDataAsset",
+    "targetDataAssetId",
+    "targetMeasure",
+    "targetColumnName",
+    "targetCustomSql",
+    "targetDataCheck",
+    "targetDataCheckId",
+    "targetValue",
+    "difference",
+    "differencePercent",
+    "status",
+    "statusMessage",
+    "comparedAt",
+    "statusChangedAt",
+    "monitor",
+    "monitorId",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

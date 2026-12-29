@@ -1,0 +1,1107 @@
+{
+  "className": "ExceptionInstance",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/ExceptionInstance.ts",
+  "tableName": "ExceptionItemV3",
+  "singularName": "Exception Instance",
+  "pluralName": "Exception Instances",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/exceptions",
+  "partitionKey": "toYYYYMMDD(time)",
+  "primaryKeys": [
+    "projectId",
+    "time",
+    "primaryEntityId",
+    "fingerprint"
+  ],
+  "sortKeys": [
+    "projectId",
+    "time",
+    "primaryEntityId",
+    "fingerprint"
+  ],
+  "shardingKey": "cityHash64(projectId, fingerprint)",
+  "defaultSortColumn": "time",
+  "ttlExpression": "toStartOfDay(retentionDate + toIntervalSecond(least(greatest(dateDiff('second', createdAt, time), 0), 86400))) + INTERVAL 1 DAY DELETE",
+  "tableSettings": "non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": true,
+  "isOperationalResource": true,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "CreateTelemetryException"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "TelemetryViewer",
+      "ReadTelemetryException"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "EditTelemetryException"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "DeleteTelemetryException"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "primaryEntityId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Service ID",
+      "description": "ID of the resource the exception belongs to (Service / Host / DockerHost / KubernetesCluster / Monitor — disambiguated by primaryEntityType)"
+    },
+    {
+      "key": "primaryEntityType",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(Nullable(String))",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_service_type",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Service Type",
+      "description": "Discriminator for primaryEntityId — tells the read side which resource table to dispatch to"
+    },
+    {
+      "key": "time",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Time",
+      "description": "When was the log created?"
+    },
+    {
+      "key": "timeUnixNano",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Time (in Unix Nano)",
+      "description": "When was the log created?"
+    },
+    {
+      "key": "exceptionType",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_exception_type",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Exception Type",
+      "description": "Exception Type"
+    },
+    {
+      "key": "stackTrace",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Stack Trace",
+      "description": "Exception Stack Trace"
+    },
+    {
+      "key": "message",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Exception Message",
+      "description": "Exception Message"
+    },
+    {
+      "key": "spanStatusCode",
+      "columnType": "Number",
+      "clickhouseType": "Nullable(Int32)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Span Status Code",
+      "description": "Span Status Code"
+    },
+    {
+      "key": "escaped",
+      "columnType": "Boolean",
+      "clickhouseType": "Nullable(Bool)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Exception Escaped",
+      "description": "Exception Escaped"
+    },
+    {
+      "key": "traceId",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_trace_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Trace ID",
+      "description": "ID of the trace"
+    },
+    {
+      "key": "spanId",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_span_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Span ID",
+      "description": "ID of the span"
+    },
+    {
+      "key": "sessionId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_session_id",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Session ID",
+      "description": "Session replay session ID this exception fired in; '' when there was no browser session in context."
+    },
+    {
+      "key": "userId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "User ID",
+      "description": "The user this exception happened to: the occurrence's user.id, enduser.id or enduser.pseudo.id attribute; '' when it names no user."
+    },
+    {
+      "key": "duplicateOf",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Duplicate Of",
+      "description": "The id of the occurrence this one repeats: the same crash another of the app's crash reporters reported first. '' for an occurrence of its own."
+    },
+    {
+      "key": "fingerprint",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_fingerprint",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Fingerprint",
+      "description": "Fingerprint of the exception"
+    },
+    {
+      "key": "spanName",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_span_name",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Span Name",
+      "description": "Name of the span"
+    },
+    {
+      "key": "release",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_release",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Release",
+      "description": "Service version / release from service.version resource attribute"
+    },
+    {
+      "key": "environment",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": "idx_environment",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Environment",
+      "description": "Deployment environment from deployment.environment resource attribute"
+    },
+    {
+      "key": "parsedFrames",
+      "columnType": "Text",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Parsed Stack Frames",
+      "description": "Stack trace parsed into structured frames (JSON array)"
+    },
+    {
+      "key": "attributes",
+      "columnType": "Map(String, String)",
+      "clickhouseType": "Map(String, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Attributes",
+      "description": "Attributes"
+    },
+    {
+      "key": "attributeKeys",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": "mapKeys(attributes)",
+      "documentedDefault": "[]",
+      "skipIndex": "idx_attribute_keys",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Attribute Keys",
+      "description": "Attribute keys extracted from attributes"
+    },
+    {
+      "key": "entityKeys",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": "idx_entity_keys",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Entity Keys",
+      "description": "Stable keys of every OpenTelemetry entity (service, host, k8s.pod, container, ...) this signal belongs to. A superset that includes the primary entity. Enables cross-cutting membership queries via has(entityKeys, :key)."
+    },
+    {
+      "key": "serviceEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_service_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Service Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "hostEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_host_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Host Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sPodEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_k8s_pod_entity_key",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Pod Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sNodeEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Node Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "k8sClusterEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Kubernetes Cluster Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "containerEntityKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "title": "Container Entity Key",
+      "description": "Scalar entity key for this entity type (see entityKeys); '' when the resource has no entity of this type."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion: when the row was written (createdAt) plus the retention its resource keeps traces of its span's status for. Set by the server, on ingest and on create."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

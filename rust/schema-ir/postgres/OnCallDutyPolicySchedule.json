@@ -1,0 +1,1453 @@
+{
+  "className": "OnCallDutyPolicySchedule",
+  "sourceFile": "packages/Common/Models/DatabaseModels/OnCallDutyPolicySchedule.ts",
+  "tableName": "OnCallDutyPolicySchedule",
+  "singularName": "On-Call Schedule",
+  "pluralName": "On-Call Schedules",
+  "crudApiPath": "/on-call-duty-policy-schedule",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": true,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableMCP",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "OnCallAdmin",
+      "OnCallMember",
+      "CreateProjectOnCallDutyPolicySchedule"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "OnCallAdmin",
+      "OnCallMember",
+      "OnCallViewer",
+      "ReadProjectOnCallDutyPolicySchedule"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "OnCallAdmin",
+      "OnCallMember",
+      "EditProjectOnCallDutyPolicySchedule"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "OnCallAdmin",
+      "OnCallMember",
+      "DeleteProjectOnCallDutyPolicySchedule"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": true,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "coversOnlyActiveHours",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "EditProjectOnCallDutyPolicySchedule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether somebody is meant to be on call only during the active hours of the schedule's layers. Outside them are off hours: not coverage gaps, and a page that finds nobody on call then waits until on-call hours begin. Off by default: the schedule covers around the clock.",
+      "title": "Covers Only Active Hours",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "currentUserIdOnRoster",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who is currently on roster",
+      "title": "Current User ID On Roster"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "EditProjectOnCallDutyPolicySchedule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description that will help you remember",
+      "title": "Description",
+      "example": "This schedule handles on-call duties during weekend hours for production incidents"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "EditProjectOnCallDutyPolicySchedule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Any friendly name of this object",
+      "title": "Name",
+      "example": "Weekend On-Call Rotation"
+    },
+    {
+      "name": "nextUserIdOnRoster",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Next ID who is currently on roster",
+      "title": "Next User ID On Roster",
+      "volatile": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "rosterHandoffAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When does the roster handoff occur for this schedule for the current user?",
+      "title": "Roster Handoff At"
+    },
+    {
+      "name": "rosterNextHandoffAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When does the next roster handoff occur for this schedule for the next user?",
+      "title": "Roster Next Handoff At",
+      "volatile": true
+    },
+    {
+      "name": "rosterNextStartAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When does the next event start for this schedule for the next user?",
+      "title": "Roster Next Event Start At",
+      "volatile": true
+    },
+    {
+      "name": "rosterOffHoursUntil",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "While nobody is on call because the schedule is outside its on-call hours: when those hours begin. Empty when somebody is on call, when the schedule covers around the clock, and when nobody is on call inside its on-call hours.",
+      "title": "Roster Off Hours Until"
+    },
+    {
+      "name": "rosterRefreshDueAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: while a change made to this schedule's layers through the API waits to be told, when it is told - once its writes have been quiet for half a minute.",
+      "title": "Roster Refresh Due At",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "rosterStartAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When does the current event start for this schedule for the current user?",
+      "title": "Roster Event Start At"
+    },
+    {
+      "name": "rosterTurnKey",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Internal: the rotation turn the roster is in - the person, layer and rotation period, or override, of the shift on call - kept between the windows of a layer's active hours so a turn is announced once.",
+      "title": "Roster Turn Key",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "shiftConfigVersion",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Incremented whenever the schedule's layers, members, overrides or policy attachments change. Used as the calendar feed SEQUENCE.",
+      "title": "Shift Config Version",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "timezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "EditProjectOnCallDutyPolicySchedule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "IANA timezone this schedule's restriction and hand-off wall-clock times are interpreted in. When empty, times are interpreted in UTC.",
+      "title": "Timezone",
+      "example": "America/New_York"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "currentUserOnRoster",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "currentUserIdOnRoster",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to User who is currently on roster",
+      "title": "Current User On Roster",
+      "manyToOneRelationColumn": "currentUserIdOnRoster",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "OnCallDutyPolicyScheduleLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "EditProjectOnCallDutyPolicySchedule"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "nextUserOnRoster",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "nextUserIdOnRoster",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to User who is next on roster",
+      "title": "Next User On Roster",
+      "manyToOneRelationColumn": "nextUserIdOnRoster",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "OnCallAdmin",
+          "OnCallMember",
+          "CreateProjectOnCallDutyPolicySchedule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "OnCallAdmin",
+          "OnCallMember",
+          "OnCallViewer",
+          "ReadProjectOnCallDutyPolicySchedule"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "currentUserIdOnRoster"
+      ],
+      "unique": false,
+      "whereClause": "\"currentUserIdOnRoster\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "nextUserIdOnRoster"
+      ],
+      "unique": false,
+      "whereClause": "\"nextUserIdOnRoster\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "rosterHandoffAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "rosterNextStartAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "rosterRefreshDueAt"
+      ],
+      "unique": false,
+      "whereClause": "\"rosterRefreshDueAt\" IS NOT NULL",
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Who is on call at any moment: people take turns in layers, and each one hands over to the next.",
+  "recordsInSentence": "on-call schedules",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "labels",
+    "description",
+    "timezone",
+    "coversOnlyActiveHours",
+    "slug",
+    "createdByUser",
+    "createdByUserId",
+    "currentUserOnRoster",
+    "currentUserIdOnRoster",
+    "nextUserOnRoster",
+    "nextUserIdOnRoster",
+    "rosterHandoffAt",
+    "rosterNextHandoffAt",
+    "rosterNextStartAt",
+    "rosterStartAt",
+    "rosterOffHoursUntil",
+    "shiftConfigVersion",
+    "rosterRefreshDueAt",
+    "rosterTurnKey"
+  ]
+}

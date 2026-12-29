@@ -1,0 +1,2333 @@
+{
+  "className": "ProxmoxCluster",
+  "sourceFile": "packages/Common/Models/DatabaseModels/ProxmoxCluster.ts",
+  "tableName": "ProxmoxCluster",
+  "singularName": "Proxmox Cluster",
+  "pluralName": "Proxmox Clusters",
+  "crudApiPath": "/proxmox-cluster",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": "name",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateProxmoxCluster",
+      "ProxmoxAdmin",
+      "ProxmoxMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadProxmoxCluster",
+      "ProxmoxAdmin",
+      "ProxmoxMember",
+      "ProxmoxViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditProxmoxCluster",
+      "ProxmoxAdmin",
+      "ProxmoxMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteProxmoxCluster",
+      "ProxmoxAdmin",
+      "ProxmoxMember"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "agentLastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When the OneUptime Proxmox agent last sent anything for this cluster, whether or not it could read the Proxmox VE API",
+      "title": "Agent Last Seen At",
+      "volatile": true
+    },
+    {
+      "name": "agentVersion",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Version of the OneUptime Proxmox agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
+      "title": "Agent Version",
+      "example": "1.0.0"
+    },
+    {
+      "name": "aiAccessConfiguredAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When OneUptime AI access to this Proxmox cluster was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Proxmox AI agent that registers later never overwrites a setting an operator chose.",
+      "title": "AI Access Configured At"
+    },
+    {
+      "name": "aiAccessLastError",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "The most recent failure OneUptime AI hit while running a command on this Proxmox cluster, kept until the next successful command. Set by the server.",
+      "title": "AI Access Last Error",
+      "volatile": true
+    },
+    {
+      "name": "aiAccessLastVerifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a command from OneUptime AI last succeeded on this Proxmox cluster through its Proxmox AI agent. Set by the server.",
+      "title": "AI Access Last Verified At",
+      "volatile": true
+    },
+    {
+      "name": "aiAgentResetAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this Proxmox cluster's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
+      "title": "AI Agent Reset At"
+    },
+    {
+      "name": "aiCommandAllowlist",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Optional JSON array of command patterns that Automatic mode may run on this Proxmox cluster without approval even though they are riskier changes. Each pattern is one command line for this Proxmox cluster's agent (pvesh) and is compared with the command word by word: * stands for exactly one word (a name, an id), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this Proxmox cluster is refused. Destructive commands (Denied tier) never run regardless, and a command that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the Proxmox cluster can remove patterns or clear the list.",
+      "title": "AI Command Allowlist"
+    },
+    {
+      "name": "aiRemediationMode",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Disabled",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Disabled: AI never proposes or runs a change on this Proxmox cluster. RequireApproval: AI composes a command plan and a human approves it with one click before anything runs. Automatic: safe changes (SafeWrite) run without a human; a riskier change is proposed for approval unless the Proxmox cluster's allowlist names its exact shape. BypassApproval: every change the policy allows — safe AND riskier — runs on its own, except what always needs a human. In EVERY mode: Denied commands never run, commands the policy marks requiresHuman always ask, and the agent itself refuses every write unless it was started with ONEUPTIME_AI_ALLOW_WRITES=true (and then only on the targets ONEUPTIME_AI_WRITE_TARGETS allows, never its protected targets). Anyone who may edit the Proxmox cluster can lower the mode; raising it needs Project Owner, Project Admin or Edit AI Rule.",
+      "title": "AI Remediation Mode",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Disabled\"",
+      "allowedValues": [
+        "Disabled",
+        "RequireApproval",
+        "Automatic",
+        "BypassApproval"
+      ],
+      "example": "RequireApproval"
+    },
+    {
+      "name": "archivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When was this Proxmox cluster archived?",
+      "title": "Archived At"
+    },
+    {
+      "name": "archivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who archived this object (if this object was archived by a User)",
+      "title": "Archived by User ID"
+    },
+    {
+      "name": "cephClusterId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Optional FK to the CephCluster providing storage for this hyperconverged Proxmox cluster (manually linked)",
+      "title": "Ceph Cluster ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Friendly description for this Proxmox cluster",
+      "title": "Description",
+      "example": "Production Proxmox VE cluster running in US East region"
+    },
+    {
+      "name": "guestCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of guests (VMs and containers) in this cluster",
+      "title": "Guest Count",
+      "volatile": true
+    },
+    {
+      "name": "guestsWithoutBackupCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of guests not covered by ANY backup job (pve_not_backed_up_total). NULL until the exporter's cluster-level backup-info collector reports. Coverage by a job is NOT the same as recent/successful backups — freshness needs the PVE task log or PBS API.",
+      "title": "Guests Without Backup",
+      "volatile": true
+    },
+    {
+      "name": "isAiInvestigationEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When on, OneUptime AI runs read-only commands (pvesh get on cluster, node, VM and container status) on this Proxmox cluster, through its Proxmox AI agent, while investigating incidents and alerts linked to it, and uses their output, with secret values redacted, as evidence. Nothing is ever changed by an investigation. On by default. Anyone who may edit the Proxmox cluster can turn it on or off.",
+      "title": "Let AI Investigate With Read-Only Commands",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this Proxmox cluster archived? Archived Proxmox clusters are hidden from lists but keep collecting telemetry.",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isQuorate",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "True while the cluster reports corosync quorum (pve_up for cluster/<name>). Null until it reports.",
+      "title": "Is Quorate"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastNotificationAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When Proxmox VE last sent one of its notifications (backups, replication, fencing, updates) to OneUptime.",
+      "title": "Last Notification At",
+      "volatile": true
+    },
+    {
+      "name": "lastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the cluster was last read: when the agent last read its nodes, guests or storage from the Proxmox VE API, or a node last pushed its own status",
+      "title": "Last Seen At",
+      "volatile": true
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Name of this Proxmox cluster. This is the join key — it must match the proxmox.cluster.name OTel resource attribute stamped by the OneUptime Proxmox Agent.",
+      "title": "Name",
+      "example": "pve-production"
+    },
+    {
+      "name": "nodeCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of nodes in this cluster",
+      "title": "Node Count",
+      "volatile": true
+    },
+    {
+      "name": "onlineNodeCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of nodes currently online (pve_up == 1) in this cluster. Rendered as 'Nodes X/Y online' next to nodeCount.",
+      "title": "Online Node Count",
+      "volatile": true
+    },
+    {
+      "name": "otelCollectorStatus",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "disconnected",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether the cluster is being read: connected while it was read in the last 15 minutes, disconnected once it was not (see Agent Last Seen At for whether the agent is still sending)",
+      "title": "OTel Collector Status",
+      "volatile": true,
+      "example": "connected"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "pveVersion",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Proxmox VE version reported by this cluster",
+      "title": "Proxmox VE Version",
+      "example": "8.2.4"
+    },
+    {
+      "name": "retainTelemetryDataForDays",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Number of days to retain telemetry data for this Proxmox cluster. Leave blank to use the project-wide default.",
+      "title": "Retain Telemetry Data For Days"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "storageCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Cached count of storage pools in this cluster",
+      "title": "Storage Count",
+      "volatile": true
+    },
+    {
+      "name": "telemetryRetentionConfig",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Scale",
+        "read": "Free",
+        "update": "Scale"
+      },
+      "description": "Per-pillar retention overrides for this Proxmox cluster (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the Proxmox cluster default, then the project's retention settings.",
+      "title": "Telemetry Data Retention Overrides"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "archivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "archivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who archived this object (if this object was archived by a User)",
+      "title": "Archived by User",
+      "manyToOneRelationColumn": "archivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "cephCluster",
+      "relationType": "many-to-one",
+      "targetTable": "CephCluster",
+      "joinColumn": "cephClusterId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Optional link to the CephCluster providing storage for this hyperconverged Proxmox cluster. Manual link only (set on the cluster's Settings page) — pve-exporter exposes no fsid, so there is no honest auto-link heuristic. Degraded Ceph health does not change this cluster's health badge; the link only powers the cross-product Overview cards.",
+      "title": "Ceph Cluster",
+      "manyToOneRelationColumn": "cephClusterId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "ProxmoxClusterLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "serverOwned": "shared",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadProxmoxCluster",
+          "ProxmoxAdmin",
+          "ProxmoxMember",
+          "ProxmoxViewer"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isArchived"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_proxmox_cluster_slug",
+      "columns": [
+        "slug"
+      ],
+      "unique": true,
+      "whereClause": "\"deletedAt\" IS NULL",
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Proxmox VE clusters that are being monitored in this project. Each cluster is auto-discovered when the OneUptime Proxmox Agent sends metrics, or can be manually registered.",
+  "recordsInSentence": "Proxmox clusters",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "slug",
+    "description",
+    "otelCollectorStatus",
+    "agentVersion",
+    "pveVersion",
+    "lastSeenAt",
+    "agentLastSeenAt",
+    "nodeCount",
+    "onlineNodeCount",
+    "guestCount",
+    "storageCount",
+    "guestsWithoutBackupCount",
+    "isQuorate",
+    "lastNotificationAt",
+    "cephCluster",
+    "cephClusterId",
+    "createdByUser",
+    "createdByUserId",
+    "isArchived",
+    "archivedAt",
+    "archivedByUser",
+    "archivedByUserId",
+    "labels",
+    "retainTelemetryDataForDays",
+    "telemetryRetentionConfig",
+    "isAiInvestigationEnabled",
+    "aiRemediationMode",
+    "aiCommandAllowlist",
+    "aiAccessLastVerifiedAt",
+    "aiAccessLastError",
+    "aiAccessConfiguredAt",
+    "aiAgentResetAt"
+  ]
+}

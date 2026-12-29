@@ -1,0 +1,2497 @@
+{
+  "className": "TelemetryException",
+  "sourceFile": "packages/Common/Models/DatabaseModels/TelemetryException.ts",
+  "tableName": "TelemetryException",
+  "singularName": "Exception",
+  "pluralName": "Exceptions",
+  "crudApiPath": "/telemetry-exception",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "OwnedThrough",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateTelemetryException"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "TelemetryAdmin",
+      "TelemetryMember",
+      "TelemetryViewer",
+      "ReadTelemetryException"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditTelemetryException"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteTelemetryException"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "aiClassification",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "AI triage verdict for this exception group (code-fault, user-error, expected-denial, infrastructure)",
+      "title": "AI Classification",
+      "example": "code-fault"
+    },
+    {
+      "name": "aiExplanation",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "OneUptime AI's explanation of this exception: a summary, the likely root cause, a suggested fix, how confident it is, the suspect stack frames and next steps.",
+      "title": "AI Explanation"
+    },
+    {
+      "name": "aiExplanationGeneratedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When OneUptime AI last wrote its explanation of this exception.",
+      "title": "AI Explanation Generated At"
+    },
+    {
+      "name": "aiFixDeclinedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Set when an AI-authored fix pull request for this exception was closed without merging; suppresses further automatic fix attempts",
+      "title": "AI Fix Declined At"
+    },
+    {
+      "name": "assignToTeamId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Team ID who this exception is assigned to.",
+      "title": "Assign to Team ID"
+    },
+    {
+      "name": "assignToUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "User ID who this exception is assigned to.",
+      "title": "Assign to User ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "environment",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Deployment environment from deployment.environment resource attribute",
+      "title": "Environment",
+      "example": "production"
+    },
+    {
+      "name": "errorClass",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "unknown",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Fault domain of this exception group (code-fault, user-error, expected-denial, infrastructure, unknown). Non-actionable classes are excluded from the Issues list.",
+      "title": "Error Class",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"unknown\"",
+      "example": "code-fault"
+    },
+    {
+      "name": "errorClassSource",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "default",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Where the error class came from: default (unclassified), declared (by the emitting code), ai (triage verdict) or manual (a human)",
+      "title": "Error Class Source",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"default\"",
+      "example": "declared"
+    },
+    {
+      "name": "exceptionType",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Type of the exception that was thrown by the telemetry service",
+      "title": "Exception Type",
+      "example": "NullPointerException"
+    },
+    {
+      "name": "fingerprint",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Finger print of the exception that was thrown by the telemetry service",
+      "title": "Finger Print",
+      "example": "a8b7c6d5e4f3g2h1"
+    },
+    {
+      "name": "firstSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the earliest occurrence of this exception happened.",
+      "title": "First Seen At"
+    },
+    {
+      "name": "firstSeenInRelease",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The service version / release in which this exception was first observed",
+      "title": "First Seen In Release",
+      "example": "v1.2.3"
+    },
+    {
+      "name": "formerFingerprintOfTelemetryExceptionId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the exception whose former fingerprint this row keeps. Empty for an exception of its own.",
+      "title": "Former Fingerprint Of Exception ID"
+    },
+    {
+      "name": "isArchived",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this exception archived?",
+      "title": "Is Archived",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "isResolved",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this exception resolved?",
+      "title": "Is Resolved",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastSeenAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the latest occurrence of this exception happened.",
+      "title": "Last Seen At"
+    },
+    {
+      "name": "lastSeenInRelease",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most recent service version / release in which this exception was observed",
+      "title": "Last Seen In Release",
+      "example": "v1.4.0"
+    },
+    {
+      "name": "markedAsArchivedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this exception was last archived. Empty while it is not archived.",
+      "title": "Marked as Archived At"
+    },
+    {
+      "name": "markedAsArchivedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who marked this exception as archived.",
+      "title": "Mark as Archived By User ID"
+    },
+    {
+      "name": "markedAsResolvedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this exception was last resolved. Empty while it is unresolved.",
+      "title": "Marked as Resolved At"
+    },
+    {
+      "name": "markedAsResolvedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who marked this exception as resolved.",
+      "title": "Marked as Resolved By User ID"
+    },
+    {
+      "name": "mergedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this exception was merged into another.",
+      "title": "Merged At"
+    },
+    {
+      "name": "mergedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the user who merged this exception into another.",
+      "title": "Merged By User ID"
+    },
+    {
+      "name": "mergedIntoTelemetryExceptionId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the exception this one was merged into as the same bug. Empty for an exception that was not merged.",
+      "title": "Merged Into Exception ID"
+    },
+    {
+      "name": "message",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Exception message that was thrown by the telemetry service",
+      "title": "Exception Message",
+      "example": "NullPointerException: Cannot read property 'id' of null"
+    },
+    {
+      "name": "occuranceCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "1",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Number of times this exception has occurred",
+      "title": "Occurances",
+      "defaultOnCreate": true,
+      "documentedDefault": "1"
+    },
+    {
+      "name": "primaryEntityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the resource this exception belongs to (Service / Host / DockerHost / KubernetesCluster, or the projectId for unattributed telemetry — disambiguated by primaryEntityType).",
+      "title": "Service ID"
+    },
+    {
+      "name": "primaryEntityType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Resource type that produced this exception (e.g. OpenTelemetry service, Host, DockerHost, KubernetesCluster, or Unknown for unattributed telemetry).",
+      "title": "Service Type",
+      "allowedValues": [
+        "OpenTelemetry",
+        "Monitor",
+        "NetworkDevice",
+        "Alert",
+        "Incident",
+        "ScheduledMaintenance",
+        "ServiceLevelObjective",
+        "Host",
+        "DockerHost",
+        "PodmanHost",
+        "KubernetesCluster",
+        "ProxmoxCluster",
+        "OpenStackCloud",
+        "CephCluster",
+        "StorageArray",
+        "DockerSwarmCluster",
+        "VMwareVCenter",
+        "XcpNgPool",
+        "IoTDevice",
+        "ServerlessFunction",
+        "CloudResource",
+        "RealUserMonitor",
+        "DatabaseServer",
+        "DataStore",
+        "DataPipeline",
+        "DataProduct",
+        "DataReconciliation",
+        "DataBiConnection",
+        "DeviceManagementConnection",
+        "Unknown"
+      ],
+      "example": "OpenTelemetry"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "regressedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When this exception last came back after it was resolved. Empty when it has not come back since someone last resolved or reopened it.",
+      "title": "Regressed At"
+    },
+    {
+      "name": "resolvedInReleaseAfter",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": "shared",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Set when the exception was resolved in the next release: the release it was resolved after. Occurrences from this release do not reopen the exception; an occurrence from any other release does.",
+      "title": "Resolved in Release After",
+      "example": "v1.4.0"
+    },
+    {
+      "name": "splitFromTelemetryExceptionId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the exception a scrub rule split this one from. Empty for an exception no rule split.",
+      "title": "Split From Exception ID"
+    },
+    {
+      "name": "stackTrace",
+      "sqlType": "text",
+      "columnType": "Very Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "after-create",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Stack trace of the exception that was thrown by the telemetry service",
+      "title": "Stack Trace",
+      "example": "at getUserData (/app/src/services/user.js:42:15)\nat processRequest (/app/src/controllers/user.js:89:20)"
+    },
+    {
+      "name": "unhandled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "True when at least one occurrence of this exception escaped its span scope (was unhandled, per OTel exception.escaped)",
+      "title": "Unhandled",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "assignToTeam",
+      "relationType": "many-to-one",
+      "targetTable": "Team",
+      "joinColumn": "assignToTeamId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Team who this exception is assigned to.",
+      "title": "Assign to Team",
+      "manyToOneRelationColumn": "assignToTeamId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      }
+    },
+    {
+      "propertyName": "assignToUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "assignToUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Relation to User who this exception is assigned to.",
+      "title": "Assign to User",
+      "manyToOneRelationColumn": "assignToUserId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditTelemetryException"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "formerFingerprintOfTelemetryException",
+      "relationType": "many-to-one",
+      "targetTable": "TelemetryException",
+      "joinColumn": "formerFingerprintOfTelemetryExceptionId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The exception whose former fingerprint this row keeps. OneUptime moved that exception to a private fingerprint because a scrub rule hid part of what its old one was made from; its occurrences recorded before the move keep the old one and count there.",
+      "title": "Former Fingerprint Of Exception",
+      "manyToOneRelationColumn": "formerFingerprintOfTelemetryExceptionId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "markedAsArchivedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "markedAsArchivedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Mark as archived by User",
+      "title": "Mark as Archived By User",
+      "manyToOneRelationColumn": "markedAsArchivedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "markedAsResolvedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "markedAsResolvedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Mark as resolved by User who marked this exception as resolved.",
+      "title": "Marked as Resolved By User",
+      "manyToOneRelationColumn": "markedAsResolvedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "mergedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "mergedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the user who merged this exception into another.",
+      "title": "Merged By User",
+      "manyToOneRelationColumn": "mergedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "mergedIntoTelemetryException",
+      "relationType": "many-to-one",
+      "targetTable": "TelemetryException",
+      "joinColumn": "mergedIntoTelemetryExceptionId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The exception this one was merged into as the same bug. Its occurrences count there.",
+      "title": "Merged Into Exception",
+      "manyToOneRelationColumn": "mergedIntoTelemetryExceptionId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateTelemetryException"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "splitFromTelemetryException",
+      "relationType": "many-to-one",
+      "targetTable": "TelemetryException",
+      "joinColumn": "splitFromTelemetryExceptionId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The exception a scrub rule split this one from, in a version of OneUptime before scrub rules stopped splitting exceptions. Its occurrences were counted there before the rule.",
+      "title": "Split From Exception",
+      "manyToOneRelationColumn": "splitFromTelemetryExceptionId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "TelemetryAdmin",
+          "TelemetryMember",
+          "TelemetryViewer",
+          "ReadTelemetryException"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "assignToUserId"
+      ],
+      "unique": false,
+      "whereClause": "\"assignToUserId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "fingerprint"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "formerFingerprintOfTelemetryExceptionId"
+      ],
+      "unique": false,
+      "whereClause": "\"formerFingerprintOfTelemetryExceptionId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "mergedIntoTelemetryExceptionId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "primaryEntityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "fingerprint"
+      ],
+      "unique": false,
+      "whereClause": "\"mergedIntoTelemetryExceptionId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "isResolved",
+        "isArchived"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId",
+        "primaryEntityId",
+        "fingerprint"
+      ],
+      "unique": true,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "splitFromTelemetryExceptionId"
+      ],
+      "unique": false,
+      "whereClause": "\"splitFromTelemetryExceptionId\" IS NOT NULL",
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "List of all Telemetry Exceptions created for the telemetry service for this OneUptime project and it's status.",
+  "recordsInSentence": "exceptions",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "primaryEntityId",
+    "primaryEntityType",
+    "message",
+    "stackTrace",
+    "exceptionType",
+    "fingerprint",
+    "createdByUser",
+    "createdByUserId",
+    "markedAsResolvedAt",
+    "markedAsArchivedAt",
+    "firstSeenAt",
+    "lastSeenAt",
+    "assignToUser",
+    "assignToUserId",
+    "assignToTeam",
+    "assignToTeamId",
+    "markedAsResolvedByUser",
+    "markedAsResolvedByUserId",
+    "markedAsArchivedByUser",
+    "markedAsArchivedByUserId",
+    "isResolved",
+    "isArchived",
+    "occuranceCount",
+    "firstSeenInRelease",
+    "lastSeenInRelease",
+    "environment",
+    "unhandled",
+    "aiClassification",
+    "errorClass",
+    "errorClassSource",
+    "aiFixDeclinedAt",
+    "regressedAt",
+    "resolvedInReleaseAfter",
+    "aiExplanation",
+    "aiExplanationGeneratedAt",
+    "mergedIntoTelemetryException",
+    "mergedIntoTelemetryExceptionId",
+    "mergedAt",
+    "mergedByUser",
+    "mergedByUserId",
+    "formerFingerprintOfTelemetryException",
+    "formerFingerprintOfTelemetryExceptionId",
+    "splitFromTelemetryException",
+    "splitFromTelemetryExceptionId"
+  ]
+}

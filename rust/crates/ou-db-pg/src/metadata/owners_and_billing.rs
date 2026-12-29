@@ -552,7 +552,7 @@ pub(super) const fn col_gate(
     )
 }
 
-/// All PostgreSQL table billing gates from `rust/schema-ir/schema-ir.json.gz`.
+/// All PostgreSQL table billing gates from `rust/schema-ir/`.
 pub const SCHEMA_TABLE_BILLING_GATES: &[(&str, BillingPlanGate, TableBillingLeftoverPolicy)] = &[
     tbl_gate("AIAgent", G, F, G, F, false, false),
     tbl_gate("AIAgentOwnerTeam", G, F, G, F, false, false),
@@ -845,7 +845,7 @@ pub const SCHEMA_TABLE_BILLING_GATES: &[(&str, BillingPlanGate, TableBillingLeft
     tbl_gate("WorkspaceUserGroup", G, G, G, G, true, false),
 ];
 
-/// All PostgreSQL column billing gates from `rust/schema-ir/schema-ir.json.gz`.
+/// All PostgreSQL column billing gates from `rust/schema-ir/`.
 pub const SCHEMA_COLUMN_BILLING_GATES: &[(&str, &str, ColumnBillingPlanGate)] = &[
     col_gate("CephCluster", "retainTelemetryDataForDays", S, F, S),
     col_gate("CephCluster", "telemetryRetentionConfig", S, F, S),
@@ -951,7 +951,7 @@ pub const SCHEMA_COLUMN_BILLING_GATES: &[(&str, &str, ColumnBillingPlanGate)] = 
 
 /// Extensible billing plan gate registry pre-populated with all OneUptime
 /// `@TableBillingAccessControl` and `@ColumnBillingAccessControl` gates from
-/// `rust/schema-ir/schema-ir.json.gz`.
+/// `rust/schema-ir/`.
 #[derive(Debug, Clone)]
 pub struct BillingPlanGateRegistry {
     pub(super) gates: HashMap<String, BillingPlanGate>,

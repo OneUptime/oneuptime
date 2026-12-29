@@ -1,23 +1,27 @@
-//! Build-time Rust codegen consuming `rust/schema-ir/schema-ir.json.gz` to emit
+//! Build-time Rust codegen consuming the unpacked per-model JSON files in `rust/schema-ir/`
+//! (`manifest.json`, `permission-titles.json`, `postgres/*.json`, `clickhouse/*.json`) to emit
 //! static zero-monomorphization descriptor tables for all Postgres and ClickHouse models.
 
-use flate2::read::GzDecoder;
 use serde::Deserialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Manifest {
+    schema_version: u32,
+}
+
 struct SchemaIr {
     schema_version: u32,
     sha256: String,
     postgres_models: Vec<PgModel>,
     clickhouse_models: Vec<ChModel>,
-    #[serde(default)]
     permission_titles: BTreeMap<String, String>,
 }
 
@@ -345,16 +349,97 @@ fn opt_str_lit(val: &Option<String>) -> String {
     }
 }
 
+fn canonical_name_key(s: &str) -> (String, String) {
+    (s.to_ascii_lowercase(), s.to_string())
+}
+
+fn read_model_dir<T: for<'de> Deserialize<'de>>(
+    dir: &Path,
+) -> Result<Vec<(T, Value)>, Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = fs::read_to_string(&path)?;
+        let value: Value = serde_json::from_str(&text)?;
+        let model: T = serde_json::from_str(&text)?;
+        out.push((model, value));
+    }
+    Ok(out)
+}
+
+fn load_schema_ir_dir(ir_dir: &Path) -> Result<SchemaIr, Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed={}", ir_dir.display());
+    let manifest_path = ir_dir.join("manifest.json");
+    let schema_version = if manifest_path.is_file() {
+        println!("cargo:rerun-if-changed={}", manifest_path.display());
+        let manifest: Manifest = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
+        manifest.schema_version
+    } else {
+        1
+    };
+
+    let titles_path = ir_dir.join("permission-titles.json");
+    let permission_titles: BTreeMap<String, String> = if titles_path.is_file() {
+        println!("cargo:rerun-if-changed={}", titles_path.display());
+        serde_json::from_str(&fs::read_to_string(&titles_path)?)?
+    } else {
+        BTreeMap::new()
+    };
+
+    let mut pg_entries: Vec<(PgModel, Value)> = read_model_dir(&ir_dir.join("postgres"))?;
+    let mut ch_entries: Vec<(ChModel, Value)> = read_model_dir(&ir_dir.join("clickhouse"))?;
+
+    pg_entries.sort_by(|a, b| {
+        canonical_name_key(&a.0.table_name).cmp(&canonical_name_key(&b.0.table_name))
+    });
+    ch_entries.sort_by(|a, b| {
+        canonical_name_key(&a.0.table_name).cmp(&canonical_name_key(&b.0.table_name))
+    });
+
+    let mut hash_map = Map::new();
+    hash_map.insert(
+        "postgresModels".to_string(),
+        Value::Array(pg_entries.iter().map(|(_, v)| v.clone()).collect()),
+    );
+    hash_map.insert(
+        "clickhouseModels".to_string(),
+        Value::Array(ch_entries.iter().map(|(_, v)| v.clone()).collect()),
+    );
+    if !permission_titles.is_empty() {
+        hash_map.insert(
+            "permissionTitles".to_string(),
+            serde_json::to_value(&permission_titles)?,
+        );
+    }
+    let compact = serde_json::to_string(&Value::Object(hash_map))?;
+    let sha256 = hex::encode(Sha256::digest(compact.as_bytes()));
+
+    Ok(SchemaIr {
+        schema_version,
+        sha256,
+        postgres_models: pg_entries.into_iter().map(|(m, _)| m).collect(),
+        clickhouse_models: ch_entries.into_iter().map(|(m, _)| m).collect(),
+        permission_titles,
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-    let ir_path = manifest_dir.join("../../schema-ir/schema-ir.json.gz");
-    println!("cargo:rerun-if-changed={}", ir_path.display());
-
-    let file = File::open(&ir_path)?;
-    let mut decoder = GzDecoder::new(file);
-    let mut json_text = String::new();
-    decoder.read_to_string(&mut json_text)?;
-    let mut ir: SchemaIr = serde_json::from_str(&json_text)?;
+    let ir_dir = manifest_dir.join("../../schema-ir");
+    let mut ir = load_schema_ir_dir(&ir_dir)?;
     ir.postgres_models
         .sort_by(|a, b| a.table_name.cmp(&b.table_name));
     for model in &mut ir.postgres_models {

@@ -1,6 +1,6 @@
 # Database migrations
 
-How to change OneUptime's databases. PostgreSQL holds the product's operational records, ClickHouse holds telemetry, and the Rust Schema IR (`rust/schema-ir/schema-ir.json.gz`, crate `ou-schema-ir`) is the single source of truth for both models and derived artifacts. Read this before you change a schema model or write a SQL migration.
+How to change OneUptime's databases. PostgreSQL holds the product's operational records, ClickHouse holds telemetry, and the Rust Schema IR (`rust/schema-ir/`, crate `ou-schema-ir`) is the single source of truth for both models and derived artifacts. Read this before you change a schema model or write a SQL migration.
 
 ## Frozen baseline and Rust SQL migrations
 
@@ -14,7 +14,7 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
 
 ### Making a PostgreSQL schema change
 
-1. **Update the Schema IR.** Edit the canonical schema in `rust/schema-ir/schema-ir.json.gz` (using `cargo run --bin oneuptime -- generate schema-unpack` / `schema-pack` from `rust/`), then validate and regenerate derived artifacts (`@oneuptime/sdk`, OpenAPI 3.1, MCP tool schemas, Terraform/Crossplane inputs):
+1. **Update the Schema IR.** Edit the model's JSON file directly in `rust/schema-ir/postgres/<Model>.json` or `rust/schema-ir/clickhouse/<Model>.json` (every model is a readable, line-oriented text file compiled by `ou-schema-ir/build.rs`), then validate and regenerate derived artifacts (`@oneuptime/sdk`, OpenAPI 3.1, MCP tool schemas, Terraform/Crossplane inputs):
 
    ```bash
    cd rust
@@ -32,7 +32,7 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
 
 ### When you add a new model
 
-Most table properties are generated straight from `rust/schema-ir/schema-ir.json.gz` into `ou_schema_ir::PgTableDescriptor` (including `can_access_if_can_read_on`, `current_user_can_access_column_by`, `has_time_ordered_ids`, `access_control_column`, and `tenant_column`). For the remaining product-level registries, schema-walking unit tests across the workspace fail automatically when a new model is missing:
+Most table properties are generated straight from `rust/schema-ir/` into `ou_schema_ir::PgTableDescriptor` (including `can_access_if_can_read_on`, `current_user_can_access_column_by`, `has_time_ordered_ids`, `access_control_column`, and `tenant_column`). For the remaining product-level registries, schema-walking unit tests across the workspace fail automatically when a new model is missing:
 
 - **Shared lists (`ou-schema-ir`):** `TELEMETRY_RETENTION_RESOURCE_TABLES` (tables with `retainTelemetryDataForDays`) and `COUNT_BY_GROUP_REFUSED_TABLES` (private-record parts and other count-by-group refusals) in [`shared_lists.rs`](../../rust/crates/ou-schema-ir/src/shared_lists.rs).
 - **Database metadata & guards (`ou-db-pg`):** `OwnerTableRegistry::ALL` and `OWNER_ONLY_COLUMNS` ([`metadata/tests.rs`](../../rust/crates/ou-db-pg/src/metadata/tests.rs)), `MATCH_LISTS` / `SCOPE_LISTS` for rule tables with `emptiedLimits` ([`rule_emptied_limits.rs`](../../rust/crates/ou-db-pg/src/rule_emptied_limits.rs)), `LISTS_FROM_REPLICA_TABLES` for `@TimeOrderedIds` tables ([`read_replica.rs`](../../rust/crates/ou-db-pg/src/read_replica.rs)), `OWNED_THROUGH`, `UNIQUE_COLUMN_BY_SPECS`, `PRODUCT_RECORD_TABLES`, and `record_privacy`.

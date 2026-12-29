@@ -1,0 +1,1967 @@
+{
+  "className": "UserNotificationRule",
+  "sourceFile": "packages/Common/Models/DatabaseModels/UserNotificationRule.ts",
+  "tableName": "UserNotificationRule",
+  "singularName": "Notification Rule",
+  "pluralName": "Notification Rules",
+  "crudApiPath": "/user-notification-rule",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": false,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": false,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": "userId",
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "CurrentUserCanAccessRecordBy",
+    "Entity",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "CurrentUser",
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditProjectUserNotificationRule"
+    ],
+    "read": [
+      "CurrentUser",
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ReadProjectUserNotificationRule"
+    ],
+    "update": [
+      "CurrentUser",
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditProjectUserNotificationRule"
+    ],
+    "delete": [
+      "CurrentUser",
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditProjectUserNotificationRule"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "alertSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of Alert Severity in which this object belongs",
+      "title": "Alert Severity ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "customNotificationChannelId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of the Custom Channel this rule pages through",
+      "title": "Custom Channel ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "incidentSeverityId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of Incident Severity in which this object belongs",
+      "title": "Incident Severity ID"
+    },
+    {
+      "name": "isOptOut",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When true, this rule deliberately suppresses notifications for its rule type and severity instead of delivering any. A rule with this set carries no notification method.",
+      "title": "Opt Out of Notifications",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "notifyAfterMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How long should we wait before sending a notification to the user after the event has occurred?",
+      "title": "Notify After Minutes",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "pushNotificationLevel",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "Critical",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How a push notification from this rule sounds. Critical rings through silent mode and Do Not Disturb on a device that has Critical On-Call Alerts turned on in the OneUptime On-Call app; Standard follows the device's sound settings. Only applies to rules that notify a push device.",
+      "title": "Push Notification Level",
+      "defaultOnCreate": true,
+      "documentedDefault": "\"Critical\"",
+      "allowedValues": [
+        "Critical",
+        "Standard"
+      ],
+      "example": "Critical"
+    },
+    {
+      "name": "repeatEveryMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Send this rule's push notification again every this many minutes until the page is acknowledged, up to 10 more times: 0 (do not repeat), 1, 2, 3, 5, 10, 15 or 30. Push notification rules only.",
+      "title": "Repeat Every Minutes",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "ruleType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "title": "Rule Type",
+      "allowedValues": [
+        "When incident on-call policy is executed",
+        "When alert on-call policy is executed",
+        "When alert episode on-call policy is executed",
+        "When incident episode on-call policy is executed",
+        "When user goes on call",
+        "When user goes off call"
+      ],
+      "example": "When incident on-call policy is executed"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "userCallId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Call in which this object belongs",
+      "title": "User Call ID"
+    },
+    {
+      "name": "userEmailId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Email in which this object belongs",
+      "title": "User Email ID"
+    },
+    {
+      "name": "userId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who this email belongs to",
+      "title": "User ID"
+    },
+    {
+      "name": "userMattermostId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Mattermost in which this object belongs",
+      "title": "User Mattermost ID"
+    },
+    {
+      "name": "userMicrosoftTeamsId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Microsoft Teams in which this object belongs",
+      "title": "User Microsoft Teams ID"
+    },
+    {
+      "name": "userPushId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Push in which this object belongs",
+      "title": "User Push ID"
+    },
+    {
+      "name": "userSlackId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Slack in which this object belongs",
+      "title": "User Slack ID"
+    },
+    {
+      "name": "userSmsId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User SMS in which this object belongs",
+      "title": "User SMS ID"
+    },
+    {
+      "name": "userTelegramId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Telegram in which this object belongs",
+      "title": "User Telegram ID"
+    },
+    {
+      "name": "userWebhookId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User Webhook in which this object belongs",
+      "title": "User Webhook ID"
+    },
+    {
+      "name": "userWhatsAppId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of User WhatsApp in which this object belongs",
+      "title": "User WhatsApp ID"
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "alertSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "AlertSeverity",
+      "joinColumn": "alertSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Alert Severity Resource in which this object belongs",
+      "title": "Alert Severity",
+      "manyToOneRelationColumn": "alertSeverityId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "customNotificationChannel",
+      "relationType": "many-to-one",
+      "targetTable": "CustomNotificationChannel",
+      "joinColumn": "customNotificationChannelId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to the Custom Channel this rule pages through, if it pages through one",
+      "title": "Custom Channel",
+      "manyToOneRelationColumn": "customNotificationChannelId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "incidentSeverity",
+      "relationType": "many-to-one",
+      "targetTable": "IncidentSeverity",
+      "joinColumn": "incidentSeverityId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Incident Severity Resource in which this object belongs",
+      "title": "Incident Severity",
+      "manyToOneRelationColumn": "incidentSeverityId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "user",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "userId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User who this email belongs to",
+      "title": "User",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ReadProjectUserNotificationRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userCall",
+      "relationType": "many-to-one",
+      "targetTable": "UserCall",
+      "joinColumn": "userCallId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Call Resource in which this object belongs",
+      "title": "User Call",
+      "manyToOneRelationColumn": "userCallId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userEmail",
+      "relationType": "many-to-one",
+      "targetTable": "UserEmail",
+      "joinColumn": "userEmailId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Email Resource in which this object belongs",
+      "title": "User Email",
+      "manyToOneRelationColumn": "userEmailId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userMattermost",
+      "relationType": "many-to-one",
+      "targetTable": "UserMattermost",
+      "joinColumn": "userMattermostId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Mattermost Resource in which this object belongs",
+      "title": "User Mattermost",
+      "manyToOneRelationColumn": "userMattermostId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userMicrosoftTeams",
+      "relationType": "many-to-one",
+      "targetTable": "UserMicrosoftTeams",
+      "joinColumn": "userMicrosoftTeamsId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Microsoft Teams Resource in which this object belongs",
+      "title": "User Microsoft Teams",
+      "manyToOneRelationColumn": "userMicrosoftTeamsId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userPush",
+      "relationType": "many-to-one",
+      "targetTable": "UserPush",
+      "joinColumn": "userPushId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Push Resource in which this object belongs",
+      "title": "User Push",
+      "manyToOneRelationColumn": "userPushId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userSlack",
+      "relationType": "many-to-one",
+      "targetTable": "UserSlack",
+      "joinColumn": "userSlackId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Slack Resource in which this object belongs",
+      "title": "User Slack",
+      "manyToOneRelationColumn": "userSlackId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userSms",
+      "relationType": "many-to-one",
+      "targetTable": "UserSMS",
+      "joinColumn": "userSmsId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User SMS Resource in which this object belongs",
+      "title": "User SMS",
+      "manyToOneRelationColumn": "userSmsId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userTelegram",
+      "relationType": "many-to-one",
+      "targetTable": "UserTelegram",
+      "joinColumn": "userTelegramId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Telegram Resource in which this object belongs",
+      "title": "User Telegram",
+      "manyToOneRelationColumn": "userTelegramId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userWebhook",
+      "relationType": "many-to-one",
+      "targetTable": "UserWebhook",
+      "joinColumn": "userWebhookId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User Webhook Resource in which this object belongs",
+      "title": "User Webhook",
+      "manyToOneRelationColumn": "userWebhookId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "userWhatsApp",
+      "relationType": "many-to-one",
+      "targetTable": "UserWhatsApp",
+      "joinColumn": "userWhatsAppId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to User WhatsApp Resource in which this object belongs",
+      "title": "User WhatsApp",
+      "manyToOneRelationColumn": "userWhatsAppId",
+      "accessControl": {
+        "create": [
+          "CurrentUser",
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditProjectUserNotificationRule"
+        ],
+        "read": [
+          "CurrentUser"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "alertSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "customNotificationChannelId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "incidentSeverityId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "notifyAfterMinutes"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userCallId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userEmailId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userMattermostId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userMicrosoftTeamsId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userPushId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userSlackId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userSmsId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userTelegramId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userWebhookId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "userWhatsAppId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Rules which will be used to send notifications.",
+  "recordsInSentence": "notification rules",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "ruleType",
+    "user",
+    "userId",
+    "createdByUser",
+    "createdByUserId",
+    "userCall",
+    "userCallId",
+    "userPush",
+    "userPushId",
+    "userSms",
+    "userSmsId",
+    "userWhatsApp",
+    "userWhatsAppId",
+    "userTelegram",
+    "userTelegramId",
+    "userSlack",
+    "userSlackId",
+    "userMicrosoftTeams",
+    "userMicrosoftTeamsId",
+    "userMattermost",
+    "userMattermostId",
+    "userWebhook",
+    "userWebhookId",
+    "customNotificationChannel",
+    "customNotificationChannelId",
+    "userEmail",
+    "userEmailId",
+    "notifyAfterMinutes",
+    "pushNotificationLevel",
+    "repeatEveryMinutes",
+    "incidentSeverity",
+    "incidentSeverityId",
+    "alertSeverity",
+    "alertSeverityId",
+    "isOptOut"
+  ]
+}

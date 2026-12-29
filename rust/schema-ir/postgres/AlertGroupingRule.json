@@ -1,0 +1,2967 @@
+{
+  "className": "AlertGroupingRule",
+  "sourceFile": "packages/Common/Models/DatabaseModels/AlertGroupingRule.ts",
+  "tableName": "AlertGroupingRule",
+  "singularName": "Alert Grouping Rule",
+  "pluralName": "Alert Grouping Rules",
+  "crudApiPath": "/alert-grouping-rule",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableWorkflow",
+    "Entity",
+    "ListOrderColumn",
+    "TableAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "CreateAlertGroupingRule"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "AlertAdmin",
+      "AlertMember",
+      "AlertViewer",
+      "ReadAlertGroupingRule"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "EditAlertGroupingRule"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "DeleteAlertGroupingRule"
+    ]
+  },
+  "tableBillingAccessControl": null,
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "alertDescriptionPattern",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Regular expression pattern to match alert descriptions. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Alert Description Pattern"
+    },
+    {
+      "name": "alertTitlePattern",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Regular expression pattern to match alert titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Alert Title Pattern"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "criteria",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "The conditions that decide what this rule applies to. While a rule has them, it goes by them alone, and its settings (the patterns and lists it can match by) say the same or are empty. What is written last counts: a setting written without criteria changes what the rule applies to, the other settings then hold what the conditions said, and criteria becomes null. A change that settings cannot say, such as one to a rule whose conditions are combined with Any or compared with DoesNotContain, is refused. So is a write of criteria and settings that say different things. To go by settings again, send them together with criteria as null.",
+      "title": "Match Criteria"
+    },
+    {
+      "name": "defaultAssignToTeamId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of defaultAssignToTeam. Kept for API compatibility: OneUptime does not show it anywhere. To make a team responsible for the episodes this rule opens, use episodeOwnerTeams.",
+      "title": "Default Assign To Team ID"
+    },
+    {
+      "name": "defaultAssignToUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "ID of defaultAssignToUser. Kept for API compatibility: OneUptime does not show it anywhere. To make someone responsible for the episodes this rule opens, use episodeOwnerUsers.",
+      "title": "Default Assign To User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of this alert grouping rule",
+      "title": "Description"
+    },
+    {
+      "name": "emptiedLimits",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "The lists this rule was limited to whose every record was deleted since: each list, the deleted records' names, how many and when. Deleting the last record a list held would make the rule match every record instead, so OneUptime switched the rule off and wrote this. It is cleared when the rule is switched on again; until a list named here holds a record again, switching the rule on must say what the list holds in the same update. Written by OneUptime; any value sent for it is refused.",
+      "title": "Emptied Limits"
+    },
+    {
+      "name": "enableFlappingDetection",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Detect repeated alert and recovery cycles on an episode, mark it as Flapping, dampen repeat notifications, and hold resolution until stable.",
+      "title": "Enable Flapping Detection",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableInactivityTimeout",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Enable auto-resolving episodes after a period of inactivity. Helps automatically close episodes when no new alerts arrive.",
+      "title": "Enable Inactivity Timeout",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableMinimumAlertCount",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Wait for more alerts before opening an episode. When enabled, a matching alert with no open episode to join stays on its own until Minimum Alert Count matching alerts of the same group are ongoing - and, with the time window enabled, arrived within it of each other. The episode then opens with all of them. Until then, each alert runs only its own on-call policies. When disabled, the first matching alert opens an episode.",
+      "title": "Enable Minimum Alert Count",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableReopenWindow",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Enable reopening recently resolved episodes instead of creating new ones. Useful when related issues recur shortly after resolution.",
+      "title": "Enable Reopen Window",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableResolveDelay",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Enable grace period before auto-resolving episode after all alerts resolve. Helps prevent rapid state changes during alert flapping.",
+      "title": "Enable Resolve Delay",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "enableTimeWindow",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Enable time-based grouping. When enabled, alerts are grouped within the specified time window. When disabled, all matching alerts are grouped into a single ongoing episode regardless of time.",
+      "title": "Enable Time Window",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "episodeDescriptionTemplate",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Template for generating episode descriptions. Supports placeholders like {{alertSeverity}}, {{monitorName}}, {{alertTitle}}, {{alertDescription}}",
+      "title": "Episode Description Template"
+    },
+    {
+      "name": "episodeTitleTemplate",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Template for generating episode titles. Supports placeholders like {{alertSeverity}}, {{monitorName}}, {{alertTitle}}, {{alertDescription}}",
+      "title": "Episode Title Template"
+    },
+    {
+      "name": "flappingAlertCountThreshold",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "3",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Number of alerts added to an episode within the flapping window before marking the episode as Flapping (2 to 100).",
+      "title": "Flapping Alert Threshold",
+      "defaultOnCreate": true,
+      "documentedDefault": "3"
+    },
+    {
+      "name": "flappingCooldownMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "15",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How long all alerts in a flapping episode must stay resolved before the episode clears its Flapping status and auto-resolves.",
+      "title": "Flapping Cooldown (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "15"
+    },
+    {
+      "name": "flappingWindowMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "15",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Rolling time window in minutes to count repeated alerts when detecting flapping.",
+      "title": "Flapping Window (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "15"
+    },
+    {
+      "name": "groupByAffectedResource",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts affecting the same resources (such as a network device, host, cluster or service) are grouped into the same episode, even when raised by different monitors. Alerts with no affected resources are grouped by monitor.",
+      "title": "Group By Affected Resource",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupByAlertLabels",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts with different sets of labels will be grouped into separate episodes (exact set match). When disabled, alert labels are ignored for grouping.",
+      "title": "Group By Alert Labels",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupByAlertTitle",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts with different titles will be grouped into separate episodes. When disabled, alerts with any title can be grouped together.",
+      "title": "Group By Alert Title",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupByConnectedServices",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts on services that call each other on the Service Map are grouped into the same episode, and alerts on unconnected services into separate ones. Alerts on no service are grouped by monitor.",
+      "title": "Group By Connected Services",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupByFields",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Kept for API compatibility: OneUptime does not read it, so it does not change how alerts are grouped. To choose that, use the Group By settings, such as groupByMonitor and groupBySeverity.",
+      "title": "Group By Fields"
+    },
+    {
+      "name": "groupByMonitor",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts from different monitors will be grouped into separate episodes. When disabled, alerts from any monitor can be grouped together.",
+      "title": "Group By Monitor",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupByMonitorLabels",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts whose monitors have different sets of labels will be grouped into separate episodes (exact set match). When disabled, monitor labels are ignored for grouping.",
+      "title": "Group By Monitor Labels",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupBySeriesFingerprint",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts from different series or sub-resources on the same monitor (such as different switch ports, disks, pods, or webhook keys) go into separate episodes.",
+      "title": "Group By Alert Series",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "groupBySeverity",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts with different severities will be grouped into separate episodes. When disabled, alerts of any severity can be grouped together.",
+      "title": "Group By Alert Severity",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "inactivityTimeoutMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "60",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Time in minutes after which an inactive episode will be auto-resolved",
+      "title": "Inactivity Timeout (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "60"
+    },
+    {
+      "name": "isEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether this rule is enabled",
+      "title": "Is Enabled",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "matchCriteria",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Kept for API compatibility: OneUptime does not read it, so it does not change which alerts this rule matches. To choose them, use criteria, or single settings such as monitors and alertTitlePattern.",
+      "title": "Match Criteria"
+    },
+    {
+      "name": "minimumAlertCount",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "3",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many matching alerts of the same group must be ongoing before the rule opens an episode for them, while Enable Minimum Alert Count is on. A whole number from 1 to 100; 1 opens an episode for the first matching alert.",
+      "title": "Minimum Alert Count",
+      "defaultOnCreate": true,
+      "documentedDefault": "3"
+    },
+    {
+      "name": "monitorDescriptionPattern",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Description Pattern"
+    },
+    {
+      "name": "monitorNamePattern",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Name Pattern"
+    },
+    {
+      "name": "monitorType",
+      "sqlType": "varchar",
+      "columnType": "Monitor Type",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Only match alerts from monitors of this type (for example, Network Device or Ping). Leave empty to match alerts from any monitor type. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Type"
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Name of this alert grouping rule",
+      "title": "Name"
+    },
+    {
+      "name": "priority",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "1",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Where this rule sits in the list. Rules are evaluated from the top of the list down, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
+      "title": "Priority",
+      "defaultOnCreate": true
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "reopenWindowMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Time window in minutes to reopen a recently resolved episode instead of creating a new one",
+      "title": "Reopen Window (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "resolveDelayMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "0",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Grace period in minutes before auto-resolving an episode after all alerts are resolved",
+      "title": "Resolve Delay (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "0"
+    },
+    {
+      "name": "suppressAlertNotifications",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, alerts grouped by this rule skip their own on-call policies, owner creation emails, and workspace chat posts so your team is notified on the episode instead of on every duplicate alert.",
+      "title": "Notify On Episode Only",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
+      "name": "timeWindowMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "60",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Rolling time window in minutes. Alerts are grouped if they arrive within this gap from the last alert.",
+      "title": "Time Window (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "60"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "alertLabels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleAlertLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Only group alerts that have at least one of these labels. Leave empty to match alerts regardless of alert labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Alert Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "alertSeverities",
+      "relationType": "many-to-many",
+      "targetTable": "AlertSeverity",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleAlertSeverity",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Only group alerts with these severities. Leave empty to match alerts of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Alert Severities",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "defaultAssignToTeam",
+      "relationType": "many-to-one",
+      "targetTable": "Team",
+      "joinColumn": "defaultAssignToTeamId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Kept for API compatibility: copied to the assignedToTeam of each episode this rule opens while the team belongs to the project. OneUptime does not show it anywhere; to make a team responsible for those episodes, use episodeOwnerTeams.",
+      "title": "Default Assign To Team",
+      "manyToOneRelationColumn": "defaultAssignToTeamId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "defaultAssignToUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "defaultAssignToUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "Kept for API compatibility: copied to the assignedToUser of each episode this rule opens while the user is a member of the project. OneUptime does not show it anywhere; to make someone responsible for those episodes, use episodeOwnerUsers.",
+      "title": "Default Assign To User",
+      "manyToOneRelationColumn": "defaultAssignToUserId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "episodeLabels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleEpisodeLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to automatically apply to episodes created by this rule.",
+      "title": "Episode Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "episodeOwnerTeams",
+      "relationType": "many-to-many",
+      "targetTable": "Team",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleEpisodeOwnerTeam",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Teams added as owners of every episode this rule opens, and notified like any owner. Each must be a team of the project.",
+      "title": "Episode Owner Teams",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "episodeOwnerUsers",
+      "relationType": "many-to-many",
+      "targetTable": "User",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleEpisodeOwnerUser",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Users added as owners of every episode this rule opens, and notified like any owner. Each must be a member of the project.",
+      "title": "Episode Owner Users",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "monitorLabels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleMonitorLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Only group alerts from monitors that have at least one of these labels. Leave empty to match alerts regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitor Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "monitors",
+      "relationType": "many-to-many",
+      "targetTable": "Monitor",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleMonitor",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Only group alerts from these monitors. Leave empty to match alerts from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+      "title": "Monitors",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "onCallDutyPolicies",
+      "relationType": "many-to-many",
+      "targetTable": "OnCallDutyPolicy",
+      "joinColumn": null,
+      "joinTable": "AlertGroupingRuleOnCallDutyPolicy",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of on-call policies to execute for episodes created by this rule.",
+      "title": "On-Call Policies",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "EditAlertGroupingRule"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "CreateAlertGroupingRule"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "AlertAdmin",
+          "AlertMember",
+          "AlertViewer",
+          "ReadAlertGroupingRule"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "defaultAssignToTeamId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "defaultAssignToUserId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "isEnabled"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "priority"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    }
+  ],
+  "tableDescription": "Configure rules for automatically grouping related alerts into episodes",
+  "listOrder": {
+    "column": "priority",
+    "descending": false,
+    "singular": "alert grouping rule",
+    "plural": "alert grouping rules",
+    "parent": "project"
+  },
+  "recordsInSentence": "alert grouping rules",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "criteria",
+    "emptiedLimits",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "priority",
+    "isEnabled",
+    "matchCriteria",
+    "monitors",
+    "alertSeverities",
+    "alertLabels",
+    "monitorLabels",
+    "alertTitlePattern",
+    "alertDescriptionPattern",
+    "monitorNamePattern",
+    "monitorDescriptionPattern",
+    "monitorType",
+    "groupByMonitor",
+    "groupBySeverity",
+    "groupByAlertTitle",
+    "groupByAlertLabels",
+    "groupByMonitorLabels",
+    "groupByConnectedServices",
+    "groupByAffectedResource",
+    "groupBySeriesFingerprint",
+    "enableTimeWindow",
+    "timeWindowMinutes",
+    "enableMinimumAlertCount",
+    "minimumAlertCount",
+    "groupByFields",
+    "episodeTitleTemplate",
+    "episodeDescriptionTemplate",
+    "enableResolveDelay",
+    "resolveDelayMinutes",
+    "enableReopenWindow",
+    "reopenWindowMinutes",
+    "enableInactivityTimeout",
+    "inactivityTimeoutMinutes",
+    "enableFlappingDetection",
+    "flappingAlertCountThreshold",
+    "flappingWindowMinutes",
+    "flappingCooldownMinutes",
+    "suppressAlertNotifications",
+    "onCallDutyPolicies",
+    "defaultAssignToUser",
+    "defaultAssignToUserId",
+    "defaultAssignToTeam",
+    "defaultAssignToTeamId",
+    "episodeLabels",
+    "episodeOwnerUsers",
+    "episodeOwnerTeams",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

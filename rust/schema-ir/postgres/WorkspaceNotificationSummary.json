@@ -1,0 +1,1546 @@
+{
+  "className": "WorkspaceNotificationSummary",
+  "sourceFile": "packages/Common/Models/DatabaseModels/WorkspaceNotificationSummary.ts",
+  "tableName": "WorkspaceNotificationSummary",
+  "singularName": "Workspace Notification Summary",
+  "pluralName": "Workspace Notification Summaries",
+  "crudApiPath": "/workspace-notification-summary",
+  "tenantColumn": "projectId",
+  "accessControlColumn": null,
+  "isMultiTenantQueryAllowed": false,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  },
+  "slugifyColumn": null,
+  "saveSlugToColumn": null,
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "Entity",
+    "Index",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectAdmin",
+      "ProjectOwner",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateWorkspaceNotificationSummary"
+    ],
+    "read": [
+      "ProjectAdmin",
+      "ProjectOwner",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadWorkspaceNotificationSummary"
+    ],
+    "update": [
+      "ProjectAdmin",
+      "ProjectOwner",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditWorkspaceNotificationSummary"
+    ],
+    "delete": [
+      "ProjectAdmin",
+      "ProjectOwner",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteWorkspaceNotificationSummary"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": true,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "channelNames",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "List of channel names to post the summary to",
+      "title": "Channel Names"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of the Summary Rule",
+      "title": "Summary Description"
+    },
+    {
+      "name": "filterCondition",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How to combine filters - Any or All",
+      "title": "Filter Condition",
+      "allowedValues": [
+        "All",
+        "Any"
+      ]
+    },
+    {
+      "name": "filters",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Which records the summary includes: those that match its conditions, or every one when it has none. A condition has checkOn, the field it checks, conditionType, how it compares, and value, what with. The fields by summaryType: Incident (Incident Title, Incident Description, Incident Severity, Incident State, Incident Labels, Incident Owner, Monitor Labels, Monitors), Alert (Alert Title, Alert Description, Alert Severity, Alert State, Alert Labels, Alert Owner, Monitor Labels, Monitors), Incident Episode (Incident Episode Title, Incident Episode Description, Incident Episode Severity, Incident Episode State, Incident Episode Labels, Incident Episode Owner) and Alert Episode (Alert Episode Title, Alert Episode Description, Alert Episode Severity, Alert Episode State, Alert Episode Labels, Alert Episode Owner). Titles and descriptions compare with a text, by Equal To, Not Equal To, Contains, Not Contains, Starts With or Ends With. Every other field compares with a list of IDs of this project's records, of people and teams for an owner, by Contains Any or Not Contains, and labels and monitors also by Contains All.",
+      "title": "Filters"
+    },
+    {
+      "name": "isEnabled",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this summary rule enabled?",
+      "title": "Enabled"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "lastSentAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the last summary was sent",
+      "title": "Last Sent At",
+      "volatile": true
+    },
+    {
+      "name": "name",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Name of the Summary Rule",
+      "title": "Summary Name"
+    },
+    {
+      "name": "nextSendAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": "always",
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the next summary should be sent",
+      "title": "Next Send At",
+      "volatile": true
+    },
+    {
+      "name": "numberOfDaysOfData",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "7",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How many days of data to include in the summary",
+      "title": "Number of Days of Data"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "recurringInterval",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often should the summary be sent?",
+      "title": "Recurring Interval"
+    },
+    {
+      "name": "sendFirstReportAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When should the first summary report be sent? Subsequent reports will follow the recurring interval from this date.",
+      "title": "Send First Report At"
+    },
+    {
+      "name": "summaryItems",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Checklist of items to include in the summary",
+      "title": "Summary Items"
+    },
+    {
+      "name": "summaryType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Type of summary - Incident, Alert, Incident Episode, or Alert Episode",
+      "title": "Summary Type",
+      "allowedValues": [
+        "Incident",
+        "Alert",
+        "Incident Episode",
+        "Alert Episode"
+      ]
+    },
+    {
+      "name": "teamName",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The team the summary's channels are in: for Microsoft Teams, the team's id as picked from the connection's teams (a team's name, as summaries saved before held it, is matched too) - empty for the connection's only team; for Mattermost, the team's id - empty to look in the default team first, then in the bot's other teams. Not used for Slack.",
+      "title": "Team Name"
+    },
+    {
+      "name": "timezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The IANA time zone the summary's schedule is read in, such as Europe/Berlin or America/New_York. The summary goes out at the same time of day there all year, also after the clocks change for daylight saving time. Left out when the summary is created, it is the time zone in the creator's profile, or UTC when no person creates it (an API key or a workflow). A summary without one is read in UTC.",
+      "title": "Timezone",
+      "example": "Europe/Berlin"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    },
+    {
+      "name": "workspaceType",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "EditWorkspaceNotificationSummary"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Type of Workspace - Slack, Microsoft Teams, etc.",
+      "title": "Workspace Type",
+      "allowedValues": [
+        "Slack",
+        "MicrosoftTeams",
+        "Mattermost",
+        "Matrix"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateWorkspaceNotificationSummary"
+        ],
+        "read": [
+          "ProjectAdmin",
+          "ProjectOwner",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadWorkspaceNotificationSummary"
+        ],
+        "update": []
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "nextSendAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_WORKSPACENOTIFICATIONSUMMARY_PROJECT_NAME_KEY",
+      "columns": [
+        "projectId",
+        "name"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "Recurring summary reports for incidents and alerts sent to Slack or Microsoft Teams",
+  "recordsInSentence": "workspace notification summaries",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "name",
+    "description",
+    "workspaceType",
+    "summaryType",
+    "recurringInterval",
+    "numberOfDaysOfData",
+    "sendFirstReportAt",
+    "timezone",
+    "channelNames",
+    "teamName",
+    "summaryItems",
+    "filters",
+    "filterCondition",
+    "nextSendAt",
+    "lastSentAt",
+    "isEnabled",
+    "createdByUser",
+    "createdByUserId"
+  ]
+}

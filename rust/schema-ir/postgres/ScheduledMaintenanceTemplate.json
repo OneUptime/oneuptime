@@ -1,0 +1,2450 @@
+{
+  "className": "ScheduledMaintenanceTemplate",
+  "sourceFile": "packages/Common/Models/DatabaseModels/ScheduledMaintenanceTemplate.ts",
+  "tableName": "ScheduledMaintenanceTemplate",
+  "singularName": "Scheduled Maintenance Template",
+  "pluralName": "Scheduled Maintenance Templates",
+  "crudApiPath": "/scheduled-maintenance-template",
+  "tenantColumn": "projectId",
+  "accessControlColumn": "labels",
+  "isMultiTenantQueryAllowed": true,
+  "allowUserQueryWithoutTenant": false,
+  "allowAccessIfSubscriptionIsUnpaid": false,
+  "hasTimeOrderedIds": false,
+  "isOperationalResource": false,
+  "requiresEnterprise": false,
+  "enableDocumentation": true,
+  "isMasterAdminApiDocs": false,
+  "enableMcp": false,
+  "enableAuditLog": true,
+  "enableWorkflow": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+  },
+  "slugifyColumn": "templateName",
+  "saveSlugToColumn": "slug",
+  "displayNameColumn": null,
+  "canAccessIfCanReadOn": null,
+  "currentUserCanAccessColumnBy": null,
+  "uniqueColumnsTogether": [],
+  "decorators": [
+    "AccessControlColumn",
+    "CrudApiEndpoint",
+    "EnableDocumentation",
+    "EnableWorkflow",
+    "Entity",
+    "Index",
+    "MultiTenentQueryAllowed",
+    "SlugifyColumn",
+    "TableAccessControl",
+    "TableBillingAccessControl",
+    "TableMetadata",
+    "TenantColumn"
+  ],
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "ScheduledMaintenanceAdmin",
+      "ScheduledMaintenanceMember",
+      "CreateScheduledMaintenanceTemplate"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "ScheduledMaintenanceAdmin",
+      "ScheduledMaintenanceMember",
+      "ScheduledMaintenanceViewer",
+      "ReadScheduledMaintenanceTemplate"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "ScheduledMaintenanceAdmin",
+      "ScheduledMaintenanceMember",
+      "EditScheduledMaintenanceTemplate"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "ScheduledMaintenanceAdmin",
+      "ScheduledMaintenanceMember",
+      "DeleteScheduledMaintenanceTemplate"
+    ]
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "primaryKeys": [
+    "_id"
+  ],
+  "columns": [
+    {
+      "name": "_id",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": true,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "ID of this object",
+      "title": "ID"
+    },
+    {
+      "name": "changeMonitorStatusToId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Relation to Monitor Status Object ID. All monitors connected to this incident will be changed to this status when the event is ongoing.",
+      "title": "Change Monitor Status To ID"
+    },
+    {
+      "name": "createdAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was created.",
+      "title": "Created At"
+    },
+    {
+      "name": "createdByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+      "title": "Created By Actor ID"
+    },
+    {
+      "name": "createdByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+      "title": "Created By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "ApiKey"
+    },
+    {
+      "name": "createdByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "User ID who created this object (if this object was created by a User)",
+      "title": "Created by User ID"
+    },
+    {
+      "name": "customFields",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Custom Fields on this resource.",
+      "title": "Custom Fields"
+    },
+    {
+      "name": "deletedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was deleted.",
+      "title": "Deleted At"
+    },
+    {
+      "name": "description",
+      "sqlType": "text",
+      "columnType": "Markdown",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of this scheduled event that will show up on Status Page. This is a markdown field.",
+      "title": "Description"
+    },
+    {
+      "name": "firstEventEndsAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When does the first event end?",
+      "title": "First Event Ends At"
+    },
+    {
+      "name": "firstEventScheduledAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When would you like to schedule the first event?",
+      "title": "Schedule First Event At"
+    },
+    {
+      "name": "firstEventStartsAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When does the first event start?",
+      "title": "First Event Start At"
+    },
+    {
+      "name": "isRecurringEvent",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Is this a recurring event?",
+      "title": "Is Recurring Event"
+    },
+    {
+      "name": "lastModifiedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+      "title": "Last Modified At"
+    },
+    {
+      "name": "lastModifiedByActorId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+      "title": "Last Modified By Actor ID"
+    },
+    {
+      "name": "lastModifiedByActorType",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+      "title": "Last Modified By Actor Type",
+      "allowedValues": [
+        "User",
+        "ApiKey",
+        "Workflow",
+        "McpClient",
+        "MasterAdmin",
+        "System"
+      ],
+      "example": "User"
+    },
+    {
+      "name": "lastModifiedByUserId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User ID"
+    },
+    {
+      "name": "projectId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of your OneUptime Project in which this object belongs",
+      "title": "Project ID"
+    },
+    {
+      "name": "recurringInterval",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How often should this event recur?",
+      "title": "Recurring Interval"
+    },
+    {
+      "name": "scheduleNextEventAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When is the next event scheduled?",
+      "title": "Schedule Next Event At",
+      "volatile": true
+    },
+    {
+      "name": "sendSubscriberNotificationsOnBeforeTheEvent",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified before the event?",
+      "title": "Subscriber notifications before the event"
+    },
+    {
+      "name": "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified about this event creation?",
+      "title": "Should subscribers be notified when event is created?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified about this event event is changed to ended?",
+      "title": "Should subscribers be notified when event is changed to ended?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Should subscribers be notified about this event event is changed to ongoing?",
+      "title": "Should subscribers be notified when event is changed to ongoing?",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
+      "name": "slug",
+      "sqlType": "varchar",
+      "columnType": "Slug",
+      "nullable": false,
+      "primary": false,
+      "unique": true,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Friendly globally unique name for your object",
+      "title": "Slug"
+    },
+    {
+      "name": "templateDescription",
+      "sqlType": "varchar",
+      "columnType": "Long Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "500",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Description of the Scheduled Maintenance Template",
+      "title": "Template Description",
+      "example": "Use this template for scheduled database upgrades and migrations. Includes pre-maintenance notifications, maintenance window updates, and post-maintenance completion notifications."
+    },
+    {
+      "name": "templateName",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Name of the Scheduled Maintenance Template",
+      "title": "Name",
+      "example": "Database Upgrade Template"
+    },
+    {
+      "name": "timezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": "UTC",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The IANA time zone the recurring schedule is read in, such as Europe/Berlin or America/New_York. Every event keeps the first event's time of day there, also after the clocks change for daylight saving time, and a monthly event keeps its day of the month. Left out when the template is created, it is the time zone in the creator's profile, or UTC when no person creates it (an API key or a workflow). Templates created before templates had a time zone are read in UTC.",
+      "title": "Timezone",
+      "example": "Europe/Berlin"
+    },
+    {
+      "name": "title",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Title of this scheduled event.",
+      "title": "Title",
+      "example": "Scheduled Database Maintenance - PostgreSQL Upgrade"
+    },
+    {
+      "name": "updatedAt",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Date and Time when the object was updated.",
+      "title": "Updated At",
+      "volatile": true
+    },
+    {
+      "name": "version",
+      "sqlType": "int4",
+      "columnType": "Number",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": true,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": null,
+      "billingAccessControl": null,
+      "description": "Object version",
+      "title": "Version",
+      "hideColumnInDocumentation": true
+    }
+  ],
+  "relations": [
+    {
+      "propertyName": "cephClusters",
+      "relationType": "many-to-many",
+      "targetTable": "CephCluster",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateCephCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Ceph clusters to pre-populate on maintenance events created from this template.",
+      "title": "Ceph Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "changeMonitorStatusTo",
+      "relationType": "many-to-one",
+      "targetTable": "MonitorStatus",
+      "joinColumn": "changeMonitorStatusToId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to Monitor Status Object. All monitors connected to this event will be changed to this status when the event is ongoing.",
+      "title": "Change Monitor Status To",
+      "manyToOneRelationColumn": "changeMonitorStatusToId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "cloudResources",
+      "relationType": "many-to-many",
+      "targetTable": "CloudResource",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateCloudResource",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of cloud resources to pre-populate on maintenance events created from this template.",
+      "title": "Cloud Resources",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "createdByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "createdByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to User who created this object (if this object was created by a User)",
+      "title": "Created by User",
+      "manyToOneRelationColumn": "createdByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "databaseServers",
+      "relationType": "many-to-many",
+      "targetTable": "DatabaseServer",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateDatabaseServer",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of databases to pre-populate on maintenance events created from this template.",
+      "title": "Databases",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerHosts",
+      "relationType": "many-to-many",
+      "targetTable": "DockerHost",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateDockerHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Docker hosts to pre-populate on maintenance events created from this template.",
+      "title": "Docker Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "dockerSwarmClusters",
+      "relationType": "many-to-many",
+      "targetTable": "DockerSwarmCluster",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateDockerSwarmCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Docker Swarm clusters to pre-populate on maintenance events created from this template.",
+      "title": "Docker Swarm Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "hosts",
+      "relationType": "many-to-many",
+      "targetTable": "Host",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of hosts to pre-populate on maintenance events created from this template.",
+      "title": "Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "iotFleets",
+      "relationType": "many-to-many",
+      "targetTable": "IoTFleet",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateIoTFleet",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of IoT fleets to pre-populate on maintenance events created from this template.",
+      "title": "IoT Fleets",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "kubernetesClusters",
+      "relationType": "many-to-many",
+      "targetTable": "KubernetesCluster",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateKubernetesCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Kubernetes clusters to pre-populate on maintenance events created from this template.",
+      "title": "Kubernetes Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "labels",
+      "relationType": "many-to-many",
+      "targetTable": "Label",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateLabel",
+      "nullable": true,
+      "onDelete": null,
+      "description": "Labels to group and filter by.",
+      "title": "Labels",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "lastModifiedByUser",
+      "relationType": "many-to-one",
+      "targetTable": "User",
+      "joinColumn": "lastModifiedByUserId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": null,
+      "description": "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+      "title": "Last Modified by User",
+      "manyToOneRelationColumn": "lastModifiedByUserId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "monitors",
+      "relationType": "many-to-many",
+      "targetTable": "Monitor",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateMonitor",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of monitors attached to this event",
+      "title": "Monitors",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "networkSites",
+      "relationType": "many-to-many",
+      "targetTable": "NetworkSite",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateNetworkSite",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of network sites to pre-populate on maintenance events created from this template. Their descendants are covered too.",
+      "title": "Network Sites",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "openStackClouds",
+      "relationType": "many-to-many",
+      "targetTable": "OpenStackCloud",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateOpenStackCloud",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of OpenStack clouds to pre-populate on maintenance events created from this template.",
+      "title": "OpenStack Clouds",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "podmanHosts",
+      "relationType": "many-to-many",
+      "targetTable": "PodmanHost",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplatePodmanHost",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Podman hosts to pre-populate on maintenance events created from this template.",
+      "title": "Podman Hosts",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "project",
+      "relationType": "many-to-one",
+      "targetTable": "Project",
+      "joinColumn": "projectId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "Relation to Project Resource in which this object belongs",
+      "title": "Project",
+      "manyToOneRelationColumn": "projectId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "proxmoxClusters",
+      "relationType": "many-to-many",
+      "targetTable": "ProxmoxCluster",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateProxmoxCluster",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of Proxmox clusters to pre-populate on maintenance events created from this template.",
+      "title": "Proxmox Clusters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "services",
+      "relationType": "many-to-many",
+      "targetTable": "Service",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateService",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of services to pre-populate on maintenance events created from this template.",
+      "title": "Services",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "statusPages",
+      "relationType": "many-to-many",
+      "targetTable": "StatusPage",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateStatusPage",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of status pages to show this event on",
+      "title": "Status Pages",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "storageArrays",
+      "relationType": "many-to-many",
+      "targetTable": "StorageArray",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateStorageArray",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of storage arrays to pre-populate on maintenance events created from this template.",
+      "title": "Storage Arrays",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "vmwareVCenters",
+      "relationType": "many-to-many",
+      "targetTable": "VMwareVCenter",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateVMwareVCenter",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of vCenters to pre-populate on maintenance events created from this template.",
+      "title": "vCenters",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    },
+    {
+      "propertyName": "xcpNgPools",
+      "relationType": "many-to-many",
+      "targetTable": "XcpNgPool",
+      "joinColumn": null,
+      "joinTable": "ScheduledMaintenanceTemplateXcpNgPool",
+      "nullable": true,
+      "onDelete": null,
+      "description": "List of XCP-ng pools to pre-populate on maintenance events created from this template.",
+      "title": "XCP-ng Pools",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "CreateScheduledMaintenanceTemplate"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "ScheduledMaintenanceViewer",
+          "ReadScheduledMaintenanceTemplate"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "ScheduledMaintenanceAdmin",
+          "ScheduledMaintenanceMember",
+          "EditScheduledMaintenanceTemplate"
+        ]
+      }
+    }
+  ],
+  "indexes": [
+    {
+      "name": null,
+      "columns": [
+        "changeMonitorStatusToId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectId"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "scheduleNextEventAt"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "title"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": true
+    },
+    {
+      "name": "IDX_SCHEDULEDMAINTENANCETEMPLATE_PROJECT_NAME_KEY",
+      "columns": [
+        "projectId",
+        "templateName"
+      ],
+      "unique": false,
+      "whereClause": null,
+      "synchronize": false
+    }
+  ],
+  "tableDescription": "Manage scheduled maintenance templates for your project",
+  "recordsInSentence": "scheduled maintenance templates",
+  "fieldOrder": [
+    "_id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUser",
+    "lastModifiedByUserId",
+    "project",
+    "projectId",
+    "templateName",
+    "templateDescription",
+    "title",
+    "description",
+    "slug",
+    "createdByUser",
+    "createdByUserId",
+    "monitors",
+    "hosts",
+    "kubernetesClusters",
+    "dockerHosts",
+    "podmanHosts",
+    "proxmoxClusters",
+    "xcpNgPools",
+    "openStackClouds",
+    "vmwareVCenters",
+    "iotFleets",
+    "networkSites",
+    "dockerSwarmClusters",
+    "cephClusters",
+    "storageArrays",
+    "databaseServers",
+    "cloudResources",
+    "services",
+    "statusPages",
+    "labels",
+    "changeMonitorStatusTo",
+    "changeMonitorStatusToId",
+    "firstEventScheduledAt",
+    "firstEventStartsAt",
+    "firstEventEndsAt",
+    "recurringInterval",
+    "timezone",
+    "isRecurringEvent",
+    "scheduleNextEventAt",
+    "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
+    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing",
+    "shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded",
+    "customFields",
+    "sendSubscriberNotificationsOnBeforeTheEvent"
+  ]
+}

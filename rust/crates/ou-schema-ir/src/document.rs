@@ -1,11 +1,11 @@
 //! Canonical editable Schema IR document model, deterministic JSON/gzip serialization,
-//! SHA-256 fingerprinting, and directory unpack/pack helpers (`#13762`).
+//! SHA-256 fingerprinting, and directory unpack/pack helpers (`#13762`, `#21826`).
 //!
-//! `rust/schema-ir/schema-ir.json.gz` is the single source of truth for all PostgreSQL
-//! (`DatabaseModels`) and ClickHouse (`AnalyticsModels`) schemas. This module lets tools and
-//! maintainers unpack it into human-editable per-model JSON files, edit models or fields directly,
-//! validate every invariant (`crate::validate`), and pack it back into a deterministic gzip with
-//! recomputed counts and SHA-256 without Node or TypeORM.
+//! `rust/schema-ir/` (`manifest.json`, `permission-titles.json`, `postgres/<ClassName>.json`,
+//! and `clickhouse/<ClassName>.json`) is the single source of truth for all PostgreSQL
+//! (`DatabaseModels`) and ClickHouse (`AnalyticsModels`) schemas. Models are kept as readable,
+//! line-oriented JSON files so pull requests show schema changes directly in text diffs and can
+//! merge without binary conflicts.
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -21,11 +21,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// Default relative path of the canonical gzipped Schema IR from the repository root.
-pub const DEFAULT_SCHEMA_IR_REL_PATH: &str = "rust/schema-ir/schema-ir.json.gz";
+/// Default relative path of the canonical per-model Schema IR directory from the repository root.
+pub const DEFAULT_SCHEMA_IR_REL_PATH: &str = "rust/schema-ir";
 
 /// Default relative directory for unpacked per-model Schema IR JSON files.
-pub const DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR: &str = "rust/schema-ir/unpacked";
+pub const DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR: &str = "rust/schema-ir";
 
 /// Current canonical Schema IR format version.
 pub const CANONICAL_SCHEMA_VERSION: u32 = 1;
@@ -589,7 +589,7 @@ pub struct SchemaIrChModel {
     pub materialized_views: Vec<String>,
 }
 
-/// Complete canonical Schema IR document (`rust/schema-ir/schema-ir.json.gz`).
+/// Complete canonical Schema IR document (`rust/schema-ir/`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SchemaIrDocument {
@@ -612,19 +612,28 @@ pub struct SchemaIrDocument {
     pub permission_titles: BTreeMap<String, String>,
 }
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
 /// Lightweight manifest written beside unpacked per-model JSON files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnpackedSchemaManifest {
     /// Format version.
     pub schema_version: u32,
-    /// Canonical SHA-256 of the unpacked model set.
+    /// Optional SHA-256 of the unpacked model set (omitted in committed `manifest.json` so
+    /// unrelated model edits never conflict on one shared hash line).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
-    /// Count of PostgreSQL model files under `postgres/`.
+    /// Optional count of PostgreSQL model files under `postgres/`.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub postgres_count: usize,
-    /// Count of ClickHouse model files under `clickhouse/`.
+    /// Optional count of ClickHouse model files under `clickhouse/`.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub clickhouse_count: usize,
-    /// Count of exported ClickHouse models.
+    /// Optional count of exported ClickHouse models.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub clickhouse_exported_count: usize,
 }
 
@@ -686,10 +695,13 @@ fn canonicalize_field_order(model: &mut SchemaIrPgModel) {
 }
 
 impl SchemaIrDocument {
-    /// Reads a Schema IR document from either a `.json.gz` gzip file or a plain `.json` file.
+    /// Reads a Schema IR document from an unpacked directory (`rust/schema-ir/`), a `.json.gz`
+    /// gzip file, or a plain `.json` file.
     pub fn from_path(path: &Path) -> Result<Self, SchemaIrError> {
         refuse_symlink(path)?;
-        if path
+        if path.is_dir() {
+            Self::pack_from_directory(path)
+        } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"))
         {
@@ -725,7 +737,10 @@ impl SchemaIrDocument {
             clickhouse_models: &self.clickhouse_models,
             permission_titles: &self.permission_titles,
         };
-        let compact = serde_json::to_string(&body).map_err(json_err(Path::new("<sha256-body>")))?;
+        let canonical =
+            serde_json::to_value(&body).map_err(json_err(Path::new("<sha256-body>")))?;
+        let compact =
+            serde_json::to_string(&canonical).map_err(json_err(Path::new("<sha256-body>")))?;
         let digest = Sha256::digest(compact.as_bytes());
         Ok(hex::encode(digest))
     }
@@ -921,14 +936,10 @@ impl SchemaIrDocument {
 
         let manifest = UnpackedSchemaManifest {
             schema_version: self.schema_version,
-            sha256: self.sha256.clone(),
-            postgres_count: self.postgres_models.len(),
-            clickhouse_count: self.clickhouse_models.len(),
-            clickhouse_exported_count: self
-                .clickhouse_models
-                .iter()
-                .filter(|m| m.is_exported)
-                .count(),
+            sha256: String::new(),
+            postgres_count: 0,
+            clickhouse_count: 0,
+            clickhouse_exported_count: 0,
         };
         let manifest_path = dir.join("manifest.json");
         refuse_symlink(&manifest_path)?;

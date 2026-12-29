@@ -1,0 +1,244 @@
+{
+  "className": "MonitorLog",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/MonitorLog.ts",
+  "tableName": "MonitorLogV4",
+  "singularName": "Monitor Log",
+  "pluralName": "Monitor Logs",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/monitor-log",
+  "partitionKey": "toYYYYMMDD(time)",
+  "primaryKeys": [
+    "projectId",
+    "monitorId",
+    "time"
+  ],
+  "sortKeys": [
+    "projectId",
+    "monitorId",
+    "time"
+  ],
+  "shardingKey": "cityHash64(monitorId)",
+  "defaultSortColumn": "time",
+  "ttlExpression": "retentionDate DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": true,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "CreateProjectMonitor"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "MonitorAdmin",
+      "MonitorMember",
+      "MonitorViewer",
+      "ReadProjectMonitor"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "EditProjectMonitor"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "MonitorAdmin",
+      "MonitorMember",
+      "DeleteProjectMonitor"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "monitorId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "title": "Monitor ID",
+      "description": "ID of the monitor which this logs belongs to"
+    },
+    {
+      "key": "time",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "title": "Time",
+      "description": "When was the log created?"
+    },
+    {
+      "key": "logBody",
+      "columnType": "JSON",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":3}",
+      "defaultExpression": null,
+      "documentedDefault": "{}",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "MonitorAdmin",
+          "MonitorMember",
+          "CreateProjectMonitor"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "MonitorAdmin",
+          "MonitorMember",
+          "MonitorViewer",
+          "ReadProjectMonitor"
+        ],
+        "update": []
+      },
+      "title": "Log Body",
+      "description": "The body of the log"
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion: when the row was written (createdAt) plus the installation's monitor log retention. Set by the server, on ingest and on create."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

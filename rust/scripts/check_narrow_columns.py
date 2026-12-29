@@ -7,7 +7,7 @@ statement in the code reads as the server, so an answer made of it has to ask fo
 permission: the table's says too little.
 
 This check takes the columns that some readers of their table may not read from the schema
-(`rust/schema-ir/schema-ir.json.gz`), finds the statements of production Rust code that hand one
+(`rust/schema-ir/`), finds the statements of production Rust code that hand one
 out, and fails for a place that `READ_AS_THE_SERVER` does not name with why nobody is told more
 than they may read.
 
@@ -37,7 +37,7 @@ from check_rust_hygiene import (
     strip_rust_comments_and_literals,
 )
 
-SCHEMA = "rust/schema-ir/schema-ir.json.gz"
+SCHEMA = "rust/schema-ir"
 
 # Tables whose settings the server reads all over to decide something: whether a product is on,
 # what a plan holds, whether somebody is blocked.
@@ -249,8 +249,15 @@ class Schema(NamedTuple):
 
 
 def read_schema(path: pathlib.Path) -> Schema:
-    with gzip.open(path, "rt", encoding="utf-8") as file:
-        models = json.load(file)["postgresModels"]
+    if path.is_dir():
+        pg_dir = path / "postgres"
+        models = [
+            json.loads(model_file.read_text(encoding="utf-8"))
+            for model_file in sorted(pg_dir.glob("*.json"))
+        ]
+    else:
+        with gzip.open(path, "rt", encoding="utf-8") as file:
+            models = json.load(file)["postgresModels"]
     narrow: Dict[str, List[str]] = {}
     for model in models:
         table = model["tableName"]

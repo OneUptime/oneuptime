@@ -1,0 +1,922 @@
+{
+  "className": "NetworkFlow",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/NetworkFlow.ts",
+  "tableName": "NetworkFlowV1",
+  "singularName": "Network Flow",
+  "pluralName": "Network Flows",
+  "tableEngine": "MergeTree",
+  "crudApiPath": "/network-flow",
+  "partitionKey": "toYYYYMMDD(flowStartAt)",
+  "primaryKeys": [
+    "projectId",
+    "networkDeviceId",
+    "flowStartAt"
+  ],
+  "sortKeys": [
+    "projectId",
+    "networkDeviceId",
+    "flowStartAt"
+  ],
+  "shardingKey": "cityHash64(projectId, networkDeviceId, flowStartAt)",
+  "defaultSortColumn": "flowStartAt",
+  "ttlExpression": "toStartOfDay(toDateTime(ingestedAt) + INTERVAL 30 DAY + toIntervalSecond(least(greatest(dateDiff('second', ingestedAt, flowStartAt), 0), 86400))) + INTERVAL 1 DAY DELETE",
+  "tableSettings": "non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "CreateNetworkDevice",
+      "NetworkAdmin",
+      "NetworkMember"
+    ],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "Viewer",
+      "SettingsAdmin",
+      "SettingsMember",
+      "SettingsViewer",
+      "ReadNetworkDevice",
+      "NetworkAdmin",
+      "NetworkMember",
+      "NetworkViewer"
+    ],
+    "update": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "EditNetworkDevice",
+      "NetworkAdmin",
+      "NetworkMember"
+    ],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "ProjectMember",
+      "SettingsAdmin",
+      "SettingsMember",
+      "DeleteNetworkDevice",
+      "NetworkAdmin",
+      "NetworkMember"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "networkDeviceId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Network Device ID",
+      "description": "ID of the NetworkDevice that exported this flow (matched from the exporter's address on ingest), or the project's ID when the exporter is not a device of the project yet"
+    },
+    {
+      "key": "exporterIp",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Exporter IP",
+      "description": "Address of the router or switch that observed the flow: the sFlow agent address, or the address an IPFIX or NetFlow v9 exporter gives for itself, else the source address of the export datagram"
+    },
+    {
+      "key": "srcIp",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_src_ip",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Source IP",
+      "description": "Source IP address of the flow's traffic"
+    },
+    {
+      "key": "dstIp",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": "idx_dst_ip",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Destination IP",
+      "description": "Destination IP address of the flow's traffic"
+    },
+    {
+      "key": "srcPort",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Source Port",
+      "description": "TCP/UDP source port; 0 when the protocol has none, and on the client side of a conversation with a service (the probe folds a client's ephemeral port into 0)"
+    },
+    {
+      "key": "dstPort",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Destination Port",
+      "description": "TCP/UDP destination port; 0 when the protocol has none, and on the client side of a conversation with a service"
+    },
+    {
+      "key": "protocol",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Protocol",
+      "description": "IP protocol number (6 = TCP, 17 = UDP, 1 = ICMP, ...)"
+    },
+    {
+      "key": "inputInterfaceIndex",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Input Interface Index",
+      "description": "SNMP ifIndex of the interface the flow entered through (0 when unknown)"
+    },
+    {
+      "key": "outputInterfaceIndex",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Output Interface Index",
+      "description": "SNMP ifIndex of the interface the flow left through (0 when unknown)"
+    },
+    {
+      "key": "octets",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Octets",
+      "description": "Bytes in the flow - an estimate of the real traffic: what the device reported, multiplied by its sampling rate"
+    },
+    {
+      "key": "packets",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"T64\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Packets",
+      "description": "Packets in the flow - an estimate of the real traffic: what the device reported, multiplied by its sampling rate"
+    },
+    {
+      "key": "flowStartAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Flow Start",
+      "description": "Wall-clock time the flow started"
+    },
+    {
+      "key": "flowEndAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Flow End",
+      "description": "Wall-clock time the flow ended"
+    },
+    {
+      "key": "ingestedAt",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": "idx_ingested_at",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Ingested At",
+      "description": "When the server ingested this flow record"
+    },
+    {
+      "key": "flowFormat",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Flow Format",
+      "description": "The export format the device used: NetFlow v5, NetFlow v9, IPFIX or sFlow (empty on rows from probes older than IPFIX and sFlow support)"
+    },
+    {
+      "key": "samplingRate",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Sampling Rate",
+      "description": "The device counted one packet in this many (1: every packet). Octets and Packets are already multiplied by it."
+    },
+    {
+      "key": "flowCount",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Flow Count",
+      "description": "How many flow records the device sent for this conversation that the probe summed into this row (records of the same conversation arriving within seconds of each other)"
+    },
+    {
+      "key": "probeId",
+      "columnType": "Object ID",
+      "clickhouseType": "Nullable(String)",
+      "required": false,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Probe ID",
+      "description": "ID of the probe whose flow collector received this flow (empty on rows stored before it was recorded)"
+    },
+    {
+      "key": "srcName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Source Name",
+      "description": "DNS name of the source address when the probe forwarded the flow, if it points back to the address (empty when none)"
+    },
+    {
+      "key": "dstName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "SettingsAdmin",
+          "SettingsMember",
+          "CreateNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "SettingsAdmin",
+          "SettingsMember",
+          "SettingsViewer",
+          "ReadNetworkDevice",
+          "NetworkAdmin",
+          "NetworkMember",
+          "NetworkViewer"
+        ],
+        "update": []
+      },
+      "title": "Destination Name",
+      "description": "DNS name of the destination address when the probe forwarded the flow, if it points back to the address (empty when none)"
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

@@ -1,0 +1,185 @@
+{
+  "className": "ScrubRuleValueCount",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/ScrubRuleValueCount.ts",
+  "tableName": "ScrubRuleValueCountV1",
+  "singularName": "Scrub Rule Value Count",
+  "pluralName": "Scrub Rule Value Counts",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMM(hour)",
+  "primaryKeys": [
+    "projectId",
+    "scrubRuleId",
+    "hour"
+  ],
+  "sortKeys": [
+    "projectId",
+    "scrubRuleId",
+    "hour",
+    "signal",
+    "serviceId",
+    "serviceVersion"
+  ],
+  "shardingKey": null,
+  "defaultSortColumn": "hour",
+  "ttlExpression": "hour + INTERVAL 90 DAY DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": false,
+  "tableAccessControl": {
+    "create": [],
+    "read": [],
+    "update": [],
+    "delete": []
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "The project whose scrub rule changed the values."
+    },
+    {
+      "key": "scrubRuleId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Scrub Rule ID",
+      "description": "The log or trace scrub rule that changed the values."
+    },
+    {
+      "key": "signal",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Signal",
+      "description": "The kind of record: \"log\" or \"trace\"."
+    },
+    {
+      "key": "serviceId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Service ID",
+      "description": "The service the records were sent under (their primaryEntityId), in lower case; empty for records stored under none."
+    },
+    {
+      "key": "serviceVersion",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Service Version",
+      "description": "The records' service.version, as their resource sent it; empty when it sent none."
+    },
+    {
+      "key": "hour",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Hour",
+      "description": "The start of the hour the values were changed in. Drives the table's 90-day TTL."
+    },
+    {
+      "key": "valueCount",
+      "columnType": "UInt64",
+      "clickhouseType": "SimpleAggregateFunction(sum, UInt64)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Value Count",
+      "description": "How many values the rule changed. SimpleAggregateFunction(sum), so merged rows add up."
+    },
+    {
+      "key": "lastChangedAt",
+      "columnType": "Date",
+      "clickhouseType": "SimpleAggregateFunction(max, DateTime)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "title": "Last Changed At",
+      "description": "The last time in the hour the rule changed a value. SimpleAggregateFunction(max), so merged rows keep the latest."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

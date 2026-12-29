@@ -266,8 +266,8 @@ fn rule(relation: &str, fk: &str, parent: &str) -> Option<ParentAccessRule> {
 #[test]
 fn the_user_a_row_belongs_to_is_the_column_its_node_model_names(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
-    let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
+    let doc = SchemaIrDocument::from_path(&ir_path)?;
 
     let mut declared_count = 0usize;
     for model in &doc.postgres_models {
@@ -316,8 +316,8 @@ fn the_user_a_row_belongs_to_is_the_column_its_node_model_names(
 
 #[test]
 fn parent_rules_are_the_ones_the_node_models_declare() -> Result<(), Box<dyn std::error::Error>> {
-    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
-    let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
+    let doc = SchemaIrDocument::from_path(&ir_path)?;
 
     let mut single_parent_count = 0usize;
     let mut multi_parent_count = 0usize;
@@ -466,8 +466,8 @@ fn owner_only_columns_account_for_every_project_scoped_user_table() {
 #[test]
 fn billing_plan_gate_registry_matches_schema_ir_and_scim_scale_access(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
-    let doc = SchemaIrDocument::from_gzip_path(&ir_path)?;
+    let ir_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
+    let doc = SchemaIrDocument::from_path(&ir_path)?;
     let registry = BillingPlanGateRegistry::default();
 
     let parse_opt = |raw: Option<&str>| -> Option<PlanType> { raw.and_then(PlanType::parse) };

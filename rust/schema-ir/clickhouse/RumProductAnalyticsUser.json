@@ -1,0 +1,282 @@
+{
+  "className": "RumProductAnalyticsUser",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/RumProductAnalyticsUser.ts",
+  "tableName": "RumProductAnalyticsUserV1",
+  "singularName": "Product Analytics User",
+  "pluralName": "Product Analytics Users",
+  "tableEngine": "AggregatingMergeTree",
+  "crudApiPath": null,
+  "partitionKey": "toYYYYMM(month)",
+  "primaryKeys": [
+    "projectId",
+    "rumApplicationId",
+    "personKey",
+    "month"
+  ],
+  "sortKeys": [
+    "projectId",
+    "rumApplicationId",
+    "personKey",
+    "month"
+  ],
+  "shardingKey": "cityHash64(projectId, personKey)",
+  "defaultSortColumn": "month",
+  "ttlExpression": "month + INTERVAL 25 MONTH DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1, materialize_ttl_recalculate_only = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": false,
+  "enableMcp": false,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "TelemetryAdmin",
+      "ReadRumSessionReplay",
+      "ReadRumSessionReplayPayload",
+      "RumAdmin"
+    ],
+    "update": [],
+    "delete": []
+  },
+  "tableBillingAccessControl": {
+    "create": "Growth",
+    "read": "Growth",
+    "update": "Growth",
+    "delete": "Growth",
+    "readableBelowPlan": false,
+    "deleteStaysGated": false
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "rumApplicationId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "RUM Application ID",
+      "description": "RUM application the person used"
+    },
+    {
+      "key": "personKey",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Person Key",
+      "description": "${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX} and the signed-in user's key, or ${PRODUCT_ANALYTICS_VISITOR_PREFIX} and the browser's visitor id"
+    },
+    {
+      "key": "month",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Month",
+      "description": "First day of the month the sessions started in (UTC); drives the monthly partition and the TTL"
+    },
+    {
+      "key": "firstSeen",
+      "columnType": "DateTime64",
+      "clickhouseType": "SimpleAggregateFunction(min, DateTime64(9))",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "First Seen",
+      "description": "Start of the person's first finished session that month"
+    },
+    {
+      "key": "lastSeen",
+      "columnType": "DateTime64",
+      "clickhouseType": "SimpleAggregateFunction(max, DateTime64(9))",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Last Seen",
+      "description": "Start of the person's last finished session that month"
+    },
+    {
+      "key": "sessions",
+      "columnType": "AggregateFunction",
+      "clickhouseType": "AggregateFunction(uniq, String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Sessions",
+      "description": "AggregateFunction(uniq) of the month's session ids. Read via uniqMerge(sessions)."
+    },
+    {
+      "key": "deviceType",
+      "columnType": "AggregateFunction",
+      "clickhouseType": "AggregateFunction(argMax, String, DateTime64(9))",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Device Type",
+      "description": "Device type of the person's latest session that month (argMax state)"
+    },
+    {
+      "key": "countryCode",
+      "columnType": "AggregateFunction",
+      "clickhouseType": "AggregateFunction(argMax, String, DateTime64(9))",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "TelemetryAdmin",
+          "ReadRumSessionReplay",
+          "ReadRumSessionReplayPayload",
+          "RumAdmin"
+        ],
+        "update": []
+      },
+      "title": "Country Code",
+      "description": "Country of the person's latest session that month (argMax state)"
+    }
+  ],
+  "projections": [],
+  "materializedViews": [
+    "RumProductAnalyticsUserV1_mv"
+  ]
+}

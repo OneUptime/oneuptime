@@ -1270,16 +1270,14 @@ mod tests {
     /// its `@CanAccessIfCanReadOn` relation leads to, as the Node release's schema says.
     #[test]
     fn the_parts_are_the_models_read_through_a_private_record() -> TestResult {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../schema-ir/schema-ir.json.gz");
-        let file = std::fs::File::open(path)?;
-        let ir: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(file))?;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
+        let doc = ou_schema_ir::SchemaIrDocument::from_path(&path)?;
         let mut read_through_one: Vec<(String, &str)> = Vec::new();
-        for model in ir["postgresModels"].as_array().ok_or("no postgresModels")? {
-            let Some(relation) = model["canAccessIfCanReadOn"].as_str() else {
+        for model in &doc.postgres_models {
+            let Some(relation) = model.can_access_if_can_read_on.as_deref() else {
                 continue;
             };
-            let name = model["tableName"].as_str().ok_or("no tableName")?;
+            let name = model.table_name.as_str();
             let target = table(name)?
                 .relations()
                 .iter()

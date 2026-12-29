@@ -1,6 +1,6 @@
 use super::render::{list_literal, optional_literal};
 use super::*;
-use flate2::read::GzDecoder;
+use ou_schema_ir::SchemaIrDocument;
 use std::collections::BTreeSet;
 use std::path::Path;
 use RelationReaders::{ColumnReaders, EveryReaderOfTheRelation};
@@ -1223,24 +1223,22 @@ const CLOSED_UNDECLARED_COLUMNS: [(&str, &str); 2] = [
 /// it) or closed (and listed above).
 #[test]
 fn undeclared_columns_are_the_ones_the_merge_names() -> TestResult {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
-    let ir: serde_json::Value =
-        serde_json::from_reader(GzDecoder::new(std::fs::File::open(path)?))?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
+    let doc = SchemaIrDocument::from_path(&path)?;
     let mut closed: Vec<(String, String)> = Vec::new();
     let mut undeclared = 0;
-    for model in ir["postgresModels"].as_array().ok_or("no postgresModels")? {
-        let spec = schema_ir_spec(model["tableName"].as_str().ok_or("no tableName")?)?;
+    for model in &doc.postgres_models {
+        let spec = schema_ir_spec(&model.table_name)?;
         if spec.access.is_empty() {
             continue;
         }
-        for column in model["columns"].as_array().ok_or("no columns")? {
-            if !column["accessControl"].is_null() {
+        for column in &model.columns {
+            if column.access_control.is_some() {
                 continue;
             }
             undeclared += 1;
-            let name = column["name"].as_str().ok_or("no name")?;
-            if !column_of(&spec, name)?.has_access() {
-                closed.push((spec.class_name.clone(), name.to_string()));
+            if !column_of(&spec, &column.name)?.has_access() {
+                closed.push((spec.class_name.clone(), column.name.clone()));
             }
         }
     }

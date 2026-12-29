@@ -83,7 +83,7 @@ async fn the_database_has_the_columns_that_the_schema_describes() -> TestResult 
     let found = differences(&pool).await?;
     assert!(
         found.is_empty(),
-        "rust/schema-ir/schema-ir.json.gz and the migrated database differ: {found:#?}. A column \
+        "rust/schema-ir/ and the migrated database differ: {found:#?}. A column \
          that the database lacks needs a migration, one that the schema lacks a place in it \
          (Docs/migrations/README.md, \"Making a PostgreSQL schema change\"). One that only the \
          server itself uses is added to ONLY_IN_THE_DATABASE."

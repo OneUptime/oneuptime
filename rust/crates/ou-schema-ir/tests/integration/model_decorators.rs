@@ -178,7 +178,7 @@ fn every_typescript_model_decorator_is_known_and_total_items_by_matches_schema_i
         "TypeScript database model decorators not accounted for in ou-schema-ir: {unknown:#?}"
     );
 
-    // Every @TotalItemsBy in TypeScript must match compiled ou-schema-ir and schema-ir.json.gz.
+    // Every @TotalItemsBy in TypeScript must match compiled ou-schema-ir and rust/schema-ir/.
     assert!(
         !ts_total_items_by.is_empty(),
         "expected at least StatusPageHeaderLink and StatusPageFooterLink @TotalItemsBy rules"
@@ -189,7 +189,7 @@ fn every_typescript_model_decorator_is_known_and_total_items_by_matches_schema_i
         "PG_TOTAL_ITEMS_BY entries ({PG_TOTAL_ITEMS_BY:?}) differ from TS models ({ts_total_items_by:?})"
     );
 
-    let ir = SchemaIrDocument::from_gzip_path(&repo_root.join(DEFAULT_SCHEMA_IR_REL_PATH))?;
+    let ir = SchemaIrDocument::from_path(&repo_root.join(DEFAULT_SCHEMA_IR_REL_PATH))?;
     for (table_name, expected) in &ts_total_items_by {
         let compiled = pg_total_items_by(table_name)
             .ok_or_else(|| format!("ou-schema-ir missing total_items_by for {table_name}"))?;
@@ -217,7 +217,7 @@ fn every_typescript_model_decorator_is_known_and_total_items_by_matches_schema_i
         let ir_tib = ir_model
             .total_items_by
             .as_ref()
-            .ok_or_else(|| format!("missing totalItemsBy in schema-ir.json.gz for {table_name}"))?;
+            .ok_or_else(|| format!("missing totalItemsBy in rust/schema-ir/ for {table_name}"))?;
         assert_eq!(ir_tib.column, expected.column);
         assert_eq!(ir_tib.max_count, expected.max_count);
         assert_eq!(ir_tib.error_message, expected.error_message);

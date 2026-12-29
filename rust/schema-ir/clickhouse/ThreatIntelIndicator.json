@@ -1,0 +1,436 @@
+{
+  "className": "ThreatIntelIndicator",
+  "sourceFile": "packages/Common/Models/AnalyticsModels/ThreatIntelIndicator.ts",
+  "tableName": "ThreatIntelIndicatorItemV1",
+  "singularName": "Threat Intel Indicator",
+  "pluralName": "Threat Intel Indicators",
+  "tableEngine": "ReplacingMergeTree",
+  "crudApiPath": "/threat-intel-indicators",
+  "partitionKey": "toYYYYMM(retentionDate)",
+  "primaryKeys": [
+    "projectId",
+    "feedId",
+    "indicatorValue",
+    "stixId"
+  ],
+  "sortKeys": [
+    "projectId",
+    "feedId",
+    "indicatorValue",
+    "stixId"
+  ],
+  "shardingKey": "cityHash64(projectId, feedId, indicatorValue)",
+  "defaultSortColumn": "validFrom",
+  "ttlExpression": "retentionDate DELETE",
+  "tableSettings": "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+  "enableDocumentation": true,
+  "enableMcp": true,
+  "isOperationalResource": false,
+  "isExported": true,
+  "tableAccessControl": {
+    "create": [],
+    "read": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "SecurityMember",
+      "SecurityViewer",
+      "ReadProjectThreatIntelFeed"
+    ],
+    "update": [],
+    "delete": [
+      "ProjectOwner",
+      "ProjectAdmin",
+      "SecurityAdmin",
+      "DeleteProjectThreatIntelFeed"
+    ]
+  },
+  "columns": [
+    {
+      "key": "projectId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": true,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Project ID",
+      "description": "ID of project"
+    },
+    {
+      "key": "feedId",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Feed ID",
+      "description": "ID of the ThreatIntelFeed this indicator came from."
+    },
+    {
+      "key": "feedName",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Feed",
+      "description": "Name of the feed at poll time, denormalized so enrichment and findings need no Postgres lookup."
+    },
+    {
+      "key": "stixId",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_ti_stix_id",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "STIX ID",
+      "description": "The STIX indicator object's id, e.g. indicator--<uuid>."
+    },
+    {
+      "key": "indicatorType",
+      "columnType": "Text",
+      "clickhouseType": "LowCardinality(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": true,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_ti_indicator_type",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Indicator Type",
+      "description": "Normalized indicator type: ipv4-addr, ipv6-addr, domain-name, url, email-addr, file-hash-sha256, file-hash-sha1, file-hash-md5."
+    },
+    {
+      "key": "indicatorValue",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": "idx_ti_indicator_value",
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Indicator Value",
+      "description": "The IOC value in canonical (lowercased) form — the join key against security-event observables."
+    },
+    {
+      "key": "indicatorName",
+      "columnType": "Text",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "\"\"",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Name",
+      "description": "The STIX indicator's name, '' when the feed sets none."
+    },
+    {
+      "key": "confidence",
+      "columnType": "Number",
+      "clickhouseType": "Int32",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "0",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Confidence",
+      "description": "STIX confidence 0-100; 0 when the feed does not score the indicator."
+    },
+    {
+      "key": "stixLabels",
+      "columnType": "Array of Text",
+      "clickhouseType": "Array(String)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "documentedDefault": "[]",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Labels",
+      "description": "The STIX indicator's labels, e.g. malicious-activity, phishing."
+    },
+    {
+      "key": "validFrom",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Valid From",
+      "description": "When the indicator becomes valid (STIX valid_from)."
+    },
+    {
+      "key": "validUntil",
+      "columnType": "DateTime64",
+      "clickhouseType": "DateTime64(9)",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Valid Until",
+      "description": "When the indicator stops being valid (STIX valid_until, defaulted forward when the feed omits it). Matching filters on this; TTL only garbage-collects after it."
+    },
+    {
+      "key": "revoked",
+      "columnType": "Boolean",
+      "clickhouseType": "Bool",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": null,
+      "defaultExpression": null,
+      "documentedDefault": "false",
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Revoked",
+      "description": "True when the STIX object was revoked by its producer. A revocation arrives as a later version of the same identity."
+    },
+    {
+      "key": "version",
+      "columnType": "UInt64",
+      "clickhouseType": "UInt64",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Version",
+      "description": "Monotonic version for ReplacingMergeTree and version-aware reads — the STIX modified timestamp in unix milliseconds."
+    },
+    {
+      "key": "retentionDate",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "SecurityAdmin",
+          "SecurityMember",
+          "SecurityViewer",
+          "ReadProjectThreatIntelFeed"
+        ],
+        "update": []
+      },
+      "title": "Retention Date",
+      "description": "Date after which this row is eligible for TTL deletion — validUntil plus a day of grace."
+    },
+    {
+      "key": "_id",
+      "columnType": "Object ID",
+      "clickhouseType": "String",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "{\"codec\":\"ZSTD\",\"level\":1}",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "ID",
+      "description": "ID of this object"
+    },
+    {
+      "key": "createdAt",
+      "columnType": "Date",
+      "clickhouseType": "DateTime",
+      "required": true,
+      "isTenantId": false,
+      "isLowCardinality": false,
+      "codec": "[{\"codec\":\"DoubleDelta\"},{\"codec\":\"ZSTD\",\"level\":1}]",
+      "defaultExpression": null,
+      "skipIndex": null,
+      "title": "Created",
+      "description": "Date and Time when the object was created."
+    }
+  ],
+  "projections": [],
+  "materializedViews": []
+}

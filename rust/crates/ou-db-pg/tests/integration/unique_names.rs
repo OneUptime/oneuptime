@@ -30,7 +30,7 @@ const PERSON: &str = "33333333-3333-4333-8333-333333333333";
 
 #[test]
 fn every_unique_rule_of_the_models_is_held_and_no_other() -> TestResult {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir/schema-ir.json.gz");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema-ir");
     let document = SchemaIrDocument::from_path(&path)?;
 
     let mut by_scope: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();

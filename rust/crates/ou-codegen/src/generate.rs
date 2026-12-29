@@ -47,11 +47,11 @@ pub enum GenerateTarget {
     Mcp,
     /// The TypeScript SDK's generated sources (`packages/SDK/src/generated`).
     TsSdk,
-    /// Validate the canonical Schema IR (`rust/schema-ir/schema-ir.json.gz`) and compiled registry.
+    /// Validate the canonical Schema IR (`rust/schema-ir/`) and compiled registry.
     SchemaValidate,
-    /// Unpack `rust/schema-ir/schema-ir.json.gz` into editable per-model JSON files.
+    /// Write the canonical Schema IR into editable per-model JSON files (`postgres/*.json`, `clickhouse/*.json`).
     SchemaUnpack,
-    /// Pack editable per-model JSON files back into deterministic `rust/schema-ir/schema-ir.json.gz`.
+    /// Pack editable per-model JSON files into a `.json.gz`/`.json` archive or canonicalize `rust/schema-ir/`.
     SchemaPack,
     /// Every target, each in its place under the repository root (or `--out`).
     All,
@@ -167,8 +167,8 @@ pub enum GenerateError {
     /// A Schema IR read, validation, unpack, or pack operation failed.
     #[error("{0}")]
     SchemaIr(String),
-    /// The Schema IR file on disk does not match the compiled `ou-schema-ir` crate.
-    #[error("schema IR on disk (sha256={file_sha256}) does not match compiled ou-schema-ir (sha256={compiled_sha256}); rebuild ou-schema-ir after editing rust/schema-ir/schema-ir.json.gz")]
+    /// The Schema IR on disk does not match the compiled `ou-schema-ir` crate.
+    #[error("schema IR on disk (sha256={file_sha256}) does not match compiled ou-schema-ir (sha256={compiled_sha256}); rebuild ou-schema-ir after editing rust/schema-ir/")]
     CompiledSchemaMismatch {
         /// SHA-256 of the file on disk.
         file_sha256: String,
@@ -385,7 +385,7 @@ fn run_schema_pack(
     let report = validate_document_or_err(&doc)?;
 
     if check {
-        if !out_path.is_file() {
+        if !out_path.exists() {
             return Err(GenerateError::Stale {
                 target: "schema-pack",
                 directory: out_path.display().to_string(),
@@ -409,7 +409,11 @@ fn run_schema_pack(
         ));
     }
 
-    doc.write_to_path(&out_path)?;
+    if out_path.is_dir() {
+        doc.unpack_to_directory(&out_path)?;
+    } else {
+        doc.write_to_path(&out_path)?;
+    }
     Ok(format!(
         "schema-pack: packed {} Postgres and {} ClickHouse models to {} (sha256={})",
         report.postgres_tables,
