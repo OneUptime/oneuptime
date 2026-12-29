@@ -24,7 +24,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  *     has for it ("Terraform (API key)", "Workflow", "OneUptime"), and never
  *     looks like one.
  *
- * One that nobody recorded is the list's to say.
+ * Who created a record, and who acknowledged it (#21627). One that nobody
+ * recorded is the list's to say.
  */
 
 // What stands where a person's picture would for what is not one.
@@ -44,21 +45,26 @@ export interface ComponentProps {
   hasProfilePicture?: boolean | undefined;
   // When, in the reader's words: "Created Sep 30 2026, 14:25 BST".
   time?: string | undefined;
+  // For a list that gives the picture's room to the name where it is narrow.
+  pictureClassName?: string | undefined;
   dataTestId: string;
 }
 
+interface PictureProps
+  extends Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> {
+  size: PeopleAvatarSize;
+  className?: string | undefined;
+}
+
 // Decoration: the name beside it says who it is.
-const Picture: FunctionComponent<
-  Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> & {
-    size: PeopleAvatarSize;
-  }
-> = (
-  props: Pick<ComponentProps, "actor" | "userId" | "hasProfilePicture"> & {
-    size: PeopleAvatarSize;
-  },
+const Picture: FunctionComponent<PictureProps> = (
+  props: PictureProps,
 ): ReactElement => {
   return (
-    <span aria-hidden="true" className="inline-flex flex-shrink-0">
+    <span
+      aria-hidden="true"
+      className={`inline-flex flex-shrink-0 ${props.className || ""}`}
+    >
       {props.actor.personName ? (
         <PeopleAvatar
           item={{
@@ -109,9 +115,14 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
   /*
    * On a touch screen the first tap on it shows them, as an owner's does,
    * and the next opens the record. A name cut short needs no title of the
-   * cell's (FullValueTitle) beside them: the empty one keeps it away. In a
-   * table the name keeps to its line and ends in "..."; on a phone's card
-   * it wraps onto a second line first, its picture beside the first.
+   * cell's (FullValueTitle) beside them: the empty one keeps it away.
+   *
+   * In a column of its own the name keeps to its line and ends in "...";
+   * under another column's value, and on a phone's card, it wraps onto a
+   * second line first, its picture beside the first. Always a line of its
+   * own (flex, not inline-flex): under a state that needs the column's title
+   * before the name (isStateSayingAcknowledged), the two side by side made
+   * the State column 117px wider, which it took from the columns beside it.
    */
   return (
     <Tooltip richContent={details} isShownOnFirstTap={true}>
@@ -127,6 +138,7 @@ const RecordActorValue: FunctionComponent<ComponentProps> = (
           userId={props.userId}
           hasProfilePicture={props.hasProfilePicture}
           size="chip"
+          className={props.pictureClassName}
         />
         <IsolatedLine
           as="span"
