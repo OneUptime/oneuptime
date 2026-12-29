@@ -680,6 +680,7 @@ describe("fetchSiteMonitorHealth", () => {
           id: "monitor-1",
           name: "Store server",
           currentMonitorStatus: {
+            id: "status-1",
             name: "Offline",
             color: "#e02424",
             isOperationalState: false,

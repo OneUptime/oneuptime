@@ -38,9 +38,10 @@ function monitor(data: {
       id: "66666666-6666-4666-8666-666666666666",
       name: data.statusName,
       color: "#ff0000",
+      priority: data.isOfflineState ? 3 : 2,
       isOperationalState: false,
       isOfflineState: data.isOfflineState,
-    } as UnhealthyMonitorView["currentMonitorStatus"],
+    },
   };
 }
 

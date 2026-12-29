@@ -382,8 +382,10 @@ function monitorAtSite(data: {
     id: data.id,
     name: data.name,
     currentMonitorStatus: {
+      id: "88888888-8888-4888-8888-888888888888",
       name: data.isOfflineState ? "Offline" : "Degraded",
       color: "#e02424",
+      priority: data.isOfflineState ? 3 : 2,
       isOperationalState: false,
       isOfflineState: data.isOfflineState,
     },
