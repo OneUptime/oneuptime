@@ -141,6 +141,11 @@ fn vcenter_metric_definitions_cover_every_known_and_unknown_metric() {
             MetricValueType::Int,
         ),
         (
+            "vcenter.cluster.problem",
+            MetricKind::Gauge,
+            MetricValueType::Int,
+        ),
+        (
             "vcenter.cluster.vm.count",
             MetricKind::Sum,
             MetricValueType::Int,
@@ -471,6 +476,31 @@ fn vcenter_metric_definitions_cover_every_known_and_unknown_metric() {
             "vcenter.vm.vsan.throughput",
             MetricKind::Gauge,
             MetricValueType::Double,
+        ),
+        (
+            "vcenter.datastore.alarm.count",
+            MetricKind::Sum,
+            MetricValueType::Int,
+        ),
+        (
+            "vcenter.datastore.problem",
+            MetricKind::Gauge,
+            MetricValueType::Int,
+        ),
+        (
+            "vcenter.host.alarm.count",
+            MetricKind::Sum,
+            MetricValueType::Int,
+        ),
+        (
+            "vcenter.host.problem",
+            MetricKind::Gauge,
+            MetricValueType::Int,
+        ),
+        (
+            "vcenter.vm.problem",
+            MetricKind::Gauge,
+            MetricValueType::Int,
         ),
     ];
 
@@ -1251,6 +1281,7 @@ fn build_vmware_otlp_emits_every_entity_perf_swap_vsan_and_warning_branch() {
                 name: "NVMe-01".to_string(),
                 capacity: Some(1_000_000.0),
                 free_space: Some(400_000.0),
+                overall_status: None,
             },
             VMwareDatastore {
                 mo_ref: MoRef {
@@ -1260,6 +1291,7 @@ fn build_vmware_otlp_emits_every_entity_perf_swap_vsan_and_warning_branch() {
                 name: "Empty-DS".to_string(),
                 capacity: None,
                 free_space: None,
+                overall_status: None,
             },
         ],
         computes,
@@ -1271,6 +1303,7 @@ fn build_vmware_otlp_emits_every_entity_perf_swap_vsan_and_warning_branch() {
         host_swap_rates,
         vm_swap_rates,
         vsan,
+        problems: None,
     };
 
     let snapshot = VMwareInventorySnapshot {
