@@ -660,6 +660,39 @@ describe("getCustomizableColumns ordering", () => {
     ]);
   });
 
+  test("a column declared after every arranged one ends the table, wherever the last declared one was moved to", () => {
+    /*
+     * What every list is given after its own columns (Created By, a custom
+     * field) is new to every layout saved before. Labels, declared last,
+     * stands first here: a column that followed it would be second, in front
+     * of what the viewer put there.
+     */
+    const columns: Columns<Monitor> = [
+      makeColumn({ field: { name: true }, title: "Name" }),
+      makeColumn({ field: { description: true }, title: "Description" }),
+      makeColumn({ field: { labels: true }, title: "Labels" }),
+      makeColumn({ field: { createdByUser: true }, title: "Created By" }),
+      makeColumn({ field: { createdAt: true }, title: "Created" }),
+    ];
+
+    const entries: Array<CustomizableColumn<Monitor>> =
+      getCustomizableColumns<Monitor>({
+        columns,
+        preference: {
+          order: ["labels", "name", "description"],
+          hidden: [],
+        },
+      });
+
+    expect(entryIds(entries)).toEqual([
+      "labels",
+      "name",
+      "description",
+      "createdByUser",
+      "createdAt",
+    ]);
+  });
+
   test("a new first column sorts ahead of everything the layout arranged", () => {
     const columns: Columns<Monitor> = [
       makeColumn({ field: { slug: true }, title: "Slug" }),

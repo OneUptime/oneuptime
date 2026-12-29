@@ -246,12 +246,29 @@ export const getCustomizableColumns: GetCustomizableColumnsFunction = <
    * A column the layout does not mention keeps its declared neighbours: it
    * sorts just after the last arranged column that precedes it in the
    * declaration, so a newly shipped column appears where its author put it
-   * rather than being swept to the end.
+   * rather than being swept to the end. One declared after every arranged
+   * column has no neighbour behind it and ends the table: a column added to
+   * every list (a custom field, Created By) came right behind the last
+   * declared one, in front of the rest once the viewer had moved that one
+   * to the front.
    */
   const sortKeys: Array<number> = [];
   let lastKnownOrderIndex: number = -1;
 
-  entries.forEach((entry: CustomizableColumn<TBaseModel>) => {
+  const lastArrangedAt: number = entries.reduce(
+    (
+      lastAt: number,
+      entry: CustomizableColumn<TBaseModel>,
+      index: number,
+    ): number => {
+      return !entry.isPinned && orderIndexById[entry.id] !== undefined
+        ? index
+        : lastAt;
+    },
+    -1,
+  );
+
+  entries.forEach((entry: CustomizableColumn<TBaseModel>, index: number) => {
     const knownIndex: number | undefined = entry.isPinned
       ? undefined
       : orderIndexById[entry.id];
@@ -262,7 +279,11 @@ export const getCustomizableColumns: GetCustomizableColumnsFunction = <
       return;
     }
 
-    sortKeys.push(lastKnownOrderIndex + 0.5);
+    sortKeys.push(
+      index > lastArrangedAt && !entry.isPinned
+        ? preference.order.length
+        : lastKnownOrderIndex + 0.5,
+    );
   });
 
   return entries
