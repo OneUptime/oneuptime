@@ -2056,13 +2056,56 @@ test.describe("an account's pages", () => {
         "web-alb-1234567890.us-east-1.elb.amazonaws.com",
         "orders-db.c9akciq32xyz.eu-west-1.rds.amazonaws.com",
       ]);
-      // Whole, with what was typed at its end, however long it is.
+      /*
+       * Whole, however long it is, with what was typed on one line, in the
+       * address's own font, and every line under the name at the name's own
+       * edge. The mark reaches 2px around its letters.
+       */
       for (const address of await found.all()) {
-        expect(
-          await address.evaluate((element: HTMLElement): number => {
-            return element.scrollWidth - element.clientWidth;
-          }),
-        ).toBeLessThanOrEqual(0);
+        const drawn: {
+          outOfBox: number;
+          besideName: number;
+          matchedLines: number;
+          fonts: number;
+        } = await address.evaluate((element: HTMLElement) => {
+          const cell: Element = element.parentElement!;
+          const text: Element = element.querySelector("span")!;
+          const mark: Element = element.querySelector("mark")!;
+          const nameBox: DOMRect = cell
+            .querySelector("a")!
+            .getBoundingClientRect();
+          const lines: Array<DOMRect> = [
+            ...Array.from(text.getClientRects()),
+            cell
+              .querySelector("[data-testid=cloud-account-resource-where]")!
+              .getBoundingClientRect(),
+          ];
+          const furthestFromName: (side: "left" | "right") => number = (
+            side: "left" | "right",
+          ): number => {
+            return Math.max(
+              ...lines.map((line: DOMRect): number => {
+                return Math.abs(line[side] - nameBox[side]);
+              }),
+            );
+          };
+          return {
+            outOfBox: element.scrollWidth - element.clientWidth,
+            besideName: Math.min(
+              furthestFromName("left"),
+              furthestFromName("right"),
+            ),
+            matchedLines: mark.getClientRects().length,
+            fonts: new Set([
+              getComputedStyle(text).fontFamily,
+              getComputedStyle(mark).fontFamily,
+            ]).size,
+          };
+        });
+        expect(drawn.outOfBox).toBeLessThanOrEqual(2);
+        expect(drawn.besideName).toBeLessThanOrEqual(2);
+        expect(drawn.matchedLines).toBe(1);
+        expect(drawn.fonts).toBe(1);
       }
       await expectNoSidewaysScroll(page, { tolerance: 1 });
       await shoot(page, `account-resources-found-by-address-${name}`);
