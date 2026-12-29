@@ -202,10 +202,9 @@ The top bar is on every page, so it says only what a person has to know wherever
 - **A state is not a notification.** Being on call stays true for hours: as a line of the bell it was
   found by whoever opened it, and it made a quiet bell look busy (#16254). It is a small green pill in
   the bar, **On duty**, on every page for as long as it lasts, in whichever project the person is on
-  call, and it opens My On-Call Policies. The bell keeps what somebody can act on. On a phone and a
-  tablet, where the project's name needs the room, the pill is its icon alone, its words still read
-  out. When the duty cannot be read, the bell says so with Try again, and the bar never says off duty.
-  Enforced by
+  call, and it opens My On-Call Policies. The bell keeps what somebody can act on. Below 1280px, where
+  the project's name needs the room, the pill is its icon alone, its words still read out. When the
+  duty cannot be read, the bell says so with Try again, and the bar never says off duty. Enforced by
   [OnDutyInTheTopBar](../../packages/Common/Tests/App/Dashboard/OnDutyInTheTopBar.test.tsx).
 
 ### Finding a page
