@@ -117,12 +117,20 @@ describe("the parts of Rust Test", () => {
   test("compiles once in build-tests and runs each shard from its prebuilt archive (#21818)", () => {
     expect(buildJob).toBeDefined();
     expect(archiveStep.run).toContain(
-      "cargo llvm-cov nextest --workspace --all-features --no-run",
+      "cargo llvm-cov nextest --no-report --workspace --all-features -E 'none()' --no-tests=pass",
     );
+    expect(archiveStep.run).not.toMatch(/cargo llvm-cov nextest[^\n]*--no-run/);
     expect(job.needs).toEqual(["build-tests"]);
     expect(testStep.run).toContain(
       '--archive-file "$RUNNER_TEMP/rust-tests-${PART}.tar.zst"',
     );
+    expect(testStep.run).not.toContain("--extract-to");
+    expect(testStep.run).toContain("target/llvm-cov-target/debug");
+    const rustlsStep = job.steps.find((step) => {
+      return /rust-tests-rustls\.tar\.zst/.test(step.run || "");
+    });
+    expect(rustlsStep).toBeDefined();
+    expect(rustlsStep.run).not.toContain("--extract-to");
     const downloads = job.steps.filter((step) => {
       return /^actions\/download-artifact@/.test(step.uses || "");
     });
@@ -139,9 +147,7 @@ describe("the parts of Rust Test", () => {
 
   test("run the oneuptime binary only where its archive includes it", () => {
     const uses = job.steps.filter((step) => {
-      return /llvm-cov-extract\/target\/debug\/oneuptime\b/.test(
-        step.run || "",
-      );
+      return /llvm-cov-target\/debug\/oneuptime\b/.test(step.run || "");
     });
     expect(uses.length).toBeGreaterThan(0);
     for (const step of uses) {
