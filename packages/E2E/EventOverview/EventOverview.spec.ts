@@ -11502,6 +11502,17 @@ async function editAlertLabels(
   await expect(dialog).toHaveCount(0);
 }
 
+/*
+ * Back from the details card to the header's own buttons: down there the bar
+ * that follows a reader has them a second time.
+ */
+async function scrollToHeader(page: Page): Promise<void> {
+  await page.evaluate((): void => {
+    window.scrollTo(0, 0);
+  });
+  await expect(page.getByTestId("event-sticky-command-bar")).toHaveCount(0);
+}
+
 test.describe("a record's next state is its header's main button", () => {
   for (const nextState of NEXT_STATE_CASES) {
     test(`${nextState.title}: ${nextState.buttons.join(", ")}`, async ({
@@ -11612,10 +11623,15 @@ test.describe("a record's next state is its header's main button", () => {
     const track: Locator = hero(page)
       .getByTestId("event-state-track")
       .getByRole("listitem");
+    const barsNextState: Locator = page
+      .getByTestId("event-sticky-command-bar")
+      .getByRole("button", { name: "Mark as CSR sent to customer" });
 
     await expect(track).toHaveText(["Created", "Acknowledged", "Resolved"]);
 
     await editAlertLabels(page, { add: "certificate" });
+    await expect(barsNextState).toBeVisible();
+    await scrollToHeader(page);
     await expect(track).toHaveText([
       "Created",
       "Acknowledged",
@@ -11650,6 +11666,7 @@ test.describe("a record's next state is its header's main button", () => {
     await expectRenderedText(heroChips(page), "CSR sent to customer");
 
     await editAlertLabels(page, { remove: "certificate" });
+    await scrollToHeader(page);
     await expect(track).toHaveText([
       "Created",
       "Acknowledged",

@@ -114,19 +114,23 @@ async function open(
   await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
 }
 
-// A row of a list: its table row, or on a phone its card.
-function row(page: Page, tableId: string, text: string): Locator {
-  return page
-    .locator(`#${tableId}-body > tr, #${tableId}-body > div`)
-    .filter({ hasText: text });
+// The rows of a list: its table rows, or on a phone its cards.
+function rows(page: Page, tableId: string): Locator {
+  return page.locator(`#${tableId}-body > tr, #${tableId}-body > div`);
 }
 
+// By the name its drag handle says: the other states' descriptions may hold the word.
 function stateRow(page: Page, name: string): Locator {
-  return row(page, "alert-state-table", name);
+  return rows(page, "alert-state-table").filter({
+    has: page.getByRole("button", {
+      name: `Drag to reorder Alert State: ${name}`,
+      exact: true,
+    }),
+  });
 }
 
 function alertRow(page: Page, title: string): Locator {
-  return row(page, "alerts-table", title);
+  return rows(page, "alerts-table").filter({ hasText: title });
 }
 
 async function openEdit(page: Page, state: string): Promise<Locator> {
@@ -200,20 +204,12 @@ test.describe("Alerts > Settings > Alert State", () => {
         ["Certificate deployed", true],
         ["Resolved", false],
       ] as Array<[string, boolean]>) {
-        // The pill of the name, not a description that says the word.
-        const states: Locator = stateRow(page, state).filter({
-          has: page.getByRole("button", {
-            name: `Drag to reorder Alert State: ${state}`,
-            exact: true,
-          }),
-        });
-
         await expect(
-          states.getByText("certificate", { exact: true }),
+          stateRow(page, state).getByText("certificate", { exact: true }),
           state,
         ).toHaveCount(isForLabel ? 1 : 0);
         await expect(
-          states.getByText("Every alert", { exact: true }),
+          stateRow(page, state).getByText("Every alert", { exact: true }),
           state,
         ).toHaveCount(isForLabel ? 0 : 1);
       }
@@ -238,7 +234,8 @@ test.describe("Alerts > Settings > Alert State", () => {
     await expect(dialog.getByRole("combobox")).toHaveCount(0);
 
     await dialog.getByRole("button", { name: /^More fields/ }).click();
-    await expect(dialog.getByText(FIELD, { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("combobox")).toBeVisible();
+    await expect(dialog).toContainText(FIELD);
     await expect(
       dialog.getByText("certificate", { exact: true }),
     ).toBeVisible();
@@ -263,6 +260,14 @@ test.describe("Alerts > Settings > Alert State", () => {
         },
       ),
     ).toEqual([CERTIFICATE_LABEL, PRODUCTION_LABEL]);
+
+    for (const label of ["certificate", "Production"]) {
+      await expect(
+        stateRow(page, "CSR sent to customer").getByText(label, {
+          exact: true,
+        }),
+      ).toBeVisible();
+    }
   });
 
   test("a built-in state asks for no labels, and a new state keeps the question folded", async ({

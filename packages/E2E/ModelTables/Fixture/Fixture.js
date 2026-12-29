@@ -211,6 +211,7 @@ import Search from "Common/Types/BaseDatabase/Search";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { sortLabels } from "Common/Utils/LabelOrder";
+import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -900,7 +901,8 @@ const ALERTS = isEmpty
               createdAt: "2026-10-16T05:32:00.000Z",
             }),
             alertRecord(11, {
-              title: "Certificate of shop.acme-commerce.example ends in 14 days",
+              title:
+                "Certificate of shop.acme-commerce.example ends in 14 days",
               state: CERTIFICATE_STATES[0],
               severity: LOW_ALERT,
               labels: [CERTIFICATE_LABEL, LABELS[0]],
@@ -1795,6 +1797,12 @@ ModelAPI.updateById = async (options) => {
           }) || record[link];
       }
     }
+    // So are the labels a state is for, which its form writes by their ids.
+    if (options.data && options.data.onlyForLabels) {
+      record.onlyForLabels = options.data.onlyForLabels.map((written) => {
+        return LABELS.find((known) => idOf(known) === idOf(written));
+      });
+    }
   }
 };
 
@@ -1953,6 +1961,27 @@ ModelAPI.create = async (options) => {
 
   RECORDS[tableName].push(model);
   return { data: model };
+};
+
+/*
+ * What a form saves with: a new record is created, and an edited one is
+ * written under its id, with the columns its form sent.
+ */
+ModelAPI.createOrUpdate = async (options) => {
+  if (options.formType === FormType.Create) {
+    return await ModelAPI.create(options);
+  }
+
+  await ModelAPI.updateById({
+    modelType: options.modelType,
+    id: options.model._id,
+    data: Object.fromEntries(
+      Object.entries(options.model).filter(([column, value]) => {
+        return column !== "_id" && value !== undefined;
+      }),
+    ),
+  });
+  return { data: options.model };
 };
 
 /*
@@ -2756,7 +2785,10 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path={`${BASE}/alerts/settings/state`}
         element={
-          <Shell page={AlertStatesPage} trail="Alerts / Settings / Alert State" />
+          <Shell
+            page={AlertStatesPage}
+            trail="Alerts / Settings / Alert State"
+          />
         }
       />
       <PageRoute
