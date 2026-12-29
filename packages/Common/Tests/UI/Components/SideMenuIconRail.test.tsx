@@ -42,6 +42,7 @@ import {
 } from "../../../UI/Components/SideMenu/useSideMenuCollapsed";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import { firstFrameOf } from "../../Helpers/FirstFrame";
 
 /*
  * THE COLLAPSED SIDE MENU KEEPS ITS PAGES, AS ICONS (#22018).
@@ -107,6 +108,21 @@ const ALERTS_MENU: Array<SideMenuSectionProps> = [
     ],
   },
 ];
+
+// An entry whose count is asked of the server.
+const COUNTED_MENU: ReactElement = (
+  <SideMenu>
+    <SideMenuSection title="Attention Required">
+      <CountModelSideMenuItem<Label>
+        link={{ title: "Not Operational", to: new Route("/monitors/x") }}
+        icon={IconProp.Alert}
+        modelType={Label}
+        countQuery={{}}
+        badgeType={BadgeType.DANGER}
+      />
+    </SideMenuSection>
+  </SideMenu>
+);
 
 const NAMES_IN_SIGHT: Array<string> = [
   "All Alerts",
@@ -655,19 +671,7 @@ describe("a live count", () => {
       .mockResolvedValue(12);
 
     await act(async () => {
-      render(
-        <SideMenu>
-          <SideMenuSection title="Attention Required">
-            <CountModelSideMenuItem<Label>
-              link={{ title: "Not Operational", to: new Route("/monitors/x") }}
-              icon={IconProp.Alert}
-              modelType={Label}
-              countQuery={{}}
-              badgeType={BadgeType.DANGER}
-            />
-          </SideMenuSection>
-        </SideMenu>,
-      );
+      render(COUNTED_MENU);
     });
 
     expect(entry("Not Operational 12")).toBeInTheDocument();
@@ -792,7 +796,65 @@ describe("around the entries", () => {
   });
 });
 
+/*
+ * Every page is drawn with its menu as it stays: one that is corrected a
+ * moment later moves the whole page beside it, or under it.
+ */
+describe("the first frame of a page", () => {
+  test("has a collapsed menu's icons: it never shows open first", () => {
+    writeStoredSideMenuCollapsed("anyone", true);
+    forgetSideMenuCollapsed();
+
+    const page: HTMLElement = firstFrameOf(<SideMenu sections={ALERTS_MENU} />);
+
+    expect(page.querySelector("aside")).toHaveAttribute(
+      "data-collapsed",
+      "true",
+    );
+    expect(page.querySelector("aside")).toHaveClass("w-14");
+  });
+
+  test("has the button of a phone's menu, and no other menu, whatever was chosen on a wide screen", () => {
+    setViewportWidth(PHONE_WIDTH);
+
+    for (const collapsed of [false, true]) {
+      writeStoredSideMenuCollapsed("anyone", collapsed);
+      forgetSideMenuCollapsed();
+
+      const page: HTMLElement = firstFrameOf(
+        <SideMenu sections={ALERTS_MENU} />,
+      );
+
+      expect(
+        within(page).getByTestId("mobile-sidemenu-toggle"),
+      ).toHaveTextContent("All Alerts");
+      expect(page.querySelector("aside")).toBeNull();
+      cleanup();
+    }
+  });
+});
+
 describe("a phone", () => {
+  test("counts nothing until its menu is opened", async () => {
+    const count: SpyInstance<typeof ModelAPI.count> = jest
+      .spyOn(ModelAPI, "count")
+      .mockResolvedValue(12);
+
+    setViewportWidth(PHONE_WIDTH);
+    await act(async () => {
+      render(COUNTED_MENU);
+    });
+
+    expect(count).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("mobile-sidemenu-toggle"));
+    });
+
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link")).toHaveAccessibleName("Not Operational 12");
+  });
+
   test("has its own menu, in words, whatever was chosen on a wide screen", () => {
     writeStoredSideMenuCollapsed("anyone", true);
     forgetSideMenuCollapsed();

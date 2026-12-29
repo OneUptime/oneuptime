@@ -34,6 +34,9 @@ import useSideMenuCollapsed from "./useSideMenuCollapsed";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
+import useIsBelowWidth, {
+  PHONE_BELOW_WIDTH_IN_PX,
+} from "../../Utils/UseIsBelowWidth";
 import SideMenuItem from "./SideMenuItem";
 import SideMenuIconsOnlyContext from "./SideMenuIconsOnly";
 import { SideMenuIconTooltip } from "./SideMenuIconLink";
@@ -244,7 +247,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     translateString("Pages in this section") || "Pages in this section";
   // The Page's last breadcrumb, for a page none of the entries read here is for.
   const pageTrailEnd: Link | null = useContext(PageTrailEndContext);
-  const [isMobile, setIsMobile] = useState<boolean>(false);
+  // Known as the page is first drawn: a phone's has its menu's button at once.
+  const isMobile: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
   const [filterQuery, setFilterQuery] = useState<string>("");
@@ -341,20 +345,6 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     hiddenEdges: SideMenuHiddenEdges;
     onScroll: () => void;
   } = useSideMenuHiddenEdges(mobileListRef, isMobile && isMobileMenuVisible);
-
-  // Check if we're on mobile
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < 768); // md breakpoint
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
 
   // Close mobile menu when clicking on a menu item
   /*

@@ -7,11 +7,18 @@ import Navbar, {
 import NavBarOfItems from "../../../UI/Components/Navbar/NavBarOfItems";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
 import Navigation from "../../../UI/Utils/Navigation";
+import { firstFrameOf } from "../../Helpers/FirstFrame";
 import { Location } from "react-router-dom";
 
 const ORIGINAL_INNER_WIDTH: number = window.innerWidth;
@@ -347,6 +354,23 @@ describe("Navbar", () => {
 
     beforeEach(() => {
       window.localStorage.clear();
+    });
+
+    // Drawn a moment later, it would push the whole page down.
+    it("has its bar in the first frame of a page", () => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 375,
+      });
+
+      const page: HTMLElement = firstFrameOf(
+        <Navbar items={[home]} moreMenuItems={products} />,
+      );
+
+      expect(within(page).getByTestId("mobile-nav-toggle")).toBeInstanceOf(
+        HTMLElement,
+      );
     });
 
     /*

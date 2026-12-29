@@ -126,6 +126,49 @@ async function tooltipsSay(page: Page): Promise<Array<string>> {
   );
 }
 
+/*
+ * Notes every menu a page has from its document's start on, as soon as it is
+ * in the page: one that is put right a moment later is noted too, however
+ * fast the machine is.
+ */
+async function noteMenus(page: Page): Promise<void> {
+  await page.addInitScript((): void => {
+    const menus: Array<string> = [];
+
+    (window as unknown as { menusSoFar: Array<string> }).menusSoFar = menus;
+
+    new MutationObserver((): void => {
+      const menu: Element | null = document.querySelector(
+        "aside[role='navigation']",
+      );
+      let found: string = "";
+
+      if (menu) {
+        found = menu.matches("[data-collapsed='true']") ? "icons" : "open";
+      } else if (
+        document.querySelector("[data-testid='mobile-sidemenu-toggle']")
+      ) {
+        found = "phone";
+      }
+
+      if (found && menus[menus.length - 1] !== found) {
+        menus.push(found);
+      }
+    }).observe(document, {
+      attributes: true,
+      attributeFilter: ["data-collapsed"],
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+async function menusSoFar(page: Page): Promise<Array<string>> {
+  return await page.evaluate((): Array<string> => {
+    return (window as unknown as { menusSoFar: Array<string> }).menusSoFar;
+  });
+}
+
 async function screenshot(page: Page, name: string): Promise<void> {
   await fs.mkdir(SCREENSHOTS, { recursive: true });
   await page.screenshot({
@@ -189,7 +232,7 @@ test.describe("a collapsed menu", () => {
     }
   });
 
-  test("stays collapsed on the next page and after a reload, with the new page's icon lit", async ({
+  test("stays collapsed on the next page and after a reload, never open first, with the new page's icon lit", async ({
     page,
   }: {
     page: Page;
@@ -204,9 +247,15 @@ test.describe("a collapsed menu", () => {
 
     await expect(lit).toHaveCount(1);
     await expect(lit).toHaveAttribute("href", INCIDENTS_PATH);
+    await noteMenus(page);
     await page.reload();
     await expect(toggleOf(page)).toHaveAttribute("aria-expanded", "false");
     await expect(lit).toHaveAttribute("href", INCIDENTS_PATH);
+    await sideMenuAtRest(page);
+    expect(await menusSoFar(page)).toEqual(["icons"]);
+    expect(Math.round((await boxesInOneFrame([menuOf(page)]))[0]!.width)).toBe(
+      RAIL_WIDTH,
+    );
   });
 
   /*
@@ -545,6 +594,36 @@ test.describe("under a finger", () => {
 });
 
 test.describe("on a phone", () => {
+  test("the page is as wide as ever, and has its menu's button from the start", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const widths: Array<number> = [];
+
+    await noteMenus(page);
+
+    for (const collapsed of [false, true]) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await open(page, SLO_PATH);
+
+      if (collapsed) {
+        await collapse(page);
+      }
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await open(page, SLO_PATH);
+      expect(await menusSoFar(page)).toEqual(["phone"]);
+      await expectNoSidewaysScroll(page);
+      widths.push(
+        (await boxesInOneFrame([page.getByTestId("fixture-page")]))[0]!.width,
+      );
+    }
+
+    expect(widths[0]).toBeGreaterThan(340);
+    expect(widths[1]).toBe(widths[0]);
+  });
+
   test("a menu collapsed on the desktop still opens with its names", async ({
     page,
   }: {
