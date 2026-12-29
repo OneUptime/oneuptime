@@ -248,6 +248,10 @@ test.describe("the bell, by whose work waits", () => {
       "In this project",
       "7 Unresolved Exceptions",
     ]);
+    // All of it in sight on a laptop: nobody has to scroll to know.
+    await expect(item(page, "unresolvedExceptions")).toBeInViewport({
+      ratio: 1,
+    });
 
     // Others' lines stand back: no red, and no tint behind them.
     await expect(item(page, "incidentsForOthers")).toHaveCSS(
