@@ -7,8 +7,8 @@
 # probe is not built here. hardening_manifest.yaml pins the probe image of a
 # OneUptime release (rust/Dockerfile.probe), and this copies out of it the
 # compiled `oneuptime`, `oneuptime-healthcheck` and `oneuptime-network-rights`
-# binaries and custom CA certificates onto Iron Bank's Debian 12 slim image,
-# with zero Node.js, Playwright, or Chromium.
+# binaries, the fping it builds from source and custom CA certificates onto
+# Iron Bank's Debian 12 slim image, with zero Node.js, Playwright, or Chromium.
 #
 # A COPY --from brings files and nothing else, so everything else the
 # release's Dockerfile sets is set again here: its Debian network packages,
@@ -36,6 +36,8 @@ COPY --from=release /usr/local/share/ca-certificates /usr/local/share/ca-certifi
 COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 COPY --from=release /usr/local/bin/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
+COPY --from=release /usr/bin/fping /usr/bin/fping
+COPY --from=release /usr/share/doc/fping/copyright /usr/share/doc/fping/copyright
 COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 # oneuptime-network-rights starts the probe with the rights to ping and to open
@@ -44,7 +46,7 @@ COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 # dashboard.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils fping iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates dnsutils iputils-ping krb5-user libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \

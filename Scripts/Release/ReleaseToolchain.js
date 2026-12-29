@@ -44,6 +44,11 @@ const ISSUE_TITLE =
   "Release toolchain: a pinned Go, GoReleaser or syft is behind";
 // The labels it is opened with: the ones #11464, which asked for it, has.
 const ISSUE_LABELS = ["follow-up", "enhancement"];
+const ISSUE = {
+  title: ISSUE_TITLE,
+  labels: ISSUE_LABELS,
+  closing: "Go, GoReleaser and syft are each at their newest release again.",
+};
 
 const GO_RELEASES = "https://go.dev/dl/?mode=json";
 const GITHUB_API = "https://api.github.com";
@@ -283,7 +288,7 @@ async function fetchReleases({ token, fetchImpl } = {}) {
 }
 
 // The open issue with exactly the title, or null. `gh` runs gh, its output back.
-function findOpenIssue(gh) {
+function findOpenIssue(gh, title = ISSUE_TITLE) {
   const listed = JSON.parse(
     gh([
       "issue",
@@ -291,7 +296,7 @@ function findOpenIssue(gh) {
       "--state",
       "open",
       "--search",
-      `"${ISSUE_TITLE}" in:title`,
+      `"${title}" in:title`,
       "--json",
       "number,title",
       "--limit",
@@ -299,38 +304,65 @@ function findOpenIssue(gh) {
     ]) || "[]",
   );
   const issue = listed.find((candidate) => {
-    return candidate.title === ISSUE_TITLE;
+    return candidate.title === title;
   });
   return issue ? issue.number : null;
 }
 
-function keepIssue({ stale, gh, bodyFile }) {
-  const openIssue = findOpenIssue(gh);
+/*
+ * Keeps the one issue of a check. `issue` is its title, the labels it is
+ * opened with and what is said when it is closed.
+ */
+function keepIssue({ stale, gh, bodyFile, issue = ISSUE }) {
+  const openIssue = findOpenIssue(gh, issue.title);
   const action = issueAction(openIssue, stale);
   if (action === "create") {
     gh([
       "issue",
       "create",
       "--title",
-      ISSUE_TITLE,
+      issue.title,
       "--body-file",
       bodyFile,
-      ...ISSUE_LABELS.flatMap((label) => {
+      ...issue.labels.flatMap((label) => {
         return ["--label", label];
       }),
     ]);
   } else if (action === "update") {
     gh(["issue", "edit", String(openIssue), "--body-file", bodyFile]);
   } else if (action === "close") {
-    gh([
-      "issue",
-      "close",
-      String(openIssue),
-      "--comment",
-      "Go, GoReleaser and syft are each at their newest release again.",
-    ]);
+    gh(["issue", "close", String(openIssue), "--comment", issue.closing]);
   }
   return { action, openIssue };
+}
+
+/*
+ * Keeps the issue as `render` writes it, given the address of the workflow's
+ * run, and returns what it did. `tools` as main's.
+ */
+function writeIssue({ stale, render, issue = ISSUE, tools = {} }) {
+  const env = tools.env || process.env;
+  const runUrl =
+    env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+      : undefined;
+  const bodyFile = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), "release-toolchain-")),
+    "issue.md",
+  );
+  fs.writeFileSync(bodyFile, render(stale, runUrl));
+  const gh =
+    tools.gh ||
+    ((args) => {
+      return execFileSync("gh", args, { encoding: "utf8" });
+    });
+  const { action, openIssue } = keepIssue({ stale, gh, bodyFile, issue });
+  return {
+    create: "Opened the issue.",
+    update: `Rewrote issue #${openIssue}.`,
+    close: `Closed issue #${openIssue}.`,
+    none: "No issue to keep.",
+  }[action];
 }
 
 /*
@@ -368,32 +400,9 @@ async function main(argv, tools = {}) {
         say(`${pin.name}: ${pin.pinned} -> ${pin.newest} (${pin.why})`);
       }
     }
-    if (!flags.includes("--keep-issue")) {
-      return 0;
+    if (flags.includes("--keep-issue")) {
+      say(writeIssue({ stale, render: renderIssue, tools }));
     }
-    const runUrl =
-      env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
-        ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
-        : undefined;
-    const bodyFile = path.join(
-      fs.mkdtempSync(path.join(os.tmpdir(), "release-toolchain-")),
-      "issue.md",
-    );
-    fs.writeFileSync(bodyFile, renderIssue(stale, runUrl));
-    const gh =
-      tools.gh ||
-      ((args) => {
-        return execFileSync("gh", args, { encoding: "utf8" });
-      });
-    const { action, openIssue } = keepIssue({ stale, gh, bodyFile });
-    say(
-      {
-        create: "Opened the issue.",
-        update: `Rewrote issue #${openIssue}.`,
-        close: `Closed issue #${openIssue}.`,
-        none: "No issue to keep.",
-      }[action],
-    );
     return 0;
   }
 
@@ -420,6 +429,7 @@ module.exports = {
   ISSUE_TITLE,
   PINS_FILE,
   describeToolchain,
+  fetchJson,
   fetchReleases,
   findOpenIssue,
   findStalePins,
@@ -429,4 +439,5 @@ module.exports = {
   parsePins,
   readPins,
   renderIssue,
+  writeIssue,
 };

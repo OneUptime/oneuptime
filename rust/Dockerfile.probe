@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch image for the Rust OneUptime Probe (`oneuptime --role probe`).
 # Runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`
-# (`runAsNonRoot: true`), with iputils-ping, dnsutils (`dig`), traceroute,
-# tcpdump, and ca-certificates.
+# (`runAsNonRoot: true`), with iputils-ping, fping, dnsutils (`dig`),
+# traceroute, tcpdump, and ca-certificates.
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 
@@ -31,6 +31,25 @@ COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js
 RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json \
     && rm /tmp/FetchDataSecurityModel.js /tmp/NameAddressModel.json
 
+# fping, which pings thousands of addresses from one process: the probe's
+# network scans, and the devices whose polls start together. Built from its
+# source, as Debian's (5.1) hears no answer without raw sockets, which the Helm
+# chart's probes do not have (#16332). To move it, change both values.
+# Scripts/Release/FpingPin.js says every week when a newer version is out.
+FROM ${RUST_IMAGE} AS fping
+ARG FPING_VERSION=5.6
+ARG FPING_SHA256=fb5a15e1ad5ce8f287383d985ba18818c83d2460c7a5df4f65b2362300035d93
+WORKDIR /src/fping
+RUN set -eu \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/fping.tar.gz \
+         "https://github.com/schweikert/fping/releases/download/v${FPING_VERSION}/fping-${FPING_VERSION}.tar.gz" \
+    && echo "${FPING_SHA256}  /tmp/fping.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/fping.tar.gz --strip-components=1 \
+    && rm /tmp/fping.tar.gz \
+    && eval "./configure $(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=configure)" \
+    && make -s \
+    && strip src/fping
+
 FROM ${DEBIAN_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="OneUptime Probe"
@@ -56,7 +75,6 @@ RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         ca-certificates \
         dnsutils \
-        fping \
         iputils-ping \
         krb5-user \
         libcap2-bin \
@@ -69,6 +87,10 @@ RUN apt-get update -qq \
     && groupadd --gid 65532 --system nonroot \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=fping /src/fping/src/fping /usr/bin/fping
+# Its licence asks that its notice goes with the program.
+COPY --from=fping /src/fping/COPYING /usr/share/doc/fping/copyright
 
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
