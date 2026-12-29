@@ -95,7 +95,9 @@ and the runner run as user 1000, and the probe as user 65532, as their
 releases do. The ingress runs as root, as its release does: its start script
 renders nginx's configuration into `/etc/nginx/conf.d` and provisions
 certificates, then starts nginx, whose worker processes run as the `nginx`
-user, as with the official nginx image.
+user, as with the official nginx image. The Helm chart runs it as user 101 from
+the start, with no capabilities and a read-only root file system, where it
+renders its configuration into `/tmp`.
 
 `Scripts/IronBank/lint.sh` accepts root only where the workflow allows it: for
 the ingress alone.

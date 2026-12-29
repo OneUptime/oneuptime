@@ -55,6 +55,9 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.clickhouse.podSecurityContext "User" "clickhouse" "Indent" 6) }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -64,7 +67,7 @@ spec:
       - name: clickhouse-config-init
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "clickhouse" "Default" (printf "%s:%s" .Values.clickhouse.image.repository (toString .Values.clickhouse.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.clickhouse.image.pullPolicy }}
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clickhouse.containerSecurityContext "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" .Values.clickhouse.containerSecurityContext "Pod" .Values.clickhouse.podSecurityContext "User" "clickhouse" "Root" true "Indent" 8) }}
         command:
         - /bin/sh
         - -c
@@ -125,7 +128,7 @@ spec:
       - name: clickhouse
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "clickhouse" "Default" (printf "%s:%s" .Values.clickhouse.image.repository (toString .Values.clickhouse.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.clickhouse.image.pullPolicy }}
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.clickhouse.containerSecurityContext "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" .Values.clickhouse.containerSecurityContext "Pod" .Values.clickhouse.podSecurityContext "User" "clickhouse" "Root" true "Indent" 8) }}
         ports:
         - name: http
           containerPort: 8123

@@ -240,12 +240,19 @@ tests:
       testServer.enabled: true
       cronJobs.e2e.enabled: true
     asserts:
+      # Its /tmp alone (tests/container-hardening_test.yaml).
       - template: templates/rotate-encryption-secret-job.yaml
-        notExists:
+        equal:
           path: spec.template.spec.volumes
+          value:
+            - name: oneuptime-tmp
+              emptyDir: {}
       - template: templates/rotate-encryption-secret-job.yaml
-        notExists:
+        equal:
           path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: oneuptime-tmp
+              mountPath: /tmp
       - template: templates/test-server.yaml
         documentSelector:
           path: kind

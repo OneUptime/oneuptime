@@ -85,6 +85,23 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 19.0.0)** — **The chart's containers run with the least
+  rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
+  Valkey run as a user of their own, never as root, with no capabilities, no
+  privilege escalation, the `RuntimeDefault` seccomp profile and no token for
+  the Kubernetes API. The services, nginx, PgBouncer and the probe have a
+  read-only root file system. PostgreSQL and ClickHouse still start as root, to
+  give their volume to their user, and keep only the capabilities that takes.
+  The upgrade restarts each pod once, the databases' too, on the volumes they
+  have. A context you set yourself wins, key by key. There is something to do
+  only if you added something of your own to these pods: for a script that
+  writes into the image, set
+  `<service>.containerSecurityContext.readOnlyRootFilesystem: false`; for a
+  sidecar that reads the service account's token, set
+  `automountServiceAccountToken: true`. On OpenShift nothing changes without
+  `platform.preset: openshift`, and `platform.preset: none` brings back the pods
+  of earlier releases. See
+  [What each container may do](configuration.md#what-each-container-may-do).
 - **Unreleased (after 18.7.0)** — **Metrics that only Node.js has are gone.**
   OneUptime no longer runs on Node.js, so its metrics no longer include
   `process_runtime_nodejs_memory_heap_*`,
