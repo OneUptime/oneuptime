@@ -70579,5 +70579,6 @@
   "Leaves descriptions out of its messages.": "Lässt Beschreibungen in den Nachrichten weg.",
   "Shows only the first lines of descriptions, with a link to the rest.": "Zeigt von Beschreibungen nur die ersten Zeilen, mit einem Link zum Rest.",
   "The first 5 lines, up to 300 characters, with a link to the rest.": "Die ersten 5 Zeilen, höchstens 300 Zeichen, mit einem Link zum Rest.",
-  "The rest of the message stays the same.": "Der Rest der Nachricht bleibt gleich."
+  "The rest of the message stays the same.": "Der Rest der Nachricht bleibt gleich.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Wo die Arbeit verfolgt wird, etwa ein Ticket in Jira oder ServiceNow."
 }

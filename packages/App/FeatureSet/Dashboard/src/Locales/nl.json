@@ -70579,5 +70579,6 @@
   "Leaves descriptions out of its messages.": "Laat beschrijvingen weg uit de berichten.",
   "Shows only the first lines of descriptions, with a link to the rest.": "Toont alleen de eerste tekstregels van beschrijvingen, met een link naar de rest.",
   "The first 5 lines, up to 300 characters, with a link to the rest.": "De eerste 5 tekstregels, tot 300 tekens, met een link naar de rest.",
-  "The rest of the message stays the same.": "De rest van het bericht blijft hetzelfde."
+  "The rest of the message stays the same.": "De rest van het bericht blijft hetzelfde.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Waar het werk wordt bijgehouden, bijvoorbeeld een ticket in Jira of ServiceNow."
 }

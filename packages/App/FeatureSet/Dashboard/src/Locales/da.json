@@ -70579,5 +70579,6 @@
   "Leaves descriptions out of its messages.": "Udelader beskrivelser i sine beskeder.",
   "Shows only the first lines of descriptions, with a link to the rest.": "Viser kun de første linjer af beskrivelser, med et link til resten.",
   "The first 5 lines, up to 300 characters, with a link to the rest.": "De første 5 linjer, op til 300 tegn, med et link til resten.",
-  "The rest of the message stays the same.": "Resten af beskeden er den samme."
+  "The rest of the message stays the same.": "Resten af beskeden er den samme.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Hvor arbejdet følges, for eksempel en sag i Jira eller ServiceNow."
 }

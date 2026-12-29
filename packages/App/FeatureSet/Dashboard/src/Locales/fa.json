@@ -70579,5 +70579,6 @@
   "Leaves descriptions out of its messages.": "توضیحات را در پیام‌هایش نمی‌آورد.",
   "Shows only the first lines of descriptions, with a link to the rest.": "فقط خط‌های اول توضیحات را نشان می‌دهد، با پیوندی به بقیه.",
   "The first 5 lines, up to 300 characters, with a link to the rest.": "۵ خط اول، حداکثر ۳۰۰ نویسه، با پیوندی به بقیه.",
-  "The rest of the message stays the same.": "بقیه پیام تغییری نمی‌کند."
+  "The rest of the message stays the same.": "بقیه پیام تغییری نمی‌کند.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "جایی که کار در آن پیگیری می‌شود، مثلاً تیکتی در Jira یا ServiceNow."
 }

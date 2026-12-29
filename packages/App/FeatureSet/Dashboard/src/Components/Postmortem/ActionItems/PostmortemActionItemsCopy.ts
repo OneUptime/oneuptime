@@ -133,7 +133,7 @@ export const POSTMORTEM_ACTION_ITEMS_COPY: {
   dueDateField: translationKey("Due Date"),
   linkField: translationKey("Link"),
   linkHelp: translationKey(
-    "Where the work is tracked, such as its issue in Jira or ServiceNow.",
+    "Where the work is tracked, such as a ticket in Jira or ServiceNow.",
   ),
   linkRefused: translationKey(
     "A link must be a full web address, starting with https:// or http://.",
