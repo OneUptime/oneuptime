@@ -33,6 +33,17 @@ flowchart TB
 
 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID는 비공개 페이지와 같은 경로를 거쳐 `401`을 받습니다. 공개 페이지가 `401`로 응답한다면 ID를 확인하세요.
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## 시작하기 전에
 
 - **상태 페이지 ID.** 대시보드에서 페이지를 엽니다(**상태 페이지 → 모든 상태 페이지**에서 해당 페이지). 페이지 **개요**의 **상태 페이지 세부 정보** 카드에 **상태 페이지 ID**가 표시됩니다.
@@ -409,8 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | 꺼 둔 목록처럼 페이지가 보여 주지 않는 것을 요청했거나, 가동률 기간이 90일보다 길거나 시작보다 먼저 끝나는 경우. |
 | `401` | 페이지가 비공개이고, 요청에 로그인한 세션도 비밀번호도 없는 경우. 형식은 올바르지만 어떤 상태 페이지에도 해당하지 않는 ID도 `401`을 받습니다. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | 페이지의 IP 허용 목록에 호출자의 주소가 없는 경우. |
 | `404` | ID 형식이 올바르지 않거나, 일치하는 검증된 사용자 지정 도메인이 없거나, 페이지가 보관된 경우. 인시던트가 하나도 페이지에 없는 에피소드도 `404`를 받습니다. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## 상태 페이지를 읽는 다른 방법
 

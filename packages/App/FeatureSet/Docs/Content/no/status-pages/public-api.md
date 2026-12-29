@@ -33,6 +33,17 @@ En privat side svarer bare en nettleser som har logget inn på den eller låst d
 
 En velformet ID som ingen statusside har, går samme vei som en privat side og får svaret `401`. Svarer en offentlig side med `401`, så sjekk ID-en.
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## Før du begynner
 
 - **ID-en til statussiden.** Åpne siden i dashbordet (**Statussider → Alle statussider**, deretter siden). Kortet **Detaljer for statusside** på **Oversikt** viser **Statusside-ID**.
@@ -409,8 +420,10 @@ En feil svarer med en statuskode og JSON-innhold som forteller hvorfor:
 | ------ | ---- |
 | `400` | Requesten ber om noe siden ikke viser, for eksempel en liste som er slått av, eller oppetidsintervallet er lengre enn 90 dager eller slutter før det begynner. |
 | `401` | Siden er privat, og requesten har verken en innlogget økt eller passordet til den. En velformet ID som ingen statusside har, får også svaret `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | IP-tillatelseslisten til siden inneholder ikke adressen til den som kaller. |
 | `404` | ID-en er ikke velformet, ingen verifisert egendefinert domene passer, eller siden er arkivert. En episode der ingen av hendelsene er på siden, får også svaret `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andre måter å lese en statusside på
 

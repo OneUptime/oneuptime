@@ -33,6 +33,17 @@ flowchart TB
 
 格式正确但不属于任何状态页的 ID，会走与私有页面相同的路径，得到 `401`。如果公开页面返回 `401`，请检查 ID。
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## 开始之前
 
 - **状态页 ID。** 在控制台中打开该页面（**状态页面 → 所有状态页面**，然后选择该页面）。其 **概览** 上的 **状态页详情** 卡片会显示 **状态页 ID**。
@@ -409,8 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | 请求了页面不显示的内容（例如已关闭的列表），或者可用率的范围超过 90 天，或结束时间早于开始时间。 |
 | `401` | 页面是私有的，而请求既没有已登录的会话，也没有该页面的密码。格式正确但不属于任何状态页的 ID 也会得到 `401`。 |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | 页面的 IP 允许列表中没有调用方的地址。 |
 | `404` | ID 格式不正确、没有匹配的已验证自定义域名，或者页面已归档。事件都不在页面上的片段也会得到 `404`。 |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## 读取状态页的其他方式
 

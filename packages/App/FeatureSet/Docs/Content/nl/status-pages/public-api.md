@@ -33,6 +33,17 @@ Een privépagina antwoordt alleen een browser die zich erbij heeft aangemeld of 
 
 Een geldig gevormd ID waar geen statuspagina bij hoort, volgt hetzelfde pad als een privépagina en krijgt `401`. Antwoordt een publieke pagina met `401`, controleer dan het ID.
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## Voordat je begint
 
 - **Het ID van de statuspagina.** Open de pagina in het dashboard (**Statuspagina's → Alle statuspagina's**, dan de pagina). De kaart **Statuspaginadetails** op haar **Overzicht** toont de **Statuspagina-ID**.
@@ -409,8 +420,10 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 | ------ | ---- |
 | `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, of de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint. |
 | `401` | De pagina is privé, en het request heeft geen aangemelde sessie of wachtwoord ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | De IP-toegangslijst van de pagina bevat het adres van de aanroeper niet. |
 | `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, of de pagina is gearchiveerd. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Andere manieren om een statuspagina te lezen
 
