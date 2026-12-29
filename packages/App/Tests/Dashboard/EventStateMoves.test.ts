@@ -983,41 +983,44 @@ describe("states that are only for some labels", () => {
     EventStateKind.IncidentEpisode,
   ];
 
-  test.each(KINDS)("%s: Change State offers the ones for its labels", (kind: EventStateKind) => {
-    const offeredTo: (labels: RecordLabels) => Array<string> = (
-      labels: RecordLabels,
-    ): Array<string> => {
-      return namesOf(
-        getStatesToOffer({
-          definition: EVENT_STATE_KINDS[kind],
-          states: STATES,
-          currentStateId: idOf("Acknowledged"),
-          labels: labels,
-        }),
-      );
-    };
+  test.each(KINDS)(
+    "%s: Change State offers the ones for its labels",
+    (kind: EventStateKind) => {
+      const offeredTo: (labels: RecordLabels) => Array<string> = (
+        labels: RecordLabels,
+      ): Array<string> => {
+        return namesOf(
+          getStatesToOffer({
+            definition: EVENT_STATE_KINDS[kind],
+            states: STATES,
+            currentStateId: idOf("Acknowledged"),
+            labels: labels,
+          }),
+        );
+      };
 
-    expect(offeredTo([{ _id: TLS }])).toEqual([
-      "CSR sent",
-      "Certificate received",
-      "Resolved",
-      "Closed",
-    ]);
-    expect(offeredTo([{ _id: DISK }, { _id: TEAM }])).toEqual([
-      "Space freed",
-      "Resolved",
-      "Closed",
-    ]);
-    expect(offeredTo([])).toEqual(["Resolved", "Closed"]);
-    // Labels the list did not read rule out nothing.
-    expect(offeredTo(undefined)).toEqual([
-      "CSR sent",
-      "Certificate received",
-      "Space freed",
-      "Resolved",
-      "Closed",
-    ]);
-  });
+      expect(offeredTo([{ _id: TLS }])).toEqual([
+        "CSR sent",
+        "Certificate received",
+        "Resolved",
+        "Closed",
+      ]);
+      expect(offeredTo([{ _id: DISK }, { _id: TEAM }])).toEqual([
+        "Space freed",
+        "Resolved",
+        "Closed",
+      ]);
+      expect(offeredTo([])).toEqual(["Resolved", "Closed"]);
+      // Labels the list did not read rule out nothing.
+      expect(offeredTo(undefined)).toEqual([
+        "CSR sent",
+        "Certificate received",
+        "Space freed",
+        "Resolved",
+        "Closed",
+      ]);
+    },
+  );
 
   /*
    * What the header of an alert's page shows in each of its states: the main

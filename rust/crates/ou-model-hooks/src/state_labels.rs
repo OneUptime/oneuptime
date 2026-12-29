@@ -269,7 +269,10 @@ mod tests {
         assert!(incident.contains(expected), "{incident}");
         for nameless in [Some("  "), None] {
             let alert = said("AlertState", nameless);
-            assert!(alert.contains("This state is offered on every alert,"), "{alert}");
+            assert!(
+                alert.contains("This state is offered on every alert,"),
+                "{alert}"
+            );
         }
     }
 }

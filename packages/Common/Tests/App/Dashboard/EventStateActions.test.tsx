@@ -751,14 +751,11 @@ describe("Change State where a state is only for some labels", () => {
   test.each([
     { which: "another label", labels: [DISK_LABEL] },
     { which: "no label", labels: [] },
-  ])(
-    "a row with $which is not",
-    async (row: { labels: Array<string> }) => {
-      renderWithLabels({ labels: row.labels });
+  ])("a row with $which is not", async (row: { labels: Array<string> }) => {
+    renderWithLabels({ labels: row.labels });
 
-      expect((await openChoices()).names).toEqual(["Resolved"]);
-    },
-  );
+    expect((await openChoices()).names).toEqual(["Resolved"]);
+  });
 
   test("a row whose labels the list did not read is offered every state", async () => {
     renderWithLabels({ labels: undefined });

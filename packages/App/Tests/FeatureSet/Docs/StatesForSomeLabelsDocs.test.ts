@@ -117,45 +117,51 @@ function rulesThatMatchMonitorType(kind: string): Array<string> {
     .sort();
 }
 
-describe.each(STATES_PAGES)("$page on a state for some labels", (states: StatesPage) => {
-  test("names the field, the column and the value of a state without labels", () => {
-    const names: Array<string> = namesIn(sectionIn("en", states));
+describe.each(STATES_PAGES)(
+  "$page on a state for some labels",
+  (states: StatesPage) => {
+    test("names the field, the column and the value of a state without labels", () => {
+      const names: Array<string> = namesIn(sectionIn("en", states));
 
-    expect(names).toContain(states.copy.fieldTitle);
-    expect(names).toContain(states.copy.columnTitle);
-    expect(names).toContain(states.copy.every);
-    expect(names).toEqual(expect.arrayContaining(states.paths));
-  });
+      expect(names).toContain(states.copy.fieldTitle);
+      expect(names).toContain(states.copy.columnTitle);
+      expect(names).toContain(states.copy.every);
+      expect(names).toEqual(expect.arrayContaining(states.paths));
+    });
 
-  test("names nothing the Dashboard does not draw", () => {
-    for (const name of namesIn(sectionIn("en", states))) {
-      for (const step of name.split(" → ")) {
-        expect(`${step}: ${isDashboardLabel(step)}`).toBe(`${step}: true`);
+    test("names nothing the Dashboard does not draw", () => {
+      for (const name of namesIn(sectionIn("en", states))) {
+        for (const step of name.split(" → ")) {
+          expect(`${step}: ${isDashboardLabel(step)}`).toBe(`${step}: true`);
+        }
       }
-    }
-  });
+    });
 
-  test.each(TRANSLATED_LANGUAGES)(
-    "names each of them in %s as its Dashboard does",
-    (language: string) => {
-      const expected: Array<string> = namesIn(sectionIn("en", states)).map(
-        (name: string): string => {
-          return drawn(language, name);
-        },
-      );
+    test.each(TRANSLATED_LANGUAGES)(
+      "names each of them in %s as its Dashboard does",
+      (language: string) => {
+        const expected: Array<string> = namesIn(sectionIn("en", states)).map(
+          (name: string): string => {
+            return drawn(language, name);
+          },
+        );
 
-      expect(namesIn(sectionIn(language, states)).sort()).toEqual(
-        expected.sort(),
-      );
-    },
-  );
-
-  test.each(DOCS_LANGUAGES)("names the API's field in %s", (language: string) => {
-    expect(sectionIn(language, states).join("\n")).toContain(
-      `\`${ONLY_FOR_LABELS_COLUMN}\``,
+        expect(namesIn(sectionIn(language, states)).sort()).toEqual(
+          expected.sort(),
+        );
+      },
     );
-  });
-});
+
+    test.each(DOCS_LANGUAGES)(
+      "names the API's field in %s",
+      (language: string) => {
+        expect(sectionIn(language, states).join("\n")).toContain(
+          `\`${ONLY_FOR_LABELS_COLUMN}\``,
+        );
+      },
+    );
+  },
+);
 
 describe("the rules that can match a monitor's type", () => {
   test("are the label and grouping rules of alerts, and the label rules of incidents", () => {

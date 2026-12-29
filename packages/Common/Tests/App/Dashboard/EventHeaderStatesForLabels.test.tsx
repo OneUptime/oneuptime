@@ -337,7 +337,10 @@ const KINDS: Array<HeaderKind> = [
 ];
 
 // The episode as the server answers the header's own read of it.
-function serveEpisode(kind: HeaderKind, labels: Array<string> | undefined): void {
+function serveEpisode(
+  kind: HeaderKind,
+  labels: Array<string> | undefined,
+): void {
   getItemMock.mockImplementation(() => {
     const episode: IncidentEpisode | AlertEpisode = new kind.episodeModel!();
     episode.id = new ObjectID(RECORD_ID);
@@ -388,9 +391,7 @@ function menuNames(): Array<string> {
   fireEvent.click(screen.getByRole("button", { name: "Change State" }));
 
   return Array.from(
-    screen
-      .getByRole("menu")
-      .querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    screen.getByRole("menu").querySelectorAll<HTMLElement>('[role="menuitem"]'),
   )
     .filter((element: HTMLElement): boolean => {
       return !element.querySelector('[role="menuitem"]');
@@ -494,13 +495,19 @@ describe.each(KINDS)(
       });
 
       expect(trackNames()).toEqual(EVERY_STATE);
-      expect(buttonNames()).toEqual(["Mark as CSR Sent to Customer", "Resolve"]);
+      expect(buttonNames()).toEqual([
+        "Mark as CSR Sent to Customer",
+        "Resolve",
+      ]);
       expect(
         document.getElementById(`${kind.buttons}-next-state-btn`),
       ).not.toBeNull();
 
       expect(menuNames()).toEqual(
-        expect.arrayContaining(["Certificate Received", "Certificate Deployed"]),
+        expect.arrayContaining([
+          "Certificate Received",
+          "Certificate Deployed",
+        ]),
       );
     });
 
@@ -528,7 +535,10 @@ describe.each(KINDS)(
       await show(kind, { path: [CREATED, ACKNOWLEDGED], labels: undefined });
 
       expect(trackNames()).toEqual(EVERY_STATE);
-      expect(buttonNames()).toEqual(["Mark as CSR Sent to Customer", "Resolve"]);
+      expect(buttonNames()).toEqual([
+        "Mark as CSR Sent to Customer",
+        "Resolve",
+      ]);
     });
 
     test("on its own, it reads the labels each state is only for", async () => {
