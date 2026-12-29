@@ -766,7 +766,7 @@ test("on a phone, a vCenter's card shows neither until Customize Columns switche
   await expectNoSidewaysScroll(page, { tolerance: 1 });
   await screenshot(page, "vcenters-default-columns-phone");
 
-  // The phone's sheet lists all seven columns too.
+  // The phone's sheet shows the page's own seven too.
   const picker: Locator = await openColumnPicker(page);
   await expectEveryOwnColumnInView(picker);
   await screenshot(page, "vcenters-column-picker-phone");
