@@ -415,7 +415,7 @@ describe("the Network Site chip of the Monitors list", () => {
     });
 
     const options: Array<FilterChipDropdownOption> =
-      await MONITOR_SITE_FACET.loadOptions(PROJECT_ID, "  store ");
+      await MONITOR_SITE_FACET.loadOptions!(PROJECT_ID, "  store ");
 
     expect(options).toEqual([{ value: SHOP, label: "Store 42" }]);
     const query: Record<string, unknown> = sitesAskedFor()["query"] as Record<

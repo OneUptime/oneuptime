@@ -135,3 +135,49 @@ strip = "symbols"
 # which also stops every other program on one.
 panic = "unwind"
 opt-level = "s"
+
+# What compiles the script engine: optimized for size, the first script of a program waits three times as long.
+[profile.release.package.cranelift-codegen]
+opt-level = 3
+
+[profile.release.package.regalloc2]
+opt-level = 3
+
+# What every log, span and data point goes through: it is read, searched for what a project hides, and written as a row.
+# Optimized for size, that takes a processor longer. The crates of ours are those that do it, since `serde_json`'s
+# generic code is compiled in the crate that uses it.
+[profile.release.package.ou-telemetry]
+opt-level = 3
+
+[profile.release.package.ou-ingest]
+opt-level = 3
+
+[profile.release.package.ou-db-ch]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.serde_core]
+opt-level = 3
+
+[profile.release.package.itoa]
+opt-level = 3
+
+[profile.release.package.zmij]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.ruzstd]
+opt-level = 3
+
+[profile.release.package.regex-automata]
+opt-level = 3
+
+[profile.release.package.aho-corasick]
+opt-level = 3
+
+[profile.release.package.fancy-regex]
+opt-level = 3

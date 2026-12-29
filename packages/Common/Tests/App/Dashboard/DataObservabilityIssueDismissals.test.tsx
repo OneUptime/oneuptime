@@ -286,12 +286,14 @@ async function openIssues(): Promise<void> {
   await openPage(<DataObservabilityIssuesPage {...pageProps} />);
 }
 
+const TABLE_NAME: RegExp = /table_\d+/;
+
 // The rows on screen, by the name each shows.
 function rows(): Array<string> {
   return screen
     .queryAllByTestId(ATTENTION_ITEM_TEST_ID)
     .map((row: HTMLElement): string => {
-      return /table_\d+/.exec(row.textContent || "")?.[0] || "";
+      return TABLE_NAME.exec(row.textContent || "")?.[0] || "";
     });
 }
 

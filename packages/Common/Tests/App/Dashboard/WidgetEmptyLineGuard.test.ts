@@ -140,8 +140,37 @@ function oldEmptyLooks(file: string, source: string): Array<Finding> {
 }
 
 /*
+ * The sentences a value is, as written: one, or either of two where the
+ * widget's state decides (a table says "Every column of this table is hidden."
+ * or "No rows returned.", #22006).
+ */
+function writtenSentences(value: ts.Node | undefined): Array<string> {
+  if (!value) {
+    return [];
+  }
+
+  if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) {
+    return [value.text];
+  }
+
+  if (ts.isJsxExpression(value) || ts.isParenthesizedExpression(value)) {
+    return writtenSentences(value.expression);
+  }
+
+  if (ts.isConditionalExpression(value)) {
+    return [
+      ...writtenSentences(value.whenTrue),
+      ...writtenSentences(value.whenFalse),
+    ];
+  }
+
+  return [];
+}
+
+/*
  * Each sentence a source hands an element's `attribute` as written:
- * attribute="..." or attribute={"..."}, on the elements `isElement` picks.
+ * attribute="...", attribute={"..."} or attribute={isSo ? "..." : "..."}, on
+ * the elements `isElement` picks.
  */
 function attributeSentences(
   file: string,
@@ -159,24 +188,10 @@ function attributeSentences(
     ) {
       for (const property of node.attributes.properties) {
         if (
-          !ts.isJsxAttribute(property) ||
-          property.name.getText(sourceFile) !== attribute ||
-          !property.initializer
+          ts.isJsxAttribute(property) &&
+          property.name.getText(sourceFile) === attribute
         ) {
-          continue;
-        }
-
-        const initializer: ts.JsxAttributeValue = property.initializer;
-
-        if (ts.isStringLiteral(initializer)) {
-          sentences.push(initializer.text);
-        } else if (
-          ts.isJsxExpression(initializer) &&
-          initializer.expression &&
-          (ts.isStringLiteral(initializer.expression) ||
-            ts.isNoSubstitutionTemplateLiteral(initializer.expression))
-        ) {
-          sentences.push(initializer.expression.text);
+          sentences.push(...writtenSentences(property.initializer));
         }
       }
     }
@@ -190,8 +205,8 @@ function attributeSentences(
 }
 
 /*
- * Each sentence a source hands DashboardWidgetEmpty as written:
- * message="..." or message={"..."}. One held in a constant or a prop - a
+ * Each sentence a source hands DashboardWidgetEmpty as written (message="...",
+ * or either of two its state decides). One held in a constant or a prop - a
  * list widget's emptyMessage, which the list base hands on - is read where
  * it is written (listEmptySentences).
  */
@@ -287,9 +302,16 @@ describe("the reader of a widget's no-data line", () => {
           "const d = <DashboardWidgetEmpty icon={props.emptyIcon} message={props.emptyMessage} />;",
           'const e = <WidgetPlaceholder icon={IconProp.Logs} message="Not this one" />;',
           'const f = <DashboardModelResourceListBase emptyMessage="A list\'s own" />;',
+          'const g = <DashboardWidgetEmpty icon={IconProp.Logs} message={isHidden ? "All hidden." : (isNew ? "None yet." : props.emptyMessage)} />;',
         ].join("\n"),
       ),
-    ).toEqual(["No logs found", "No rows returned.", "No data"]);
+    ).toEqual([
+      "No logs found",
+      "No rows returned.",
+      "No data",
+      "All hidden.",
+      "None yet.",
+    ]);
   });
 
   test("finds each no-data line a list hands its list base as written, and no other", () => {
@@ -455,6 +477,7 @@ describe("every widget draws its no-data line in the shared look", () => {
         "No data for the selected time range",
         "No security events for the selected time range and filters",
         "No rows returned.",
+        "Every column of this table is hidden.",
         "No logs found",
         // The list widgets' own (#8273).
         "No pods found",

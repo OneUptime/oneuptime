@@ -770,7 +770,9 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
                     testId="site-hero-monitors-down"
                     hint={MONITOR_GROUP_STATUS_HINT}
                     dialog={{
-                      title: translator.translateText(SITE_DOWN_MONITORS_TITLE),
+                      title: translator.translateTemplate(
+                        SITE_DOWN_MONITORS_TITLE,
+                      ),
                       description: SITE_DOWN_MONITORS_DESCRIPTION,
                       load: loadDownMonitorItems,
                       emptyMessage: SITE_DOWN_MONITORS_EMPTY,

@@ -1703,7 +1703,6 @@ export default class Monitor extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
-    canReadOnRelationQuery: true,
     title: "Network Site ID",
     description:
       "ID of the network site this monitor is at. Null for a monitor that is at no site.",

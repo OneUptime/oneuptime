@@ -22,7 +22,7 @@ import {
   readMonitorStatusReason,
 } from "Common/Utils/Monitor/MonitorStatusReason";
 import { StateListType } from "Common/Utils/StateOrder";
-import { ResourceAttentionDialogRead } from "../ResourcePart/ResourceAttentionDialog";
+import { ResourceAttentionDialogRead } from "../ResourcePart/ResourceAttentionDialogProps";
 import {
   ResourceAttentionItem,
   ResourceAttentionSeverity,

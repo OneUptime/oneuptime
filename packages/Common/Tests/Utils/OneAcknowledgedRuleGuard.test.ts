@@ -38,6 +38,15 @@ const ALLOWED: Record<string, string> = {
   // The app's own copy of the rule: it is built without Common's runtime code.
   "packages/MobileApp/src/utils/acknowledgedState.ts":
     "the mobile app's copy of Common/Utils/AcknowledgedState",
+
+  /*
+   * What a list writes over the name of who acknowledged a record: nothing
+   * when the State beside it already reads Acknowledged, "Acknowledged By"
+   * under any later state. That is a question about the state's own name:
+   * every state after it counts as acknowledged as well, by the rule.
+   */
+  "packages/App/FeatureSet/Dashboard/src/Components/EventView/Acknowledger.ts":
+    "whether the State column already says Acknowledged beside the name",
 };
 
 describe("one rule decides whether an incident, alert or episode is acknowledged", () => {

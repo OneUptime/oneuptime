@@ -13,7 +13,6 @@ import {
   getEndedState,
   getOngoingState,
   getScheduledMaintenanceStatePhase,
-  hasScheduledMaintenanceEnded,
   type ScheduledMaintenanceStatePhase,
 } from "../utils/scheduledMaintenancePhase";
 
@@ -127,13 +126,6 @@ export function isMaintenanceUnavailableError(error: unknown): boolean {
   const status: number | undefined = (error as AxiosError | null)?.response
     ?.status;
   return status === 403 || status === 404 || status === 422;
-}
-
-export function isScheduledMaintenanceCompletedState(
-  state: ScheduledMaintenanceStateItem | undefined,
-  states: ReadonlyArray<ScheduledMaintenanceStateItem> = [],
-): boolean {
-  return hasScheduledMaintenanceEnded(states, state);
 }
 
 /**

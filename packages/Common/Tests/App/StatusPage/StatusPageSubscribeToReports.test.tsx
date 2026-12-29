@@ -185,11 +185,11 @@ jest.mock("../../../../App/FeatureSet/StatusPage/src/Utils/ModelAPI", () => {
 import EmailSubscribe from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/EmailSubscribe";
 import SmsSubscribe from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SmsSubscribe";
 import UpdateSubscription from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/UpdateSubscription";
+import { getReportScheduleSentences } from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SubscribeReport";
 import {
-  getReportScheduleSentences,
   StatusPageReportsSettings,
-} from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SubscribeReport";
-import { SubscribePageProps } from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SubscribePageUtils";
+  SubscribePageProps,
+} from "../../../../App/FeatureSet/StatusPage/src/Pages/Subscribe/SubscribePageUtils";
 import StatusPageInTab from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageInTab";
 import English from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 

@@ -9,9 +9,10 @@ import {
 import { useRecordLabels } from "./useRecordOwnersAndLabels";
 
 /*
- * The states a record's Change State sheet lists (utils/offeredStates): the
- * project's, less the ones that are for other labels than the record's. The
- * labels are the ones its page shows, read once for both.
+ * The states a record's Change State offers (utils/offeredStates): the
+ * project's that come after the one it is in, less the ones that are for
+ * other labels than the record's. The labels are the ones its page shows,
+ * read once for both.
  */
 export function useOfferedStates<T extends OfferedRuleState>(data: {
   list: FilterableList;
