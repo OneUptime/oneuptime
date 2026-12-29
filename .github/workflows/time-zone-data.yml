@@ -1,6 +1,7 @@
 name: Time Zone Data
 
-# Is OneUptime's time zone data as new as IANA's latest tz database release?
+# Is OneUptime's time zone data as new as IANA's latest tz database release,
+# and if it is not, is there a release to move to?
 #
 # OneUptime computes and shows times with three copies of the tz database:
 # jiff-tzdb's, the server's, read through rust/crates/ou-tz (every rotation,
@@ -18,13 +19,20 @@ name: Time Zone Data
 #   check    Scripts/TimeZoneData/CheckTimeZoneData.js reads IANA's latest
 #            release and the one each copy carries (jiff-tzdb's from the
 #            crate the Cargo lockfiles pin, moment's from the npm package the
-#            lockfile pins, ClickHouse's by running the image Compose pins).
-#            It fails when a copy has been behind for more than 30 days after
-#            IANA's release, or could not be read.
+#            lockfile pins, ClickHouse's by running the image Compose pins),
+#            and for a copy that is behind, whether its project has released
+#            the new data. It fails when such a release has been out for more
+#            than 30 days and the pin has not moved, or when something could
+#            not be read. While no project has released it there is nothing
+#            to move to: the run's summary says so, and nothing fails
+#            (#11829: this was red every Monday for data ClickHouse had not
+#            released). The summary also says when the pinned ClickHouse line
+#            gets no fixes any more, and which line to move to.
 #   report   Scripts/TimeZoneData/ReportTimeZoneData.js opens the issue "Time
-#            zone data is behind IANA's latest release" on the first day a
-#            copy is behind, rewrites it while one is, and closes it once
-#            every copy is current. Main only; the only job that may write.
+#            zone data is behind IANA's latest release" on the first day there
+#            is something to do about it, rewrites it while there is, and
+#            closes it once nothing is left to do. Main only; the only job
+#            that may write.
 #
 # Weekly, by hand, and for a pull request that changes the check (which
 # reports nothing). Tests/Ops/TimeZoneData.test.js tests both scripts and
@@ -68,6 +76,10 @@ jobs:
       # account (#14398).
       - name: Read each copy's release
         id: check
+        env:
+          # Reads what ClickHouse's releases are built with, past the few
+          # requests an hour GitHub's API allows a runner without a token.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
           node Scripts/TimeZoneData/CheckTimeZoneData.js --output output/time-zone-data
@@ -85,8 +97,8 @@ jobs:
           retention-days: 14
 
   # On the runner, which has gh: the only job that may write, and only
-  # issues. After the check, whether it passed or failed for a copy behind
-  # for too long: the issue says which, and how to update it.
+  # issues. After the check, whether it passed or failed for a pin that has
+  # not moved: the issue says which, and how to move it.
   report:
     name: Open, update or close the issue
     needs: check

@@ -1,21 +1,25 @@
 /*
  * Keeps the one issue that says OneUptime's time zone data is behind IANA's
- * latest release, after CheckTimeZoneData.js has written check.json and
- * issue.md:
+ * latest release and that something can be done about it, after
+ * CheckTimeZoneData.js has written check.json and issue.md:
  *
- *   - a copy behind (or one that could not be read), and no issue open: it
- *     opens one;
- *   - an issue open: it rewrites its text with this run's table;
- *   - every copy current, and an issue open: it closes it, saying so;
- *   - every copy current, and no issue: nothing.
+ *   - something to do (a copy with a release to move to, one whose project
+ *     has not followed IANA for long, or one that could not be read), and no
+ *     issue open: it opens one;
+ *   - something to do, and an issue open: it rewrites its text with this
+ *     run's;
+ *   - nothing to do, and an issue open: it closes it, saying why. A copy may
+ *     still be behind, with no release that carries the new data (#11829):
+ *     the issue comes back once there is one;
+ *   - nothing to do, and no issue: nothing.
  *
  * Plain CommonJS with `gh` handed in, so Tests/Ops/TimeZoneData.test.js
  * runs it with a fake. Run by .github/workflows/time-zone-data.yml:
  *
  *   node Scripts/TimeZoneData/ReportTimeZoneData.js [--output <directory>]
  *
- * It does not fail itself: the check has already failed the run when a copy
- * has been behind for too long.
+ * It does not fail itself: the check has already failed the run when a pin
+ * has not moved for too long.
  */
 const childProcess = require("child_process");
 const fs = require("fs");
@@ -30,15 +34,40 @@ const REPOSITORY = path.resolve(__dirname, "..", "..");
 
 // What to do with the issue, from what the check found.
 function issueAction(openIssue, check) {
-  const needsAttention = check.sources.some((source) => {
-    return source.status !== "current";
-  });
-
-  if (needsAttention) {
+  // Not `> 0`: a check that does not say is not one with nothing to do.
+  if (check.toDo !== 0) {
     return openIssue === null ? "create" : "update";
   }
 
   return openIssue === null ? "nothing" : "close";
+}
+
+// Why there is nothing to do any more, said as the issue is closed.
+function closingComment(check) {
+  const waiting = check.sources.filter((source) => {
+    return source.status === "waiting";
+  });
+
+  if (waiting.length === 0) {
+    return `Every copy of the tz database OneUptime computes and shows times with carries ${check.latest.version}, IANA's latest release, again.`;
+  }
+
+  const sentences = [
+    "There is nothing to do about this for now.",
+    ...waiting.map((source) => {
+      return `${source.name} carries ${source.release}, and no release to move to carries ${check.latest.version} yet.`;
+    }),
+    ...check.sources
+      .filter((source) => {
+        return source.line && !source.line.supported;
+      })
+      .map((source) => {
+        return `ClickHouse ${source.line.pinned} gets no fixes any more, so the data will only come with a move to a later line: ${source.line.moveTo.line}, as things stand.`;
+      }),
+    "The weekly Time Zone Data check opens an issue again once there is something to do.",
+  ];
+
+  return sentences.join(" ");
 }
 
 /*
@@ -91,7 +120,7 @@ function reportTimeZoneData({ check, gh, bodyFile }) {
       "close",
       String(openIssue),
       "--comment",
-      `Every copy of the tz database OneUptime computes and shows times with carries ${check.latest.version}, IANA's latest release, again.`,
+      closingComment(check),
     ]);
   }
 
@@ -101,6 +130,7 @@ function reportTimeZoneData({ check, gh, bodyFile }) {
 module.exports = {
   ISSUE_LABELS,
   ISSUE_TITLE,
+  closingComment,
   findOpenIssue,
   issueAction,
   reportTimeZoneData,
