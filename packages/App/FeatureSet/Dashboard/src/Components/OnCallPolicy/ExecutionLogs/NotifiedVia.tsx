@@ -82,7 +82,7 @@ export interface ComponentProps {
  * Two or three to a line, not one long row: at most 16rem wide, which
  * keeps "Phone call", "SMS", "Push notification" and "Email" to two lines
  * in English and in German, and leaves the timeline's other columns their
- * room - beside the side menu the table already scrolls at 1280 pixels.
+ * room.
  * A chip never breaks its name over two lines: alone in a narrow column
  * it is one chip a line, each whole.
  */

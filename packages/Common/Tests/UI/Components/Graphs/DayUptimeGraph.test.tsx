@@ -31,6 +31,7 @@ import UptimeBarTooltipIncident from "../../../../Types/Monitor/UptimeBarTooltip
 import UptimeHistoryLabels, {
   DefaultUptimeHistoryLabels,
 } from "../../../../Types/Monitor/UptimeHistoryLabels";
+import { ScheduledMaintenancePhaseOfState } from "../../../../Utils/ScheduledMaintenanceStart";
 
 /*
  * Contract under test - the ninety day uptime strip on every status page.
@@ -1436,6 +1437,87 @@ describe("DayUptimeGraph - status.chainflip.io: grey bars at the end of the stri
         backgroundColor: NO_DATA_BAR_COLOR.toString(),
       });
     }
+  });
+});
+
+/*
+ * What DayBars.css lays the bars out by, so that each is as many of the
+ * screen's pixels wide as the next (#14992). Read off the painted page in
+ * E2E/StatusPageTheme/StatusPageDayBars.spec.ts.
+ */
+describe("DayUptimeGraph - every bar has its place in the strip (#14992)", () => {
+  const placeOf: (bar: HTMLElement) => string = (bar: HTMLElement): string => {
+    return bar.style.getPropertyValue("--day-bar-index");
+  };
+
+  test("the strip counts its bars, and each says which one it is, oldest first", () => {
+    renderGraph();
+
+    const bars: Array<HTMLElement> = getBars();
+
+    expect(
+      screen
+        .getByTestId("day-uptime-graph")
+        .style.getPropertyValue("--day-bars-count"),
+    ).toBe(bars.length.toString());
+    expect(bars.map(placeOf)).toEqual(
+      bars.map((_bar: HTMLElement, index: number): string => {
+        return index.toString();
+      }),
+    );
+
+    for (const bar of bars) {
+      expect(bar).toHaveClass("day-bar");
+      expect(bar.parentElement).toBe(screen.getByTestId("day-uptime-graph"));
+    }
+  });
+
+  test("whatever its day was: down, up, in maintenance or without data", () => {
+    renderGraph({
+      events: [
+        makeEvent({
+          startDate: hourOfDay(3, 1),
+          endDate: hourOfDay(3, 20),
+          isDown: true,
+        }),
+        makeEvent({
+          startDate: hourOfDay(2, 1),
+          endDate: hourOfDay(2, 20),
+          isDown: false,
+        }),
+      ],
+      maintenanceEvents: [
+        {
+          id: "33333333-3333-4333-8333-333333333333",
+          title: "Database upgrade",
+          startsAt: hourOfDay(1, 1),
+          endsAt: hourOfDay(1, 2),
+          phase: ScheduledMaintenancePhaseOfState.Over,
+          monitorIds: [],
+        },
+      ],
+    });
+
+    // The colours are inline styles too: neither may drop the other.
+    const colors: Set<string> = new Set(
+      getBars().map((bar: HTMLElement): string => {
+        return bar.style.backgroundColor;
+      }),
+    );
+
+    expect(colors.size).toBeGreaterThan(1);
+    expect(getBars().map(placeOf)).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+    ]);
   });
 });
 
