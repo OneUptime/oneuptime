@@ -1328,3 +1328,187 @@ async fn an_incident_reminder_posts_a_teams_adaptive_card_with_add_note_button()
     );
     Ok(())
 }
+
+/// #21655: when a scheduled maintenance event with a `remindWhileScheduled = false` rule is
+/// manually started before its planned `startsAt`, moving it to Ongoing pulls
+/// `nextReminderNotificationAt` forward from `startsAt + interval` to `now + interval`, and the
+/// reminder job sends reminders once due without deferring back to `startsAt + interval`.
+#[tokio::test]
+async fn maintenance_started_early_by_hand_reminds_owners_before_planned_starts_at() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, ana) = seed_project(&pool, EVENT_SCHEDULED_MAINTENANCE_REMINDER).await?;
+
+    let scheduled = insert_state(
+        &pool,
+        "ScheduledMaintenanceState",
+        project_id,
+        "Scheduled",
+        1,
+        "isScheduledState",
+    )
+    .await?;
+    let ongoing = insert_state(
+        &pool,
+        "ScheduledMaintenanceState",
+        project_id,
+        "Ongoing",
+        2,
+        "isOngoingState",
+    )
+    .await?;
+    let verifying = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState"
+           ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Verifying', 'verifying', '#3b82f6', 3, NOW(), NOW(), 1)"#,
+    )
+    .bind(verifying)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    insert_state(
+        &pool,
+        "ScheduledMaintenanceState",
+        project_id,
+        "Ended",
+        4,
+        "isEndedState",
+    )
+    .await?;
+
+    let event = Uuid::new_v4();
+    let planned_start = Utc::now() + ChronoDuration::minutes(90);
+    let planned_end = planned_start + ChronoDuration::hours(2);
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+           ("_id", "projectId", "title", "slug", "scheduledMaintenanceNumber",
+            "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+            "nextReminderNotificationAt", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Early start upgrade', 'early-start-upgrade', 11, $3, $4, $5,
+                   $4 + INTERVAL '5 minutes', NOW(), NOW(), 1)"#,
+    )
+    .bind(event)
+    .bind(project_id)
+    .bind(scheduled)
+    .bind(planned_start)
+    .bind(planned_end)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceOwnerUser"
+           ("_id", "projectId", "scheduledMaintenanceId", "userId", "isOwnerNotified",
+            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(event)
+    .bind(ana)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceReminderRule"
+           ("_id", "projectId", "name", "order", "isEnabled", "reminderIntervalInMinutes",
+            "stopRemindersOnState", "remindWhileScheduled", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'While in progress', 1, TRUE, 5, 'Ended', FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    // Register full incidents hooks so moving the event to Ongoing triggers
+    // `ScheduledMaintenanceStateTimelineHooks` -> `stop_or_restart_reminders`.
+    let mut hooks = ou_db_pg::PgHookRegistry::new();
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut hooks,
+        &ou_domain_incidents::hooks::IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let hooked_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let sm_table = ou_db_pg::find_table("ScheduledMaintenance").ok_or("ScheduledMaintenance")?;
+    let mut tenant_root = ou_db_pg::InteractionProps::root();
+    tenant_root.tenant_id = Some(project_id.to_string());
+    let before_start = Utc::now();
+    hooked_service
+        .update_one_by_id(
+            sm_table,
+            event,
+            serde_json::Map::from_iter([(
+                "currentScheduledMaintenanceStateId".to_string(),
+                json!(ongoing.to_string()),
+            )]),
+            None,
+            &tenant_root,
+        )
+        .await?;
+
+    // Transitioning to Ongoing must pull `nextReminderNotificationAt` from `startsAt + 5m`
+    // (~95m ahead) forward to `now + 5m`.
+    let (pulled_at, _) = reminder_columns(&pool, "ScheduledMaintenance", event).await?;
+    let pulled_at = pulled_at.ok_or("expected nextReminderNotificationAt after Ongoing")?;
+    assert!(
+        pulled_at >= before_start + ChronoDuration::minutes(4)
+            && pulled_at <= Utc::now() + ChronoDuration::minutes(6),
+        "expected nextReminderNotificationAt ~5m from now (not ~95m at startsAt+5m), got {pulled_at}"
+    );
+
+    // Moving Ongoing -> custom post-ongoing state Verifying must NOT push back an already-sooner
+    // reminder.
+    let sooner = Utc::now() + ChronoDuration::minutes(2);
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance" SET "nextReminderNotificationAt" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(event)
+    .bind(sooner)
+    .execute(&pool)
+    .await?;
+    hooked_service
+        .update_one_by_id(
+            sm_table,
+            event,
+            serde_json::Map::from_iter([(
+                "currentScheduledMaintenanceStateId".to_string(),
+                json!(verifying.to_string()),
+            )]),
+            None,
+            &tenant_root,
+        )
+        .await?;
+    let (after_verifying, _) = reminder_columns(&pool, "ScheduledMaintenance", event).await?;
+    assert_eq!(
+        after_verifying.map(|t| t.timestamp_micros()),
+        Some(sooner.timestamp_micros())
+    );
+
+    // When `nextReminderNotificationAt` comes due while `startsAt` is still ~90 minutes in the
+    // future, the reminder job MUST send the reminder instead of deferring to `startsAt + 5m`.
+    sqlx::query(
+        r#"UPDATE "ScheduledMaintenance"
+           SET "nextReminderNotificationAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(event)
+    .execute(&pool)
+    .await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let channels = Arc::new(RecordedChannels::default());
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let deps = deps(&pool, &mailbox, &channels, &workflows);
+    assert_eq!(run(&deps, MAINTENANCE_JOB).await?, 1);
+    let emails = mailbox.take();
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    let (next_after_send, sent_count) =
+        reminder_columns(&pool, "ScheduledMaintenance", event).await?;
+    assert_eq!(sent_count, Some(1));
+    assert!(
+        next_after_send.is_some_and(|t| t <= Utc::now() + ChronoDuration::minutes(6)),
+        "next reminder after send must be ~5m from now, not startsAt+5m: {next_after_send:?}"
+    );
+    Ok(())
+}

@@ -697,6 +697,32 @@ fn reminded_until(kind: ReminderRecordKind, state: Option<&str>) -> RemindedUnti
     }
 }
 
+/// Whether a scheduled maintenance event in `current_state_id` has started: it is in Ongoing,
+/// Ended, Resolved, or a custom state at or after one of those built-in states (matching
+/// `HAS_STARTED` in `status_page_subscribers/reminders.rs`, #21655).
+pub async fn has_maintenance_started(
+    pool: &PgPool,
+    project_id: Uuid,
+    current_state_id: Uuid,
+) -> Result<bool, DomainError> {
+    let states = load_maintenance_states(pool, project_id).await?;
+    let Some(current) = states.iter().find(|s| s.id == current_state_id) else {
+        return Ok(false);
+    };
+    if current.is_scheduled {
+        return Ok(false);
+    }
+    if current.is_ongoing || current.is_ended || current.is_resolved {
+        return Ok(true);
+    }
+    let started_order = states
+        .iter()
+        .filter(|s| s.is_ongoing || s.is_ended || s.is_resolved)
+        .map(|s| s.order)
+        .min();
+    Ok(started_order.is_some_and(|ord| current.order >= ord))
+}
+
 /// Whether the reminders of a record in the state `current_state_id` have ended: it is in the
 /// state they go on until, or in one after it by `order`.
 pub async fn has_reached_reminder_stop_state(
@@ -977,6 +1003,7 @@ async fn write_next_reminder(
     let is_ahead = |start: Option<DateTime<Utc>>| start.is_some_and(|start| start > now);
 
     let mut waits_for_start = false;
+    let mut started_in_progress = false;
     let next_at = if !enable_reminders {
         None
     } else if let Some(rule) =
@@ -986,17 +1013,30 @@ async fn write_next_reminder(
             has_reached_reminder_stop_state(pool, kind, project_id, state_id, rule.until).await?;
         if stopped {
             None
+        } else if kind == ReminderRecordKind::ScheduledMaintenance && !rule.remind_while_scheduled {
+            let started = has_maintenance_started(pool, project_id, state_id).await?;
+            if started {
+                started_in_progress = true;
+                Some(now + Duration::minutes(rule.interval_minutes))
+            } else {
+                waits_for_start = true;
+                let reference = starts_at.filter(|start| *start > now);
+                Some(reference.unwrap_or(now) + Duration::minutes(rule.interval_minutes))
+            }
         } else {
-            waits_for_start =
-                kind == ReminderRecordKind::ScheduledMaintenance && !rule.remind_while_scheduled;
-            let reference = starts_at.filter(|_| waits_for_start && is_ahead(starts_at));
-            Some(reference.unwrap_or(now) + Duration::minutes(rule.interval_minutes))
+            Some(now + Duration::minutes(rule.interval_minutes))
         }
     } else {
         None
     };
     let condition = match cause {
         ReminderCause::Rule => "",
+        ReminderCause::State if started_in_progress => {
+            // Pull forward a reminder that was parked at future `startsAt + interval` once the
+            // event is manually started early (#21655), without pushing back an already-sooner
+            // reminder on later post-start state changes.
+            r#"AND (("nextReminderNotificationAt" IS NULL) <> ($2::timestamptz IS NULL) OR "nextReminderNotificationAt" > $2)"#
+        }
         ReminderCause::State => {
             r#"AND ("nextReminderNotificationAt" IS NULL) <> ($2::timestamptz IS NULL)"#
         }
