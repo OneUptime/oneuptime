@@ -70655,5 +70655,6 @@
   "{{count}} threads above_one": "{{count}} سلسلة تعليقات في الأعلى",
   "{{count}} threads below": "{{count}} من سلاسل التعليقات في الأسفل",
   "{{count}} threads below_one": "{{count}} سلسلة تعليقات في الأسفل",
-  "Each marker is one site or a group of sites — click to open it.": "كل علامة تمثل موقعًا واحدًا أو مجموعة مواقع — انقر عليها لفتحها."
+  "Each marker is one site or a group of sites — click to open it.": "كل علامة تمثل موقعًا واحدًا أو مجموعة مواقع — انقر عليها لفتحها.",
+  "Search by name, description or address": "البحث بالاسم أو الوصف أو العنوان"
 }

@@ -182,6 +182,7 @@ import {
   buildNoAccessState,
   isListEmptyWithNothingApplied,
 } from "./ModelTableEmptyState";
+import { TableSearchedTextContext } from "../Table/TableCellContext";
 import TableColumn from "../Table/Types/Column";
 import FieldType from "../Types/FieldType";
 import ModelTableColumn from "./Column";
@@ -1241,6 +1242,18 @@ export const parseTableLabelMention: (value: string) => TableLabelMention = (
     return { hasMention: false, prefix: "", atIndex: -1 };
   }
   return { hasMention: true, prefix: after, atIndex };
+};
+
+/*
+ * The words a search is for: what is typed, less the "@label" still being
+ * typed after them.
+ */
+const getSearchedText: (value: string) => string = (value: string): string => {
+  const mention: TableLabelMention = parseTableLabelMention(value);
+
+  return (
+    mention.hasMention ? value.substring(0, mention.atIndex) : value
+  ).trim();
 };
 
 /*
@@ -2888,6 +2901,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     };
   };
 
+  // What the rows are searched for, which their cells may say (TableCellContext).
+  const searchedText: string = getSearchedText(debouncedSearchText);
+
   /*
    * The labels "@" suggests, searched on the server as the mention is typed
    * (#10646): the ones whose name holds what follows the "@", by name, as
@@ -3781,43 +3797,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const buildSearchQueryFragment: BuildSearchQueryFragmentFunction =
     (): Query<TBaseModel> => {
       const fragment: Query<TBaseModel> = {};
-      /*
-       * Strip the trailing @<prefix> mention before searching — that token
-       * is a label-autocomplete trigger, not part of the user's free-text
-       * query.
-       */
-      const stripTrailingMention: (v: string) => string = (
-        v: string,
-      ): string => {
-        const atIndex: number = v.lastIndexOf("@");
-        if (atIndex < 0) {
-          return v;
-        }
-        if (atIndex > 0) {
-          const prev: string = v[atIndex - 1] || "";
-          if (prev !== " " && prev !== "\t") {
-            return v;
-          }
-        }
-        const after: string = v.substring(atIndex + 1);
-        if (
-          after.includes(" ") ||
-          after.includes("\t") ||
-          after.includes("\n")
-        ) {
-          return v;
-        }
-        return v.substring(0, atIndex).trimEnd();
-      };
-
-      const effectiveSearch: string =
-        stripTrailingMention(debouncedSearchText).trim();
-      if (effectiveSearch.length > 0 && effectiveSearchableFields.length > 0) {
+      if (searchedText.length > 0 && effectiveSearchableFields.length > 0) {
         (fragment as any)._multiFieldSearch = new MultiSearch({
           fields: effectiveSearchableFields.map((f: keyof TBaseModel) => {
             return f as string;
           }),
-          value: effectiveSearch,
+          value: searchedText,
         });
       }
       if (labelFilterConfig && selectedLabels.length > 0) {
@@ -6981,20 +6966,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       : defaultPlaceholder;
 
     /*
-     * Effective search = input minus the trailing @<prefix> mention. The pill
-     * + result-count UI should reflect this so typing "@bug" doesn't claim
-     * "0 matches" before the user has actually committed the label.
+     * The pill + result-count UI reflects the words alone, so typing "@bug"
+     * doesn't claim "0 matches" before the user has committed the label.
      */
-    const stripTrailingMentionForUi: (v: string) => string = (
-      v: string,
-    ): string => {
-      const m: MentionParseResult = parseLabelMention(v);
-      return m.hasMention ? v.substring(0, m.atIndex).trimEnd() : v;
-    };
-
-    const trimmedSearch: string = stripTrailingMentionForUi(searchText).trim();
-    const trimmedActive: string =
-      stripTrailingMentionForUi(debouncedSearchText).trim();
+    const trimmedSearch: string = getSearchedText(searchText);
+    const trimmedActive: string = searchedText;
     const hasActiveSearch: boolean = trimmedActive.length > 0;
     const hasSelectedLabels: boolean = selectedLabels.length > 0;
     /*
@@ -8105,7 +8081,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   return (
     <>
-      <div className="">{getCardComponent()}</div>
+      <TableSearchedTextContext.Provider value={searchedText}>
+        <div className="">{getCardComponent()}</div>
+      </TableSearchedTextContext.Provider>
 
       {showModel ? (
         props.callbacks.showCreateEditModal({

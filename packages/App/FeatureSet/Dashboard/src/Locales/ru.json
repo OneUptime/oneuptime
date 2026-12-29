@@ -70655,5 +70655,6 @@
   "{{count}} threads above_one": "{{count}} обсуждение выше",
   "{{count}} threads below": "Обсуждений ниже: {{count}}",
   "{{count}} threads below_one": "{{count}} обсуждение ниже",
-  "Each marker is one site or a group of sites — click to open it.": "Каждый маркер — одна площадка или группа площадок; нажмите, чтобы открыть."
+  "Each marker is one site or a group of sites — click to open it.": "Каждый маркер — одна площадка или группа площадок; нажмите, чтобы открыть.",
+  "Search by name, description or address": "Поиск по имени, описанию или адресу"
 }

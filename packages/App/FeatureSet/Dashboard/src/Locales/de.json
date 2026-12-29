@@ -70655,5 +70655,6 @@
   "{{count}} threads above_one": "{{count}} Thread weiter oben",
   "{{count}} threads below": "{{count}} Threads weiter unten",
   "{{count}} threads below_one": "{{count}} Thread weiter unten",
-  "Each marker is one site or a group of sites — click to open it.": "Jede Markierung ist ein Standort oder eine Gruppe von Standorten — klicken Sie darauf, um sie zu öffnen."
+  "Each marker is one site or a group of sites — click to open it.": "Jede Markierung ist ein Standort oder eine Gruppe von Standorten — klicken Sie darauf, um sie zu öffnen.",
+  "Search by name, description or address": "Nach Name, Beschreibung oder Adresse suchen"
 }
