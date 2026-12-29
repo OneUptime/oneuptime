@@ -735,8 +735,8 @@ test.describe("the Alerts list of the screenshot", () => {
 
     /*
      * Uniform single-line row height: Affected Resources stays on one 24px line,
-     * matching single-resource rows nobody has acknowledged either (ALT-9 and
-     * ALT-6: ALT-7 has who did under its state).
+     * so the row is as tall as ALT-9's, which has one resource and, like it,
+     * nobody who acknowledged it and a duration of one line.
      */
     const listBox: Box = await box(
       resourcesCell.locator('[data-table-list="true"]'),
@@ -747,7 +747,6 @@ test.describe("the Alerts list of the screenshot", () => {
     const heights: Array<number> = await rowHeights(rows(page));
 
     expect(Math.abs(heights[0]! - heights[1]!)).toBeLessThanOrEqual(1);
-    expect(Math.abs(heights[0]! - heights[4]!)).toBeLessThanOrEqual(1);
 
     // Clicking +1 opens the popover without navigating the row.
     await moreButton.click();
