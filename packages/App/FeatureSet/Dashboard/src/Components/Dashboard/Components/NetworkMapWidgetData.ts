@@ -497,6 +497,29 @@ export const buildNetworkMapMarkers: (
 };
 
 /**
+ * What is wrong with the drawn sites, the worst first: "1 offline", "2
+ * degraded". None with nothing wrong. A narrow widget has room for the first
+ * alone.
+ */
+export const describeNetworkMapTroubles: (
+  sites: Array<NetworkMapSite>,
+  translator?: Translator,
+) => Array<string> = (
+  sites: Array<NetworkMapSite>,
+  translator: Translator = getGlobalTranslator(),
+): Array<string> => {
+  const counts: SiteHealthCounts = countHealthOfSites(sites);
+
+  return (["offline", "degraded"] as Array<SiteHealth>)
+    .filter((health: SiteHealth): boolean => {
+      return counts[health] > 0;
+    })
+    .map((health: SiteHealth): string => {
+      return describeHealthCount(health, counts[health], translator);
+    });
+};
+
+/**
  * How the drawn sites are doing, counted rather than colored: "1 offline ·
  * 2 degraded". The widget prints this above the map so a reader who cannot
  * pick a two-pixel red dot out of two hundred green ones still learns that
@@ -510,14 +533,7 @@ export const describeNetworkMapHealth: (
   sites: Array<NetworkMapSite>,
   translator: Translator = getGlobalTranslator(),
 ): string => {
-  const counts: SiteHealthCounts = countHealthOfSites(sites);
-  const troubles: Array<string> = (["offline", "degraded"] as Array<SiteHealth>)
-    .filter((health: SiteHealth): boolean => {
-      return counts[health] > 0;
-    })
-    .map((health: SiteHealth): string => {
-      return describeHealthCount(health, counts[health], translator);
-    });
+  const troubles: Array<string> = describeNetworkMapTroubles(sites, translator);
 
   return troubles.length > 0
     ? formatInline(troubles, translator)

@@ -9,7 +9,9 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use http_body_util::BodyExt;
 use ou_db_ch::IngestBuffer as _;
-use ou_ingest::auth::{CloudStreamConnection, OidcClaims, TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::auth::{
+    CloudStreamConnection, MemoryIngestBuffer, OidcClaims, TelemetryKeyPolicy, TelemetryState,
+};
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoWriter};
 use ou_ingest::{compatible, secondary};
 use serde_json::{json, Map, Value};
@@ -412,11 +414,45 @@ fn requests(text: &str, records: usize) -> Vec<Sent> {
 pub(crate) async fn answer(
     request: Sent,
 ) -> Result<(StatusCode, String, usize), Box<dyn std::error::Error>> {
-    let (mut state, keys, stored, _, google) = TelemetryState::in_memory();
     // Security events are filed under a service, and Sentry's records get their copies where they
     // are stored.
-    let pipeline = Pipeline::in_memory()?;
     let is_stored = request.table == SECURITY_EVENTS || request.uri.starts_with("/sentry/");
+    let answered = answer_of(request, is_stored).await?;
+    let rows = answered.rows().await?;
+    Ok((answered.status, answered.text, rows))
+}
+
+/// What a server answered a request, and what it keeps of it.
+pub(crate) struct Answered {
+    pub(crate) status: StatusCode,
+    pub(crate) text: String,
+    table: &'static str,
+    kept: Arc<MemoryIngestBuffer>,
+    pipeline: Pipeline,
+}
+
+impl Answered {
+    /// How many rows it stored. To count them, it reads each.
+    pub(crate) async fn rows(&self) -> Result<usize, Box<dyn std::error::Error>> {
+        let logged = self
+            .pipeline
+            .service
+            .wal_writer
+            .wal()
+            .read_pending()
+            .await?;
+        Ok(self.kept.rows_for_table(self.table).len() + logged.len())
+    }
+}
+
+/// The answer of a server that stores the request as it does in production if `is_stored`, or
+/// else keeps its rows as they are read.
+pub(crate) async fn answer_of(
+    request: Sent,
+    is_stored: bool,
+) -> Result<Answered, Box<dyn std::error::Error>> {
+    let (mut state, keys, kept, _, google) = TelemetryState::in_memory();
+    let pipeline = Pipeline::in_memory()?;
     state.otlp_service = is_stored.then(|| Arc::clone(&pipeline.service));
     keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, PROJECT, KEY));
     keys.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", PROJECT, KEY));
@@ -451,9 +487,13 @@ pub(crate) async fn answer(
     let answer = send()?.await?;
     let status = answer.status();
     let text = answer.into_body().collect().await?.to_bytes();
-    let logged = pipeline.service.wal_writer.wal().read_pending().await?;
-    let rows = stored.rows_for_table(request.table).len() + logged.len();
-    Ok((status, String::from_utf8_lossy(&text).into_owned(), rows))
+    Ok(Answered {
+        status,
+        text: String::from_utf8_lossy(&text).into_owned(),
+        table: request.table,
+        kept,
+        pipeline,
+    })
 }
 
 #[tokio::test]

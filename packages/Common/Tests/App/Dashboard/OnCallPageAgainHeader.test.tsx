@@ -57,6 +57,7 @@ import {
   OnCallPassOnOutcome,
   OnCallPassOnResult,
 } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import { StateListType } from "../../../Utils/StateOrder";
@@ -178,7 +179,13 @@ function Header(props: HeaderProps): ReactElement {
         states={STATES}
         identifier="INC-42"
         currentStateId="acknowledged"
-        actions={[]}
+        actions={[
+          {
+            stateId: "resolved",
+            label: "Resolve",
+            buttonStyle: ButtonStyleType.PRIMARY,
+          },
+        ]}
         onActionClick={(): void => {}}
         onStateSelect={(): void => {}}
         secondaryActions={[...passOn.actions]}

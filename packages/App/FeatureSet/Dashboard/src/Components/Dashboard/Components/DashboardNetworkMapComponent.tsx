@@ -9,7 +9,11 @@ import React, {
 import DashboardNetworkMapComponent from "Common/Types/Dashboard/DashboardComponents/DashboardNetworkMapComponent";
 import { DEFAULT_MAX_SITES } from "Common/Utils/Dashboard/Components/DashboardNetworkMapComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
-import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardWidgetHeader from "./DashboardWidgetHeader";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import DashboardResourceListBase, {
   ResourceListColumn,
   ResourceListNameCell,
@@ -47,6 +51,7 @@ import {
   describeNetworkMap,
   describeNetworkMapCoverage,
   describeNetworkMapHealth,
+  describeNetworkMapTroubles,
   fitNetworkMapViewport,
   resolveNetworkMapMaxSites,
   toNetworkMapSites,
@@ -117,6 +122,7 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const args: DashboardNetworkMapComponent["arguments"] =
     props.component.arguments;
 
@@ -424,21 +430,15 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      <div className="flex items-center justify-between mb-2 px-1">
-        <DashboardWidgetLine
-          as="span"
-          text={
-            args.title || (translator.translateText("Network Map") as string)
-          }
-          className="text-xs font-medium text-gray-400 uppercase tracking-wider truncate"
-        />
-        <span
-          className="text-xs text-gray-500 tabular-nums flex-shrink-0"
-          data-testid="network-map-widget-summary"
-        >
-          {describeNetworkMapHealth(sites, translator)}
-        </span>
-      </div>
+      <DashboardWidgetHeader
+        title={
+          args.title || (translator.translateText("Network Map") as string)
+        }
+        summary={describeNetworkMapHealth(sites, translator)}
+        // The worst of it alone: "1 offline" of "1 offline · 2 degraded".
+        narrowSummary={describeNetworkMapTroubles(sites, translator)[0]}
+        summaryTestId="network-map-widget-summary"
+      />
 
       {/*
        * No site to pin: the map's icon over the shared no-data line
@@ -459,22 +459,30 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
         />
       )}
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1">
-        <SiteHealthLegend
-          markers="sites"
-          className="min-w-0 text-xs text-gray-500"
-        />
-        {/*
-         * In the gray a widget's summary line is read in: gray-300 was
-         * 1.5:1 on a light card, too faint to read (#7520).
-         */}
-        <span
-          className="min-w-0 text-xs text-gray-500 tabular-nums"
-          data-testid="network-map-widget-coverage"
-        >
-          {coverage}
-        </span>
-      </div>
+      {/*
+       * What each color means and how many sites could be placed, under a
+       * map tall enough to be read above them. A short widget is all map:
+       * the line above it says how many sites are offline or degraded, and
+       * each marker's tooltip says its site's status.
+       */}
+      {isShort ? null : (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1">
+          <SiteHealthLegend
+            markers="sites"
+            className="min-w-0 text-xs text-gray-500"
+          />
+          {/*
+           * In the gray a widget's summary line is read in: gray-300 was
+           * 1.5:1 on a light card, too faint to read (#7520).
+           */}
+          <span
+            className="min-w-0 text-xs text-gray-500 tabular-nums"
+            data-testid="network-map-widget-coverage"
+          >
+            {coverage}
+          </span>
+        </div>
+      )}
     </div>
   );
 };

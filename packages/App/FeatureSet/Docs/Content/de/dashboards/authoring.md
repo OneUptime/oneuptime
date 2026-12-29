@@ -47,7 +47,7 @@ Jede Infrastrukturvorlage zeigt nur ihre eigene Art von Ressource, über den [Re
 
 ## Bearbeiten und speichern
 
-Ein Dashboard öffnet sich in der Ansicht, zum Lesen. Um es zu ändern, öffnen Sie das Menü **⋯** in seiner Werkzeugleiste und wählen **Dashboard bearbeiten**. Die Werkzeugleiste zeigt **Bearbeitung** neben dem Namen und tauscht den Zeitbereich und seine anderen Bedienelemente gegen **Widget hinzufügen**, **Variablen**, **Abbrechen** und **Änderungen speichern**, darunter eine Zeile für den **Standardzeitraum** und die **Automatische Aktualisierung (Standard)** des Dashboards.
+Ein Dashboard öffnet sich in der Ansicht, zum Lesen. Um es zu ändern, öffnen Sie das Menü **⋯** in seiner Werkzeugleiste und wählen **Dashboard bearbeiten**. Die Werkzeugleiste zeigt **Bearbeitung** neben dem Namen und tauscht den Zeitbereich und seine anderen Bedienelemente gegen **Widget hinzufügen**, **Variablen**, **Abbrechen** und **Änderungen speichern**, darunter eine Zeile für den **Standardzeitraum**, die **Automatische Aktualisierung (Standard)** und die **Zeilenhöhe** des Dashboards.
 
 ```mermaid title="Vom Lesen eines Dashboards zum Ändern und zurück"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Ihre Änderungen gehören nur Ihnen, bis Sie sie speichern. Beim Bearbeiten wird nichts gespeichert, daher sehen andere das Dashboard weiterhin so, wie es war. Sobald Sie etwas ändern, zeigt die Werkzeugleiste **Nicht gespeicherte Änderungen**, wo **Bearbeitung** stand.
 
-- **Änderungen speichern** speichert die Widgets, ihre Plätze und Größen, die Variablen sowie den Standardzeitraum und die standardmäßige automatische Aktualisierung auf einmal und kehrt zur Ansicht zurück. Wird das Speichern abgelehnt, etwa weil Sie inzwischen die Berechtigung verloren haben, bleiben Sie mit Ihren Änderungen in der Bearbeitung, und der Grund steht über dem Raster.
+- **Änderungen speichern** speichert die Widgets, ihre Plätze und Größen, die Variablen, den Standardzeitraum, die standardmäßige automatische Aktualisierung und die Zeilenhöhe auf einmal und kehrt zur Ansicht zurück. Wird das Speichern abgelehnt, etwa weil Sie inzwischen die Berechtigung verloren haben, bleiben Sie mit Ihren Änderungen in der Bearbeitung, und der Grund steht über dem Raster.
 - **Abbrechen** kehrt zur Ansicht zurück. Haben Sie etwas geändert, fragt es zuerst, weil es Ihre Änderungen verwirft: **Änderungen verwerfen** kehrt zum gespeicherten Dashboard zurück, und **Weiter bearbeiten** bringt Sie zurück zu Ihrer Arbeit.
 
 Auch wer das Dashboard mit nicht gespeicherten Änderungen verlässt, wird zuerst gefragt. Ein Link im Seitenmenü, in den Breadcrumbs oder in der oberen Leiste sowie die Zurück- und Vorwärts-Schaltflächen Ihres Browsers öffnen **Ohne Speichern verlassen?** mit drei Möglichkeiten: **Änderungen speichern** speichert das Dashboard und öffnet dann die Seite, die Sie öffnen wollten, **Weiter bearbeiten** bleibt mit Ihren Änderungen auf dem Dashboard, und **Änderungen verwerfen** geht weiter, ohne zu speichern. Wird das Speichern abgelehnt, bleiben Sie auf dem Dashboard, und die Frage sagt, warum. Beim Schließen oder Neuladen des Tabs fragt Ihr Browser mit seinem eigenen Dialog. Ein Dashboard, das Sie zum Bearbeiten geöffnet und nicht geändert haben, fragt nichts, ebenso wenig eines, das Sie gerade gespeichert haben.
@@ -93,9 +93,11 @@ Ziehen Sie das Widget, um es zu verschieben, und ziehen Sie seine Kanten oder Ec
 
 Die Arbeitsfläche ist ein Raster mit zwölf Spalten. Widgets rasten darin ein, und die Seite wächst nach unten, wenn Sie Zeilen hinzufügen. Während Sie ein Widget ziehen, zeigt ein gestrichelter Umriss, wo es landen wird, mit seiner Spalte und Zeile; während Sie eines skalieren, zeigt der Umriss seine Größe in Rastereinheiten. Widgets, die im Weg sind, weichen aus, sodass sich nie zwei Widgets überlappen.
 
-Jede Art von Widget hat eine Mindestgröße, damit das, was es zeichnet, lesbar bleibt: Ein Diagramm ist mindestens sechs Spalten breit und drei Zeilen hoch, während eine einzelne Zahl in eine Zelle passt.
+Jede Art von Widget hat eine Mindestgröße, damit das, was es zeichnet, lesbar bleibt: Ein Diagramm, eine Liste oder eine Tabelle braucht drei Spalten und zwei Zeilen, während eine einzelne Zahl in eine Zelle passt. In einem kleinen Widget kommt zuerst, wofür es da ist: Ein Diagramm lässt seine Suche und seine Sortierung weg, und eine Liste oder eine Tabelle scrollt innerhalb des Widgets.
 
 Das Raster ist so breit wie der Bildschirm. Auf einem schmaleren Bildschirm werden seine Spalten schmaler, und seine Zeilen behalten ihre Höhe. Auf einem Smartphone stehen die Widgets untereinander, jedes so breit wie der Bildschirm, in der Reihenfolge, in der sie im Raster stehen: Zeile für Zeile von oben, innerhalb einer Zeile von links nach rechts. Ein Diagramm wird dort höher gezeichnet, damit sein Verlauf Platz hat. Beim Bearbeiten auf einem Smartphone sehen Sie das Raster, das sich seitlich scrollen lässt.
+
+Auf einem breiteren Bildschirm wachsen die Zeilen mit den Spalten, sodass jedes Widget größer gezeichnet wird. Möchten Sie dort stattdessen mehr Zeilen auf einmal sehen, stellen Sie beim Bearbeiten **Zeilenhöhe** auf **Kompakt**: Eine Zeile ist dann auf jedem Bildschirm so niedrig wie auf einem Laptop, für alle, die das Dashboard öffnen, und auch auf seiner öffentlichen Seite. Mit **Standard**, das jedes Dashboard hat, bis Sie es ändern, wachsen die Zeilen mit dem Bildschirm.
 
 Um ein Widget später zu ändern, klicken Sie während der Bearbeitung darauf. Seine Einstellungen öffnen sich erneut, mit zwei weiteren Schaltflächen unten:
 
@@ -114,9 +116,9 @@ Die Zeitbereichsauswahl, die Variablen und die automatische Aktualisierung ersch
 
 ### Die Standardwerte des Dashboards
 
-Während Sie das Dashboard bearbeiten, legt die Zeile unter den Schaltflächen der Werkzeugleiste fest, womit alle es öffnen: **Standardzeitraum**, eine Vorgabe von den letzten 5 Minuten bis zu den letzten 3 Monaten, und **Automatische Aktualisierung (Standard)**. **Änderungen speichern** speichert sie mit dem Rest des Dashboards, für Ihr Team ebenso wie für die Besucher seines öffentlichen Links. Ein eigener Beginn und ein eigenes Ende können kein Standard sein: Das Dashboard bliebe für immer auf diesem Moment stehen. Die Zeile erscheint, sobald das Dashboard ein Widget hat.
+Während Sie das Dashboard bearbeiten, legt die Zeile unter den Schaltflächen der Werkzeugleiste fest, womit alle es öffnen: **Standardzeitraum**, eine Vorgabe von den letzten 5 Minuten bis zu den letzten 3 Monaten, **Automatische Aktualisierung (Standard)** und [**Zeilenhöhe**](#widgets-im-raster). **Änderungen speichern** speichert sie mit dem Rest des Dashboards, für Ihr Team ebenso wie für die Besucher seines öffentlichen Links. Ein eigener Beginn und ein eigenes Ende können kein Standard sein: Das Dashboard bliebe für immer auf diesem Moment stehen. Die Zeile erscheint, sobald das Dashboard ein Widget hat.
 
-Dashboards, die vor diesen Einstellungen gespeichert wurden, öffnen sich mit der letzten Stunde und mit der automatischen Aktualisierung, die sie hatten. Über die API und Terraform stehen beide in der `dashboardViewConfig` des Dashboards: `timeRange`, eine Vorgabe so geschrieben wie in der API-Referenz, etwa `Past 1 Day`, und `refreshInterval`, etwa `1m`. Jeder andere Wert wird abgelehnt.
+Dashboards, die vor diesen Einstellungen gespeichert wurden, öffnen sich mit der letzten Stunde, mit der automatischen Aktualisierung, die sie hatten, und mit Zeilen in Standardhöhe. Über die API und Terraform stehen alle drei in der `dashboardViewConfig` des Dashboards: `timeRange`, eine Vorgabe so geschrieben wie in der API-Referenz, etwa `Past 1 Day`, `refreshInterval`, etwa `1m`, und `rowHeight`, also `Standard` oder `Compact`. Jeder andere Wert wird abgelehnt.
 
 ### Ihre eigene Auswahl
 

@@ -63,6 +63,15 @@ import {
   getDashboardWidgetSortSpec,
 } from "Common/Utils/Dashboard/DashboardWidgetSorts";
 import DashboardSortableColumnHeader from "./DashboardSortableColumnHeader";
+import DashboardChartTitle from "./DashboardChartTitle";
+import {
+  DashboardTableRoom,
+  useDashboardTableRoom,
+} from "./DashboardTableRoom";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumn,
   DashboardWidgetColumns,
@@ -76,7 +85,7 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 
 // The rank column's header; the sortable ones draw their own.
 const HEADER_CELL: string =
-  "px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-gray-500";
+  "text-[11px] font-medium uppercase tracking-wider text-gray-500";
 
 // The metric columns, by their sort keys and header words.
 const METRIC_HEADERS: Array<{ key: string; label: string }> = [
@@ -121,6 +130,8 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  const tableRoom: DashboardTableRoom = useDashboardTableRoom();
   const [rows, setRows] = useState<Array<TraceTableRow>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -304,23 +315,37 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
     const groupKeys: Array<string> = Object.keys(rows[0]?.groupValues || {});
 
     return (
-      <div className="overflow-auto rounded-lg border border-gray-200/80">
+      <div className="max-h-full overflow-auto rounded-lg border border-gray-200/80">
         {widgetColumns.resizable.styles}
         <table
-          className={
+          className={`${
             widgetColumns.resizable.areAllColumnsSized ? "w-max" : "min-w-full"
-          }
+          } ${tableRoom.tableClassName}${
+            // In a narrow widget the group's name gives way to its figures.
+            isNarrow ? " [&_td.truncate]:max-w-[5.5rem] [&_td]:text-xs" : ""
+          }`}
           {...widgetColumns.resizable.tableAttributes}
         >
-          <thead>
+          <thead className="sticky top-0">
             <tr className="border-b border-gray-200/80 bg-gray-50/80 text-[11px] text-gray-400">
-              <th className={`w-8 text-left ${HEADER_CELL}`}>#</th>
+              {/* A row's number says no more than its place does. */}
+              {isNarrow ? null : (
+                <th
+                  className={`w-8 text-left ${
+                    tableRoom.headerPaddingClassName || "px-3 py-2"
+                  } ${HEADER_CELL}`}
+                >
+                  #
+                </th>
+              )}
               {groupKeys.map((key: string, index: number) => {
                 return (
                   <DashboardSortableColumnHeader
                     key={key}
                     label={dimensionLabel(key)}
-                    paddingClassName="px-3 py-2"
+                    paddingClassName={
+                      tableRoom.headerPaddingClassName || "px-3 py-2"
+                    }
                     sortColumn={
                       index === 0
                         ? findDashboardWidgetSortColumn(sortColumns, "group")
@@ -339,7 +364,9 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
                       key={header.key}
                       label={header.label}
                       alignRight={true}
-                      paddingClassName="px-3 py-2"
+                      paddingClassName={
+                        tableRoom.headerPaddingClassName || "px-3 py-2"
+                      }
                       sortColumn={findDashboardWidgetSortColumn(
                         sortColumns,
                         header.key,
@@ -360,9 +387,11 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
                   key={index}
                   className="border-b border-gray-100/80 transition-colors last:border-b-0 hover:bg-gray-50/50"
                 >
-                  <td className="px-3 py-2 font-mono text-xs text-gray-500">
-                    {index + 1}
-                  </td>
+                  {isNarrow ? null : (
+                    <td className="px-3 py-2 font-mono text-xs text-gray-500">
+                      {index + 1}
+                    </td>
+                  )}
                   {groupKeys.map((key: string) => {
                     const value: string = row.groupValues[key] || "";
 
@@ -371,6 +400,10 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
                         key={key}
                         as="td"
                         text={
+                          serviceLabels.get(value) ||
+                          displayGroupValue(key, value, translator)
+                        }
+                        title={
                           serviceLabels.get(value) ||
                           displayGroupValue(key, value, translator)
                         }
@@ -460,9 +493,7 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <div className="flex h-full w-full flex-col">
       {props.component.arguments.title && (
-        <div className="mb-1 px-1 text-sm font-medium text-gray-700">
-          {props.component.arguments.title}
-        </div>
+        <DashboardChartTitle title={props.component.arguments.title} />
       )}
       <div className="min-h-0 flex-1 overflow-auto">
         {/*
@@ -494,7 +525,7 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
         )}
         {!error && groupByAttribute && rows.length > 0 && (
           <div
-            className="p-1"
+            className={`h-full${isShort ? "" : " p-1"}`}
             style={{
               opacity: isLoading ? 0.5 : 1,
               transition: "opacity 0.2s ease-in-out",

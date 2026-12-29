@@ -274,6 +274,15 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * French, "Mærke" in Danish, "Marca" in Portuguese), which no cloud tag is.
    */
   "Tag (cloud tag)",
+  /*
+   * How tall a dashboard's rows are: the choices of the Row height picker
+   * while a dashboard is edited (#22008), worded for a height, feminine
+   * where it is ("Estándar", "Compacta"). The bare "Standard" is a push
+   * notification's level - Russian "Обычное", for уведомление - and the bare
+   * "Compact" a status page's look, for a theme ("Compacto").
+   */
+  "Standard (row height)",
+  "Compact (row height)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

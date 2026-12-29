@@ -323,10 +323,15 @@ function preview(): HTMLElement {
   return within(modal()).getByTestId(WIDGET_SETTINGS_PREVIEW_TEST_ID);
 }
 
-// Each chart's legend chips, by the series they name.
+/*
+ * Each chart's series: its legend's chips, by the series they name. Charts
+ * that share a widget are short, and a short one of a single series has no
+ * chip for it (issue #22008): the chart's title names it.
+ */
 function chartsOf(plots: Array<HTMLElement>): Array<Array<string>> {
   return plots.map((plot: HTMLElement): Array<string> => {
-    return within(plot.parentElement as HTMLElement)
+    const chart: HTMLElement = plot.parentElement as HTMLElement;
+    const chips: Array<string> = within(chart)
       .queryAllByRole("button")
       .map((button: HTMLElement): string => {
         return button.getAttribute("title") || "";
@@ -338,6 +343,10 @@ function chartsOf(plots: Array<HTMLElement>): Array<Array<string>> {
         return title.replace(" — click to hide", "");
       })
       .sort();
+
+    return chips.length > 0
+      ? chips
+      : [within(chart).getByRole("heading").textContent || ""];
   });
 }
 
