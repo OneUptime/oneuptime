@@ -411,6 +411,7 @@ jobs:
               test-maintenance-calendar-ui
               test-kubernetes-pages-ui
               test-postmortem-rules-ui
+              test-chat-rules-ui
               test-color-picker-ui
               test-network-first-run-ui
               test-security-page-ui
@@ -651,6 +652,8 @@ jobs:
             output/playwright/model-tables-ui/test-results
             output/playwright/postmortem-rules-ui/*.png
             output/playwright/postmortem-rules-ui/test-results
+            output/playwright/chat-rules-ui/*.png
+            output/playwright/chat-rules-ui/test-results
             output/playwright/postmortems-ui/*.png
             output/playwright/postmortems-ui/test-results
             output/playwright/public-addresses-ui/*.png
