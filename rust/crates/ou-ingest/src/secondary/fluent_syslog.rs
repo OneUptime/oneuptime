@@ -1,7 +1,7 @@
 //! Syslog lines (RFC 3164 and RFC 5424) that are posted to `/syslog/v1/logs`.
 
 use super::*;
-use crate::wire::{read_json_http, too_large_http};
+use crate::wire::{read_json, too_large_http};
 use ou_config::js;
 use ou_security::request_body::BodyRefusal;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -320,7 +320,8 @@ fn read_syslog_messages(
     let header = |name: &str| header_str(headers, name).unwrap_or("").to_ascii_lowercase();
     let mut messages = Vec::new();
     let mut unpacked = Unpacked::default();
-    match read_json_http(text.as_bytes())? {
+    let sent = read_json(text.as_bytes(), &mut Unpacked::default()).map_err(too_large_http)?;
+    match sent {
         Some(sent @ (Value::Array(_) | Value::Object(_))) => {
             push_syslog(&sent, &mut messages, &mut unpacked)
         }
@@ -409,12 +410,15 @@ pub(super) async fn syslog_http_ingest(
     let text = String::from_utf8_lossy(&decoded);
     let received_at = Utc::now();
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
-    let messages = read_syslog_messages(&headers, &text)?;
+    let read = || read_syslog_messages(&headers, &text);
+    let messages = out_of_the_way(text.len(), read).await?;
 
     // Each message with the network device of the project it names, if the project has it.
     let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
     let named_service = service_name_header(&headers);
+    let mut turns = Turns::start();
     for parsed in &messages {
+        turns.next().await;
         let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
         let (svc, host, rec) =
             syslog_to_otlp_record(parsed, &reading, named_service.as_deref(), received_at);
@@ -454,7 +458,7 @@ pub(super) async fn syslog_http_ingest(
         &state,
         &policy,
         &headers,
-        &req,
+        req,
         decoded.len() as u64,
         OverBudget::Refused(TelemetryIngestSurface::Syslog),
     )

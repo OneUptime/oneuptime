@@ -76,13 +76,14 @@ pub(super) async fn datadog_logs(
     let (policy, decoded) =
         read_request(&state, &headers, &body, IngestSignal::Logs, false).await?;
     let named_service = service_name_header(&headers);
-    let logs = logs::logs_to_otlp(&decoded, &query, named_service.as_deref(), Utc::now())?;
+    let read = || logs::logs_to_otlp(&decoded, &query, named_service.as_deref(), Utc::now());
+    let logs = out_of_the_way(decoded.len(), read).await?;
     if !logs.resource_logs.is_empty() {
         ingest_otlp_logs(
             &state,
             &policy,
             &headers,
-            &logs,
+            logs,
             decoded.len() as u64,
             OverBudget::Dropped,
         )
@@ -100,13 +101,13 @@ async fn store_metrics(
 ) -> Result<(), Response> {
     let (policy, decoded) =
         read_request(state, headers, body, IngestSignal::Metrics, false).await?;
-    let metrics = read(&decoded)?;
+    let metrics = out_of_the_way(decoded.len(), || read(&decoded)).await?;
     if !metrics.resource_metrics.is_empty() {
         ingest_otlp_metrics(
             state,
             &policy,
             headers,
-            &metrics,
+            metrics,
             decoded.len() as u64,
             OverBudget::Dropped,
         )
@@ -359,14 +360,17 @@ async fn store_traces(
     let is_tracer = route != TracesRoute::Agent;
     let (policy, decoded) =
         read_request(&state, &headers, &body, IngestSignal::Traces, is_tracer).await?;
-    let payload = route.read(&headers, &decoded)?;
-    let traces = traces::traces_to_otlp(payload, Utc::now()).map_err(too_large)?;
+    let read = || {
+        let payload = route.read(&headers, &decoded)?;
+        traces::traces_to_otlp(payload, Utc::now()).map_err(too_large)
+    };
+    let traces = out_of_the_way(decoded.len(), read).await?;
     if !traces.resource_spans.is_empty() {
         ingest_otlp_traces(
             &state,
             &policy,
             &headers,
-            &traces,
+            traces,
             decoded.len() as u64,
             OverBudget::Dropped,
         )

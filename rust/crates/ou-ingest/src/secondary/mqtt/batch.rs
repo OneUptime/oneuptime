@@ -188,7 +188,7 @@ impl MqttBroker {
                 project_id,
                 source_id,
                 None,
-                &merged,
+                merged,
                 total_payload_bytes,
             )
             .await

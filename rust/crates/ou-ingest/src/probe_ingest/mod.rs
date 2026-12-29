@@ -28,7 +28,7 @@ use crate::wire::{
     capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
     decode_http_body, header_str, json_error, json_error_with_retry_after, json_refusal,
     json_refusal_with_retry_after, to_error_reference, unexplained_server_error_parts,
-    write_ch_rows, ClientPeer, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
+    unpack_http_body, write_ch_rows, ClientPeer, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
     UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::{Body, Bytes};
@@ -72,6 +72,7 @@ use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_runtime::requests::end_with_client;
+use ou_runtime::turns::out_of_the_way;
 use ou_security::http_guards::count_json_values;
 use ou_security::{
     ClientIpResolver, ComponentKeyKind, GzipBodyError, RequestBodyLimit, WrongComponentKeyLimit,
@@ -939,17 +940,17 @@ impl ProbeIngestState {
             None
         };
 
-        let decoded =
-            match decode_http_body(headers, body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false) {
-                Ok(b) => b,
-                Err(WireCodecError::TooLarge { max_bytes }) => {
-                    return Err(json_error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        format!("Probe body exceeds {max_bytes} bytes."),
-                    ))
-                }
-                Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
-            };
+        let (max_wire, max_decoded) = (LARGE_BODY_LIMIT, LARGE_BODY_LIMIT);
+        let decoded = match unpack_http_body(headers, body, max_wire, max_decoded, false).await {
+            Ok(b) => b,
+            Err(WireCodecError::TooLarge { max_bytes }) => {
+                return Err(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("Probe body exceeds {max_bytes} bytes."),
+                ))
+            }
+            Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
+        };
 
         // Counted before it is parsed.
         count_json_values(&decoded, RequestBodyLimit::large())
@@ -1016,7 +1017,9 @@ impl ProbeIngestState {
         self.record_request_of(&probe, headers, peer, None);
 
         let sent = read_rest_of_collection(headers, body, read_so_far).await?;
-        let report = unpack_in_share(async { CollectionReport::unpack(headers, sent) })
+        let unpack = || CollectionReport::unpack(headers, sent);
+        // What it comes to is not known before.
+        let report = unpack_in_share(out_of_the_way(LARGE_BODY_LIMIT, unpack))
             .await
             .map_err(|no_room| {
                 json_error_with_retry_after(
