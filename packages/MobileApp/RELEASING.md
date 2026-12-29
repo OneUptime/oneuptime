@@ -211,6 +211,7 @@ npm run test-file -- --watch=false --runTestsByPath \
   src/__tests__/appConfig.test.ts \
   src/__tests__/foldableAppConfig.test.ts \
   src/__tests__/windowPostureModule.test.ts \
+  src/__tests__/pageAlarmModule.test.ts \
   src/navigation/FoldContinuity.integration.test.tsx \
   src/navigation/PostureNavigator.test.tsx \
   src/api/authServerUrl.test.ts \
@@ -218,6 +219,8 @@ npm run test-file -- --watch=false --runTestsByPath \
   src/api/sso.test.ts \
   src/screens/auth/SSOLoginScreen.test.tsx \
   src/notifications/setup.test.ts \
+  src/notifications/pageAlarm.test.ts \
+  src/notifications/criticalAlerts.test.ts \
   src/notifications/handlers.test.ts \
   src/notifications/categories.test.ts \
   src/notifications/handlersPageActions.test.ts
@@ -369,6 +372,28 @@ showed every service available. Answering **No** to reuse and **Yes** to
 _Generate a new Apple Provisioning Profile_ created a working profile through
 the current API. The old, invalid profile remains in the portal and is no
 longer used by EAS.
+
+### Critical pages on Android: the alarm module
+
+Since the release after 1.8.0 Android builds link `modules/page-alarm`, the
+app's own native module that plays critical pages as an alarm. Up to 1.8.0 a
+phone on Mute or Vibrate silenced them, whatever Do Not Disturb access the app
+had (#21022). Now they ring there, except on a Samsung phone, which plays no
+notification sound at all on either; the app's Settings say so while a phone is
+on one of them. The module draws the pushes that arrive while the app is not
+open, in place of Firebase's library, and moves critical pages from the
+channels `oncall_critical…` to `oncall_alarm…`, with what a person had changed
+on the old ones. No server has to be updated, before the release or after it,
+and the module needs no new permission and no declaration in Play Console.
+
+The **MobileApp Android Modules** workflow compiles the module and runs its
+rule tests, but nothing in CI plays a sound. Before the first release that
+ships it, and before any release that changes it, go through
+[the module's device checks](modules/page-alarm/README.md#on-a-device) on a
+Samsung phone and on one other Android phone. If a page stays quiet there that
+the previous release rang, do not publish. Taking the module out is not a way
+back by itself, because `app.json` names its channel and JavaScript no longer
+makes the old ones: revert the change that added it.
 
 ### Foldables: Xcode 27.1, the scene life cycle and Android continuity
 

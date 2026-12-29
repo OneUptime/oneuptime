@@ -11,6 +11,7 @@ import {
 } from "@jest/globals";
 import TableBody from "../../../UI/Components/Table/TableBody";
 import { getDrawnTableColumns } from "../../../UI/Components/Table/FoldedColumns";
+import { TableFitStep } from "../../../UI/Components/Table/TableFit";
 import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
 import Columns from "../../../UI/Components/Table/Types/Columns";
 import Column from "../../../UI/Components/Table/Types/Column";
@@ -135,12 +136,12 @@ const POSTED: LogRow = {
 };
 
 // The table's Channel, Status and Reason columns, drawn as the table draws them.
-function draw(data: { isFolded: boolean; isMobile: boolean }): HTMLElement {
+function draw(data: { step: TableFitStep }): HTMLElement {
+  const isMobile: boolean = data.step === TableFitStep.Cards;
   const drawn: ReturnType<typeof getDrawnTableColumns<LogRow>> =
     getDrawnTableColumns<LogRow>(
       [columnTitled("Channel"), columnTitled("Status"), columnTitled("Reason")],
-      data.isFolded,
-      data.isMobile,
+      data.step,
     );
 
   const columns: Columns<LogRow> = drawn.columns;
@@ -154,13 +155,13 @@ function draw(data: { isFolded: boolean; isMobile: boolean }): HTMLElement {
       areColumnsFolded={drawn.areColumnsFolded}
       selectedItems={[]}
       matchBulkSelectedItemByField={undefined}
-      isMobile={data.isMobile}
-      isPhone={data.isMobile}
+      isMobile={isMobile}
+      isPhone={isMobile}
     />
   );
 
   return render(
-    data.isMobile ? (
+    isMobile ? (
       <div data-testid="rows">{body}</div>
     ) : (
       <table data-testid="rows">{body}</table>
@@ -213,7 +214,7 @@ describe("the Workspace Logs table's Reason column on a narrow table", () => {
   });
 
   test("folded: each Error row's reason is drawn under its status, in its Status cell", () => {
-    const rows: HTMLElement = draw({ isFolded: true, isMobile: false });
+    const rows: HTMLElement = draw({ step: TableFitStep.Folded });
 
     const archived: NodeListOf<HTMLTableCellElement> = rowOf(
       rows,
@@ -233,7 +234,7 @@ describe("the Workspace Logs table's Reason column on a narrow table", () => {
   });
 
   test("folded: a row that went out has nothing under its status", () => {
-    const rows: HTMLElement = draw({ isFolded: true, isMobile: false });
+    const rows: HTMLElement = draw({ step: TableFitStep.Folded });
 
     const posted: HTMLElement = rowOf(rows, "incidents");
 
@@ -242,7 +243,7 @@ describe("the Workspace Logs table's Reason column on a narrow table", () => {
   });
 
   test("the check can fail: unfolded, the reason has a cell of its own", () => {
-    const rows: HTMLElement = draw({ isFolded: false, isMobile: false });
+    const rows: HTMLElement = draw({ step: TableFitStep.Rows });
 
     const archived: NodeListOf<HTMLTableCellElement> = rowOf(
       rows,
@@ -264,7 +265,7 @@ describe("the Workspace Logs table's Reason column on a narrow table", () => {
 
 describe("the Workspace Logs table's Reason on a phone's card", () => {
   test("an Error row's card says why; a row that went out says nothing of a reason", () => {
-    const rows: HTMLElement = draw({ isFolded: true, isMobile: true });
+    const rows: HTMLElement = draw({ step: TableFitStep.Cards });
 
     expect(rows).toHaveTextContent(SLACK_CHANNEL_ARCHIVED_REFUSAL.reason);
     expect(rows).toHaveTextContent(SLACK_RATE_LIMITED_REFUSAL.reason);

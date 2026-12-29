@@ -326,7 +326,7 @@ async fn incidents_are_listed_by_state_and_one_is_read_in_full() -> TestResult {
     );
     assert_eq!(
         active["citation"]["url"],
-        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents"))
+        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents?filters=none"))
     );
     let resolved = mcp
         .read(key, "query_incidents", json!({ "state": "resolved" }))
@@ -638,7 +638,7 @@ async fn a_timeline_is_what_was_done_and_by_whom_the_newest_last() -> TestResult
         missing["citation"],
         json!({
             "label": "Incident timeline (no incident id)",
-            "url": format!("{DASHBOARD}/{PROJECT_A}/incidents"),
+            "url": format!("{DASHBOARD}/{PROJECT_A}/incidents?filters=none"),
             "target": { "type": "Incidents" },
         })
     );

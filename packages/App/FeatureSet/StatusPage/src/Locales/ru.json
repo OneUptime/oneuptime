@@ -287,6 +287,9 @@
       "select": "Выберите типы событий для подписки",
       "selectDescription": "Пожалуйста, выберите типы событий, на которые вы хотите подписаться."
     },
+    "report": {
+      "title": "Подписаться на отчёт о доступности"
+    },
     "update": {
       "title": "Обновить подписку",
       "description": "Здесь вы можете обновить настройки подписки или отписаться.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Завершено за последние сутки",
   "None is planned, and none took place in the last {{count}} days.": "Ничего не запланировано, и за последние {{count}} дн. обслуживания не было.",
   "None is planned, and none took place in the last {{count}} days._one": "Ничего не запланировано, и за последние сутки обслуживания не было.",
+  "A summary of uptime and incidents, every hour.": "Сводка по доступности и инцидентам каждый час.",
+  "A summary of uptime and incidents, every {{count}} hours.": "Сводка по доступности и инцидентам раз в {{count}} ч.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "Сводка по доступности и инцидентам раз в {{count}} ч.",
+  "A summary of uptime and incidents, every day.": "Сводка по доступности и инцидентам каждый день.",
+  "A summary of uptime and incidents, every {{count}} days.": "Сводка по доступности и инцидентам раз в {{count}} дн.",
+  "A summary of uptime and incidents, every {{count}} days._one": "Сводка по доступности и инцидентам раз в {{count}} дн.",
+  "A summary of uptime and incidents, every week.": "Сводка по доступности и инцидентам каждую неделю.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "Сводка по доступности и инцидентам раз в {{count}} нед.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "Сводка по доступности и инцидентам раз в {{count}} нед.",
+  "A summary of uptime and incidents, every month.": "Сводка по доступности и инцидентам каждый месяц.",
+  "A summary of uptime and incidents, every {{count}} months.": "Сводка по доступности и инцидентам раз в {{count}} мес.",
+  "A summary of uptime and incidents, every {{count}} months._one": "Сводка по доступности и инцидентам раз в {{count}} мес.",
+  "A summary of uptime and incidents, every year.": "Сводка по доступности и инцидентам каждый год.",
+  "A summary of uptime and incidents, every {{count}} years.": "Сводка по доступности и инцидентам раз в {{count}} г.",
+  "A summary of uptime and incidents, every {{count}} years._one": "Сводка по доступности и инцидентам раз в {{count}} г.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "Следующий отчёт будет отправлен {{date}} и охватит период с {{startDate}} по {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "Следующий отчёт будет отправлен {{date}} и охватит {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "У вас нет доступа к этой странице статуса. Войдите, чтобы её просмотреть.",
     "sessionExpired": "Сеанс истёк. Войдите снова.",

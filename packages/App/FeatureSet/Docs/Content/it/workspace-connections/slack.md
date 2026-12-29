@@ -133,6 +133,22 @@ Una regola di notifica può appartenere a dei team. **Team responsabili**, sotto
 
 Un canale che una regola crea per un incidente, un avviso, un episodio o un evento di manutenzione dice nel suo argomento, accanto al nome, a che punto è il record: gravità, stato, Incident Commander e titolo, per esempio "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". I nomi sono quelli del tuo progetto: le sue gravità, i suoi stati e il nome del suo ruolo dell'incidente principale. L'argomento di un avviso non nomina alcun Incident Commander, e quello di un evento di manutenzione dice il suo stato e il suo titolo. Un titolo troppo lungo per l'argomento viene accorciato. OneUptime imposta l'argomento prima che chiunque entri nel canale e lo cambia pochi secondi dopo che uno di questi cambia, una sola volta per le modifiche fatte insieme; Slack annota ogni modifica nel canale. Un argomento che qualcuno imposta in Slack è suo: OneUptime lo lascia com'è finché non viene cancellato. Un canale archiviato quando il suo record viene risolto mantiene l'argomento che aveva. Per lasciare l'argomento alle persone, disattiva **Mantieni aggiornato l'argomento del canale** in **Altri campi** nel passaggio **Destinazione** della regola.
 
+### Descrizioni nei messaggi
+
+Il messaggio che annuncia un record contiene la sua descrizione, e così il messaggio che dice che la descrizione è stata modificata. Quando le tue descrizioni sono lunghe, scegli quanto ne pubblica una regola: **Descrizione nei messaggi**, sotto **Altri campi** nel passaggio **Aggiornamenti** della regola, o nel passaggio **Destinazione** per la regola di un monitor.
+
+| Scelta | Che cosa legge il canale |
+| --- | --- |
+| **Descrizione completa** | Tutta, così come è scritta in OneUptime. Una nuova regola parte da qui. |
+| **Prime righe** | Le prime 5 righe, fino a 300 caratteri, e un link alla pagina del record, dove c'è il resto. |
+| **Nessuna descrizione** | Tutto il resto del messaggio: il titolo, la gravità, lo stato, chi se ne occupa e i pulsanti. |
+
+La scelta riguarda solo la descrizione: la causa principale e le note di rimedio restano nel messaggio, e pulsanti, reazioni e thread funzionano allo stesso modo. Quando due regole pubblicano un record nello stesso canale, il canale riceve la più lunga delle due. La pagina del record e il suo feed in OneUptime hanno sempre la descrizione intera. Le regole per gli SLO e per i casi di sicurezza non hanno questa scelta, perché i loro messaggi non contengono una descrizione.
+
+In una regola creata tramite l'API o con Terraform, la scelta è `descriptionToPost`: `Full`, `FirstLines` o `None`. Una regola che non ce l'ha pubblica la descrizione completa.
+
+Per scrivere un messaggio con parole tue, fallo pubblicare da un flusso di lavoro quando viene creato un record: vedi [Slack](/docs/workflows/components#slack). Un messaggio così non ha i pulsanti **Acknowledge** e **Resolve**, quindi tieni una regola per quelli.
+
 ### Messaggi di reperibilità
 
 A ogni cambio turno, i canali di una policy di reperibilità vengono a sapere chi è reperibile, in una riga:

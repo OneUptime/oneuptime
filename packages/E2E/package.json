@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/e2e",
-  "version": "18.8.0",
+  "version": "19.0.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -88,6 +88,7 @@
     "test-runbooks-menu-ui": "playwright test --config playwright.runbooks-menu-ui.config.ts",
     "test-runbook-steps-ui": "playwright test --config playwright.runbook-steps-ui.config.ts",
     "test-postmortem-rules-ui": "playwright test --config playwright.postmortem-rules-ui.config.ts",
+    "test-chat-rules-ui": "playwright test --config playwright.chat-rules-ui.config.ts",
     "test-postmortems-ui": "playwright test --config playwright.postmortems-ui.config.ts",
     "test-sign-in-options-ui": "playwright test --config playwright.sign-in-options-ui.config.ts",
     "test-maintenance-calendar-ui": "playwright test --config playwright.maintenance-calendar-ui.config.ts",

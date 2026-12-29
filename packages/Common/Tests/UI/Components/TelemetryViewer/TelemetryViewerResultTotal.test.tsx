@@ -103,6 +103,15 @@ const pageButtons: () => Array<string> = (): Array<string> => {
     });
 };
 
+// The page numbers and the gaps between and after them, as they are drawn.
+const pageSlots: () => Array<string> = (): Array<string> => {
+  return screen
+    .queryAllByTestId(/^pagination-(page-\d+|ellipsis-start|ellipsis-end)$/)
+    .map((slot: HTMLElement): string => {
+      return slot.textContent || "";
+    });
+};
+
 afterEach(() => {
   cleanup();
 });
@@ -115,7 +124,8 @@ describe("REGRESSION (#4202): the list endpoint's lower bound is never printed a
     expect(screen.getByTestId("telemetry-pagination").textContent).not.toMatch(
       /of 51/,
     );
-    expect(pageButtons()).toEqual([]);
+    // The page after this one exists, and nothing says which is the last.
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
     expect(resultTotal()?.textContent).not.toMatch(/51/);
   });
 
@@ -123,7 +133,7 @@ describe("REGRESSION (#4202): the list endpoint's lower bound is never printed a
     renderViewer();
 
     expect(footerSummary()).toBe("Showing 1-50+ spans");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
     expect(resultTotal()).toBeNull();
   });
 
@@ -136,7 +146,7 @@ describe("REGRESSION (#4202): the list endpoint's lower bound is never printed a
     });
 
     expect(footerSummary()).toBe("Showing 51-100+ spans");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "3", "…"]);
   });
 });
 
@@ -211,7 +221,7 @@ describe("an exact total", () => {
 });
 
 describe("while counting", () => {
-  test("says so, and the footer pages forward without numbers", () => {
+  test("says so, and the footer numbers the pages it knows of, with no last one", () => {
     const onPageChange: MockFunction = getJestMockFunction();
     renderViewer({
       resultTotal: COUNTING,
@@ -221,9 +231,7 @@ describe("while counting", () => {
     const total: HTMLElement | null = resultTotal();
     expect(total?.textContent).toBe("Counting spans…");
     expect(total).toHaveAttribute("data-status", ResultTotalStatus.Counting);
-    expect(
-      screen.getByTestId("pagination-current-page-indicator-desktop"),
-    ).toHaveTextContent("Page 1");
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
 
     fireEvent.click(screen.getByTestId("pagination-next-button"));
     expect(onPageChange).toHaveBeenCalledWith(2);
@@ -303,6 +311,40 @@ describe("where the total is not shown", () => {
     expect(screen.getByText(/The request failed\./)).toBeInTheDocument();
   });
 
+  /*
+   * The first page of a list that could not be read has nothing to page
+   * through. Whoever jumped to a later one has: the pages before it.
+   */
+  test("an error takes the footer from the first page, and leaves it to a later one", () => {
+    const onPageChange: MockFunction = getJestMockFunction();
+    const failed: Partial<React.ComponentProps<typeof TelemetryViewer<Item>>> =
+      {
+        error: "The request failed.",
+        items: [],
+        totalCount: 0,
+        hasMore: undefined,
+        onPageChange: onPageChange as unknown as (page: number) => void,
+      };
+
+    renderViewer(failed);
+    expect(screen.queryByTestId("telemetry-pagination")).toBeNull();
+    cleanup();
+
+    renderViewer({ ...failed, page: 57 });
+    expect(screen.getByText(/The request failed\./)).toBeInTheDocument();
+    expect(pageSlots()).toEqual(["1", "…", "57"]);
+    // "No spans" would be as untrue as "Showing 2,801-2,850".
+    expect(footerSummary()).toBe("");
+
+    fireEvent.click(screen.getByTestId("pagination-page-1"));
+    fireEvent.click(screen.getByTestId("pagination-previous-button"));
+    expect(
+      onPageChange.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[0];
+      }),
+    ).toEqual([1, 56]);
+  });
+
   test("for a caller that tracks no result total (the Postgres-backed explorers)", () => {
     renderViewer({ hasMore: undefined, totalCount: 240, items: rows(25) });
 
@@ -366,6 +408,6 @@ describe("hasMore without a result total", () => {
     renderViewer({ itemLabel: "security events" });
 
     expect(footerSummary()).toBe("Showing 1-50+ security events");
-    expect(pageButtons()).toEqual([]);
+    expect(pageSlots()).toEqual(["1", "2", "…"]);
   });
 });

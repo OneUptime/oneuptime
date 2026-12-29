@@ -66,6 +66,7 @@ import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import Probe from "Common/Models/DatabaseModels/Probe";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -146,6 +147,12 @@ export interface ComponentProps {
   actionButtons?: Array<ActionButtonSchema<Monitor>> | undefined;
   cardButtons?: Array<CardButtonSchema> | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
   videoLink?: Route | URL | undefined;
   refreshToggle?: string | undefined;
   /*
@@ -548,6 +555,11 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
    */
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || MONITORS_LIST_URL_STATE_KEY;
+
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
 
   /*
    * One chip per custom field this project has defined, appended after the

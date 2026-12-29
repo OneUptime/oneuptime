@@ -275,6 +275,44 @@ async fn a_search_finds_a_number_and_a_text_that_was_pasted() -> TestResult {
     Ok(())
 }
 
+/// A search of the cloud resources looks at the addresses each answers on, which are a list, as it
+/// looks at their names: for a whole one, and for a part of one (#16313).
+#[tokio::test]
+async fn a_cloud_resource_is_found_by_an_address_it_answers_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let database = Database::over(pool);
+    for (id, name, endpoints) in [
+        (
+            FIRST,
+            "web-ip",
+            json!(["203.0.113.10", "web.westeurope.example.com"]),
+        ),
+        (SECOND, "orders-db", json!(["2001:db8::10", "10.0.1.23"])),
+        (THIRD, "orders-queue", Value::Null),
+    ] {
+        let resource =
+            json!({ "name": name, "resourceIdentifier": name, "cloudEndpoints": endpoints });
+        database.store("CloudResource", id, resource).await?;
+    }
+    for (text, found) in [
+        ("203.0.113.10", vec![FIRST]),
+        ("WestEurope", vec![FIRST]),
+        ("10.0.1.", vec![SECOND]),
+        ("2001:DB8::", vec![SECOND]),
+        ("10", vec![FIRST, SECOND]),
+        ("orders", vec![SECOND, THIRD]),
+        ("198.51.100.1", vec![]),
+    ] {
+        let search = json!({
+            "_type": "MultiSearch", "value": text,
+            "fields": ["name", "description", "cloudEndpoints"],
+        });
+        let filter = json!({ "_multiFieldSearch": search });
+        assert_eq!(database.found("CloudResource", &filter).await?, found);
+    }
+    Ok(())
+}
+
 /// Regression test for `#21700`:
 /// 1) Writing a whole number outside a 32-bit integer column's range returns `DbError::BadData`
 ///    naming the field instead of PostgreSQL 500 `integer out of range`, while filtering by that

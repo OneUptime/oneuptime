@@ -181,6 +181,26 @@ Bruikbare inloggegevens zijn een v1- of v2c-set met een community string, of een
 
 Pakketverlies hergebruikt de reeks van de [Ping-monitor](/docs/monitor/ping-monitor), zodat het overal in het product hetzelfde leest. De rondetijd heeft een eigen reeks, `oneuptime.monitor.ping.round.trip.time`, omdat op een netwerkapparaat de gewone responstijd die van de SNMP-walk is. De pagina **Metrieken** van het apparaat toont interfacebenutting en gezondheids-OID's in grafieken; de rondetijd van het laatste uur staat in het zijpaneel van het apparaat op de kaart.
 
+### Apparaten per locatie in grafieken
+
+Elke metriek van een apparaat, ook die van zijn poorten, zijn OID's en zijn SNMP-tabellen, heeft deze attributen:
+
+| Attribuut | Wat het noemt |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Het apparaat |
+| `probeId` | De sonde die het heeft gepolld |
+| `siteId`, `siteName` | De [locatie](/docs/monitor/network-sites) waar het apparaat staat |
+| `siteCode` | De code van die locatie, als zij er een heeft |
+
+Zo kan één grafiek je locaties vergelijken, en een locatie die je later toevoegt komt er vanzelf bij. Kies `siteName` onder **Groeperen op** in de [Metriekverkenner](/docs/telemetry/metrics-explorer) of in de grafiek van een dashboard, of schrijf het in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Een apparaat dat je verplaatst telt vanaf zijn volgende poll mee op zijn nieuwe locatie, en een locatie die je hernoemt gaat verder als een nieuwe lijn onder haar nieuwe naam. `siteId` blijft gelijk, dus filter daarop waar een naam kan veranderen. Een apparaat zonder locatie heeft geen van de drie.
+
 ### "SNMP failing" is niet "Down"
 
 Een apparaat dat op ping antwoordt maar waarvan de walk mislukt, is **Online**, gemarkeerd met **SNMP failing**, en beide helften tellen:

@@ -4,6 +4,8 @@ import {
   canReadMonitorDevice,
   getMonitorNetworkDeviceFormField,
 } from "../MonitorNetworkDeviceField";
+import MonitorTemplateElement from "../MonitorTemplateElement";
+import { canReadTemplateOfMonitor } from "../TemplateChange/DiffersFromTemplateNotice";
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -135,6 +137,30 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
       ]
     : [];
 
+  // Which template it is linked to, a link to it: most monitors are linked to none.
+  const templateFields: Array<Field<Monitor>> = canReadTemplateOfMonitor()
+    ? [
+        {
+          field: {
+            monitorTemplate: {
+              _id: true,
+              templateName: true,
+            },
+          },
+          title: "Template",
+          fieldType: FieldType.Element,
+          showIf: (item: Monitor): boolean => {
+            return Boolean(item.monitorTemplate?._id);
+          },
+          getElement: (item: Monitor): ReactElement => {
+            return (
+              <MonitorTemplateElement monitorTemplate={item.monitorTemplate} />
+            );
+          },
+        },
+      ]
+    : [];
+
   return (
     <CardModelDetail<Monitor>
       name="Monitor Details"
@@ -219,6 +245,7 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
               return <MonitorTypeTitle monitorType={item.monitorType} />;
             },
           },
+          ...templateFields,
           ...deviceFields,
           {
             field: {

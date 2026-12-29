@@ -875,9 +875,10 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       required: true,
     },
     /*
-     * Grype's report for each SBOM: a failed scan lets the release go out
-     * without them, as a failed app build does, so a vulnerability database
-     * that cannot be reached never holds a release back.
+     * Grype's report for each SBOM and the release's fixable-vulnerability
+     * gate (ImageVulnerabilities.js gate): a fixable critical, high or known
+     * exploited vulnerability, or a failed scan, holds the release back before
+     * release tags move or the GitHub release is published.
      */
     {
       job: "scan-sbom-vulnerabilities",
@@ -886,7 +887,7 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       attach: "Attach vulnerability reports to release",
       files: "release-assets/vulnerabilities/*",
       whenPublished: "skip",
-      required: false,
+      required: true,
     },
     /*
      * The native Rust infrastructure agent packages, archives, MSIs, SBOMs,

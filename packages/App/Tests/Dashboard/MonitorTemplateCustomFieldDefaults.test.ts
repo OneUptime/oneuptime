@@ -22,27 +22,34 @@ import path from "path";
  *     DEFAULT_SYNCABLE_FIELDS in MonitorTemplateService), so a call that
  *     forgets `fields` would silently do nothing at all.
  *
- * Both files are React pages with no extractable logic and the App suite runs
+ * These files are React components with no extractable logic and the App suite runs
  * in a plain Node environment with no renderer, so this reads the source the
  * same way the sibling MonitorTemplateSyncTenantHeader test does.
  */
 
-const DASHBOARD_PAGES: string = path.join(
+const DASHBOARD_SRC: string = path.join(
   __dirname,
   "..",
   "..",
   "FeatureSet",
   "Dashboard",
   "src",
-  "Pages",
-  "Monitor",
 );
+
+const DASHBOARD_PAGES: string = path.join(DASHBOARD_SRC, "Pages", "Monitor");
 
 const MONITOR_CREATE: string = path.join(DASHBOARD_PAGES, "Create.tsx");
 const MONITOR_TEMPLATES_VIEW: string = path.join(
   DASHBOARD_PAGES,
   "Settings",
   "MonitorTemplatesView.tsx",
+);
+const MONITOR_TEMPLATE_SYNC_DIALOG: string = path.join(
+  DASHBOARD_SRC,
+  "Components",
+  "Monitor",
+  "TemplateChange",
+  "MonitorTemplateSyncDialog.tsx",
 );
 
 /*
@@ -132,30 +139,25 @@ describe("Monitor template custom field defaults reach the monitor create page",
 });
 
 describe("The monitor template view syncs custom fields by name", () => {
-  const code: string = readCode(MONITOR_TEMPLATES_VIEW);
+  const dialog: string = readCode(MONITOR_TEMPLATE_SYNC_DIALOG);
 
-  const syncCalls: Array<string> = getCallArguments(code, "API.post").filter(
-    (call: string): boolean => {
-      return call.includes("sync-to-linked-monitors");
-    },
-  );
-
-  test("every sync from this page scopes itself to named fields", () => {
-    expect(syncCalls.length).toBeGreaterThan(0);
-
-    for (const call of syncCalls) {
-      expect(call).toMatch(/data: \{ fields: \[/);
-    }
-  });
-
-  test("one of them pushes exactly customFields", () => {
-    const customFieldSyncs: Array<string> = syncCalls.filter(
-      (call: string): boolean => {
-        return call.includes('fields: ["customFields"]');
-      },
+  test("a sync of the linked monitors names the fields it writes", () => {
+    const starts: Array<string> = getCallArguments(
+      dialog,
+      "startMonitorTemplateChange",
     );
 
-    expect(customFieldSyncs).toHaveLength(1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toContain("fields: [...FIELDS_OF_PART[part]]");
+  });
+
+  test("a sync of the custom fields writes exactly them", () => {
+    expect(dialog).toContain(
+      '[MonitorTemplatePart.CustomFields]: ["customFields"]',
+    );
+    expect(readCode(MONITOR_TEMPLATES_VIEW)).toContain(
+      "MonitorTemplatePart.CustomFields",
+    );
   });
 
   /*
@@ -166,6 +168,8 @@ describe("The monitor template view syncs custom fields by name", () => {
    * exist), or the operator is offered the wrong list of fields.
    */
   test("the Custom Field Defaults card edits MonitorTemplate against the Monitor schema", () => {
+    const code: string = readCode(MONITOR_TEMPLATES_VIEW);
+
     expect(code).toContain("<CustomFieldsDetail");
     expect(code).toContain("modelType={MonitorTemplate}");
     expect(code).toContain("customFieldType={MonitorCustomField}");

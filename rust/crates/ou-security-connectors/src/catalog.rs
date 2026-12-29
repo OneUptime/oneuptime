@@ -3,7 +3,10 @@
 //! it. The Dashboard's copy also holds the words, icons and choices of the connection form; a
 //! test holds the two to each other.
 
+use crate::aws_security_hub::{ACCESS_KEY, AUTH_METHOD_KEY, SERVER_IDENTITY};
+use crate::setting_text;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fmt;
 
 /// A product OneUptime can be connected to, by what its connections store
@@ -150,24 +153,72 @@ pub struct ConnectorField {
     pub kind: FieldKind,
     /// Whether a connection needs it.
     pub required: bool,
+    /// The choice of another setting it goes with; `None` for one that every connection has.
+    pub only_when: Option<OnlyWhen>,
+}
+
+/// The choice a setting goes with (`showWhen` in the Dashboard's catalog): with any other, a
+/// connection does not have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnlyWhen {
+    /// The setting that is chosen.
+    pub key: &'static str,
+    /// What it has to be.
+    pub value: &'static str,
+    /// What it is in a connection that does not say.
+    pub default: &'static str,
+}
+
+impl OnlyWhen {
+    /// What a connection set up as `config` chose.
+    pub fn chosen(&self, config: &Map<String, Value>) -> String {
+        match setting_text(config, self.key) {
+            none if none.is_empty() => self.default.to_owned(),
+            chosen => chosen,
+        }
+    }
+}
+
+impl ConnectorField {
+    /// The setting `key`, which the form calls `title`: one a connection needs.
+    pub const fn required(key: &'static str, title: &'static str, kind: FieldKind) -> Self {
+        Self {
+            key,
+            title,
+            kind,
+            required: true,
+            only_when: None,
+        }
+    }
+
+    /// The same, for one a connection can do without.
+    pub const fn optional(key: &'static str, title: &'static str, kind: FieldKind) -> Self {
+        Self {
+            required: false,
+            ..Self::required(key, title, kind)
+        }
+    }
+
+    const fn only_when(self, choice: OnlyWhen) -> Self {
+        Self {
+            only_when: Some(choice),
+            ..self
+        }
+    }
+
+    /// Whether a connection set up as `config` has it.
+    pub fn is_asked(&self, config: &Map<String, Value>) -> bool {
+        self.only_when
+            .is_none_or(|choice| choice.chosen(config) == choice.value)
+    }
 }
 
 const fn required(key: &'static str, title: &'static str, kind: FieldKind) -> ConnectorField {
-    ConnectorField {
-        key,
-        title,
-        kind,
-        required: true,
-    }
+    ConnectorField::required(key, title, kind)
 }
 
 const fn optional(key: &'static str, title: &'static str, kind: FieldKind) -> ConnectorField {
-    ConnectorField {
-        key,
-        title,
-        kind,
-        required: false,
-    }
+    ConnectorField::optional(key, title, kind)
 }
 
 /// A second read, on a slow beat, of what a product makes readable later than a poll's overlap
@@ -351,6 +402,13 @@ static ELASTIC_SECURITY: ConnectorDefinition = ConnectorDefinition {
     ..USUAL
 };
 
+/// A connection to AWS that signs in with an access key of its own, as one that does not say does.
+const WITH_AN_ACCESS_KEY: OnlyWhen = OnlyWhen {
+    key: AUTH_METHOD_KEY,
+    value: ACCESS_KEY,
+    default: ACCESS_KEY,
+};
+
 /// Security Hub is told of a finding after the time its service set: within five minutes mostly,
 /// and up to a day when the delivery is retried.
 static AWS_SECURITY_HUB: ConnectorDefinition = ConnectorDefinition {
@@ -360,11 +418,19 @@ static AWS_SECURITY_HUB: ConnectorDefinition = ConnectorDefinition {
     product_name: "AWS Security Hub",
     config_fields: &[
         required("region", "Region", FieldKind::Text),
-        required("accessKeyId", "Access key ID", FieldKind::Text),
+        optional(
+            AUTH_METHOD_KEY,
+            "How OneUptime signs in",
+            FieldKind::Dropdown(&[ACCESS_KEY, SERVER_IDENTITY]),
+        ),
+        required("accessKeyId", "Access key ID", FieldKind::Text).only_when(WITH_AN_ACCESS_KEY),
+        optional("roleArn", "IAM role ARN", FieldKind::Text),
     ],
     secret_fields: &[
-        required("secretAccessKey", "Secret access key", FieldKind::Password),
-        optional("sessionToken", "Session token", FieldKind::Password),
+        required("secretAccessKey", "Secret access key", FieldKind::Password)
+            .only_when(WITH_AN_ACCESS_KEY),
+        optional("sessionToken", "Session token", FieldKind::Password)
+            .only_when(WITH_AN_ACCESS_KEY),
     ],
     imported_record_name: "finding",
     cursor_overlap_in_minutes: 10,
@@ -594,13 +660,21 @@ mod tests {
         })
     }
 
-    /// The keys and titles of the settings `list` holds, with the names the TypeScript gives some
-    /// keys read off where they are declared.
-    fn fields_of(entry: &str, list: &str, constants: &str) -> Vec<(String, String, bool)> {
+    /// A setting's key, its title, whether it is needed, and the choice it goes with: of which
+    /// setting, what it has to be, and what that is by default.
+    type Written = (String, String, bool, Option<[String; 3]>);
+
+    /// The settings `list` holds, with the names the TypeScript gives some keys read off where they
+    /// are declared.
+    fn fields_of(entry: &str, list: &str, constants: &str) -> Vec<Written> {
         let Some((_, after)) = entry.split_once(&format!("\n      {list}: [")) else {
             return Vec::new();
         };
         let fields = after.split("\n      ],").next().unwrap_or("");
+        let quoted = |text: &str, before: &str| {
+            let (_, after) = text.split_once(before)?;
+            Some(after.split('"').next()?.to_owned())
+        };
         fields
             .split("\n          key: ")
             .skip(1)
@@ -620,7 +694,14 @@ mod tests {
                     .and_then(|(_, title)| title.split('"').nth(1))
                     .unwrap_or("")
                     .to_owned();
-                (key, title, field.contains("required: true"))
+                let choice = quoted(field, "showWhen: { key: \"").and_then(|chosen| {
+                    let value = quoted(field.split_once("showWhen:")?.1, "values: [\"")?;
+                    let (_, chooser) =
+                        entry.split_once(&format!("\n          key: \"{chosen}\","))?;
+                    let default = quoted(chooser, "defaultValue: \"")?;
+                    Some([chosen, value, default])
+                });
+                (key, title, field.contains("required: true"), choice)
             })
             .collect()
     }
@@ -693,9 +774,15 @@ mod tests {
                 ("configFields", definition.config_fields),
                 ("secretFields", definition.secret_fields),
             ] {
-                let here: Vec<(String, String, bool)> = fields
+                let here: Vec<Written> = fields
                     .iter()
-                    .map(|field| (field.key.to_owned(), field.title.to_owned(), field.required))
+                    .map(|field| {
+                        let choice = field
+                            .only_when
+                            .map(|only| [only.key, only.value, only.default].map(str::to_owned));
+                        let (key, title) = (field.key.to_owned(), field.title.to_owned());
+                        (key, title, field.required, choice)
+                    })
                     .collect();
                 assert_eq!(here, fields_of(entry, list, &constants), "{stored} {list}");
             }

@@ -441,6 +441,17 @@ describe("user settings > notification settings", () => {
         eventType:
           NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
       },
+      // #14848: told once when a workflow starts failing, and once when it works again.
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Workflow failing",
+        description:
+          "A workflow you own starts failing, and works again. Sent once each time.",
+        eventType:
+          NotificationSettingEventType.SEND_WORKFLOW_FAILING_OWNER_NOTIFICATION,
+      },
       {
         card: "Monitors",
         cardDescription: "Notify me about monitors I own.",

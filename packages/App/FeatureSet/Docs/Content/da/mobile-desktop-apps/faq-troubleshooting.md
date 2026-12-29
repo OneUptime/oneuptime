@@ -136,6 +136,8 @@ Sæt appens batteriforbrug til **Ubegrænset** i Androids indstillinger for OneU
 
 :::details Kritiske advarsler ringer ikke igennem lydløs
 Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Sådan når man mig**, at den vagtregel, der sendte advarslen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
+
+På Android skal du også opdatere appen: til og med version 1.8.0 forbliver en kritisk advarsel tavs på en telefon sat til vibration eller lydløs. En Samsung-telefon skal stå på **Lyd**, med **Forstyr ikke** til en stille nat: se [Ring igennem lydløs](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs).
 :::
 
 ### Desktop-app

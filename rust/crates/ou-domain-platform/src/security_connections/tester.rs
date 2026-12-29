@@ -80,11 +80,12 @@ fn summary(title: &str, status: CheckStatus, checks: &[ConnectorCheck]) -> Strin
 }
 
 impl SecurityConnections {
-    /// Tests `settings`. A saved connection's test also says how its schedule is doing, and is
-    /// kept in its run history when `records_run`: one of settings it does not have would say what
-    /// is not so there.
+    /// Tests `settings` of the project. A saved connection's test also says how its schedule is
+    /// doing, and is kept in its run history when `records_run`: one of settings it does not have
+    /// would say what is not so there.
     pub async fn test(
         &self,
+        project_id: Uuid,
         settings: &ConnectorSettings,
         connection: Option<&Connection>,
         records_run: bool,
@@ -93,7 +94,8 @@ impl SecurityConnections {
         let title = definition.title;
         let started = Instant::now();
         let started_at = iso(now());
-        let connector = self.connector(settings.provider);
+        let connection_id = connection.map(|connection| connection.id);
+        let connector = self.connector_of(settings.provider, project_id, connection_id, true);
         let (mut checks, tested) = match connector.validate_settings(settings) {
             Ok(()) => {
                 let options = TestOptions {
@@ -136,8 +138,8 @@ impl SecurityConnections {
         };
         checks.extend(tested.checks);
 
-        let project_id = connection.map(|connection| connection.project_id);
-        let platform = self.platform_status(definition, project_id).await;
+        let saved_in = connection.map(|connection| connection.project_id);
+        let platform = self.platform_status(definition, saved_in).await;
         // A product that sends its alerts has no poll to be late.
         let is_pushed = definition.alerts_are_pushed();
         checks.extend(

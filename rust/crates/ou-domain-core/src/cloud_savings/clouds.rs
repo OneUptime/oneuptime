@@ -12,6 +12,7 @@ use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_http_kit::aws_home_region;
 use ou_notifications::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE;
 use ou_notifications::aws_role_checks::AwsRoleChecks;
 use ou_notifications::aws_sts::AwsStsClient;
@@ -95,17 +96,6 @@ type Sessions = Arc<Mutex<HashMap<String, (AwsKeys, DateTime<Utc>)>>>;
 /// The identity read last (or that none could be), when, and for how long it holds.
 type KeptIdentity = Arc<Mutex<Option<(Option<AwsCallerIdentity>, Instant, Duration)>>>;
 
-/// The home Region of the partition `region` is in: where STS is asked who a key is.
-fn sts_home_region(region: &str) -> &'static str {
-    if region.starts_with("cn-") {
-        "cn-north-1"
-    } else if region.starts_with("us-gov-") {
-        "us-gov-west-1"
-    } else {
-        "us-east-1"
-    }
-}
-
 /// The home Region of the partition the server runs in (`AWS_REGION`, else
 /// `AWS_DEFAULT_REGION`), or us-east-1 (Node's `getServerStsRegion`).
 fn server_sts_region(env: &EnvSource) -> &'static str {
@@ -115,7 +105,7 @@ fn server_sts_region(env: &EnvSource) -> &'static str {
         .map(|value| value.trim().to_lowercase())
         .find(|value| is_aws_region(value))
         .unwrap_or_default();
-    sts_home_region(&region)
+    aws_home_region(&region)
 }
 
 /// The key OneUptime was given for signing in to customers' AWS roles, if it was.
@@ -128,6 +118,16 @@ fn cloud_connect_key(env: &EnvSource) -> Option<AwsKeys> {
         access_key_id: read(CLOUD_CONNECT_AWS_ACCESS_KEY_ID)?,
         secret_access_key: read("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY")?,
         session_token: None,
+    })
+}
+
+/// The keys of the server's own AWS identity, from the first source its environment sets up.
+async fn own_keys(sts: &AwsStsClient, region: &str) -> Result<AwsKeys, String> {
+    let found = sts.resolve_server_credentials(region).await?;
+    Ok(AwsKeys {
+        access_key_id: found.access_key_id,
+        secret_access_key: found.secret_access_key,
+        session_token: found.session_token,
     })
 }
 
@@ -348,12 +348,26 @@ impl Clouds {
         if let Some(key) = cloud_connect_key(env) {
             return Ok(key);
         }
-        let found = sts.resolve_server_credentials(region).await?;
-        Ok(AwsKeys {
-            access_key_id: found.access_key_id,
-            secret_access_key: found.secret_access_key,
-            session_token: found.session_token,
-        })
+        own_keys(sts, region).await
+    }
+
+    /// The keys of the server's own AWS identity, for reading an account as the server itself: its
+    /// environment's, and never the Cloud Connect key, which signs in to roles and may do nothing
+    /// else. Or why there are none, in words that say what to change.
+    pub async fn aws_own_keys(&self, region: &str) -> Result<AwsKeys, String> {
+        match &self.aws_identity {
+            AwsIdentity::Fixed(keys) => Ok(keys.clone()),
+            AwsIdentity::Server(_, sts) => own_keys(sts, region).await,
+        }
+    }
+
+    /// Forgets `refused`, keys that [`Self::aws_own_keys`] gave and AWS does not take any more.
+    /// Whether there can be others.
+    pub fn forget_aws_own_keys(&self, refused: &AwsKeys) -> bool {
+        match &self.aws_identity {
+            AwsIdentity::Fixed(_) => false,
+            AwsIdentity::Server(_, sts) => sts.forget_server_credentials(&refused.access_key_id),
+        }
     }
 
     /// What AWS answers `ask`, signed with `keys`, which [`Self::aws_server_keys`] gave. When AWS
@@ -532,9 +546,6 @@ mod tests {
     #[tokio::test]
     async fn clouds_helpers_identity_caching_tokens_and_dispatch_work(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(sts_home_region("cn-north-1"), "cn-north-1");
-        assert_eq!(sts_home_region("us-gov-west-1"), "us-gov-west-1");
-        assert_eq!(sts_home_region("eu-west-1"), "us-east-1");
         let mut env = EnvSource::new();
         env.set("AWS_REGION", "us-gov-east-1");
         assert_eq!(server_sts_region(&env), "us-gov-west-1");

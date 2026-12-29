@@ -27,12 +27,12 @@ pub(crate) struct MembersAlong {
     pub(super) alone: Vec<ToMove>,
 }
 
-/// Moves the members of an episode whose state comes before the one it moved into, as OneUptime,
-/// whose owners are not told of it (`isOwnerNotified`). They move now, whatever time the episode's
-/// change is dated (`IncidentStatesChange`): what a record went through since then stays before it
-/// in its timeline. The on-call runs and pages about them end as they move; `steps` keep their
-/// lines, for whoever goes on with what else that sets off. One that cannot be moved is left, and
-/// keeps no other from it.
+/// Moves the members of an episode whose state comes before the one it moved into, for whoever
+/// moved it. Their owners are not told of it (`isOwnerNotified`). They move now, whatever time the
+/// episode's change is dated (`IncidentStatesChange`): what a record went through since then stays
+/// before it in its timeline. The on-call runs and pages about them end as they move; `steps` keep
+/// their lines, for whoever goes on with what else that sets off. One that cannot be moved is left,
+/// and keeps no other from it.
 ///
 /// How many move is known then, unless the members could not be read.
 pub(crate) async fn take_members_along(
@@ -55,6 +55,7 @@ pub(crate) async fn take_members_along(
     };
     let members = members_before(&states, members, episode.state_id);
     steps.count_members(members.len());
+    let by = steps.moved_by().clone();
     let records = MovingRecords {
         pool,
         record: if episode.is_incident {
@@ -64,6 +65,7 @@ pub(crate) async fn take_members_along(
         },
         project_id: episode.project_id,
         states: &states,
+        by: &by,
     };
     let outcome = records.move_together(members, steps).await;
     if !outcome.left.is_empty() {

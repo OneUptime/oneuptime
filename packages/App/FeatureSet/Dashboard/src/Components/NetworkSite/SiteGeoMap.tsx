@@ -4,6 +4,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,29 +14,30 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
+import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
 import {
   MapViewport,
   MAX_ZOOM,
-  WORLD_VIEWPORT,
-  clampViewport,
+  SCREEN_UNIT_PX,
   countPointsInViewport,
-  fitViewportToPoints,
+  isSameZoom,
+  mapScale,
   panViewport,
-  screenLengthToViewportLength,
-  shouldUseDetailGeometry,
-  shouldUseSubdivisionGeometry,
+  reshapeViewport,
   viewBoxOfViewport,
   viewportsMatch,
+  wholeWorldViewport,
   zoomOfViewport,
   zoomViewport,
 } from "./Geo/GeoViewport";
+import useMapBox, { MeasuredMapBox } from "./Geo/useMapBox";
+import useMapGeometry, { MapGeometry } from "./Geo/useMapGeometry";
+import MapBackdrop from "./MapBackdrop";
 import {
   BuildPinsResult,
-  CONTAINER_SIDE_FACTOR,
   DEFAULT_MAP_LINK_COLOR,
   DrawableMapLink,
   MapMarker,
-  LABEL_FONT_SIZE,
   LabelPlacement,
   PlacedMapMarker,
   buildMapLinks,
@@ -43,7 +45,10 @@ import {
   buildPins,
   isGenericSiteTypeLabel,
   clusterCellSize,
+  collisionRadiusOfMarker,
   describeMapCoverage,
+  describeMapMarkers,
+  fitViewportToMarkers,
   layoutMapMarkers,
   mapLinkPath,
   mapPinFingerprint,
@@ -56,18 +61,11 @@ import {
   MapUnplacedSiteView,
   SiteMapMode,
 } from "./SiteHierarchyTypes";
-import {
-  SITE_HEALTH_COLORS,
-  SiteHealth,
-  compareSiteHealth,
-  siteHealthOf,
-} from "./SiteHealth";
+import { MarkedSite, SITE_HEALTH_COLORS } from "./SiteHealth";
 import SiteHealthLegend from "./SiteHealthLegend";
-import {
-  GeometryFeature,
-  getCachedGeometryFeatures,
-  loadGeometryFeatures,
-} from "./Geo/WorldGeometry";
+import { MarkerName, MarkerShape, MarkerThread } from "./SiteMapMarks";
+import SiteMarkerCard from "./SiteMarkerCard";
+import SiteMarkerList from "./SiteMarkerList";
 import {
   DEFAULT_MAP_LAYERS,
   EMPHASIS_TRANSITION_MS,
@@ -92,7 +90,6 @@ import {
   normalizeMapLayers,
   opacityForRole,
   planMapInk,
-  positionAnchorDot,
   positionLineInk,
   setMapLayer,
   splitMapTooltip,
@@ -135,20 +132,10 @@ import { JSONObject } from "Common/Types/JSON";
  * fallbacks.
  */
 
-/*
- * The outlines themselves — and the on-demand loader that fetches them once
- * per tab — live in Geo/WorldGeometry.ts, so this component and the Network
- * Map dashboard widget share one cache rather than fetching a copy each.
- */
-
-/*
- * What a line is drawn in once it has been quietened. A hairline is too
- * thin to read a colour off, and a red hairline beside a red marker reads
- * as a second claim about the site rather than as the bookkeeping it is —
- * so a quiet thread gives up its colour along with its weight, and takes it
- * back the moment the reader points at the marker it belongs to.
- */
-const QUIET_LINE_COLOR: string = "var(--ou-chart-tick, #6b7280)";
+// How what the reader is not pointing at fades back.
+const EMPHASIS_TRANSITION: React.CSSProperties = {
+  transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`,
+};
 
 // One click of the zoom controls, and one press of an arrow key.
 const ZOOM_STEP: number = 2;
@@ -207,18 +194,6 @@ const storeMapLayers: (layers: MapLayerSettings) => void = (
   }
 };
 
-// A row of the picker.
-interface ClusterSite extends MapSiteView {
-  health: SiteHealth;
-}
-
-interface OpenCluster {
-  // Cluster centre in viewBox coordinates — anchors the popover.
-  x: number;
-  y: number;
-  ids: Array<string>;
-}
-
 /*
  * What the hover card is describing, and — just as important — which piece
  * of the map it belongs to.
@@ -232,46 +207,49 @@ interface OpenCluster {
 interface HoveredTarget {
   x: number;
   y: number;
+  // How far around that point is drawn on, in pixels: the card stays off it.
+  radius: number;
   tooltip: string;
   markerKey: string | null;
   linkKey: string | null;
+  // The sites of a marker that stands for places; a level has none.
+  sites: ReadonlyArray<MarkedSite>;
 }
 
+// Between the hover card and the marker or the line it is about.
+const HOVER_CARD_GAP_PX: number = 8;
+
 /*
- * Anchor an overlay (hover tooltip / site picker) to a marker, as
- * percentages of the SVG box the overlay shares. Positions are relative to
- * the CURRENT viewport, not the whole world, so an overlay tracks its marker
- * through a pan. Markers near an edge would push a centred overlay outside
- * the card, so the horizontal anchor is clamped and the overlay flips above
- * markers in the lower part of the map.
+ * Where the hover card goes, as percentages of the box the map fills.
+ * Positions are relative to the CURRENT viewport, not the whole world, so the
+ * card tracks its marker through a pan. By an edge a centred card would hang
+ * over it, so half a card is kept clear of either side, and in the lower part
+ * of the map it opens above its marker.
  */
-const overlayPosition: (
-  x: number,
-  y: number,
+const hoverCardPosition: (
+  hovered: HoveredTarget,
   viewport: MapViewport,
-  offsetPx: number,
 ) => React.CSSProperties = (
-  x: number,
-  y: number,
+  hovered: HoveredTarget,
   viewport: MapViewport,
-  offsetPx: number,
 ): React.CSSProperties => {
-  const leftPercent: number = Math.min(
-    88,
-    Math.max(12, ((x - viewport.x) / viewport.width) * 100),
-  );
-  const topPercent: number = ((y - viewport.y) / viewport.height) * 100;
-  const flipAbove: boolean = topPercent > 62;
+  const leftPercent: number = ((hovered.x - viewport.x) / viewport.width) * 100;
+  const topPercent: number = ((hovered.y - viewport.y) / viewport.height) * 100;
+  const offset: number = Math.ceil(hovered.radius) + HOVER_CARD_GAP_PX;
   return {
-    left: `${leftPercent}%`,
+    left: `clamp(8.5rem, ${leftPercent}%, calc(100% - 8.5rem))`,
     top: `${topPercent}%`,
-    transform: flipAbove
-      ? `translate(-50%, calc(-100% - ${offsetPx}px))`
-      : `translate(-50%, ${offsetPx}px)`,
+    transform:
+      topPercent > 62
+        ? `translate(-50%, calc(-100% - ${offset}px))`
+        : `translate(-50%, ${offset}px)`,
   };
 };
 
-// One button of the zoom/frame control cluster overlaid on the map.
+const MAP_CONTROL_CLASS_NAME: string =
+  "flex h-7 w-7 items-center justify-center rounded-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11";
+
+// One button of the map's zoom, frame and layers.
 const MapControlButton: FunctionComponent<{
   label: string;
   icon: IconProp;
@@ -294,7 +272,7 @@ const MapControlButton: FunctionComponent<{
       data-testid={`site-geo-map-control-${props.label
         .toLowerCase()
         .replace(/[^a-z]+/g, "-")}`}
-      className={`flex h-7 w-7 items-center justify-center rounded-md text-gray-600 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+      className={`${MAP_CONTROL_CLASS_NAME} text-gray-600 ${getHandDrawnButtonStateClassName(
         {
           isLocked: props.disabled,
           hoverClassName: "hover:bg-gray-100 hover:text-gray-900",
@@ -475,7 +453,10 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const [openCluster, setOpenCluster] = useState<OpenCluster | null>(null);
+  // The marker whose sites are listed, by its key: a poll draws them anew.
+  const [openMarkerKey, setOpenMarkerKey] = useState<string | null>(null);
+  const openMarkerRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
   const [hovered, setHovered] = useState<HoveredTarget | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   /*
@@ -486,6 +467,8 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    */
   const [layers, setLayers] = useState<MapLayerSettings>(readStoredMapLayers);
   const [isLayerPanelOpen, setIsLayerPanelOpen] = useState<boolean>(false);
+  const layersButtonRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
 
   const changeLayers: (next: MapLayerSettings) => void = useCallback(
     (next: MapLayerSettings): void => {
@@ -494,18 +477,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
     },
     [],
   );
-  const [overviewFeatures, setOverviewFeatures] =
-    useState<Array<GeometryFeature> | null>(
-      getCachedGeometryFeatures("overview"),
-    );
-  const [detailFeatures, setDetailFeatures] =
-    useState<Array<GeometryFeature> | null>(
-      getCachedGeometryFeatures("detail"),
-    );
-  const [subdivisionFeatures, setSubdivisionFeatures] =
-    useState<Array<GeometryFeature> | null>(
-      getCachedGeometryFeatures("subdivisions"),
-    );
+  const { setElement, element: mapElement, box }: MeasuredMapBox = useMapBox();
 
   /*
    * Pin geometry, keyed by an order-independent fingerprint rather than by
@@ -529,14 +501,53 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
 
   // The frame the sites themselves ask for — the opening view, and "Fit".
   const fittedViewport: MapViewport = useMemo(() => {
-    return fitViewportToPoints(pins);
-  }, [pins]);
-
-  const [viewport, setViewport] = useState<MapViewport>(fittedViewport);
+    return fitViewportToMarkers({
+      points: pins,
+      box: box,
+      markersAt: (at: number): Array<MapMarker> => {
+        return layoutMapMarkers(
+          buildMapMarkers({
+            sites: sitesRef.current,
+            mode: props.mode,
+            cellSize: props.mode === "all" ? clusterCellSize(at) : 0,
+          }),
+          at,
+        );
+      },
+    });
+  }, [pins, box, props.mode]);
 
   /*
-   * A new set of sites is a new map: re-frame it, and drop a popover that is
-   * anchored to a cluster which may no longer exist.
+   * The frame the reader moved the map to, or null while it is the fitted
+   * one. In a box of another shape - a phone turned, a window resized - what
+   * they were looking at stays in it.
+   */
+  const [movedViewport, setMovedViewport] = useState<MapViewport | null>(null);
+  const viewport: MapViewport = useMemo(() => {
+    if (!movedViewport) {
+      return fittedViewport;
+    }
+    return box ? reshapeViewport(movedViewport, box) : movedViewport;
+  }, [movedViewport, fittedViewport, box]);
+
+  /*
+   * The frame as of the last move, which the next one starts from: a wheel
+   * turns, and a pointer moves, more often than the map is drawn.
+   */
+  const latestViewport: React.MutableRefObject<MapViewport> =
+    useRef<MapViewport>(viewport);
+  latestViewport.current = viewport;
+  const moveViewport: (next: MapViewport) => void = useCallback(
+    (next: MapViewport): void => {
+      latestViewport.current = next;
+      setMovedViewport(next);
+    },
+    [],
+  );
+
+  /*
+   * A new set of sites is a new map: re-frame it, and drop a list that is
+   * opened from a marker which may no longer exist.
    *
    * A change of MODE is not a new map, though — both modes cover the same
    * subtree and the same ground, so switching to "All sites" to look at the
@@ -546,17 +557,19 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
   const framedMode: React.MutableRefObject<SiteMapMode> = useRef<SiteMapMode>(
     props.mode,
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const isModeChange: boolean = framedMode.current !== props.mode;
     framedMode.current = props.mode;
     if (!isModeChange) {
-      setViewport(fittedViewport);
+      setMovedViewport(null);
     }
-    setOpenCluster(null);
+    setOpenMarkerKey(null);
     setHovered(null);
-  }, [fittedViewport, props.mode]);
+  }, [pins, props.mode]);
 
+  // How deep the reader is, and how large what is drawn there is on screen.
   const zoom: number = zoomOfViewport(viewport);
+  const scale: number = mapScale(viewport, box);
 
   /*
    * Clustering depends on the zoom but NOT on where the frame sits — the
@@ -568,7 +581,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * there: without that, every zoom step would rebuild a marker set that
    * cannot change.
    */
-  const cellSize: number = props.mode === "all" ? clusterCellSize(viewport) : 0;
+  const cellSize: number = props.mode === "all" ? clusterCellSize(scale) : 0;
 
   /*
    * Keyed on the SITES, not on the pin fingerprint. The fingerprint is
@@ -601,8 +614,8 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * moves, and a map that reshuffled under a drag would be unusable.
    */
   const placedMarkers: Array<PlacedMapMarker> = useMemo(() => {
-    return layoutMapMarkers(markers, zoom);
-  }, [markers, zoom]);
+    return layoutMapMarkers(markers, scale);
+  }, [markers, scale]);
 
   /*
    * Which names fit without landing on each other. Keyed on the zoom rather
@@ -613,12 +626,23 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * Threads are asked for only at the unit level — see the isUnitLevel prop.
    * Above it a name takes a position against its marker or none at all, so
    * this level's map draws no label threads whatever its markers do.
+   *
+   * In the frame the map opens on, its edge cuts no name off. That frame
+   * counts for as long as the map is as large as in it, or the first drag
+   * would rearrange the names after all.
    */
+  const openingFrame: MapViewport | undefined = isSameZoom(
+    viewport,
+    fittedViewport,
+  )
+    ? fittedViewport
+    : undefined;
   const labelPlacements: Map<string, LabelPlacement> = useMemo(() => {
-    return resolveMarkerLabels(placedMarkers, zoom, {
+    return resolveMarkerLabels(placedMarkers, scale, {
       allowLabelThreads: props.isUnitLevel,
+      frame: openingFrame,
     });
-  }, [placedMarkers, zoom, props.isUnitLevel]);
+  }, [placedMarkers, scale, props.isUnitLevel, openingFrame]);
 
   /*
    * The lines between the markers. Built from the PLACED markers so a line
@@ -629,9 +653,9 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
     return buildMapLinks({
       links: props.links,
       markers: placedMarkers,
-      zoom: zoom,
+      zoom: scale,
     });
-  }, [props.links, placedMarkers, zoom]);
+  }, [props.links, placedMarkers, scale]);
 
   /*
    * Who is wired to whom. Rebuilt with the LINES rather than with the
@@ -657,6 +681,17 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
     }
     return NO_MAP_FOCUS;
   }, [hovered, focusedKey]);
+
+  // What a marker is to the thing the reader points at (see SiteMapInk).
+  const roleOfMarker: (marker: PlacedMapMarker) => MapRole = (
+    marker: PlacedMapMarker,
+  ): MapRole => {
+    return markerRole({
+      focus: focus,
+      adjacency: adjacency,
+      markerKey: marker.key,
+    });
+  };
 
   // How many markers had to be moved, and so carry a thread back.
   const nudgedMarkerCount: number = placedMarkers.filter(
@@ -702,147 +737,45 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
   const hoverText: MapTooltipText = splitMapTooltip(hovered?.tooltip || "");
 
   /*
-   * Zoom changes which sites share a marker, so an open picker's list can go
-   * stale under it — close it rather than let it drill into a cluster that
-   * no longer exists.
+   * What is open over the map belongs to the frame it was opened in: a zoom
+   * changes which sites share a marker, and a pan takes the marker away.
    */
-  const changeViewport: (next: MapViewport) => void = useCallback(
-    (next: MapViewport): void => {
-      setViewport(next);
-      setOpenCluster(null);
-      setHovered(null);
-      setIsLayerPanelOpen(false);
-    },
-    [],
-  );
-
-  // Overview outlines are fetched on demand (see loadGeometryFeatures).
-  useEffect(() => {
-    let isCurrent: boolean = true;
-
-    loadGeometryFeatures("overview")
-      .then((loaded: Array<GeometryFeature>) => {
-        if (isCurrent) {
-          setOverviewFeatures(loaded);
-        }
-      })
-      .catch(() => {
-        /*
-         * The outlines are backdrop, not data: if the chunk fails to load
-         * (offline, a stale deploy), draw the markers on a bare viewBox
-         * rather than blocking the map on decoration.
-         */
-        if (isCurrent) {
-          setOverviewFeatures([]);
-        }
-      });
-
-    return () => {
-      isCurrent = false;
-    };
+  const closeOverlays: () => void = useCallback((): void => {
+    setOpenMarkerKey(null);
+    setHovered(null);
+    setIsLayerPanelOpen(false);
   }, []);
 
-  /*
-   * The detail tier is fetched the first time the map is zoomed in far
-   * enough to want it, and then kept — zooming back out and in again must
-   * not re-download it. Until it arrives the overview stays on screen, so
-   * this is an upgrade in place with nothing to wait for.
-   */
-  const needsDetail: boolean = shouldUseDetailGeometry(viewport);
-  useEffect(() => {
-    if (!needsDetail || detailFeatures) {
-      return;
-    }
-    let isCurrent: boolean = true;
+  const changeViewport: (next: MapViewport) => void = useCallback(
+    (next: MapViewport): void => {
+      moveViewport(next);
+      closeOverlays();
+    },
+    [moveViewport, closeOverlays],
+  );
 
-    loadGeometryFeatures("detail")
-      .then((loaded: Array<GeometryFeature>) => {
-        if (isCurrent) {
-          setDetailFeatures(loaded);
-        }
-      })
-      .catch(() => {
-        // Keep the overview rather than blanking the map.
-      });
+  const fitToSites: () => void = (): void => {
+    setMovedViewport(null);
+    closeOverlays();
+  };
 
-    return () => {
-      isCurrent = false;
-    };
-  }, [needsDetail, detailFeatures]);
+  const geometry: MapGeometry = useMapGeometry(viewport);
 
-  const isDrawingDetail: boolean = Boolean(needsDetail && detailFeatures);
-  const features: Array<GeometryFeature> | null = isDrawingDetail
-    ? detailFeatures
-    : overviewFeatures;
-
-  /*
-   * State and province lines, fetched the first time the map is zoomed in
-   * far enough to want them and then kept, exactly like the detail tier.
-   *
-   * A country outline is the whole map when you are looking at the world, and
-   * an empty field once you have zoomed into one country — a marker in the
-   * middle of it has nothing to be located against. These lines are that
-   * missing reference frame, and they cost nothing until somebody zooms.
-   */
-  const needsSubdivisions: boolean = shouldUseSubdivisionGeometry(viewport);
-  useEffect(() => {
-    if (!needsSubdivisions || subdivisionFeatures) {
-      return;
-    }
-    let isCurrent: boolean = true;
-
-    loadGeometryFeatures("subdivisions")
-      .then((loaded: Array<GeometryFeature>) => {
-        if (isCurrent) {
-          setSubdivisionFeatures(loaded);
-        }
-      })
-      .catch(() => {
-        // Backdrop, like the outlines: draw the map without them.
-      });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [needsSubdivisions, subdivisionFeatures]);
-
-  /*
-   * Drawn only over the DETAIL outlines. Both are generated from the same
-   * 1:50m source, so they agree along every coast; over the coarse overview
-   * outlines these same lines would cross the coastline they end on. That
-   * only happens in the window where the detail tier is still in flight, so
-   * the lines arrive with the outlines they belong to rather than briefly
-   * hanging off the edge of a country.
-   */
-  const subdivisions: Array<GeometryFeature> =
-    needsSubdivisions && isDrawingDetail && subdivisionFeatures
-      ? subdivisionFeatures
-      : [];
-
-  // The sites of the open picker, the ones that need a look first.
-  const clusterSites: Array<ClusterSite> = useMemo(() => {
-    const ids: Set<string> = new Set<string>(openCluster?.ids);
-    return props.sites
-      .filter((site: MapSiteView): boolean => {
-        return ids.has(site.id);
-      })
-      .map((site: MapSiteView): ClusterSite => {
-        return { ...site, health: siteHealthOf(site) };
-      })
-      .sort(compareSiteHealth);
-  }, [props.sites, openCluster]);
+  const openMarker: PlacedMapMarker | undefined = placedMarkers.find(
+    (marker: PlacedMapMarker): boolean => {
+      return marker.key === openMarkerKey;
+    },
+  );
 
   /*
    * Pan by dragging, zoom by wheel — the same interaction model, and the
    * same hard-won details, as NetworkDeviceGraph.
    *
    * Pointer deltas convert through the SVG's own rendered box: because every
-   * viewport carries the world's aspect ratio (clampViewport guarantees it),
+   * viewport has the shape of that box (fitViewportToMarkers gives it that),
    * the SVG is never letterboxed and one screen pixel is exactly
    * viewport.width / renderedWidth viewBox units.
    */
-  const containerRef: React.MutableRefObject<HTMLDivElement | null> =
-    useRef<HTMLDivElement | null>(null);
   const dragState: React.MutableRefObject<{
     pointerId: number;
     x: number;
@@ -876,47 +809,37 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
    * map. The point under the cursor is held still.
    */
   useEffect(() => {
-    const element: HTMLDivElement | null = containerRef.current;
-    if (!element) {
+    if (!mapElement) {
       return undefined;
     }
     const onWheel: (event: WheelEvent) => void = (event: WheelEvent): void => {
       event.preventDefault();
-      const svg: SVGSVGElement | null = element.querySelector("svg");
-      const rect: DOMRect = (svg || element).getBoundingClientRect();
+      const rect: DOMRect = mapElement.getBoundingClientRect();
       if (!rect.width || !rect.height) {
         return;
       }
-      setViewport((current: MapViewport): MapViewport => {
-        const focus: { x: number; y: number } = {
-          x:
-            current.x +
-            ((event.clientX - rect.left) / rect.width) * current.width,
-          y:
-            current.y +
-            ((event.clientY - rect.top) / rect.height) * current.height,
-        };
-        return zoomViewport(current, Math.exp(-event.deltaY * 0.0015), focus);
-      });
-      setOpenCluster(null);
-      setHovered(null);
-      setIsLayerPanelOpen(false);
+      const current: MapViewport = latestViewport.current;
+      const focus: { x: number; y: number } = {
+        x:
+          current.x +
+          ((event.clientX - rect.left) / rect.width) * current.width,
+        y:
+          current.y +
+          ((event.clientY - rect.top) / rect.height) * current.height,
+      };
+      changeViewport(
+        zoomViewport(current, Math.exp(-event.deltaY * 0.0015), focus),
+      );
     };
-    element.addEventListener("wheel", onWheel, { passive: false });
+    mapElement.addEventListener("wheel", onWheel, { passive: false });
     return () => {
-      element.removeEventListener("wheel", onWheel);
+      mapElement.removeEventListener("wheel", onWheel);
     };
-  }, []);
+  }, [mapElement, changeViewport]);
 
   const onPointerDown: (event: React.PointerEvent<SVGSVGElement>) => void = (
     event: React.PointerEvent<SVGSVGElement>,
   ): void => {
-    /*
-     * Touching the map dismisses the layer panel. It floats over the map it
-     * is about, and a panel that stayed open while somebody dragged the
-     * thing underneath it is a panel they have to go back and close.
-     */
-    setIsLayerPanelOpen(false);
     // One drag at a time — a second touch must not corrupt the pan.
     if (event.button !== 0 || dragState.current) {
       return;
@@ -979,13 +902,14 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
      * The map follows the pointer, so the frame moves the opposite way:
      * dragging the world to the right shows what was to its left.
      */
-    setViewport((current: MapViewport): MapViewport => {
-      return panViewport(
+    const current: MapViewport = latestViewport.current;
+    moveViewport(
+      panViewport(
         current,
         (-deltaX / rect.width) * current.width,
         (-deltaY / rect.height) * current.height,
-      );
-    });
+      ),
+    );
   };
 
   const onKeyDown: (event: React.KeyboardEvent<SVGSVGElement>) => void = (
@@ -1016,7 +940,7 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
         changeViewport(zoomViewport(viewport, 1 / ZOOM_STEP));
         break;
       case "0":
-        changeViewport(fittedViewport);
+        fitToSites();
         break;
       default:
         return;
@@ -1138,7 +1062,8 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
     viewport,
   );
   const isFitted: boolean = viewportsMatch(viewport, fittedViewport);
-  const isWholeWorld: boolean = viewportsMatch(viewport, WORLD_VIEWPORT);
+  const wholeWorld: MapViewport = wholeWorldViewport(box);
+  const isWholeWorld: boolean = viewportsMatch(viewport, wholeWorld);
   /*
    * Whether the map has calmed anything down this frame. It is the one
    * thing about the ink hierarchy a reader has to be told: a thread drawn
@@ -1176,18 +1101,11 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
          */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <p className="text-xs text-gray-500" data-testid="site-geo-map-hint">
-            {props.mode === "all"
-              ? translator.translateText(
-                  "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
-                )
-              : isGenericSiteTypeLabel(props.childTypeLabel)
-                ? translator.translateText(
-                    "Each marker is one site — click to open it.",
-                  )
-                : translator.translateTemplate(
-                    "Each marker is one {{siteType}} — click to open it.",
-                    { siteType: props.childTypeLabel.toLowerCase() },
-                  )}
+            {describeMapMarkers({
+              mode: props.mode,
+              childTypeLabel: props.childTypeLabel,
+              markers: markers,
+            })}
             {emphasisHint ? ` ${emphasisHint}` : ""}
           </p>
           <MapModeSwitch
@@ -1197,743 +1115,21 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
           />
         </div>
         {/*
-         * This wrapper is exactly the SVG's box, so the percentage-anchored
-         * overlays below line up with the markers they point at. It also
-         * owns the native wheel listener and the touch-action opt-out that
-         * lets a finger drag the map instead of scrolling the page.
-         *
          * `isolate` for the same reason as the network map's canvas (issue
-         * #3373): the controls, the hover label, the cluster picker and the
-         * load skeleton float at z-10..z-30, the app header sticks at z-10,
-         * and without a stacking context here those numbers are compared
-         * against the header's in the root context. The map would paint its
-         * chrome on top of the navbar as soon as its top edge scrolled under
-         * it.
+         * #3373): the controls, the hover card and the load skeleton float
+         * at z-10..z-30, the app header sticks at z-10, and without a
+         * stacking context here those numbers are compared against the
+         * header's in the root context. The map would paint its chrome on
+         * top of the navbar as soon as its top edge scrolled under it.
          */}
-        <div
-          ref={containerRef}
-          className="relative isolate"
-          style={{ touchAction: "none" }}
-        >
+        <div data-testid="site-geo-map-canvas" className="relative isolate">
           {/*
-           * Outlines still in flight. The SVG underneath already holds the
-           * map's exact box, so a skeleton laid over it keeps the card from
-           * jumping and stops half-drawn markers showing on bare white. No
-           * copy on purpose — a "loading" line would read as a failure
-           * state for what is usually a sub-100ms chunk fetch.
+           * Zoom, framing and the layer switch: over the map's corner, and
+           * in a row above it on a phone, where they would cover a third of
+           * it.
            */}
-          {overviewFeatures === null ? (
-            <div
-              aria-hidden="true"
-              data-testid="site-geo-map-skeleton"
-              className="absolute inset-0 z-30 animate-pulse rounded-md bg-gray-100"
-            />
-          ) : (
-            <></>
-          )}
-          <svg
-            role="img"
-            tabIndex={0}
-            aria-label={translator.translateText(
-              "World network site map. Arrow keys pan, plus and minus zoom, zero refits the map to your sites.",
-            )}
-            viewBox={viewBoxOfViewport(viewport)}
-            preserveAspectRatio="xMidYMid meet"
-            className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            style={{
-              width: "100%",
-              height: "auto",
-              minWidth: "480px",
-              cursor: isDragging ? "grabbing" : "grab",
-            }}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={(event: React.PointerEvent<SVGSVGElement>) => {
-              endDrag(event.pointerId);
-            }}
-            onPointerCancel={(event: React.PointerEvent<SVGSVGElement>) => {
-              endDrag(event.pointerId);
-            }}
-            onPointerLeave={(event: React.PointerEvent<SVGSVGElement>) => {
-              endDrag(event.pointerId);
-            }}
-            onKeyDown={onKeyDown}
-          >
-            {/* Land outlines under the pins. */}
-            <g>
-              {(features || []).map(
-                (feature: GeometryFeature): ReactElement => {
-                  return (
-                    <path
-                      key={feature.id}
-                      d={feature.path}
-                      fillRule="evenodd"
-                      fill="var(--ou-surface-quaternary, #e5e7eb)"
-                      stroke="var(--ou-chart-tick, #6b7280)"
-                      strokeWidth={0.6 / zoom}
-                      strokeOpacity={0.8}
-                    >
-                      <title>{feature.name}</title>
-                    </path>
-                  );
-                },
-              )}
-            </g>
-
-            {/*
-             * State and province lines, over the land and under everything
-             * else. Thinner and fainter than the country outlines on purpose:
-             * this is the second level of a reference frame, not a second set
-             * of countries, and it has to stay quieter than both the borders
-             * above it and the markers it exists to locate.
-             *
-             * Open polylines, so fill MUST be none — these paths are the
-             * boundaries interior to a country, not closed shapes, and
-             * filling them would flood the map with wedges.
-             *
-             * Decoration, not data: no <title> to compete with the outline's
-             * tooltip underneath, aria-hidden for the same reason the map's
-             * one aria-label already describes the whole picture, and no
-             * pointer events, so a state line can never swallow a click meant
-             * for a marker.
-             */}
-            <g
-              data-testid="site-geo-map-subdivisions"
-              aria-hidden="true"
-              style={{ pointerEvents: "none" }}
-            >
-              {subdivisions.map((feature: GeometryFeature): ReactElement => {
-                return (
-                  <path
-                    key={`subdivision-${feature.id}`}
-                    d={feature.path}
-                    fill="none"
-                    stroke="var(--ou-chart-tick, #6b7280)"
-                    strokeWidth={0.4 / zoom}
-                    strokeOpacity={0.55}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                );
-              })}
-            </g>
-
-            {/*
-             * Site links, under everything else on the map.
-             *
-             * This is the network's shape — what is connected to what —
-             * which geography alone cannot show. A link is drawn WHETHER OR
-             * NOT a monitor is attached to it: the monitor decides the
-             * color, never whether the connection exists. Unmonitored links
-             * are dashed and neutral, so "nothing is watching this" reads
-             * differently from "something is watching this and it is fine"
-             * even for a customer whose operational color is a grey.
-             *
-             * Each line is drawn over a white under-stroke, the same trick
-             * the leader lines and the name labels use, so it survives a
-             * coastline or a dark landmass.
-             */}
-            {layers.links ? (
-              <g data-testid="site-geo-map-links">
-                {linkLines.map((link: DrawableMapLink): ReactElement => {
-                  const path: string = mapLinkPath(link);
-                  /*
-                   * What this line is relative to whatever the reader is
-                   * pointing at, and therefore how loudly it is drawn. With
-                   * nothing under the pointer every line is "idle" and the
-                   * weight is the resting one the ink plan chose.
-                   */
-                  const emphasis: MapRole = linkRole({
-                    focus: focus,
-                    link: link,
-                  });
-                  const ink: MapLineInk = linkInk(inkPlan.links, emphasis);
-                  return (
-                    <g
-                      key={`link-${link.key}`}
-                      opacity={opacityForRole(emphasis)}
-                      style={{
-                        transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`,
-                      }}
-                    >
-                      <path
-                        d={path}
-                        fill="none"
-                        stroke="var(--ou-surface-primary, #ffffff)"
-                        strokeWidth={ink.haloWidth / zoom}
-                        strokeOpacity={ink.haloOpacity}
-                        strokeLinecap="round"
-                        style={{ pointerEvents: "none" }}
-                      />
-                      <path
-                        d={path}
-                        fill="none"
-                        stroke={link.color}
-                        strokeWidth={ink.width / zoom}
-                        strokeOpacity={ink.opacity}
-                        strokeLinecap="round"
-                        strokeDasharray={
-                          link.hasMonitor
-                            ? undefined
-                            : `${5 / zoom} ${4 / zoom}`
-                        }
-                        style={{ pointerEvents: "none" }}
-                      />
-                      {/*
-                       * The hit area. A 2px line is unhoverable in practice,
-                       * and the name of a link is the whole reason to hover
-                       * one — so the pointer target is a fat invisible stroke
-                       * over the same path. It keeps its full width whatever
-                       * the drawn line has quietened to: a line the map has
-                       * calmed is exactly the one a reader needs to be able
-                       * to pick up again.
-                       */}
-                      <path
-                        d={path}
-                        fill="none"
-                        stroke="transparent"
-                        strokeWidth={12 / zoom}
-                        strokeLinecap="round"
-                        onMouseEnter={() => {
-                          if (dragState.current) {
-                            return;
-                          }
-                          setHovered({
-                            x: link.midX,
-                            y: link.midY,
-                            tooltip: link.tooltip,
-                            markerKey: null,
-                            linkKey: link.key,
-                          });
-                        }}
-                        onMouseLeave={() => {
-                          setHovered(null);
-                        }}
-                      >
-                        <title>{link.tooltip}</title>
-                      </path>
-                    </g>
-                  );
-                })}
-              </g>
-            ) : (
-              <></>
-            )}
-
-            {/*
-             * Leader lines, under the markers they belong to.
-             *
-             * A marker that had to be moved off its real position keeps a
-             * thread back to it, ending in a dot on the exact spot. Without
-             * this the map would be quietly wrong — a store drawn twenty
-             * pixels from where it is, with nothing saying so. With it, the
-             * displacement is legible: the marker is the thing you click,
-             * the dot is the place it is.
-             *
-             * Drawn in the marker's own colour so a nudged outage still
-             * reads red at a glance, over a white under-stroke so the thread
-             * survives a coastline or a dark landmass — the same trick the
-             * name labels use.
-             */}
-            {layers.positionLines ? (
-              <g
-                data-testid="site-geo-map-position-lines"
-                style={{ pointerEvents: "none" }}
-              >
-                {placedMarkers
-                  .filter((marker: PlacedMapMarker): boolean => {
-                    return marker.needsLeaderLine;
-                  })
-                  .map((marker: PlacedMapMarker): ReactElement => {
-                    const emphasis: MapRole = markerRole({
-                      focus: focus,
-                      adjacency: adjacency,
-                      markerKey: marker.key,
-                    });
-                    const ink: MapLineInk = positionLineInk(
-                      inkPlan.positionLines,
-                      emphasis,
-                    );
-                    /*
-                     * A quiet thread gives up its colour with its weight —
-                     * see QUIET_LINE_COLOR — and takes it straight back when
-                     * the reader points at the marker it explains.
-                     */
-                    const color: string = ink.isColored
-                      ? SITE_HEALTH_COLORS[marker.health]
-                      : QUIET_LINE_COLOR;
-                    const dot: { radius: number; haloRadius: number } =
-                      positionAnchorDot(ink);
-                    return (
-                      <g
-                        key={`leader-${marker.key}`}
-                        aria-hidden="true"
-                        opacity={opacityForRole(emphasis)}
-                        style={{
-                          transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`,
-                        }}
-                      >
-                        <line
-                          x1={marker.anchorX}
-                          y1={marker.anchorY}
-                          x2={marker.x}
-                          y2={marker.y}
-                          stroke="var(--ou-surface-primary, #ffffff)"
-                          strokeWidth={ink.haloWidth / zoom}
-                          strokeOpacity={ink.haloOpacity}
-                          strokeLinecap="round"
-                        />
-                        <line
-                          x1={marker.anchorX}
-                          y1={marker.anchorY}
-                          x2={marker.x}
-                          y2={marker.y}
-                          stroke={color}
-                          strokeWidth={ink.width / zoom}
-                          strokeOpacity={ink.opacity}
-                          strokeLinecap="round"
-                        />
-                        {/* The exact spot: a white pip so the dot reads on
-                         * land, and the thread's own colour inside it. */}
-                        <circle
-                          cx={marker.anchorX}
-                          cy={marker.anchorY}
-                          r={dot.haloRadius / zoom}
-                          fill="var(--ou-surface-primary, #ffffff)"
-                          fillOpacity={ink.haloOpacity}
-                        />
-                        <circle
-                          cx={marker.anchorX}
-                          cy={marker.anchorY}
-                          r={dot.radius / zoom}
-                          fill={color}
-                          fillOpacity={ink.opacity}
-                        />
-                      </g>
-                    );
-                  })}
-              </g>
-            ) : (
-              <></>
-            )}
-
-            {/*
-             * The markers. A CONTAINER — a region, a market, "Corp" — is
-             * drawn as a rounded square, the same shape as the cards it
-             * opens into; a single site stays a round pin. The difference is
-             * a shape, not a hue, so "this is a level you can go into"
-             * survives both a color-blind reader and a grayscale print.
-             *
-             * Positions come from the collision layout above, so no marker
-             * is ever hidden under another one — see layoutMapMarkers.
-             */}
-            <g>
-              {placedMarkers.map((marker: PlacedMapMarker): ReactElement => {
-                const color: string = SITE_HEALTH_COLORS[marker.health];
-                /*
-                 * Sized on screen, then converted for this zoom: the marker
-                 * is UI, not geography, so it must not grow with the map.
-                 */
-                const radius: number = screenLengthToViewportLength(
-                  marker.screenRadius,
-                  viewport,
-                );
-                const hasCount: boolean = marker.count > 1;
-                const key: string = marker.key;
-                /*
-                 * Where this marker's name goes — position, anchor and the
-                 * thread back to the marker when the name could not fit
-                 * against it. All of it comes from resolveMarkerLabels:
-                 * re-deriving any of it here would let the map draw a name
-                 * somewhere the collision pass never checked.
-                 */
-                const labelPlacement: LabelPlacement | undefined =
-                  labelPlacements.get(key);
-                const activate: () => void = (): void => {
-                  if (marker.ids.length === 1) {
-                    setOpenCluster(null);
-                    props.onSiteClick(marker.ids[0]!);
-                  } else {
-                    setOpenCluster({
-                      x: marker.x,
-                      y: marker.y,
-                      ids: marker.ids,
-                    });
-                  }
-                };
-                /*
-                 * A square of side 2r covers a good deal more ink than a
-                 * circle of radius r, so containers are drawn slightly
-                 * tighter to keep the two shapes reading at one weight. The
-                 * factor is shared with the label and collision geometry,
-                 * which both have to know the same square.
-                 */
-                const side: number = radius * CONTAINER_SIDE_FACTOR;
-                const haloSide: number = side + ((hasCount ? 4 : 3) * 2) / zoom;
-
-                /*
-                 * What this marker is relative to whatever the reader is
-                 * pointing at: the subject itself, something one hop from
-                 * it, or part of the crowd that fades back so the other two
-                 * can be read. "idle" — nothing under the pointer — draws
-                 * every marker at full strength, which is the map at rest.
-                 */
-                const emphasis: MapRole = markerRole({
-                  focus: focus,
-                  adjacency: adjacency,
-                  markerKey: key,
-                });
-                const threadInk: MapLineInk = labelThreadInk(
-                  inkPlan.labelThreads,
-                  emphasis,
-                );
-
-                return (
-                  <g
-                    key={key}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={marker.tooltip}
-                    /*
-                     * Opacity only. A muted marker keeps its hit area, its
-                     * tab stop and its accessible name: fading is how the
-                     * map answers a question, never a way of taking half of
-                     * it away from anybody reading with a keyboard or a
-                     * screen reader.
-                     */
-                    opacity={opacityForRole(emphasis)}
-                    style={{
-                      cursor: "pointer",
-                      outline: "none",
-                      transition: `opacity ${EMPHASIS_TRANSITION_MS}ms ease`,
-                    }}
-                    onClick={() => {
-                      // A pan that happened to end on a marker is not a click.
-                      if (suppressClick.current) {
-                        return;
-                      }
-                      activate();
-                    }}
-                    onKeyDown={(event: React.KeyboardEvent<SVGGElement>) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        activate();
-                      }
-                    }}
-                    onMouseEnter={() => {
-                      if (dragState.current) {
-                        return;
-                      }
-                      setHovered({
-                        x: marker.x,
-                        y: marker.y,
-                        tooltip: marker.tooltip,
-                        markerKey: key,
-                        linkKey: null,
-                      });
-                    }}
-                    onMouseLeave={() => {
-                      setHovered(null);
-                    }}
-                    onFocus={() => {
-                      setFocusedKey(key);
-                      setHovered({
-                        x: marker.x,
-                        y: marker.y,
-                        tooltip: marker.tooltip,
-                        markerKey: key,
-                        linkKey: null,
-                      });
-                    }}
-                    onBlur={() => {
-                      setFocusedKey(null);
-                      setHovered(null);
-                    }}
-                  >
-                    {/*
-                     * Soft halo in the marker's own color: lifts the marker
-                     * off both a pale landmass and a dark one, and gives a
-                     * marker that stands for many sites visible extra weight.
-                     */}
-                    {marker.isContainer ? (
-                      <rect
-                        x={marker.x - haloSide / 2}
-                        y={marker.y - haloSide / 2}
-                        width={haloSide}
-                        height={haloSide}
-                        rx={haloSide * 0.28}
-                        fill={color}
-                        fillOpacity={0.18}
-                      />
-                    ) : (
-                      <circle
-                        cx={marker.x}
-                        cy={marker.y}
-                        r={radius + (hasCount ? 4 : 3) / zoom}
-                        fill={color}
-                        fillOpacity={0.18}
-                      />
-                    )}
-
-                    {marker.isContainer ? (
-                      <rect
-                        x={marker.x - side / 2}
-                        y={marker.y - side / 2}
-                        width={side}
-                        height={side}
-                        rx={side * 0.26}
-                        fill={color}
-                        fillOpacity={0.95}
-                        stroke="var(--ou-chart-marker-ring, #ffffff)"
-                        strokeWidth={(hasCount ? 2.5 : 2) / zoom}
-                        /*
-                         * An inferred position is drawn as a dashed edge —
-                         * the marker is where this region's sites average
-                         * out, not somewhere anybody pinned.
-                         */
-                        strokeDasharray={
-                          marker.isApproximate
-                            ? `${5 / zoom} ${3 / zoom}`
-                            : undefined
-                        }
-                      />
-                    ) : (
-                      <circle
-                        cx={marker.x}
-                        cy={marker.y}
-                        r={radius}
-                        fill={color}
-                        fillOpacity={0.95}
-                        stroke="var(--ou-chart-marker-ring, #ffffff)"
-                        strokeWidth={(hasCount ? 2.5 : 2) / zoom}
-                      />
-                    )}
-
-                    {hasCount ? (
-                      <text
-                        x={marker.x}
-                        y={marker.y}
-                        dy="0.36em"
-                        textAnchor="middle"
-                        fontSize={
-                          (marker.screenRadius >= 14
-                            ? 13
-                            : marker.screenRadius >= 10
-                              ? 11
-                              : 10) / zoom
-                        }
-                        fontWeight={700}
-                        fill="#ffffff"
-                        style={{ pointerEvents: "none" }}
-                      >
-                        {translator.formatNumber(marker.count)}
-                      </text>
-                    ) : (
-                      <></>
-                    )}
-
-                    {/*
-                     * The name, by the marker. This is the difference
-                     * between a map of your network and a scatter of dots:
-                     * "Region 1000" is on the map, where the customer put
-                     * it, instead of only in a tooltip.
-                     *
-                     * Position and anchor come straight off the placement —
-                     * offsets are screen units, like everything else that
-                     * must not grow with the map, so they are divided by the
-                     * zoom and added to where the marker is drawn.
-                     *
-                     * paint-order draws the stroke first, so the halo sits
-                     * BEHIND the glyphs and the label stays readable over a
-                     * coastline, a landmass or another marker.
-                     */}
-                    {layers.names && marker.label && labelPlacement ? (
-                      <>
-                        {/*
-                         * A name that could not fit against its marker keeps
-                         * a thread back to it — the same bargain the marker
-                         * leader lines make with position, and what lets a
-                         * dozen units in one retail park all keep their
-                         * names. Neutral rather than the marker's colour: a
-                         * name is typography, not status, and a second
-                         * coloured thread beside the anchor line would read
-                         * as a second claim about the site.
-                         *
-                         * It is a position line like the anchor thread is,
-                         * so it answers to the same switch and to the same
-                         * ink plan: on a level drawing dozens of them they
-                         * calm down together, and the one belonging to the
-                         * marker under the pointer comes back on its own.
-                         */}
-                        {layers.positionLines && labelPlacement.leaderLine ? (
-                          <g aria-hidden="true">
-                            <line
-                              x1={
-                                marker.x + labelPlacement.leaderLine.x1 / zoom
-                              }
-                              y1={
-                                marker.y + labelPlacement.leaderLine.y1 / zoom
-                              }
-                              x2={
-                                marker.x + labelPlacement.leaderLine.x2 / zoom
-                              }
-                              y2={
-                                marker.y + labelPlacement.leaderLine.y2 / zoom
-                              }
-                              stroke="var(--ou-surface-primary, #ffffff)"
-                              strokeWidth={threadInk.haloWidth / zoom}
-                              strokeOpacity={threadInk.haloOpacity}
-                              strokeLinecap="round"
-                            />
-                            <line
-                              x1={
-                                marker.x + labelPlacement.leaderLine.x1 / zoom
-                              }
-                              y1={
-                                marker.y + labelPlacement.leaderLine.y1 / zoom
-                              }
-                              x2={
-                                marker.x + labelPlacement.leaderLine.x2 / zoom
-                              }
-                              y2={
-                                marker.y + labelPlacement.leaderLine.y2 / zoom
-                              }
-                              stroke={QUIET_LINE_COLOR}
-                              strokeWidth={threadInk.width / zoom}
-                              strokeOpacity={threadInk.opacity}
-                              strokeLinecap="round"
-                            />
-                          </g>
-                        ) : (
-                          <></>
-                        )}
-                        <text
-                          x={marker.x + labelPlacement.offsetX / zoom}
-                          /*
-                           * The label's CENTRE, matching the box
-                           * resolveMarkerLabels reserved for it — dy centres
-                           * the glyphs on it the same way the count inside
-                           * the marker is centred.
-                           */
-                          y={marker.y + labelPlacement.offsetY / zoom}
-                          dy="0.36em"
-                          textAnchor={labelPlacement.textAnchor}
-                          fontSize={LABEL_FONT_SIZE / zoom}
-                          fontWeight={600}
-                          fill="var(--ou-text-secondary, #374151)"
-                          stroke="var(--ou-surface-primary, #ffffff)"
-                          strokeWidth={3 / zoom}
-                          strokeLinejoin="round"
-                          paintOrder="stroke"
-                          style={{ pointerEvents: "none" }}
-                        >
-                          {marker.label}
-                        </text>
-                      </>
-                    ) : (
-                      <></>
-                    )}
-
-                    {/* Keyboard focus ring — the marker has no CSS box to outline. */}
-                    {focusedKey === key ? (
-                      marker.isContainer ? (
-                        <rect
-                          x={marker.x - side / 2 - 5 / zoom}
-                          y={marker.y - side / 2 - 5 / zoom}
-                          width={side + 10 / zoom}
-                          height={side + 10 / zoom}
-                          rx={(side + 10 / zoom) * 0.26}
-                          fill="none"
-                          stroke="var(--ou-link, #4f46e5)"
-                          strokeWidth={2 / zoom}
-                          style={{ pointerEvents: "none" }}
-                        />
-                      ) : (
-                        <circle
-                          cx={marker.x}
-                          cy={marker.y}
-                          r={radius + 5 / zoom}
-                          fill="none"
-                          stroke="var(--ou-link, #4f46e5)"
-                          strokeWidth={2 / zoom}
-                          style={{ pointerEvents: "none" }}
-                        />
-                      )
-                    ) : (
-                      <></>
-                    )}
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
-
-          {/*
-           * Zoom, framing and the layer switch. One cluster, with the panel
-           * opening to the LEFT of the buttons rather than under them: the
-           * buttons are pinned to the map's top-right corner, and a panel
-           * dropped below them would cover the markers nearest the corner —
-           * which on a map framed to North America is most of the estate.
-           */}
-          <div className="absolute right-2 top-2 z-20 flex items-start gap-2">
-            {isLayerPanelOpen ? (
-              <div
-                data-testid="site-geo-map-layers-panel"
-                role="group"
-                aria-label={translator.translateText("Map layers")}
-                className="w-60 rounded-lg border border-gray-200 bg-white/95 p-1.5 shadow-lg backdrop-blur"
-              >
-                <p className="px-1.5 pb-1 text-xs font-medium text-gray-700">
-                  {translator.translateText("Show on the map")}
-                </p>
-                <ul role="list">
-                  {MAP_LAYER_OPTIONS.map(
-                    (option: MapLayerOption): ReactElement => {
-                      const isVisible: boolean = layers[option.key];
-                      return (
-                        <li key={option.key}>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={isVisible}
-                            data-testid={`site-geo-map-layer-${option.key}`}
-                            className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                            onClick={() => {
-                              changeLayers(
-                                setMapLayer(layers, option.key, !isVisible),
-                              );
-                            }}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={`mt-0.5 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${
-                                isVisible
-                                  ? "border-indigo-600 bg-indigo-600 text-white"
-                                  : "border-gray-300 bg-white text-transparent"
-                              }`}
-                            >
-                              <Icon className="h-3 w-3" icon={IconProp.Check} />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="block text-xs font-medium text-gray-800">
-                                {translator.translateText(option.label)}
-                              </span>
-                              <span className="block text-xs leading-tight text-gray-500">
-                                {translator.translateText(option.hint)}
-                              </span>
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    },
-                  )}
-                </ul>
-              </div>
-            ) : (
-              <></>
-            )}
-            <div className="flex flex-col rounded-lg border border-gray-200 bg-white/95 p-0.5 shadow-sm backdrop-blur">
+          <div className="mb-2 flex justify-end sm:absolute sm:right-2 sm:top-2 sm:z-20 sm:mb-0">
+            <div className="flex rounded-lg border border-gray-200 bg-white/95 p-0.5 shadow-sm backdrop-blur sm:flex-col">
               <MapControlButton
                 label="Zoom in"
                 icon={IconProp.MagnifyingGlassPlus}
@@ -1954,21 +1150,19 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                 label="Fit to sites"
                 icon={IconProp.MapPin}
                 disabled={isFitted}
-                onClick={() => {
-                  changeViewport(fittedViewport);
-                }}
+                onClick={fitToSites}
               />
               <MapControlButton
                 label="Whole world"
                 icon={IconProp.Globe}
                 disabled={isWholeWorld}
                 onClick={() => {
-                  changeViewport(clampViewport(WORLD_VIEWPORT));
+                  changeViewport(wholeWorld);
                 }}
               />
               <span
                 aria-hidden="true"
-                className="mx-1 my-0.5 block h-px bg-gray-200"
+                className="mx-0.5 my-1 block w-px bg-gray-200 sm:mx-1 sm:my-0.5 sm:h-px sm:w-auto"
               />
               {/*
                * The switch issue #3432 asked for. It carries a dot while
@@ -1978,12 +1172,14 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                * deciding their data is broken.
                */}
               <button
+                ref={layersButtonRef}
                 type="button"
                 title={translator.translateText("Map layers")}
                 aria-label={translator.translateText("Map layers")}
+                aria-haspopup="dialog"
                 aria-expanded={isLayerPanelOpen}
                 data-testid="site-geo-map-layers-toggle"
-                className={`relative flex h-7 w-7 items-center justify-center rounded-md transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`relative ${MAP_CONTROL_CLASS_NAME} ${
                   isLayerPanelOpen
                     ? "bg-gray-100 text-gray-900"
                     : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
@@ -2004,101 +1200,460 @@ const SiteGeoMap: FunctionComponent<ComponentProps> = (
                 )}
               </button>
             </div>
+            {isLayerPanelOpen ? (
+              <LayeredPopover
+                anchorRef={layersButtonRef}
+                align="end"
+                gap={6}
+                onClose={() => {
+                  setIsLayerPanelOpen(false);
+                }}
+              >
+                <div
+                  data-testid="site-geo-map-layers-panel"
+                  role="dialog"
+                  aria-label={translator.translateText("Map layers")}
+                  className="w-60 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-1.5 text-start shadow-lg"
+                >
+                  <p className="px-1.5 pb-1 text-xs font-medium text-gray-700">
+                    {translator.translateText("Show on the map")}
+                  </p>
+                  <ul role="list">
+                    {MAP_LAYER_OPTIONS.map(
+                      (option: MapLayerOption): ReactElement => {
+                        const isVisible: boolean = layers[option.key];
+                        return (
+                          <li key={option.key}>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isVisible}
+                              data-testid={`site-geo-map-layer-${option.key}`}
+                              className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-start transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11"
+                              onClick={() => {
+                                changeLayers(
+                                  setMapLayer(layers, option.key, !isVisible),
+                                );
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`mt-0.5 flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border ${
+                                  isVisible
+                                    ? "border-indigo-600 bg-indigo-600 text-white"
+                                    : "border-gray-300 bg-white text-transparent"
+                                }`}
+                              >
+                                <Icon
+                                  className="h-3 w-3"
+                                  icon={IconProp.Check}
+                                />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-xs font-medium text-gray-800">
+                                  {translator.translateText(option.label)}
+                                </span>
+                                <span className="block text-xs leading-tight text-gray-500">
+                                  {translator.translateText(option.hint)}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      },
+                    )}
+                  </ul>
+                </div>
+              </LayeredPopover>
+            ) : (
+              <></>
+            )}
           </div>
 
           {/*
-           * Hover/focus card — readable in both themes, unlike a native
-           * title.
-           *
-           * The tooltip arrives as one " · "-joined line, which is exactly
-           * right for the marker's accessible name and exactly wrong here: a
-           * twelve-word grey sentence hides the one thing the reader was
-           * pointing at the marker to find out. So the name leads, and
-           * everything qualifying it follows underneath.
+           * The map's box: as wide as the world, and taller on a phone, where
+           * that shape is a strip. The frame takes the box's shape, so the
+           * hover card's percentages line up with the markers. It also owns
+           * the native wheel listener and the touch-action opt-out that lets
+           * a finger drag the map instead of scrolling the page.
            */}
-          {hovered && !openCluster ? (
-            <div
-              data-testid="site-geo-map-hover-card"
-              className="pointer-events-none absolute z-10 max-w-xs rounded-md border border-gray-200 bg-white px-2.5 py-1.5 shadow-md"
-              style={overlayPosition(hovered.x, hovered.y, viewport, 12)}
+          <div
+            ref={setElement}
+            className="relative aspect-[4/3] w-full sm:aspect-[48/25]"
+            style={{ touchAction: "none" }}
+          >
+            {/*
+             * Outlines still in flight. The SVG underneath already holds the
+             * map's exact box, so a skeleton laid over it keeps the card from
+             * jumping and stops half-drawn markers showing on bare white. No
+             * copy on purpose — a "loading" line would read as a failure
+             * state for what is usually a sub-100ms chunk fetch.
+             */}
+            {geometry.outlines === null ? (
+              <div
+                aria-hidden="true"
+                data-testid="site-geo-map-skeleton"
+                className="absolute inset-0 z-30 animate-pulse rounded-md bg-gray-100"
+              />
+            ) : (
+              <></>
+            )}
+            <svg
+              /*
+               * `group`, not `img`, which would hide the markers in it from a
+               * screen reader.
+               */
+              role="group"
+              tabIndex={0}
+              aria-label={translator.translateText(
+                "World network site map. Arrow keys pan, plus and minus zoom, zero refits the map to your sites.",
+              )}
+              viewBox={viewBoxOfViewport(viewport)}
+              preserveAspectRatio="xMidYMid meet"
+              className="absolute inset-0 block h-full w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              style={{
+                cursor: isDragging ? "grabbing" : "grab",
+                // West is on the left in every language, and so a name starts there.
+                direction: "ltr",
+              }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={(event: React.PointerEvent<SVGSVGElement>) => {
+                endDrag(event.pointerId);
+              }}
+              onPointerCancel={(event: React.PointerEvent<SVGSVGElement>) => {
+                endDrag(event.pointerId);
+              }}
+              onPointerLeave={(event: React.PointerEvent<SVGSVGElement>) => {
+                endDrag(event.pointerId);
+              }}
+              onKeyDown={onKeyDown}
             >
-              <p className="text-xs font-semibold text-gray-900">
-                {hoverText.title}
-              </p>
-              {hoverText.detail.length > 0 ? (
-                <p className="mt-0.5 text-xs leading-tight text-gray-500">
-                  {hoverText.detail.join(" · ")}
-                </p>
+              <MapBackdrop geometry={geometry} scale={scale} isNamed={true} />
+
+              {/*
+               * Site links, under everything else on the map.
+               *
+               * This is the network's shape — what is connected to what —
+               * which geography alone cannot show. A link is drawn WHETHER OR
+               * NOT a monitor is attached to it: the monitor decides the
+               * color, never whether the connection exists. Unmonitored links
+               * are dashed and neutral, so "nothing is watching this" reads
+               * differently from "something is watching this and it is fine"
+               * even for a customer whose operational color is a grey.
+               *
+               * Each line is drawn over a white under-stroke, the same trick
+               * the leader lines and the name labels use, so it survives a
+               * coastline or a dark landmass.
+               */}
+              {layers.links ? (
+                <g data-testid="site-geo-map-links">
+                  {linkLines.map((link: DrawableMapLink): ReactElement => {
+                    const path: string = mapLinkPath(link);
+                    /*
+                     * What this line is relative to whatever the reader is
+                     * pointing at, and therefore how loudly it is drawn. With
+                     * nothing under the pointer every line is "idle" and the
+                     * weight is the resting one the ink plan chose.
+                     */
+                    const emphasis: MapRole = linkRole({
+                      focus: focus,
+                      link: link,
+                    });
+                    const ink: MapLineInk = linkInk(inkPlan.links, emphasis);
+                    return (
+                      <g
+                        key={`link-${link.key}`}
+                        opacity={opacityForRole(emphasis)}
+                        style={EMPHASIS_TRANSITION}
+                      >
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke="var(--ou-surface-primary, #ffffff)"
+                          strokeWidth={ink.haloWidth / scale}
+                          strokeOpacity={ink.haloOpacity}
+                          strokeLinecap="round"
+                          style={{ pointerEvents: "none" }}
+                        />
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke={link.color}
+                          strokeWidth={ink.width / scale}
+                          strokeOpacity={ink.opacity}
+                          strokeLinecap="round"
+                          strokeDasharray={
+                            link.hasMonitor
+                              ? undefined
+                              : `${5 / scale} ${4 / scale}`
+                          }
+                          style={{ pointerEvents: "none" }}
+                        />
+                        {/*
+                         * The hit area. A 2px line is unhoverable in practice,
+                         * and the name of a link is the whole reason to hover
+                         * one — so the pointer target is a fat invisible stroke
+                         * over the same path. It keeps its full width whatever
+                         * the drawn line has quietened to: a line the map has
+                         * calmed is exactly the one a reader needs to be able
+                         * to pick up again.
+                         */}
+                        <path
+                          d={path}
+                          fill="none"
+                          stroke="transparent"
+                          strokeWidth={12 / scale}
+                          strokeLinecap="round"
+                          onMouseEnter={() => {
+                            if (dragState.current) {
+                              return;
+                            }
+                            setHovered({
+                              x: link.midX,
+                              y: link.midY,
+                              radius: 0,
+                              tooltip: link.tooltip,
+                              markerKey: null,
+                              linkKey: link.key,
+                              sites: [],
+                            });
+                          }}
+                          onMouseLeave={() => {
+                            setHovered(null);
+                          }}
+                        >
+                          <title>{link.tooltip}</title>
+                        </path>
+                      </g>
+                    );
+                  })}
+                </g>
               ) : (
                 <></>
               )}
-            </div>
-          ) : (
-            <></>
-          )}
 
-          {/* Site picker for multi-site clusters. */}
-          {openCluster ? (
-            <div
-              className="absolute z-20 w-60 rounded-md border border-gray-200 bg-white shadow-lg"
-              style={overlayPosition(
-                openCluster.x,
-                openCluster.y,
-                viewport,
-                12,
-              )}
-            >
-              <div className="flex items-center justify-between border-b border-gray-100 px-3 py-1.5">
-                <span className="text-xs font-medium text-gray-700">
-                  {translator.translatePlural(
-                    {
-                      one: "{{count}} site here",
-                      other: "{{count}} sites here",
-                    },
-                    openCluster.ids.length,
-                  )}
-                </span>
-                <button
-                  type="button"
-                  aria-label={translator.translateText("Close site list")}
-                  className="rounded text-xs text-gray-500 hover:text-gray-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  onClick={() => {
-                    setOpenCluster(null);
-                  }}
+              {/*
+               * The threads of the markers that had to be moved, under the
+               * markers they belong to. Without them the map would be quietly
+               * wrong: a store drawn twenty pixels from where it is, with
+               * nothing saying so. One goes neutral and thin on a crowded map,
+               * and takes its color back when the reader points at its marker.
+               */}
+              {layers.positionLines ? (
+                <g
+                  aria-hidden="true"
+                  data-testid="site-geo-map-position-lines"
+                  style={{ pointerEvents: "none" }}
                 >
-                  ✕
-                </button>
-              </div>
-              <ul role="list" className="max-h-48 overflow-y-auto py-1">
-                {clusterSites.map((site: ClusterSite): ReactElement => {
+                  {placedMarkers
+                    .filter((marker: PlacedMapMarker): boolean => {
+                      return marker.needsLeaderLine;
+                    })
+                    .map((marker: PlacedMapMarker): ReactElement => {
+                      const emphasis: MapRole = roleOfMarker(marker);
+                      return (
+                        <g
+                          key={marker.key}
+                          opacity={opacityForRole(emphasis)}
+                          style={EMPHASIS_TRANSITION}
+                        >
+                          <MarkerThread
+                            marker={marker}
+                            ink={positionLineInk(
+                              inkPlan.positionLines,
+                              emphasis,
+                            )}
+                            scale={scale}
+                          />
+                        </g>
+                      );
+                    })}
+                </g>
+              ) : (
+                <></>
+              )}
+
+              {/*
+               * The markers. Positions come from the collision layout above, so
+               * no marker is ever hidden under another one — see
+               * layoutMapMarkers.
+               */}
+              <g>
+                {placedMarkers.map((marker: PlacedMapMarker): ReactElement => {
+                  const isList: boolean = marker.ids.length > 1;
+                  const isOpen: boolean = marker.key === openMarker?.key;
+
+                  const activate: (element: SVGGElement) => void = (
+                    element: SVGGElement,
+                  ): void => {
+                    if (!isList) {
+                      setOpenMarkerKey(null);
+                      props.onSiteClick(marker.ids[0]!);
+                      return;
+                    }
+                    openMarkerRef.current = element as unknown as HTMLElement;
+                    setOpenMarkerKey(isOpen ? null : marker.key);
+                  };
+                  const hover: () => void = (): void => {
+                    setHovered({
+                      x: marker.x,
+                      y: marker.y,
+                      radius: collisionRadiusOfMarker(marker) * SCREEN_UNIT_PX,
+                      tooltip: marker.tooltip,
+                      markerKey: marker.key,
+                      linkKey: null,
+                      sites: marker.sites,
+                    });
+                  };
+
                   return (
-                    <li key={site.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-50 focus:bg-gray-50 focus:outline-none"
-                        title={
-                          site.parentBreadcrumb
-                            ? `${site.name} — ${site.parentBreadcrumb}`
-                            : site.name
+                    <g
+                      key={marker.key}
+                      className="group"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={marker.tooltip}
+                      aria-haspopup={isList ? "dialog" : undefined}
+                      aria-expanded={isList ? isOpen : undefined}
+                      /*
+                       * Opacity only. A muted marker keeps its hit area, its
+                       * tab stop and its accessible name: fading is how the
+                       * map answers a question, never a way of taking half of
+                       * it away from anybody reading with a keyboard or a
+                       * screen reader.
+                       */
+                      opacity={opacityForRole(roleOfMarker(marker))}
+                      style={{
+                        ...EMPHASIS_TRANSITION,
+                        cursor: "pointer",
+                        outline: "none",
+                      }}
+                      onClick={(event: React.MouseEvent<SVGGElement>) => {
+                        // A pan that happened to end on a marker is not a click.
+                        if (!suppressClick.current) {
+                          activate(event.currentTarget);
                         }
-                        onClick={() => {
-                          setOpenCluster(null);
-                          props.onSiteClick(site.id);
-                        }}
-                      >
-                        <span
-                          className="h-2 w-2 flex-shrink-0 rounded-full"
-                          style={{
-                            backgroundColor: SITE_HEALTH_COLORS[site.health],
-                          }}
-                        />
-                        <span className="truncate">{site.name}</span>
-                      </button>
-                    </li>
+                      }}
+                      onKeyDown={(event: React.KeyboardEvent<SVGGElement>) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          activate(event.currentTarget);
+                        }
+                      }}
+                      onMouseEnter={() => {
+                        if (!dragState.current) {
+                          hover();
+                        }
+                      }}
+                      onMouseLeave={() => {
+                        setHovered(null);
+                      }}
+                      onFocus={() => {
+                        setFocusedKey(marker.key);
+                        hover();
+                      }}
+                      onBlur={() => {
+                        setFocusedKey(null);
+                        setHovered(null);
+                      }}
+                    >
+                      <MarkerShape marker={marker} scale={scale} />
+                    </g>
                   );
                 })}
-              </ul>
-            </div>
+              </g>
+
+              {/*
+               * The names, by their markers. This is the difference between a
+               * map of your network and a scatter of dots: "Region 1000" is on
+               * the map, where the customer put it, instead of only in a card.
+               * The thread to a name set clear of its marker is a position line
+               * as the other kind is, and answers to the same switch.
+               */}
+              {layers.names ? (
+                <g aria-hidden="true" style={{ pointerEvents: "none" }}>
+                  {placedMarkers.map(
+                    (marker: PlacedMapMarker): ReactElement => {
+                      const placement: LabelPlacement | undefined =
+                        labelPlacements.get(marker.key);
+                      const emphasis: MapRole = roleOfMarker(marker);
+                      return placement ? (
+                        <g
+                          key={marker.key}
+                          opacity={opacityForRole(emphasis)}
+                          style={EMPHASIS_TRANSITION}
+                        >
+                          <MarkerName
+                            marker={marker}
+                            placement={placement}
+                            threadInk={
+                              layers.positionLines
+                                ? labelThreadInk(inkPlan.labelThreads, emphasis)
+                                : null
+                            }
+                            scale={scale}
+                          />
+                        </g>
+                      ) : (
+                        <React.Fragment key={marker.key}></React.Fragment>
+                      );
+                    },
+                  )}
+                </g>
+              ) : (
+                <></>
+              )}
+            </svg>
+
+            {/*
+             * Hover/focus card — readable in both themes, unlike a native
+             * title.
+             *
+             * The tooltip arrives as one " · "-joined line, which is exactly
+             * right for the marker's accessible name and exactly wrong here: a
+             * twelve-word grey sentence hides the one thing the reader was
+             * pointing at the marker to find out. So the name leads, and
+             * everything qualifying it follows underneath.
+             */}
+            {hovered && !openMarker ? (
+              <div
+                data-testid="site-geo-map-hover-card"
+                className="pointer-events-none absolute z-10 max-w-xs rounded-md border border-gray-200 bg-white px-2.5 py-1.5 shadow-md"
+                style={hoverCardPosition(hovered, viewport)}
+              >
+                {hovered.sites.length > 0 ? (
+                  <SiteMarkerCard sites={hovered.sites} />
+                ) : (
+                  <>
+                    <p className="text-xs font-semibold text-gray-900">
+                      {hoverText.title}
+                    </p>
+                    {hoverText.detail.length > 0 ? (
+                      <p className="mt-0.5 text-xs leading-tight text-gray-500">
+                        {hoverText.detail.join(" · ")}
+                      </p>
+                    ) : (
+                      <></>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <></>
+            )}
+          </div>
+
+          {openMarker ? (
+            <SiteMarkerList
+              anchorRef={openMarkerRef}
+              sites={openMarker.sites}
+              onSiteClick={props.onSiteClick}
+              onClose={() => {
+                setOpenMarkerKey(null);
+              }}
+            />
           ) : (
             <></>
           )}

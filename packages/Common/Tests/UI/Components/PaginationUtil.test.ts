@@ -2,6 +2,7 @@ import PaginationUtil, {
   DefaultItemsOnPageOptions,
   DefaultMaxVisiblePages,
   ItemRange,
+  ListPage,
   PageWindowItem,
 } from "../../../UI/Components/Pagination/PaginationUtil";
 import { describe, expect, it } from "@jest/globals";
@@ -249,6 +250,319 @@ describe("PaginationUtil", () => {
     });
   });
 
+  /*
+   * A list knows its length in one of three ways: it was counted, it was
+   * counted to a cap ("10,000+"), or nobody counted it and it only says
+   * whether more rows follow the page.
+   */
+  describe("getPageCount", () => {
+    const counted: ListPage = {
+      currentPageNumber: 3,
+      itemsOnPage: 10,
+      totalItemsCount: 240,
+    };
+
+    it("is the count's own for a list that was counted", () => {
+      expect(PaginationUtil.getPageCount(counted)).toBe(24);
+      expect(
+        PaginationUtil.getPageCount({ ...counted, totalItemsCount: 241 }),
+      ).toBe(25);
+      expect(
+        PaginationUtil.getPageCount({
+          ...counted,
+          currentPageNumber: 1,
+          totalItemsCount: 0,
+        }),
+      ).toBe(1);
+    });
+
+    it("is not known where the count stopped at its cap", () => {
+      expect(
+        PaginationUtil.getPageCount({
+          ...counted,
+          totalItemsCount: 10_000,
+          hasMore: true,
+          isCountCapped: true,
+        }),
+      ).toBeUndefined();
+    });
+
+    it("is not known while more rows follow", () => {
+      expect(
+        PaginationUtil.getPageCount({
+          ...counted,
+          totalItemsCount: 31,
+          itemsOnCurrentPage: 10,
+          hasMore: true,
+        }),
+      ).toBeUndefined();
+    });
+
+    it("is the page that no rows follow", () => {
+      expect(
+        PaginationUtil.getPageCount({
+          ...counted,
+          totalItemsCount: 24,
+          itemsOnCurrentPage: 4,
+          hasMore: false,
+        }),
+      ).toBe(3);
+      expect(
+        PaginationUtil.getPageCount({
+          currentPageNumber: 1,
+          itemsOnPage: 10,
+          totalItemsCount: 0,
+          itemsOnCurrentPage: 0,
+          hasMore: false,
+        }),
+      ).toBe(1);
+    });
+
+    /*
+     * A later page without rows: it lies past the end, or the list was opened
+     * on it (?page=57) and has not answered yet. "Page 57 of 1" would be
+     * wrong of both.
+     */
+    it("is not known from a later page that has no rows", () => {
+      expect(
+        PaginationUtil.getPageCount({
+          currentPageNumber: 57,
+          itemsOnPage: 10,
+          totalItemsCount: 0,
+        }),
+      ).toBeUndefined();
+      expect(
+        PaginationUtil.getPageCount({
+          currentPageNumber: 57,
+          itemsOnPage: 10,
+          totalItemsCount: 560,
+          itemsOnCurrentPage: 0,
+          hasMore: false,
+        }),
+      ).toBeUndefined();
+    });
+  });
+
+  describe("getCountedPageCount", () => {
+    it("counts the pages a capped count fills", () => {
+      const pagesOf: (
+        totalItemsCount: number,
+        itemsOnPage: number,
+      ) => number = (totalItemsCount: number, itemsOnPage: number): number => {
+        return PaginationUtil.getCountedPageCount({
+          totalItemsCount: totalItemsCount,
+          itemsOnPage: itemsOnPage,
+        });
+      };
+
+      expect(pagesOf(10_000, 10)).toBe(1000);
+      expect(pagesOf(10_000, 25)).toBe(400);
+      // The rest of the page after them was not counted.
+      expect(pagesOf(10_000, 30)).toBe(333);
+      expect(pagesOf(0, 10)).toBe(0);
+    });
+  });
+
+  describe("getMaxPageNumber", () => {
+    it.each([1, 10, 25, 37, 100, 1000, 0, NaN])(
+      "keeps the rows to skip a whole number, %d to a page",
+      (itemsOnPage: number) => {
+        const max: number = PaginationUtil.getMaxPageNumber(itemsOnPage);
+
+        expect(max).toBeGreaterThan(1_000_000_000);
+        expect(Number.isSafeInteger(max * (itemsOnPage || 1))).toBe(true);
+      },
+    );
+  });
+
+  /*
+   * The page a list shows instead of one past its end. The server answers it
+   * with no rows and the list's count.
+   */
+  describe("getPageBeforeEmptyPage", () => {
+    const empty: {
+      currentPageNumber: number;
+      itemsOnPage: number;
+      itemsOnCurrentPage: number;
+      totalItemsCount: number;
+    } = {
+      currentPageNumber: 5000,
+      itemsOnPage: 10,
+      itemsOnCurrentPage: 0,
+      totalItemsCount: 240,
+    };
+
+    it("is the last page with rows, in one step", () => {
+      expect(PaginationUtil.getPageBeforeEmptyPage(empty)).toBe(24);
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({
+          ...empty,
+          totalItemsCount: 241,
+        }),
+      ).toBe(25);
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({
+          ...empty,
+          currentPageNumber: 25,
+        }),
+      ).toBe(24);
+    });
+
+    it("is the first page of a list that has nothing left", () => {
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({ ...empty, totalItemsCount: 0 }),
+      ).toBe(1);
+    });
+
+    it("is none for a page that has rows", () => {
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({
+          ...empty,
+          currentPageNumber: 24,
+          itemsOnCurrentPage: 1,
+        }),
+      ).toBeUndefined();
+    });
+
+    it("is none for the first page: that is how an empty list reads", () => {
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({
+          ...empty,
+          currentPageNumber: 1,
+          totalItemsCount: 0,
+        }),
+      ).toBeUndefined();
+      // Rows that came between the count and the read: read once more, later.
+      expect(
+        PaginationUtil.getPageBeforeEmptyPage({
+          ...empty,
+          currentPageNumber: 1,
+        }),
+      ).toBeUndefined();
+    });
+
+    /*
+     * Rows deleted between the read and the count, or an endpoint that counts
+     * more than it lists: a list that asked for the same page again would ask
+     * for ever.
+     */
+    it("always steps back, whatever the count says", () => {
+      for (const totalItemsCount of [50_000, 60_000, 10_000_000]) {
+        expect(
+          PaginationUtil.getPageBeforeEmptyPage({
+            ...empty,
+            totalItemsCount: totalItemsCount,
+          }),
+        ).toBe(4999);
+      }
+    });
+  });
+
+  describe("getOpenEndedPageWindow", () => {
+    const windowOf: (
+      currentPageNumber: number,
+      more?: Partial<ListPage>,
+    ) => Array<PageWindowItem> = (
+      currentPageNumber: number,
+      more?: Partial<ListPage>,
+    ): Array<PageWindowItem> => {
+      return PaginationUtil.getOpenEndedPageWindow({
+        currentPageNumber: currentPageNumber,
+        itemsOnPage: 10,
+        totalItemsCount: currentPageNumber * 10 + 1,
+        hasMore: true,
+        ...more,
+      });
+    };
+
+    it("numbers the page it is on, the first and the next", () => {
+      expect(windowOf(1)).toEqual([1, 2, "ellipsis-end"]);
+      expect(windowOf(2)).toEqual([1, 2, 3, "ellipsis-end"]);
+      expect(windowOf(3)).toEqual([1, 2, 3, "ellipsis-end"]);
+      expect(windowOf(4)).toEqual([1, "ellipsis-start", 4, "ellipsis-end"]);
+      expect(windowOf(5000)).toEqual([
+        1,
+        "ellipsis-start",
+        5000,
+        "ellipsis-end",
+      ]);
+    });
+
+    it("numbers the pages a capped count knows of", () => {
+      const capped: Partial<ListPage> = {
+        totalItemsCount: 10_000,
+        isCountCapped: true,
+      };
+
+      expect(windowOf(1, capped)).toEqual([1, 2, 3, "ellipsis-end"]);
+      expect(windowOf(57, capped)).toEqual([
+        1,
+        "ellipsis-start",
+        57,
+        "ellipsis-end",
+      ]);
+      // One page of a hundred counted, and a row more: the second exists too.
+      expect(
+        windowOf(1, { ...capped, totalItemsCount: 100, itemsOnPage: 100 }),
+      ).toEqual([1, 2, "ellipsis-end"]);
+    });
+
+    it("promises nothing after a page it knows nothing of", () => {
+      for (const more of [{ hasMore: false }, { hasMore: undefined }]) {
+        expect(windowOf(2, more)).toEqual([1, 2]);
+        expect(windowOf(57, more)).toEqual([1, "ellipsis-start", 57]);
+      }
+    });
+
+    /*
+     * The same bar, less its last number: a list does not jump about when the
+     * count comes in after the rows (the logs explorer) or stops at its cap.
+     */
+    it("is the bar of a list that was counted, less its last page", () => {
+      for (const currentPageNumber of [1, 2, 3, 4, 10, 57, 900]) {
+        const counted: Array<PageWindowItem> = PaginationUtil.getPageWindow(
+          currentPageNumber,
+          100_000,
+        );
+
+        expect(
+          windowOf(currentPageNumber, {
+            totalItemsCount: 10_000,
+            isCountCapped: true,
+          }),
+        ).toEqual(counted.slice(0, -1));
+      }
+    });
+
+    it("draws only pages that are known to exist", () => {
+      for (let page: number = 1; page <= 40; page++) {
+        const numbers: Array<number> = windowOf(page).filter(
+          (item: PageWindowItem): item is number => {
+            return typeof item === "number";
+          },
+        );
+
+        expect(Math.max(...numbers)).toBeLessThanOrEqual(page + 1);
+        expect(numbers).toContain(1);
+        expect(numbers).toContain(page);
+      }
+    });
+
+    it("honours a wider window", () => {
+      expect(
+        PaginationUtil.getOpenEndedPageWindow(
+          {
+            currentPageNumber: 57,
+            itemsOnPage: 10,
+            totalItemsCount: 571,
+            hasMore: true,
+          },
+          7,
+        ),
+      ).toEqual([1, "ellipsis-start", 56, 57, 58, "ellipsis-end"]);
+    });
+  });
+
   describe("getItemRange", () => {
     it("prints the first page of a full list", () => {
       const range: ItemRange = PaginationUtil.getItemRange({
@@ -340,6 +654,42 @@ describe("PaginationUtil", () => {
           itemsOnCurrentPage: 0,
         }).isEmpty,
       ).toBe(true);
+    });
+
+    /*
+     * While the page a reader jumped to loads, a list that never counts still
+     * holds the bound of the page they left: 21 rows, on page 57. The rows it
+     * draws are what the reader sees.
+     */
+    it("takes the rows on a page that nobody counted as they are drawn", () => {
+      const jumped: ListPage = {
+        currentPageNumber: 57,
+        itemsOnPage: 10,
+        totalItemsCount: 21,
+        itemsOnCurrentPage: 10,
+        hasMore: true,
+      };
+
+      expect(PaginationUtil.getItemRange(jumped)).toEqual({
+        firstItemNumber: 561,
+        lastItemNumber: 570,
+        isEmpty: false,
+      });
+      expect(
+        PaginationUtil.getItemRange({
+          ...jumped,
+          itemsOnCurrentPage: 0,
+          hasMore: false,
+        }).isEmpty,
+      ).toBe(true);
+      // A capped count is a count: it proves what it says.
+      expect(
+        PaginationUtil.getItemRange({
+          ...jumped,
+          totalItemsCount: 10_000,
+          isCountCapped: true,
+        }).lastItemNumber,
+      ).toBe(570);
     });
 
     it("treats a nonsense page size as one row to a page", () => {

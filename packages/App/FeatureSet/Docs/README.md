@@ -442,7 +442,7 @@ breaks callouts, containers and code samples, so do not format a page with it.
 # Every docs test: content, translations, diagrams, rendering and the views.
 cd packages/App && npx jest Tests/FeatureSet/Docs
 
-# In-page anchors in every language.
+# Links to a heading, on the same page or another, in every language.
 npm run docs:check-anchors
 
 # Anchors in translations that still name English headings (add -- --apply).
@@ -457,8 +457,8 @@ npm run i18n:validate
 Every page, in every language, keeps these rules. `npm run i18n:validate`
 checks the nav, the titles, the components, and that a translation keeps its
 English page's shape and the facts of each line; `DocsLinksResolve` checks the
-links of the English pages, and `npm run docs:check-anchors` the links within
-every page.
+links of the English pages, and `npm run docs:check-anchors` the headings that
+the links of every page name, on that page or another.
 
 - the nav and the files agree, and each page has one title, on its first
   line;

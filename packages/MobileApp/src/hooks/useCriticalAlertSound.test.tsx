@@ -4,7 +4,6 @@ import * as Device from "expo-device";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
 import {
-  CHANNEL_WARNING,
   useCriticalAlertSound,
   type CriticalAlertSoundState,
 } from "./useCriticalAlertSound";
@@ -17,7 +16,14 @@ import {
 } from "../storage/preferences";
 import { PUSH_TOKEN_KEY } from "./pushTokenUtils";
 import { setupNotificationChannels } from "../notifications/setup";
-import { FakeAndroidNotificationChannels } from "../__tests__/fakeAndroidNotificationChannels";
+import {
+  ANDROID_ALARM_MAY_NOT_OVERRIDE,
+  ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+  ANDROID_HELD_BACK_NOTICES,
+} from "../notifications/criticalAlerts";
+import * as PageAlarm from "../notifications/pageAlarm";
+import { PageHeldBackBy } from "../notifications/pageAlarm";
+import { FakePageAlarm } from "../__tests__/fakePageAlarm";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 jest.mock("../api/pushDevice", () => {
@@ -146,7 +152,7 @@ describe("what the screen starts with", () => {
 
   test("but not on Android, which plays critical pages at the alarm volume", async () => {
     setPlatform("android");
-    new FakeAndroidNotificationChannels().install();
+    new FakePageAlarm().install();
 
     const { result } = await renderAlarm();
 
@@ -350,36 +356,34 @@ describe("choosing a sound", () => {
   });
 
   test("on iOS no Android channel is touched", async () => {
-    const write: jest.SpyInstance = jest.spyOn(
-      Notifications,
-      "setNotificationChannelAsync",
-    );
+    const readSpy: jest.SpyInstance = jest.spyOn(PageAlarm, "readPageSound");
     const { result } = await renderAlarm();
 
     await act(async () => {
       await result.current.setSound("klaxon");
     });
 
-    expect(write).not.toHaveBeenCalled();
-    expect(result.current.channelWarning).toBe("");
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(result.current.phoneNotice).toBeNull();
   });
 });
 
 describe("choosing a sound on Android", () => {
   /*
-   * Each sound pages on a channel of its own, and that channel has to ring
-   * through Do Not Disturb. The screen warns when the chosen one cannot.
+   * Each sound pages on a channel of its own, and that channel has to ring,
+   * through Do Not Disturb as well. The screen says when the chosen one would
+   * not, and what to do about it.
    */
-  let android: FakeAndroidNotificationChannels;
+  let android: FakePageAlarm;
 
   beforeEach(async () => {
     setPlatform("android");
-    android = new FakeAndroidNotificationChannels();
+    android = new FakePageAlarm();
     android.install();
     await setupNotificationChannels();
   });
 
-  test("with Do Not Disturb access, a new sound's channel is through and there is no warning", async () => {
+  test("with Do Not Disturb access, a new sound's channel is through and there is nothing to say", async () => {
     android.grantDoNotDisturbAccess();
     const { result } = await renderAlarm();
 
@@ -387,29 +391,51 @@ describe("choosing a sound on Android", () => {
       await result.current.setSound("smoke_alarm");
     });
 
-    expect(result.current.channelWarning).toBe("");
-    expect(android.stored("oncall_critical_smoke_alarm")?.bypassDnd).toBe(true);
+    expect(result.current.phoneNotice).toBeNull();
+    expect(android.stored("oncall_alarm_smoke_alarm")?.bypassDnd).toBe(true);
   });
 
-  test("a sound whose channel Android will not let through is kept, with a warning that says what to do", async () => {
-    android.userChangesChannel("oncall_critical_klaxon", {
-      sound: "content://ringtone",
-    });
+  test("a sound whose channel the person changed is kept, with a notice that opens that channel's settings", async () => {
+    /*
+     * The access is there already. Sending somebody to give it again would
+     * leave them with nothing to do and the notice still up.
+     */
+    const intent: jest.SpyInstance = jest
+      .spyOn(Linking, "sendIntent")
+      .mockResolvedValue(undefined as never);
+    android.userChangesChannel("oncall_alarm_klaxon");
     android.grantDoNotDisturbAccess();
     const { result } = await renderAlarm();
 
-    expect(result.current.channelWarning).toBe("");
+    expect(result.current.phoneNotice).toBeNull();
 
     await act(async () => {
       await result.current.setSound("klaxon");
     });
 
     expect(result.current.sound).toBe("klaxon");
-    expect(result.current.channelWarning).toContain("Do Not Disturb");
+    expect(result.current.phoneNotice).toEqual({
+      ...ANDROID_ALARM_MAY_NOT_OVERRIDE,
+      channelId: "oncall_alarm_klaxon",
+    });
+
+    await act(async () => {
+      await result.current.openPhoneSettings();
+    });
+
+    expect(intent).toHaveBeenCalledWith(
+      "android.settings.CHANNEL_NOTIFICATION_SETTINGS",
+      expect.arrayContaining([
+        {
+          key: "android.provider.extra.CHANNEL_ID",
+          value: "oncall_alarm_klaxon",
+        },
+      ]),
+    );
   });
 
-  test("switching back to a sound that is through clears the warning", async () => {
-    android.userChangesChannel("oncall_critical_klaxon", { bypassDnd: false });
+  test("switching back to a sound that is through clears the notice", async () => {
+    android.userChangesChannel("oncall_alarm_klaxon", { bypassDnd: false });
     android.grantDoNotDisturbAccess();
     const { result } = await renderAlarm();
 
@@ -417,13 +443,13 @@ describe("choosing a sound on Android", () => {
       await result.current.setSound("klaxon");
     });
 
-    expect(result.current.channelWarning).not.toBe("");
+    expect(result.current.phoneNotice).not.toBeNull();
 
     await act(async () => {
       await result.current.setSound("siren");
     });
 
-    expect(result.current.channelWarning).toBe("");
+    expect(result.current.phoneNotice).toBeNull();
   });
 
   test("the stored sound is checked when the screen opens", async () => {
@@ -433,20 +459,22 @@ describe("choosing a sound on Android", () => {
 
     // No Do Not Disturb access yet: the digital alarm's channel is not through.
     await waitFor(() => {
-      expect(result.current.channelWarning).toContain("Do Not Disturb");
+      expect(result.current.phoneNotice).toEqual(
+        ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      );
     });
   });
 
-  test("a sound the server refused is not checked, and raises no warning of its own", async () => {
+  test("a sound the server refused is not checked, and raises no notice of its own", async () => {
     serverSpy().mockRejectedValue(new Error("offline") as never);
     const { result } = await renderAlarm();
-    const writesBefore: number = android.writes.length;
+    const readsBefore: number = android.reads.length;
 
     await act(async () => {
       await result.current.setSound("rising");
     });
 
-    expect(android.writes.length).toBe(writesBefore);
+    expect(android.reads.length).toBe(readsBefore);
   });
 
   /*
@@ -462,7 +490,7 @@ describe("choosing a sound on Android", () => {
     toldCriticalAlerts.mockResolvedValue(undefined as never);
 
     await AsyncStorage.setItem("oneuptime_critical_alerts_enabled", "true");
-    android.userChangesChannel("oncall_critical_klaxon", { bypassDnd: false });
+    android.userChangesChannel("oncall_alarm_klaxon", { bypassDnd: false });
     android.grantDoNotDisturbAccess();
 
     const { result } = await renderAlarm();
@@ -505,47 +533,66 @@ describe("choosing a sound on Android", () => {
     expect(toldCriticalAlerts).not.toHaveBeenCalled();
   });
 
-  /*
-   * While the chosen alarm cannot ring through Do Not Disturb, the server
-   * is told this phone's critical alerts are off, so pages come as ordinary
-   * notifications. The warning used to say pages "would arrive silently",
-   * which undersold it and named no way back: it says what happens now, and
-   * opens Do Not Disturb access.
-   */
-  test("the warning says pages come as ordinary notifications meanwhile", async () => {
-    await setCriticalAlertSound("digital");
-
-    const { result } = await renderAlarm();
-
-    await waitFor(() => {
-      expect(result.current.channelWarning).toBe(CHANNEL_WARNING);
-    });
-    expect(result.current.channelWarning).toBe(
-      "Until it can, on-call pages arrive as ordinary notifications, silent in Do Not Disturb. Allow OneUptime On-Call in Do Not Disturb access, or let this sound's channel override Do Not Disturb in the app's notification settings.",
-    );
-    expect(result.current.channelWarning).not.toContain(
-      "would arrive silently",
-    );
-    // The banner's button opens Do Not Disturb access: no path to follow.
-    expect(result.current.channelWarning).not.toContain(" > ");
-  });
-
-  test("its button opens Do Not Disturb access", async () => {
+  test("its button opens Do Not Disturb access when that is what is missing", async () => {
     const intent: jest.SpyInstance = jest
       .spyOn(Linking, "sendIntent")
       .mockResolvedValue(undefined as never);
+    await setCriticalAlertSound("digital");
     const { result } = await renderAlarm();
 
+    await waitFor(() => {
+      expect(result.current.phoneNotice).not.toBeNull();
+    });
     await act(async () => {
-      await result.current.openDoNotDisturbAccess();
+      await result.current.openPhoneSettings();
     });
 
     expect(intent).toHaveBeenCalledWith(
       "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+      expect.anything(),
     );
   });
 
-  test("access granted while away: coming back clears the warning", async () => {
+  test("a phone on Mute that would keep the sound silent is said here too, and only as long as it is", async () => {
+    // Where somebody would otherwise tap through six silent previews.
+    android.grantDoNotDisturbAccess();
+    const { result } = await renderAlarm();
+
+    expect(result.current.phoneNotice).toBeNull();
+
+    await act(async () => {
+      android.phoneChanges(PageHeldBackBy.SamsungMute);
+    });
+
+    await waitFor(() => {
+      expect(result.current.phoneNotice).toEqual({
+        ...ANDROID_HELD_BACK_NOTICES[PageHeldBackBy.SamsungMute],
+        channelId: "oncall_alarm",
+      });
+    });
+
+    await act(async () => {
+      android.phoneChanges(null);
+    });
+
+    await waitFor(() => {
+      expect(result.current.phoneNotice).toBeNull();
+    });
+  });
+
+  test("a screen that is gone listens no more", async () => {
+    const { unmount } = await renderAlarm();
+
+    await waitFor(() => {
+      expect(android.listenerCount).toBe(1);
+    });
+
+    await unmount();
+
+    expect(android.listenerCount).toBe(0);
+  });
+
+  test("access granted while away: coming back clears the notice", async () => {
     const addListener: jest.SpyInstance = jest.spyOn(
       AppState,
       "addEventListener",
@@ -555,7 +602,7 @@ describe("choosing a sound on Android", () => {
     const { result } = await renderAlarm();
 
     await waitFor(() => {
-      expect(result.current.channelWarning).not.toBe("");
+      expect(result.current.phoneNotice).not.toBeNull();
     });
 
     android.grantDoNotDisturbAccess();
@@ -575,7 +622,7 @@ describe("choosing a sound on Android", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.channelWarning).toBe("");
+      expect(result.current.phoneNotice).toBeNull();
     });
   });
 });
@@ -826,7 +873,7 @@ describe("previewing a sound", () => {
 
   test("on Android the preview plays on the sound's own channel", async () => {
     setPlatform("android");
-    new FakeAndroidNotificationChannels().install();
+    new FakePageAlarm().install();
     const { result } = await renderAlarm();
 
     await act(async () => {

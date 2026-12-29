@@ -34,6 +34,9 @@ export const MONITOR_TEMPLATE_CHANGE_ROUTES: {
   stop: (changeId: string) => string;
   retry: (changeId: string) => string;
   unlinkOne: (monitorTemplateId: string, monitorId: string) => string;
+  syncOne: (monitorTemplateId: string, monitorId: string) => string;
+  differences: (monitorTemplateId: string) => string;
+  differencesOfOne: (monitorTemplateId: string, monitorId: string) => string;
 } = {
   start: "/monitor-template-change/start",
   change: (changeId: string): string => {
@@ -54,6 +57,15 @@ export const MONITOR_TEMPLATE_CHANGE_ROUTES: {
   },
   unlinkOne: (monitorTemplateId: string, monitorId: string): string => {
     return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/unlink-monitor/${encodeURIComponent(monitorId)}`;
+  },
+  syncOne: (monitorTemplateId: string, monitorId: string): string => {
+    return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/sync-to-monitor/${encodeURIComponent(monitorId)}`;
+  },
+  differences: (monitorTemplateId: string): string => {
+    return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/differences`;
+  },
+  differencesOfOne: (monitorTemplateId: string, monitorId: string): string => {
+    return `/monitor-template/${encodeURIComponent(monitorTemplateId)}/differences/${encodeURIComponent(monitorId)}`;
   },
 };
 
@@ -240,19 +252,28 @@ export async function getActiveMonitorTemplateChanges(
   );
 }
 
-function readLinkResult(body: JSONObject): MonitorTemplateLinkResult {
-  const count: (key: string) => number = (key: string): number => {
-    const value: number = Number(body[key]);
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
-  };
+// A count of an answer: 0 when it says none.
+function readCount(body: JSONObject, key: string): number {
+  const value: number = Number(body[key]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
 
+// The open incidents and alerts that a change of a monitor's criteria resolved.
+function readResolvedCount(body: JSONObject): number {
+  return (
+    readCount(body, "resolvedIncidentCount") +
+    readCount(body, "resolvedAlertCount")
+  );
+}
+
+function readLinkResult(body: JSONObject): MonitorTemplateLinkResult {
   return {
     outcome:
       body["outcome"] === MonitorTemplateChangeOutcome.Unchanged
         ? MonitorTemplateChangeOutcome.Unchanged
         : MonitorTemplateChangeOutcome.Changed,
-    resolvedIncidentCount: count("resolvedIncidentCount"),
-    resolvedAlertCount: count("resolvedAlertCount"),
+    resolvedIncidentCount: readCount(body, "resolvedIncidentCount"),
+    resolvedAlertCount: readCount(body, "resolvedAlertCount"),
   };
 }
 
@@ -271,4 +292,98 @@ export async function unlinkOneMonitor(data: {
       { clearTemplateSettings: data.clearTemplateSettings },
     ),
   );
+}
+
+/*
+ * One linked monitor given the template's fields, now: every field a sync
+ * writes when none is named. Answers how many open incidents and alerts the
+ * criteria it had left behind were resolved.
+ */
+export async function syncOneMonitor(data: {
+  monitorTemplateId: string;
+  monitorId: string;
+  fields?: ReadonlyArray<string> | undefined;
+  keepOwnTargets: boolean;
+}): Promise<number> {
+  return readResolvedCount(
+    await postJson(
+      MONITOR_TEMPLATE_CHANGE_ROUTES.syncOne(
+        data.monitorTemplateId,
+        data.monitorId,
+      ),
+      {
+        ...(data.fields ? { fields: [...data.fields] } : {}),
+        keepOwnTargets: data.keepOwnTargets,
+      },
+    ),
+  );
+}
+
+// The linked monitors that do not have what the template says of one thing.
+export interface MonitorsThatDiffer {
+  count: number;
+  // The first few of them, by name.
+  monitors: Array<{ id: string; name: string }>;
+}
+
+// How the monitors linked to a template differ from it (#16490).
+export interface MonitorTemplateDifferences {
+  linkedMonitors: number;
+  criteria: MonitorsThatDiffer;
+  // Its interval, or how many probes must agree.
+  interval: MonitorsThatDiffer;
+}
+
+function readMonitorsThatDiffer(value: unknown): MonitorsThatDiffer {
+  const body: JSONObject = (value || {}) as JSONObject;
+  const monitors: unknown = body["monitors"];
+
+  return {
+    count: readCount(body, "count"),
+    monitors: (Array.isArray(monitors) ? monitors : []).map(
+      (monitor: JSONObject): { id: string; name: string } => {
+        return {
+          id: String(monitor["id"] || ""),
+          name: String(monitor["name"] || ""),
+        };
+      },
+    ),
+  };
+}
+
+export async function getMonitorTemplateDifferences(
+  monitorTemplateId: string,
+): Promise<MonitorTemplateDifferences> {
+  const body: JSONObject = await getJson(
+    MONITOR_TEMPLATE_CHANGE_ROUTES.differences(monitorTemplateId),
+  );
+
+  return {
+    linkedMonitors: readCount(body, "linkedMonitors"),
+    criteria: readMonitorsThatDiffer(body["criteria"]),
+    interval: readMonitorsThatDiffer(body["interval"]),
+  };
+}
+
+// Whether one monitor differs from the template it is linked to.
+export interface MonitorDifferences {
+  criteria: boolean;
+  interval: boolean;
+}
+
+export async function getMonitorDifferences(data: {
+  monitorTemplateId: string;
+  monitorId: string;
+}): Promise<MonitorDifferences> {
+  const body: JSONObject = await getJson(
+    MONITOR_TEMPLATE_CHANGE_ROUTES.differencesOfOne(
+      data.monitorTemplateId,
+      data.monitorId,
+    ),
+  );
+
+  return {
+    criteria: body["criteria"] === true,
+    interval: body["interval"] === true,
+  };
 }

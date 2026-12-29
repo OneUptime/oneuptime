@@ -2,7 +2,8 @@
 //! saves is one the poller can use. Its settings are held to the product's entry in the
 //! connector catalog, to the product's own rules and to the addresses the server may reach when
 //! it is saved, so a wrong key, a missing credential or an address the server may not call is
-//! said to the person filling the form rather than on the next poll. An edit's credentials are
+//! said to the person filling the form rather than on the next poll. So is a connection to AWS that
+//! signs in as this server, where whoever runs it does not let it. An edit's credentials are
 //! merged over the stored ones (a value replaces the stored one, `""` or none keeps it, `null`
 //! takes it away), and its product is fixed once it is made. A connection that blocks is a
 //! destination of the project's blocklist: the blocklist is reconciled at once when one is made,
@@ -12,6 +13,7 @@
 use super::common::{id_of, select, settle_case_minimum_severity, text_of};
 use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
 use super::SecurityDataHookDeps;
+use crate::security_connections::aws_sign_in::server_identity_refusal;
 use crate::security_connections::connection::check_saved_credentials;
 use async_trait::async_trait;
 use ou_config::EnvSource;
@@ -20,6 +22,7 @@ use ou_db_pg::{
     OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_security::log_parsers::js::js_trim;
+use ou_security_connectors::aws_security_hub::signs_in_as_the_server;
 use ou_security_connectors::settings::{
     definition_of, merge_secrets, parse_json_object, validate_poll_interval, validate_settings,
 };
@@ -73,8 +76,7 @@ fn one_row_id(query: &Map<String, Value>) -> Option<Uuid> {
 /// The server's way out to the products, for the addresses a form names: private networks kept
 /// off as Node's `shouldBlockPrivateAddresses` says when a connection is saved
 /// (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, or a server that bills its projects).
-fn transport_of_the_server() -> Arc<dyn ConnectorTransport> {
-    let env = EnvSource::from_process_env().unwrap_or_default();
+fn transport_of_the_server(env: &EnvSource) -> Arc<dyn ConnectorTransport> {
     let mut warnings = Vec::new();
     let block_private = env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
@@ -161,6 +163,9 @@ pub struct SecurityEventConnectionHooks {
     /// The way out a form's addresses are checked against: the server's, made when a connection is
     /// saved, unless a test gives its own.
     transport: Option<Arc<dyn ConnectorTransport>>,
+    /// The settings of the server: its environment, read when a connection is saved, unless a test
+    /// gives its own.
+    env: Option<Arc<EnvSource>>,
 }
 
 impl fmt::Debug for SecurityEventConnectionHooks {
@@ -177,6 +182,7 @@ impl SecurityEventConnectionHooks {
         Self {
             deps,
             transport: None,
+            env: None,
         }
     }
 
@@ -187,15 +193,34 @@ impl SecurityEventConnectionHooks {
         self
     }
 
-    /// `validateSettings`: the catalog's shape, the product's own rules and the egress policy.
+    /// The same, on a server set up as `env` says: a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_env(mut self, env: Arc<EnvSource>) -> Self {
+        self.env = Some(env);
+        self
+    }
+
+    /// `validateSettings`: the catalog's shape, the product's own rules, the egress policy, and
+    /// whether whoever runs the server lets connections sign in as it.
     async fn validate(&self, settings: ConnectorSettings) -> Result<ConnectorSettings, DbError> {
-        let transport = self
-            .transport
-            .clone()
-            .unwrap_or_else(transport_of_the_server);
-        validate_settings(settings, &transport)
+        let env = match &self.env {
+            Some(env) => Arc::clone(env),
+            None => Arc::new(EnvSource::from_process_env().unwrap_or_default()),
+        };
+        let transport = match &self.transport {
+            Some(transport) => Arc::clone(transport),
+            None => transport_of_the_server(&env),
+        };
+        let settings = validate_settings(settings, &transport)
             .await
-            .map_err(bad_data)
+            .map_err(bad_data)?;
+        if signs_in_as_the_server(&settings) {
+            if let Some(no) = server_identity_refusal(&env, env.is_switch_on("BILLING_ENABLED")) {
+                return Err(bad_data(format!("{} {}", no.message, no.remediation)));
+            }
+        }
+        Ok(settings)
     }
 
     async fn queue_reconciles(&self, project_ids: &[&str]) {
@@ -314,7 +339,7 @@ impl ModelHooks for SecurityEventConnectionHooks {
         let stored = parse_json_object(current.get("secrets"), "Credentials").map_err(bad_data)?;
         let provided =
             parse_json_object(update_by.data.get("secrets"), "Credentials").map_err(bad_data)?;
-        let secrets = merge_secrets(definition, &stored, &provided).map_err(bad_data)?;
+        let secrets = merge_secrets(definition, &config, &stored, &provided).map_err(bad_data)?;
         let settings = self
             .validate(ConnectorSettings {
                 provider: definition.provider,

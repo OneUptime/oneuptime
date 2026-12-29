@@ -117,11 +117,15 @@ describe("a Dropdown in German, searched", () => {
     dictionary = GERMAN;
     render(<Dropdown onChange={() => {}} options={OPERATORS} />);
 
-    typeSearch("  STIMMT UBEREIN ");
-    expect(listed()).toEqual(["stimmt überein"]);
-
-    typeSearch("stimmt");
+    typeSearch("  UBEREIN ");
     expect(listed()).toEqual(["stimmt überein", "stimmt nicht überein"]);
+
+    // Each word is looked for by itself (#14304): both options hold them.
+    typeSearch("  STIMMT UBEREIN ");
+    expect(listed()).toEqual(["stimmt überein", "stimmt nicht überein"]);
+
+    typeSearch("UBEREIN nicht");
+    expect(listed()).toEqual(["stimmt nicht überein"]);
 
     typeSearch("nicht");
     expect(listed()).toEqual(["stimmt nicht überein"]);
@@ -167,7 +171,8 @@ describe("a Dropdown in German, searched", () => {
  * Every other Dropdown in the product depends on this: an option whose
  * shown label is its own label (English, an untranslated word, a name) is
  * searched exactly as react-select's filter over "label value aliases"
- * searched it before.
+ * searched it before - and, where that found nothing, by its words in
+ * another order (#14304).
  */
 describe("createDropdownSearchFilter", () => {
   interface Candidate {
@@ -218,7 +223,6 @@ describe("createDropdownSearchFilter", () => {
     "CAFÉ MONITOR",
     "  option  ",
     "option a a",
-    "a option",
     "calcutta",
     "kolkata asia",
     "zzz",
@@ -238,6 +242,27 @@ describe("createDropdownSearchFilter", () => {
       }
     },
   );
+
+  test("words in another order find the option (control: the old filter missed it)", () => {
+    const [production, , , optionA]: Array<DropdownOption> = options;
+    const primary: DropdownOption = {
+      value: "s1",
+      label: "Alpha Service - Team X - Primary",
+    };
+
+    for (const [option, input] of [
+      [primary, "alpha primary"],
+      [primary, "primary - alpha"],
+      [optionA!, "a option"],
+      // A word of the label and one of the value.
+      [production!, "eu production"],
+    ] as Array<[DropdownOption, string]>) {
+      expect(before(candidate(option), input)).toBe(false);
+      expect(shownAsWritten(candidate(option), input)).toBe(true);
+    }
+
+    expect(shownAsWritten(candidate(primary), "alpha secondary")).toBe(false);
+  });
 
   test("a shown label that differs is searched as well (control: the old filter missed it)", () => {
     const option: DropdownOption = {

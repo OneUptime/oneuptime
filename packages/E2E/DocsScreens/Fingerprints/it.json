@@ -281,7 +281,7 @@
       "In caso di interruzione",
       "Se non risponde, o risponde con un errore, OneUptime apre un incidente (Incidente critico). Un cambio di stato richiede l'accordo di entrambe le sonde connesse.",
       "Chi viene avvisato",
-      "La policy di reperibilità «Policy di reperibilità predefinita» chiama Ada Lovelace per ogni nuovo incidente e nuovo avviso. Sei il proprietario di questo monitor, quindi ricevi un'e-mail quando il suo stato cambia.",
+      "La policy di reperibilità «Policy di reperibilità predefinita» chiama Ada Lovelace per ogni nuovo incidente e nuovo avviso. Sei proprietario di questo monitor, ma Stato del monitor modificato è disattivato nelle tue impostazioni notifiche, quindi non ricevi un'e-mail quando il suo stato cambia.",
       "Testato",
       "Ada Lovelace l'ha riconosciuto via email dopo 14 secondi.",
       "Prossimi passi",
@@ -302,7 +302,7 @@
       "link: Torna alla configurazione"
     ],
     "width": 784,
-    "height": 674
+    "height": 694
   },
   "paging-reach-you": {
     "text": [
