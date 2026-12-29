@@ -405,6 +405,7 @@ const SETTINGS = {
     as: asBoolean,
   },
   SELF_HEARTBEAT_URL: { path: "selfMonitoring.heartbeatUrl" },
+  SELF_HEARTBEAT_SECRET: { path: "selfMonitoring.heartbeatSecret" },
   DISABLE_TELEMETRY_FOR_APP: {
     path: [
       "app.disableTelemetryCollection",

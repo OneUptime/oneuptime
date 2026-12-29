@@ -89,7 +89,11 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
     "Components/AlertEpisode/AlertEpisodesTable.tsx",
     "Episodes group related alerts so you can respond to them together. Grouping rules open episodes for you, or you can create one yourself.",
   ],
-  // Active Incidents' two views (#12604): All, then Not acknowledged.
+  /*
+   * The lists of what is still open in every project (#12604), each with its
+   * All view, then Not acknowledged - and the two every one of them shares
+   * (#16262).
+   */
   [
     "Pages/Global/ActiveIncidents.tsx",
     "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
@@ -100,7 +104,15 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/Global/ActiveAlerts.tsx",
+    "Alerts that are not resolved yet, from every project you belong to. Open one to see what set it off and who is on it.",
+  ],
+  [
+    "Pages/Global/ActiveAlerts.tsx",
     "Alerts nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+  ],
+  [
+    "Pages/Global/ActiveIncidentEpisodes.tsx",
+    "Incident episodes that are not resolved yet, from every project you belong to. Open one to see the incidents grouped in it.",
   ],
   [
     "Pages/Global/ActiveIncidentEpisodes.tsx",
@@ -108,7 +120,19 @@ const LIST_DESCRIPTIONS: Array<[string, string]> = [
   ],
   [
     "Pages/Global/ActiveAlertEpisodes.tsx",
+    "Alert episodes that are not resolved yet, from every project you belong to. Open one to see the alerts grouped in it.",
+  ],
+  [
+    "Pages/Global/ActiveAlertEpisodes.tsx",
     "Alert episodes nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+  ],
+  [
+    "Components/ActiveRecords/useActiveRecordsViews.tsx",
+    "Nobody has acknowledged these yet, and they are yours to pick up: you or one of your teams owns them, you are on call for them, or they have no owner.",
+  ],
+  [
+    "Components/ActiveRecords/useActiveRecordsViews.tsx",
+    "Nobody has acknowledged these yet, and somebody else is to pick them up: another person or team owns them, or is on call for them.",
   ],
   [
     "Pages/Global/ProjectInvitations.tsx",

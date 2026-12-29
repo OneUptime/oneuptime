@@ -125,7 +125,7 @@ Dess regler, ägare, flöde och första tillstånd sker ändå i båda fallen. I
 
 - **Bekräfta** säger att någon tar hand om det. Det hindrar larmets jourpolicyer från att larma nästa nivå.
 - **Lös** stänger det. Larmet lämnar **Aktiva larm**, och dess påminnelser upphör.
-- **Ändra tillstånd till**, i menyn **⋯** bredvid, flyttar det till ett eget tillstånd, till exempel "Under utredning".
+- **Markera som {{state}}** flyttar det till ett eget tillstånd, till exempel "Under utredning". Det är huvudknappen när det tillståndet är nästa i din ordning; pilen på huvudknappen listar de andra tillstånden.
 - **Deklarera incident** öppnar en ny incident, förifylld från larmet, när det visar sig att problemet drabbar användarna. Se [Länkade larm](/docs/incidents/linked-alerts).
 
 Ett byte till ett annat tillstånd ber dig bekräfta, med en valfri privat anteckning hopfälld under **Lägg till en privat anteckning**. När du löser det från sidhuvudet finns även **Lägg till rotorsaken** hopfälld: varför det hände, som blir larmets rotorsak och det som OneUptime AI:s utredning jämförs med. Vad varje tillstånd gör står på [Larmstatusar och allvarlighetsgrader](/docs/alerts/states-and-severities).

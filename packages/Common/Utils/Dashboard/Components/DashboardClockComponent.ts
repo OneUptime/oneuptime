@@ -8,6 +8,7 @@ import DashboardClockComponent, {
   ClockWidgetHourFormat,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
@@ -70,8 +71,7 @@ export default class DashboardClockComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 2,
+      ...getWidgetMinimumSize(DashboardComponentType.Clock),
       arguments: {
         /*
          * Empty timezone means "wherever the viewer is". A clock dropped on

@@ -148,12 +148,26 @@ Deux barres traversent le haut de chaque page.
 | Où | Ce qu'il y a |
 | --- | --- |
 | En haut à gauche | Le sélecteur de projet : passer à un autre de vos projets, ou en créer un nouveau. |
-| En haut à droite | **Rechercher** et **Demander à l'IA**, la cloche de notifications avec ce qui vous attend (incidents et alertes actifs, politiques d'astreinte dont vous êtes de garde, invitations en attente, et ce qui reste ouvert dans les produits que vous utilisez), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
+| En haut à droite | **Rechercher** et **Demander à l'IA**, la cloche de notifications avec [ce qui vous attend](#ce-que-compte-la-cloche), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
 | En dessous | **Accueil** et **Produits** à gauche, **Paramètres utilisateur** à droite : comment OneUptime vous joint dans ce projet. |
 
 **Aide** commence par ce qui aide à apprendre : **Démarrage rapide**, **Comment fonctionne OneUptime**, **Glossaire** et cette documentation (**Documentation**). En dessous viennent la liste **Raccourcis clavier** et le support par e-mail et sur Slack. Sur une tablette ou dans une fenêtre étroite, **Demander à l'IA** disparaît pour gagner de la place : vous le trouvez parmi les actions de **Rechercher**. Sur un téléphone, **Rechercher** et **Aide** passent tout en haut de la liste du bouton de menu, **Aide** juste sous **Rechercher** ; la cloche et votre photo restent.
 
 Un mot souligné de pointillés, comme **Sondes** dans le formulaire d'un nouveau moniteur, dit ce qu'il signifie quand vous le survolez, l'atteignez avec Tab ou le touchez. Son lien **Lire la suite** ouvre le mot dans le [Glossaire](/docs/introduction/glossary).
+
+### Ce que compte la cloche
+
+La cloche compte les incidents, les alertes et les épisodes que personne n'a encore pris en compte, dans tous les projets auxquels vous appartenez, et sépare les vôtres de ceux des autres.
+
+| Sur la cloche | Ce que cela veut dire |
+| --- | --- |
+| Un nombre rouge | Autant vous attendent : vous ou l'une de vos équipes en êtes propriétaire, ou de l'épisode dont ils font partie, vous y tenez un [rôle d'incident](/docs/incidents/settings#rôles-dincident), ou vous êtes de garde pour une politique d'astreinte qu'ils alertent. Celui qui n'est à personne et n'alerte personne attend tout le monde : il est donc aussi dans votre nombre. |
+| Un point | Rien ne vous attend, mais d'autres ont quelque chose à prendre en compte, ou il reste quelque chose d'ouvert dans un produit que vous utilisez. |
+| Rien | Il ne reste rien à prendre en compte. |
+
+Cliquez sur la cloche pour voir ce qu'il y a derrière le nombre : **En attente de votre part**, puis **En attente d'autres personnes**. Chaque ligne ouvre la liste de ce qu'elle a compté, exactement, dans tous vos projets : **Incidents actifs**, **Alertes actives** ou la liste de leurs épisodes. Là, **Tous**, **Non pris en compte**, **En attente de votre part** et **En attente d'autres personnes** sont à un clic l'un de l'autre. Ce que quelqu'un prend en compte quitte la cloche en quelques secondes, et reste sur sa liste jusqu'à sa résolution.
+
+La cloche contient aussi les politiques d'astreinte dont vous êtes de garde, vos invitations en attente et, sous **Dans ce projet**, ce qui reste ouvert dans les produits que vous utilisez, comme les exceptions non résolues. Rien de cela n'est dans le nombre rouge.
 
 ### Pages et listes
 
@@ -219,6 +233,17 @@ Appuyez sur `g`, puis sur une lettre, pour aller directement à un produit. Appu
 | `g` puis `p` | Paramètres du projet |
 
 Les raccourcis ne vous gênent pas. `?`, `/` et `g` ne font rien pendant que vous tapez dans un champ, et rien ne vous fait quitter la page tant qu'une boîte de dialogue est ouverte : une touche accidentelle ne peut pas vous faire perdre un formulaire à moitié rempli. Tout autre produit est à une recherche de vous avec `Mod` + `K`.
+
+### Sur un incident, une alerte ou un épisode
+
+Ces touches fonctionnent sur la page d'un incident, d'une alerte ou de l'un de leurs épisodes. Elles font la même chose que les boutons de son en-tête et demandent confirmation avant de changer quoi que ce soit.
+
+| Touches | Ce qu'elles font |
+| --- | --- |
+| `a` | Le prendre en compte. |
+| `n` | Le faire passer à l'état suivant. |
+| `r` | Le résoudre. |
+| `u` | Publier une mise à jour. |
 
 ## Étapes suivantes
 

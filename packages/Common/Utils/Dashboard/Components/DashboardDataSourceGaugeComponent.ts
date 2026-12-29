@@ -10,6 +10,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { DATA_SOURCE_REDUCE_DROPDOWN_OPTIONS } from "./DashboardDataSourceShared";
 
 const DisplaySection: ComponentArgumentSection = {
@@ -35,8 +36,7 @@ export default class DashboardDataSourceGaugeComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 2,
-      minWidthInDashboardUnits: 2,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceGauge),
       arguments: {
         query: {
           id: ObjectID.generate().toString(),

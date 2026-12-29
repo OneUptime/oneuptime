@@ -12,11 +12,12 @@ import {
 } from "./EventStateKinds";
 
 /*
- * Which moves a list offers a record, and why it leaves one alone - read
- * from the project's states the way the record's own page reads them, by
- * the one rule every state timeline holds (Common/Utils/StateMove). No
- * React and no requests here: the hook that draws the actions
- * (useEventStateActions) and the tests read the same answers.
+ * Which moves a list offers a record, and why it leaves one alone, and the
+ * state buttons of the record's own header - read from the project's states
+ * by the one rule every state timeline holds (Common/Utils/StateMove). No
+ * React and no requests here: the hook that draws a list's actions
+ * (useEventStateActions), the header's buttons (EventHeaderStateActions) and
+ * the tests read the same answers.
  */
 
 /*
@@ -207,6 +208,114 @@ export const getStatesToOffer: <T extends EventStateLike>(data: {
   }).filter((state: T): boolean => {
     return state.isArchived !== true;
   });
+};
+
+// A state button of a record's own header.
+export interface EventStateButton<T> {
+  state: T;
+  /*
+   * The named move it makes - Acknowledge, Resolve, a maintenance event's
+   * start and end - or null for any other state of the project's.
+   */
+  move: EventStateQuickMove | null;
+  isPrimary: boolean;
+}
+
+/*
+ * The state buttons in the header of a record's own page, by one rule for
+ * incidents, alerts, episodes and scheduled maintenance events:
+ *
+ *   - the main button, first, is the next state in the project's own order,
+ *     the one the track under it shows as next (#16340). It was Resolve from
+ *     Acknowledged on, whatever states the project had put in between. The
+ *     one exception: while nobody has acknowledged an incident, an alert or
+ *     an episode, its main button is Acknowledge, even past a state of the
+ *     project's own before it, because acknowledging stops the paging;
+ *   - the next named move after it has a button of its own beside it: Resolve
+ *     beside "Mark as Stable" as beside Acknowledge, a maintenance event's
+ *     end beside its start. A short incident goes straight to Resolved from
+ *     any state, so Resolve never hides in a menu. When the named move is the
+ *     next state itself, it is the main button, alone;
+ *   - every other state is in the main button's own menu
+ *     (getEventStateMenuStates).
+ *
+ * A record with every named move behind it goes on to a state placed after
+ * Resolved or Ended ("Closed", Completed) with a quiet button: nobody is
+ * waiting for it. A record with no state left to move into has no buttons.
+ *
+ * The states' places decide, not the order the list arrives in; a state
+ * without its place takes the one the list gives it, as in the menu. A
+ * record in a state the list does not hold is offered every state, as in
+ * the menu too - an incident Acknowledge first. Whether such a maintenance
+ * event has started is not known, so nothing tells it to start or to end.
+ */
+export const getStateButtons: <T extends EventStateLike>(data: {
+  definition: EventStateKindDefinition;
+  states: Array<T>;
+  currentStateId: string | null | undefined;
+}) => Array<EventStateButton<T>> = <T extends EventStateLike>(data: {
+  definition: EventStateKindDefinition;
+  states: Array<T>;
+  currentStateId: string | null | undefined;
+}): Array<EventStateButton<T>> => {
+  const placeOf: (state: T) => number = (state: T): number => {
+    return state.order ?? data.states.indexOf(state) + 1;
+  };
+  const currentState: T | undefined = data.states.find((state: T): boolean => {
+    return getStateId(state) === data.currentStateId;
+  });
+  const laterStates: Array<T> = getStatesToOffer<T>(data)
+    .filter((state: T): boolean => {
+      return !currentState || placeOf(state) > placeOf(currentState);
+    })
+    .sort((a: T, b: T): number => {
+      return placeOf(a) - placeOf(b);
+    });
+  const nextState: T | undefined = laterStates[0];
+
+  if (!nextState) {
+    return [];
+  }
+
+  // The named moves it can still make, in the order it makes them.
+  const namedMoves: Array<EventStateButton<T>> = [];
+  const isStartedUnknown: boolean =
+    !currentState &&
+    data.definition.stateList === StateListType.ScheduledMaintenanceState;
+
+  for (const move of isStartedUnknown ? [] : data.definition.quickMoves) {
+    const target: T | null = getQuickMoveTarget<T>({ ...data, move: move });
+
+    if (
+      target &&
+      laterStates.includes(target) &&
+      isQuickMoveOffered({ ...data, move: move })
+    ) {
+      namedMoves.push({ state: target, move: move, isPrimary: false });
+    }
+  }
+
+  const mainMove: EventStateButton<T> | undefined =
+    namedMoves.find((button: EventStateButton<T>): boolean => {
+      return button.move === EventStateQuickMove.Acknowledge;
+    }) ||
+    namedMoves.find((button: EventStateButton<T>): boolean => {
+      return getStateId(button.state) === getStateId(nextState);
+    });
+
+  const moveBeside: EventStateButton<T> | undefined = namedMoves.find(
+    (button: EventStateButton<T>): boolean => {
+      return button !== mainMove;
+    },
+  );
+
+  return [
+    {
+      ...(mainMove || { state: nextState, move: null }),
+      isPrimary: namedMoves.length > 0,
+    },
+    ...(moveBeside ? [moveBeside] : []),
+  ];
 };
 
 // The id of the state a row is in, read off the list's row.

@@ -47,7 +47,7 @@ Hver infrastrukturmal viser bare sin egen slags ressurs, gjennom variabelens [Re
 
 ## Rediger og lagre
 
-Et dashbord åpnes i visningsmodus, for lesing. For å endre det åpner du **⋯**-menyen i verktøylinjen og velger **Rediger dashbord**. Verktøylinjen viser **Redigerer** ved siden av navnet og bytter ut tidsintervallet og de andre kontrollene med **Legg til widget**, **Variabler**, **Avbryt** og **Lagre endringer**, med en rad under for dashbordets **Standard tidsrom** og **Standard automatisk oppdatering**.
+Et dashbord åpnes i visningsmodus, for lesing. For å endre det åpner du **⋯**-menyen i verktøylinjen og velger **Rediger dashbord**. Verktøylinjen viser **Redigerer** ved siden av navnet og bytter ut tidsintervallet og de andre kontrollene med **Legg til widget**, **Variabler**, **Avbryt** og **Lagre endringer**, med en rad under for dashbordets **Standard tidsrom**, **Standard automatisk oppdatering** og **Radhøyde**.
 
 ```mermaid title="Fra å lese et dashbord til å endre det, og tilbake"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Endringene dine er bare dine til du lagrer dem. Ingenting lagres mens du redigerer, så andre ser fortsatt dashbordet slik det var. Så snart du endrer noe, viser verktøylinjen **Ulagrede endringer** der det sto **Redigerer**.
 
-- **Lagre endringer** lagrer widgetene, plasseringene og størrelsene deres, variablene, og standardtidsrommet og den automatiske standardoppdateringen, alt på én gang, og går tilbake til visningsmodus. Hvis lagringen blir avvist, for eksempel fordi du har mistet tillatelsen i mellomtiden, blir du i redigeringsmodus med endringene dine, og årsaken står over rutenettet.
+- **Lagre endringer** lagrer widgetene, plasseringene og størrelsene deres, variablene, standardtidsrommet, den automatiske standardoppdateringen og radhøyden, alt på én gang, og går tilbake til visningsmodus. Hvis lagringen blir avvist, for eksempel fordi du har mistet tillatelsen i mellomtiden, blir du i redigeringsmodus med endringene dine, og årsaken står over rutenettet.
 - **Avbryt** går tilbake til visningsmodus. Hvis du har endret noe, spør den først, fordi den kaster endringene dine: **Forkast endringer** går tilbake til dashbordet slik det ble lagret, og **Fortsett å redigere** tar deg tilbake til arbeidet ditt.
 
 Å forlate dashbordet med ulagrede endringer spør også først. En lenke i sidemenyen, brødsmulestien eller topplinjen, eller nettleserens Tilbake- og Fremover-knapper, åpner **Forlate uten å lagre?** med tre valg: **Lagre endringer** lagrer dashbordet og går deretter videre til siden du var på vei til, **Fortsett å redigere** blir på dashbordet med endringene dine, og **Forkast endringer** går videre uten å lagre. Blir lagringen avvist, blir du på dashbordet, og spørsmålet sier hvorfor. Lukker eller laster du inn fanen på nytt, spør nettleseren med sin egen dialog. Et dashbord du åpnet for redigering og ikke endret, spør ikke om noe, og det gjør heller ikke et du nettopp har lagret.
@@ -93,9 +93,11 @@ Dra widgeten for å flytte den, og dra i kantene eller hjørnene for å endre st
 
 Lerretet er et rutenett som er tolv kolonner bredt. Widgets fester seg til det, og siden vokser nedover etter hvert som du legger til rader. Mens du drar en widget, viser et stiplet omriss hvor den havner, med kolonne og rad; mens du endrer størrelsen på en, viser omrisset størrelsen i rutenettenheter. Widgets som er i veien, flytter seg, så to widgets overlapper aldri.
 
-Hver type widget har en minste størrelse, slik at det den tegner forblir lesbart: et diagram er minst seks kolonner bredt og tre rader høyt, mens ett enkelt tall får plass i én celle.
+Hver type widget har en minste størrelse, slik at det den tegner forblir lesbart: et diagram, en liste eller en tabell trenger tre kolonner og to rader, mens ett enkelt tall får plass i én celle. I en liten widget kommer det den er der for først: et diagram utelater søket og sorteringen, og en liste eller en tabell rulles inne i widgeten.
 
 Rutenettet er like bredt som skjermen. På en smalere skjerm blir kolonnene smalere, og radene beholder høyden sin. På en telefon vises widgetene under hverandre, hver like bred som skjermen, i den rekkefølgen de står i rutenettet: rad for rad ovenfra og, innenfor en rad, fra venstre mot høyre. Et diagram tegnes høyere der, så kurven har plass. Når du redigerer på en telefon, ser du rutenettet, som kan rulles sidelengs.
+
+På en bredere skjerm vokser radene med kolonnene, så hver widget tegnes større. Vil du heller se flere rader samtidig der, setter du **Radhøyde** til **Kompakt** mens du redigerer: en rad er da like lav på alle skjermer som på en bærbar PC, for alle som åpner dashbordet, og også på den offentlige siden. Med **Standard**, som alle dashbord har til du endrer det, vokser radene med skjermen.
 
 For å endre en widget senere klikker du på den mens du redigerer. Innstillingene åpnes igjen, med to knapper til nederst:
 
@@ -114,9 +116,9 @@ Tidsintervallvelgeren, variablene og den automatiske oppdateringen vises så sna
 
 ### Dashbordets standarder
 
-Mens du redigerer dashbordet, bestemmer raden under knappene i verktøylinjen hva alle åpner det med: **Standard tidsrom**, en forhåndsinnstilling fra de siste 5 minuttene til de siste 3 månedene, og **Standard automatisk oppdatering**. **Lagre endringer** lagrer dem sammen med resten av dashbordet, både for teamet ditt og for besøkende på den offentlige lenken. En egendefinert start og slutt kan ikke være en standard: dashbordet ville blitt stående på det øyeblikket for alltid. Raden vises så snart dashbordet har en widget.
+Mens du redigerer dashbordet, bestemmer raden under knappene i verktøylinjen hva alle åpner det med: **Standard tidsrom**, en forhåndsinnstilling fra de siste 5 minuttene til de siste 3 månedene, **Standard automatisk oppdatering** og [**Radhøyde**](#widgets-i-rutenettet). **Lagre endringer** lagrer dem sammen med resten av dashbordet, både for teamet ditt og for besøkende på den offentlige lenken. En egendefinert start og slutt kan ikke være en standard: dashbordet ville blitt stående på det øyeblikket for alltid. Raden vises så snart dashbordet har en widget.
 
-Dashbord som ble lagret før disse innstillingene, åpnes på den siste timen, med den automatiske oppdateringen de hadde. Gjennom API-et og Terraform ligger begge i dashbordets `dashboardViewConfig`: `timeRange`, en forhåndsinnstilling skrevet slik API-referansen skriver den, for eksempel `Past 1 Day`, og `refreshInterval`, for eksempel `1m`. Alle andre verdier avvises.
+Dashbord som ble lagret før disse innstillingene, åpnes på den siste timen, med den automatiske oppdateringen de hadde og rader i standardhøyde. Gjennom API-et og Terraform ligger alle tre i dashbordets `dashboardViewConfig`: `timeRange`, en forhåndsinnstilling skrevet slik API-referansen skriver den, for eksempel `Past 1 Day`, `refreshInterval`, for eksempel `1m`, og `rowHeight`, som er `Standard` eller `Compact`. Alle andre verdier avvises.
 
 ### Dine egne valg
 

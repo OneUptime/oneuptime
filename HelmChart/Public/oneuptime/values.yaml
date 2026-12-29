@@ -3056,6 +3056,15 @@ instanceCheckIn:
 # See https://oneuptime.com/docs/installation/kubernetes#watch-oneuptime-from-outside
 selfMonitoring:
   heartbeatUrl:
+  # The secret that monitor asks for, if it asks for one, as a OneUptime
+  # project that requires a secret on every request does. Each call carries
+  # it, as "Authorization: Bearer", and no other address is ever sent it.
+  heartbeatSecret:
+  # A Secret of yours that holds it instead, under heartbeatSecretKey (empty:
+  # heartbeatSecret). Takes the place of heartbeatSecret when name is set.
+  existingSecret:
+    name:
+    heartbeatSecretKey:
 
 # How many reverse proxies that YOU run sit in front of OneUptime and append to
 # the X-Forwarded-For header. This decides which address OneUptime treats as the

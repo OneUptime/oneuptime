@@ -10,11 +10,13 @@ use crate::decode_budget::{
     DEFAULT_DECODE_BUDGET_TIMEOUT,
 };
 use crate::decompress::{
-    decompress_payload_with_limit, ContentEncoding, DecompressError, MAX_ZSTD_WINDOW_BYTES,
+    decompress_payload_with_limit, unpack_out_of_the_way, ContentEncoding, DecompressError,
+    MAX_ZSTD_WINDOW_BYTES,
 };
 use crate::otlp_codec::decoded_bytes;
 use crate::otlp_http::IngestProcessError;
 use crate::unpacked::Unpacked;
+use ou_runtime::turns::out_of_the_way;
 use std::borrow::Cow;
 
 /// A request's body, unpacked, and the lease on what it takes until its records are stored.
@@ -45,25 +47,24 @@ pub(crate) async fn unpack_within_budget<'a>(
     encoding: ContentEncoding,
     max_unpacked_bytes: usize,
 ) -> Result<UnpackedBody<'a>, BodyRefusal> {
-    let is_packed = encoding != ContentEncoding::Identity;
-    let place = if is_packed {
-        let place = budget.place_to_unpack(Some(project_id)).await;
-        Some(place.map_err(BodyRefusal::NoRoom)?)
+    let taken_by = |bytes: &[u8]| taken_bytes(signal, is_protobuf, bytes);
+    let mut place = None;
+    let (bytes, taken) = if encoding == ContentEncoding::Identity {
+        let taken = out_of_the_way(body.len(), || taken_by(body)).await?;
+        (Cow::Borrowed(body), taken)
     } else {
-        None
+        let waiting = budget.place_to_unpack(Some(project_id));
+        place = Some(waiting.await.map_err(BodyRefusal::NoRoom)?);
+        let unpack = |max_bytes| {
+            let bytes =
+                decompress_payload_with_limit(body, encoding, max_bytes, MAX_ZSTD_WINDOW_BYTES)
+                    .map_err(BodyRefusal::Packing)?;
+            let taken = taken_by(&bytes)?;
+            Ok((bytes, taken))
+        };
+        let (bytes, taken) = unpack_out_of_the_way(body.len(), max_unpacked_bytes, unpack).await?;
+        (Cow::Owned(bytes), taken)
     };
-    let bytes = if is_packed {
-        let unpacked = decompress_payload_with_limit(
-            body,
-            encoding,
-            max_unpacked_bytes,
-            MAX_ZSTD_WINDOW_BYTES,
-        );
-        Cow::Owned(unpacked.map_err(BodyRefusal::Packing)?)
-    } else {
-        Cow::Borrowed(body)
-    };
-    let taken = taken_bytes(signal, is_protobuf, &bytes)?;
     let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
     let room = budget.acquire_of(Some(project_id), taken, timeout);
     let lease = room.await.map_err(BodyRefusal::NoRoom)?;
@@ -86,6 +87,7 @@ mod tests {
     use crate::otlp_codec::{OtlpSpan, ProtoWriter, MAX_DECODED_BYTES};
     use flate2::write::GzEncoder;
     use flate2::Compression;
+    use ou_runtime::testing::OtherWork;
     use std::io::Write as _;
     use std::time::Duration;
 
@@ -142,6 +144,35 @@ mod tests {
         }
         assert_eq!(budget.in_flight_bytes(), 0);
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn others_go_on_while_the_records_of_a_large_body_are_counted(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let counts = async {
+            let others = OtherWork::begin();
+            let budget = TelemetryDecodeByteBudget::new(256 * 1024 * 1024);
+            for (spans, goes_on) in [(1_000, false), (100_000, true)] {
+                let body = empty_spans(spans);
+                let packed = packed(&body)?;
+                for (body, encoding) in [
+                    (&packed, ContentEncoding::Gzip),
+                    (&body, ContentEncoding::Identity),
+                ] {
+                    let counts = || {
+                        let traces = BudgetSignal::Traces;
+                        let max_bytes = MAX_UNPACKED_BYTES;
+                        unpack_within_budget(
+                            &budget, "shop", traces, true, body, encoding, max_bytes,
+                        )
+                    };
+                    let went_on = others.goes_on_during(counts).await;
+                    assert_eq!(went_on, goes_on, "{spans} spans, {encoding:?}");
+                }
+            }
+            Ok(())
+        };
+        tokio::spawn(counts).await?
     }
 
     #[tokio::test]

@@ -14,11 +14,13 @@ import OneUptimeDate, { Moment } from "Common/Types/Date";
 import Timezone from "Common/Types/Timezone";
 import {
   DashboardDateTime,
+  DashboardRowTimeLabeller,
   DashboardSpanLabels,
   NO_DATE_LABEL,
   getDashboardBucketLabel,
   getDashboardDateTime,
   getDashboardDateTimeLabel,
+  getDashboardRowTimeLabeller,
   getDashboardSpanLabeller,
   getDashboardSpanLabels,
 } from "../../FeatureSet/Dashboard/src/Components/Dashboard/Utils/DashboardDateTime";
@@ -721,5 +723,98 @@ describe("getDashboardBucketLabel", () => {
     expect(getDashboardBucketLabel(null, HOUR_MS)).toBe(NO_DATE_LABEL);
     expect(getDashboardBucketLabel(undefined, HOUR_MS)).toBe(NO_DATE_LABEL);
     expect(getDashboardBucketLabel("not a date", HOUR_MS)).toBe(NO_DATE_LABEL);
+  });
+});
+
+/*
+ * In a widget three columns wide "Jul 16, 2026 14:32" is most of a row
+ * (issue #22008): its rows say what tells them apart, and hold the rest
+ * under the pointer.
+ */
+describe("when each row of a narrow list was", () => {
+  const labelsOf: (
+    dates: Array<Date | string | null | undefined>,
+  ) => Array<string | null> = (
+    dates: Array<Date | string | null | undefined>,
+  ): Array<string | null> => {
+    const label: DashboardRowTimeLabeller = getDashboardRowTimeLabeller(dates);
+
+    return dates.map((date: Date | string | null | undefined) => {
+      return label(date);
+    });
+  };
+
+  afterEach(() => {
+    OneUptimeDate.setUserTimezone(null);
+  });
+
+  it("rows of one day say the time of day alone", () => {
+    OneUptimeDate.setUserTimezone(UTC);
+
+    expect(
+      labelsOf([
+        new Date("2026-10-18T22:04:00.000Z"),
+        new Date("2026-10-18T09:42:00.000Z"),
+      ]),
+    ).toEqual(["22:04", "09:42"]);
+  });
+
+  it("rows of several days say which day", () => {
+    OneUptimeDate.setUserTimezone(UTC);
+
+    const labels: Array<string | null> = labelsOf([
+      new Date("2026-10-18T22:04:00.000Z"),
+      new Date("2026-10-12T09:42:00.000Z"),
+    ]);
+
+    expect(labels[0]).toContain("18 Oct");
+    expect(labels[1]).toContain("12 Oct");
+  });
+
+  it("rows of more than a year say which year", () => {
+    OneUptimeDate.setUserTimezone(UTC);
+
+    const labels: Array<string | null> = labelsOf([
+      new Date("2026-10-18T22:04:00.000Z"),
+      new Date("2024-10-18T22:04:00.000Z"),
+    ]);
+
+    expect(labels[0]).toContain("2026");
+    expect(labels[1]).toContain("2024");
+  });
+
+  it("the order of the rows changes nothing: every row is read against the first and the last of them", () => {
+    OneUptimeDate.setUserTimezone(UTC);
+
+    const dates: Array<Date> = [
+      new Date("2026-10-18T22:04:00.000Z"),
+      new Date("2026-10-12T09:42:00.000Z"),
+      new Date("2026-10-15T00:00:00.000Z"),
+    ];
+
+    expect([...labelsOf([...dates].reverse())].reverse()).toEqual(
+      labelsOf(dates),
+    );
+  });
+
+  it("the same day is the reader's, in the timezone they chose", () => {
+    const dates: Array<Date> = [
+      new Date("2026-10-18T23:30:00.000Z"),
+      new Date("2026-10-19T00:30:00.000Z"),
+    ];
+
+    OneUptimeDate.setUserTimezone(LA);
+    expect(labelsOf(dates)).toEqual(["16:30", "17:30"]);
+  });
+
+  it("one row, one time; a row with no date says nothing, and takes nothing from the others", () => {
+    OneUptimeDate.setUserTimezone(UTC);
+
+    expect(labelsOf(["2026-10-18T22:04:00.000Z"])).toEqual(["22:04"]);
+    expect(
+      labelsOf([null, "2026-10-18T22:04:00.000Z", undefined, "", "not a date"]),
+    ).toEqual([null, "22:04", null, null, null]);
+    expect(labelsOf([])).toEqual([]);
+    expect(labelsOf([null])).toEqual([null]);
   });
 });

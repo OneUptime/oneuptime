@@ -240,13 +240,13 @@ describe("XCP-ng dashboard list widgets", () => {
       statusValues: ReadonlyArray<string>;
       statusLabels: Array<string>;
     }) => {
-      test("default component is a 6x4 list widget with min 6x3 and 25 rows", () => {
+      test("default component is a 6x4 list widget with min 3x2 and 25 rows", () => {
         expect(spec.component._type).toBe(ObjectType.DashboardComponent);
         expect(spec.component.componentType).toBe(spec.type);
         expect(spec.component.widthInDashboardUnits).toBe(6);
         expect(spec.component.heightInDashboardUnits).toBe(4);
-        expect(spec.component.minWidthInDashboardUnits).toBe(6);
-        expect(spec.component.minHeightInDashboardUnits).toBe(3);
+        expect(spec.component.minWidthInDashboardUnits).toBe(3);
+        expect(spec.component.minHeightInDashboardUnits).toBe(2);
         expect(spec.component.arguments).toEqual({ maxRows: 25 });
       });
 

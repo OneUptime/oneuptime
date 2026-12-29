@@ -207,11 +207,13 @@ Gebruik ze voor één pagina die de toestand van je infrastructuur combineert me
 
 ### Network Map
 
-Je netwerksites getekend op de wereldkaart, elk vastgezet op zijn eigen breedte- en lengtegraad en gekleurd naar de monitorstatus die erop is samengevat. Sites die dicht bij elkaar liggen, delen een markering met het aantal erin; een markering die voor precies één site staat, opent die site als je erop klikt.
+Je netwerksites getekend op de wereldkaart, elk vastgezet op zijn eigen breedte- en lengtegraad en gekleurd naar hoe het ermee staat. Sites die dicht bij elkaar liggen, delen een markering met het aantal erin; een markering die voor precies één site staat, opent die site als je erop klikt.
+
+Een markering is rood als een site erin offline is, amber als er geen offline is maar er wel een verminderd werkt, groen als elke site erin die een status heeft operationeel is, en grijs als nog geen ervan een status heeft. Een site zonder status verandert de kleur van een markering nooit: wijs de markering aan om te lezen hoeveel van haar sites er nog geen hebben. De legenda onder de kaart noemt de kleuren, en de (i) aan het eind zegt wanneer een markering welke krijgt.
 
 De kaart kadert zichzelf op de sites die hij heeft getekend: een netwerk binnen één land vult het kader met dat land, een netwerk verspreid over continenten opent op de hele wereld. Er zijn geen knoppen om te zoomen of te pannen: een dashboardtegel is een plaatje, en de pagina Network Map onder Network is waar je door de hiërarchie loopt.
 
-Boven de kaart staat hoeveel sites er plat liggen, omdat een rood puntje van twee pixels tussen tweehonderd groene niet iets is wat iemand op dashboardafstand leest. Eronder zegt een dekkingsregel wat de kaart niet toont: sites zonder coördinaten, en of het maximum aantal rijen is bereikt.
+Boven de kaart staat hoeveel sites er offline zijn en hoeveel er verminderd werken, omdat een rood puntje van twee pixels tussen tweehonderd groene niet iets is wat iemand op dashboardafstand leest. Eronder zegt een dekkingsregel wat de kaart niet toont: sites zonder coördinaten, en of het maximum aantal rijen is bereikt.
 
 **Instellingen**: titel, kaart- of lijstweergave, maximaal aantal getekende sites, of sitenamen worden getoond, en filters op sitetype en status. Sitenamen verdwijnen automatisch als de kaart te vol wordt om ze te lezen; de tooltip noemt nog steeds elke markering.
 

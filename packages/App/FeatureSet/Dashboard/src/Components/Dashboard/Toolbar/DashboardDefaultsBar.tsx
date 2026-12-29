@@ -6,6 +6,10 @@ import {
   DASHBOARD_AUTO_REFRESH_INTERVALS,
   formatAutoRefreshInterval,
 } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import {
+  DASHBOARD_ROW_HEIGHTS,
+  DashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { getTimeRangeLabel } from "Common/UI/Components/Date/TimeRangePickerDropdown";
 import DashboardStackingLayers from "Common/UI/Utils/DashboardStackingLayers";
@@ -25,6 +29,8 @@ import {
   DEFAULT_AUTO_REFRESH_PICKER_TEST_ID,
   DEFAULT_TIME_RANGE_PICKER_TEST_ID,
   DashboardDefaultsCopy,
+  DashboardRowHeightCopy,
+  ROW_HEIGHT_PICKER_TEST_ID,
   getAutoRefreshChoiceLabel,
   getDefaultsPickerChoiceTestId,
   getDefaultsPickerMenuTestId,
@@ -34,11 +40,12 @@ import useMenuKeptOnScreen from "./UseMenuKeptOnScreen";
 
 /*
  * A dashboard's defaults, set on purpose while it is edited (issue #5080):
- * the time range and the auto-refresh everyone who opens it starts on. A row
- * under the editing toolbar's buttons, in the place the viewer's own time
- * range and auto-refresh are while viewing, so it reads as "these, for
- * everyone". Saved with the rest of the dashboard by Save Changes, and
- * thrown away with it by Discard Changes.
+ * the time range and the auto-refresh everyone who opens it starts on, and
+ * the row height it is drawn with (issue #22008). A row under the editing
+ * toolbar's buttons, in the place the viewer's own time range and
+ * auto-refresh are while viewing, so it reads as "these, for everyone".
+ * Saved with the rest of the dashboard by Save Changes, and thrown away with
+ * it by Discard Changes.
  *
  * Only the presets can be a default: a custom start and end is a moment in
  * the past, and a dashboard that opened on it would never move again.
@@ -50,6 +57,8 @@ interface Choice {
   label: string;
   // How the picker's button names it, when shorter: "1m" for "Refresh every 1m".
   buttonLabel?: string | undefined;
+  // A quiet second line in the list, for a choice its name does not explain.
+  description?: string | undefined;
 }
 
 interface ChoicePickerProps {
@@ -188,7 +197,16 @@ const ChoicePicker: FunctionComponent<ChoicePickerProps> = (
                 <span className="w-4 shrink-0 text-center" aria-hidden="true">
                   {isSelected ? "✓" : ""}
                 </span>
-                {choice.label}
+                {choice.description ? (
+                  <span>
+                    <span className="block">{choice.label}</span>
+                    <span className="block text-xs font-normal text-gray-500">
+                      {choice.description}
+                    </span>
+                  </span>
+                ) : (
+                  choice.label
+                )}
               </button>
             );
           })}
@@ -204,8 +222,10 @@ export interface ComponentProps {
   // The defaults as the editor has them: saved, or changed since.
   timeRange: TimeRange;
   refreshInterval: AutoRefreshInterval;
+  rowHeight: DashboardRowHeight;
   onTimeRangeChange: (timeRange: TimeRange) => void;
   onRefreshIntervalChange: (refreshInterval: AutoRefreshInterval) => void;
+  onRowHeightChange: (rowHeight: DashboardRowHeight) => void;
 }
 
 const DashboardDefaultsBar: FunctionComponent<ComponentProps> = (
@@ -220,9 +240,10 @@ const DashboardDefaultsBar: FunctionComponent<ComponentProps> = (
 
   const timeRangeLabel: string = text(DashboardDefaultsCopy.timeRangeLabel);
   const autoRefreshLabel: string = text(DashboardDefaultsCopy.autoRefreshLabel);
+  const rowHeightLabel: string = text(DashboardDefaultsCopy.rowHeightLabel);
 
   /*
-   * The two pickers on one line, and the line on what they do always on its
+   * The pickers on one line, and the line on what they do always on its
    * own under them: beside them it fitted for some values and not others,
    * so picking a longer range moved the whole board down a line.
    */
@@ -300,6 +321,32 @@ const DashboardDefaultsBar: FunctionComponent<ComponentProps> = (
             )}
             onSelect={(value: string) => {
               props.onRefreshIntervalChange(value as AutoRefreshInterval);
+            }}
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-gray-600">
+            {rowHeightLabel}
+          </span>
+          <ChoicePicker
+            testId={ROW_HEIGHT_PICKER_TEST_ID}
+            icon={IconProp.Bars4}
+            label={rowHeightLabel}
+            value={props.rowHeight}
+            choices={DASHBOARD_ROW_HEIGHTS.map(
+              (rowHeight: DashboardRowHeight): Choice => {
+                return {
+                  value: rowHeight,
+                  label: text(DashboardRowHeightCopy[rowHeight].label),
+                  description: text(
+                    DashboardRowHeightCopy[rowHeight].description,
+                  ),
+                };
+              },
+            )}
+            onSelect={(value: string) => {
+              props.onRowHeightChange(value as DashboardRowHeight);
             }}
           />
         </div>

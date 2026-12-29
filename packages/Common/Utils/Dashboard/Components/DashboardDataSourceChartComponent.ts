@@ -9,6 +9,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 
 const DisplaySection: ComponentArgumentSection = {
@@ -27,8 +28,7 @@ export default class DashboardDataSourceChartComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceChart),
       arguments: {
         /*
          * Seeded with one blank query so the editor opens on a query card

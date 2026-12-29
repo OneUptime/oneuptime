@@ -4520,10 +4520,24 @@ project's owners about its custom domains' certificates (#12983).
 
 {{/*
   The heartbeat someone outside OneUptime watches: a URL the workers call
-  every minute while OneUptime is well. Empty: no call is made.
+  every minute while OneUptime is well. Empty: no call is made. The secret is
+  for a monitor that requires one (#16330): each call carries it. The nginx
+  gateway sends no heartbeat.
 */}}
 - name: SELF_HEARTBEAT_URL
   value: {{ default "" (($.Values.selfMonitoring).heartbeatUrl) | quote }}
+{{- if not $.WithoutIntegrations }}
+- name: SELF_HEARTBEAT_SECRET
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatSecretKey" "Key" "heartbeatSecret") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 {{/*
   Keep Forgejo, Gitea and Git repositories off global Runners (as OneUptime

@@ -1774,7 +1774,13 @@ Beim eigenständigen Schnellstart tragen Sie dieselbe Zeile in die Datei `.env` 
 
 Jede Anfrage ist ein POST mit der OneUptime-Version, die der Server betreibt, und sonst nichts. Oben auf der Seite **OneUptime-Zustand** im Admin Dashboard steht, wann die letzte gesendet wurde und was die URL geantwortet hat. Ist `SELF_HEARTBEAT_URL` leer, sendet OneUptime keine.
 
-Die Anfragen tragen keinen geheimen Header, erstellen Sie den Monitor daher in einem Projekt, das nicht [bei jeder Anfrage ein Geheimnis verlangt](/docs/monitor/incoming-request-monitor#bei-jeder-anfrage-ein-geheimnis-verlangen): Ein Projekt, das es verlangt, beantwortet sie mit `401`.
+Wenn das Projekt des Monitors [bei jeder Anfrage ein Geheimnis verlangt](/docs/monitor/incoming-request-monitor#bei-jeder-anfrage-ein-geheimnis-verlangen) oder ein anderer Dienst ein Bearer-Token erwartet, setzen Sie auch dieses Geheimnis:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Jede Anfrage trägt es dann als `Authorization: Bearer`, und keine andere Adresse bekommt es. Ohne Geheimnis oder mit einem falschen antwortet ein solches Projekt mit `401`, und **OneUptime-Zustand** meldet es.
 
 ### Seine Adresse prüfen
 

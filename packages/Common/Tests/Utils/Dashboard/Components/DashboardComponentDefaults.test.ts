@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import DashboardComponentType from "../../../../Types/Dashboard/DashboardComponentType";
 import DashboardBaseComponent from "../../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import { getWidgetMinimumSize } from "../../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import ObjectID from "../../../../Types/ObjectID";
 import { ObjectType } from "../../../../Types/JSON";
 import DashboardAlertListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardAlertListComponent";
@@ -236,6 +237,80 @@ describe("Dashboard component getDefaultComponent()", () => {
       expect(ObjectID.isValidUUID(component.componentId.toString())).toBe(true);
     },
   );
+
+  test.each(ALL_TYPES)(
+    "%s can be made as small as its kind's minimum says",
+    (type: DashboardComponentType) => {
+      const component: DashboardBaseComponent =
+        TYPE_TO_UTIL[type].getDefaultComponent();
+
+      expect({
+        minWidthInDashboardUnits: component.minWidthInDashboardUnits,
+        minHeightInDashboardUnits: component.minHeightInDashboardUnits,
+      }).toEqual(getWidgetMinimumSize(type));
+    },
+  );
+
+  /*
+   * A widget can be made much smaller than it used to be (issue #22008), but
+   * one that is added still lands at the size it is best read at.
+   */
+  test("a widget is added at the size it always was: charts six by three, lists six by four", () => {
+    const addedAt: Record<string, Array<DashboardComponentType>> = {};
+
+    for (const type of ALL_TYPES) {
+      const component: DashboardBaseComponent =
+        TYPE_TO_UTIL[type].getDefaultComponent();
+      const size: string = `${component.widthInDashboardUnits}x${component.heightInDashboardUnits}`;
+
+      addedAt[size] = [...(addedAt[size] || []), type].sort();
+    }
+
+    const { "6x4": lists, ...others } = addedAt;
+
+    expect(others).toEqual({
+      "3x1": [
+        DashboardComponentType.DataSourceValue,
+        DashboardComponentType.Value,
+      ],
+      "3x3": [
+        DashboardComponentType.Clock,
+        DashboardComponentType.DataSourceGauge,
+        DashboardComponentType.Gauge,
+        DashboardComponentType.Slo,
+      ],
+      "6x1": [DashboardComponentType.Text],
+      "6x3": [
+        DashboardComponentType.Chart,
+        DashboardComponentType.DataSourceChart,
+        DashboardComponentType.Html,
+      ],
+      "6x5": [
+        DashboardComponentType.NetworkMap,
+        DashboardComponentType.ProductAnalyticsFunnel,
+      ],
+      "8x5": [
+        DashboardComponentType.LogChart,
+        DashboardComponentType.ProductAnalyticsRetention,
+        DashboardComponentType.SecurityEventsFlow,
+        DashboardComponentType.SecurityEventsList,
+        DashboardComponentType.SloList,
+        DashboardComponentType.TraceChart,
+        DashboardComponentType.TraceTable,
+      ],
+    });
+    expect(lists).toEqual(
+      expect.arrayContaining([
+        DashboardComponentType.IncidentList,
+        DashboardComponentType.KubernetesPodList,
+        DashboardComponentType.LogStream,
+        DashboardComponentType.MonitorList,
+        DashboardComponentType.Table,
+        DashboardComponentType.DataSourceTable,
+        DashboardComponentType.CloudCost,
+      ]),
+    );
+  });
 
   test("no two widget types seed the same componentType", () => {
     /*

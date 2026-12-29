@@ -15,6 +15,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import DashboardWidgetLine from "./DashboardWidgetLine";
 import { useIsDashboardWidgetPreview } from "./DashboardWidgetPreview";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
+import { LEGEND_LINE_CLASS_NAME } from "Common/UI/Components/Charts/ChartGroup/ChartRoom";
 
 export interface HoneycombTileDetail {
   label: string;
@@ -537,6 +542,7 @@ const DashboardResourceHoneycomb: FunctionComponent<
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [tooltipState, setTooltipState] = useState<TooltipState | null>(null);
   const translator: Translator = useTranslator();
+  const { isShort }: DashboardWidgetRoom = useDashboardWidgetRoom();
   // The open tooltip's id, which describes the tile it is open for.
   const tooltipId: string = `dashboard-honeycomb-tooltip-${useId()}`;
 
@@ -767,18 +773,25 @@ const DashboardResourceHoneycomb: FunctionComponent<
       {/*
        * What each colour means, in a line under the tiles that wraps on a
        * narrow widget or a phone, and reads the board's way on an Arabic or
-       * Persian one.
+       * Persian one. A short widget keeps it to one line, which scrolls
+       * sideways: a second one would cover a row of tiles.
        */}
       {props.legend && props.legend.length > 0 && (
         <div
-          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2 pt-1 border-t border-gray-100 bg-gray-50/50"
+          className={`shrink-0 border-t border-gray-100 bg-gray-50/50 px-3 ${
+            isShort
+              ? `py-0.5 ${LEGEND_LINE_CLASS_NAME}`
+              : "flex flex-wrap items-center gap-x-3 gap-y-1 pb-2 pt-1"
+          }`}
           data-testid={HONEYCOMB_LEGEND_TEST_ID}
         >
           {props.legend.map((item: HoneycombLegendItem, i: number) => {
             return (
               <div
                 key={i}
-                className="flex min-w-0 items-center gap-1.5"
+                className={`flex items-center gap-1.5 ${
+                  isShort ? "shrink-0" : "min-w-0"
+                }`}
                 data-testid={HONEYCOMB_LEGEND_ITEM_TEST_ID}
               >
                 <span
