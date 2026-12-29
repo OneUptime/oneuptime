@@ -138,6 +138,24 @@ pub(super) async fn read_handoff_policies(
     Ok(group_handoff_policies(&attachments))
 }
 
+/// The policies in service that page through `schedule_id` - whoever is on call in it, or the next
+/// person in its rotation - each once, by id and name.
+pub(crate) async fn read_policies_through(
+    pool: &PgPool,
+    schedule_id: Uuid,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let mut policies: Vec<(Uuid, String)> = Vec::new();
+    for attachment in read_attachments(pool, schedule_id).await? {
+        let (Some(policy), Some(_)) = (attachment.policy, attachment.rule) else {
+            continue;
+        };
+        if !policies.contains(&policy) {
+            policies.push(policy);
+        }
+    }
+    Ok(policies)
+}
+
 /// A row that attaches the schedule to an escalation rule, with what it names: each `None`
 /// when it is missing (deleted), and the policy when it is archived too.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,12 +401,14 @@ pub fn policy_link(public_base_url: &str, project_id: Uuid, policy_id: Uuid) -> 
     )
 }
 
-/// The "Get Cover" link for an upcoming shift (Node's `OnCallCalendarFeedUtil.getCoverShiftUrl`):
-/// User Overrides, with Add User Override filled with the shift's start and end. Empty when
-/// either is missing or the shift ends before it starts.
+/// The "Get Cover" link for an upcoming shift on `schedule_id` (Node's
+/// `OnCallCalendarFeedUtil.getCoverShiftUrl`): the schedule's Overrides, with Add User Override
+/// filled with the shift's start and end, so what is added covers that schedule and no other.
+/// Empty when either is missing or the shift ends before it starts.
 pub fn cover_shift_link(
     public_base_url: &str,
     project_id: Uuid,
+    schedule_id: Uuid,
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
 ) -> String {
@@ -404,7 +424,7 @@ pub fn cover_shift_link(
             .replace(':', "%3A")
     };
     format!(
-        "{}/dashboard/{project_id}/on-call-duty/user-overrides?coverStartsAt={}&coverEndsAt={}",
+        "{}/dashboard/{project_id}/on-call-duty/schedules/{schedule_id}/overrides?coverStartsAt={}&coverEndsAt={}",
         public_base_url.trim_end_matches('/'),
         encode(starts_at),
         encode(ends_at)
@@ -1018,6 +1038,7 @@ async fn tell_people(
             cover_link: cover_shift_link(
                 deps.public_base_url,
                 policy.project_id,
+                schedule_id,
                 new.next_start_at,
                 turn.next_turn_ends_at.or(new.next_handoff_at),
             ),
@@ -1229,17 +1250,19 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_link_asks_user_overrides_for_the_shift() {
-        let project = Uuid::nil();
+    fn the_cover_link_asks_the_schedules_overrides_for_the_shift() {
+        let (project, schedule) = (Uuid::nil(), Uuid::max());
         let starts = Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0).single();
         let ends = Utc.with_ymd_and_hms(2026, 12, 17, 17, 30, 0).single();
+        let link =
+            |base: &str, starts, ends| cover_shift_link(base, project, schedule, starts, ends);
         assert_eq!(
-            cover_shift_link("https://oneuptime.test/", project, starts, ends),
+            link("https://oneuptime.test/", starts, ends),
             format!(
-                "https://oneuptime.test/dashboard/{project}/on-call-duty/user-overrides?coverStartsAt=2026-12-17T09%3A00%3A00.000Z&coverEndsAt=2026-12-17T17%3A30%3A00.000Z"
+                "https://oneuptime.test/dashboard/{project}/on-call-duty/schedules/{schedule}/overrides?coverStartsAt=2026-12-17T09%3A00%3A00.000Z&coverEndsAt=2026-12-17T17%3A30%3A00.000Z"
             )
         );
-        assert_eq!(cover_shift_link("https://x", project, ends, starts), "");
-        assert_eq!(cover_shift_link("https://x", project, None, ends), "");
+        assert_eq!(link("https://x", ends, starts), "");
+        assert_eq!(link("https://x", None, ends), "");
     }
 }

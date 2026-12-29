@@ -84,6 +84,12 @@ export type ConnectorFieldType =
 export interface ConnectorFieldOption {
   label: string;
   value: string;
+  /*
+   * What the choice means, in one line. A connection's form draws a field
+   * whose choices say so as cards, one under the other, so they are compared
+   * before one is picked; any other list is a dropdown.
+   */
+  description?: string | undefined;
 }
 
 export interface ConnectorField {
@@ -113,6 +119,33 @@ export interface ConnectorField {
    * they can read, never as a box to type an ID into.
    */
   choicesFromProvider?: ConnectorFieldChoicesFromProvider | undefined;
+}
+
+/*
+ * One of the choices of another setting of the same connection: the setting's
+ * key, and the values of it that count. A connection that does not say counts
+ * as the setting's default (isConnectorSettingChosen).
+ */
+export interface ConnectorSettingChoice {
+  key: string;
+  values: Array<string>;
+}
+
+// A setting of a security event connection.
+export interface SecurityEventConnectorField extends ConnectorField {
+  /*
+   * Keeps the setting to a choice of another config field - AWS's access key
+   * to signing in with one: the form asks for it, and the server asks for it
+   * and keeps it, only with that choice (isConnectorFieldAsked).
+   */
+  showWhen?: ConnectorSettingChoice | undefined;
+  /*
+   * Folded under More fields with this choice of another setting only, and
+   * asked where it stands in the catalog with any other: AWS's IAM role is
+   * what few give beside an access key, and what most have in mind who sign
+   * in without one.
+   */
+  isAdvancedWhen?: ConnectorSettingChoice | undefined;
 }
 
 /*
@@ -157,6 +190,18 @@ export const GOOGLE_WORKSPACE_DRIVE_KEY: string = "includeDrive";
  * connection may change what it was only allowed to read.
  */
 export const BLOCK_INDICATORS_KEY: string = "blockIndicators";
+
+/*
+ * How a connection to AWS Security Hub signs in (#14913): with an access key
+ * of its own, as every one did before there was a choice, or as the server
+ * OneUptime runs on, which whoever runs that server has to allow. With either,
+ * the role a connection names is signed in to first.
+ */
+export const AWS_SIGN_IN_METHOD_KEY: string = "authMethod";
+export const AWS_SIGN_IN_WITH_ACCESS_KEY: string = "access-key";
+export const AWS_SIGN_IN_AS_SERVER: string = "server-identity";
+export const AWS_REGION_KEY: string = "region";
+export const AWS_ROLE_ARN_KEY: string = "roleArn";
 
 // Whether a connection's settings let OneUptime block through it.
 export function isBlockingTurnedOn(
@@ -221,8 +266,8 @@ export interface SecurityEventConnectorDefinition {
   // Docs path under /docs, e.g. "/docs/integrations/microsoft-sentinel".
   docsPath: string;
   defaultPollIntervalInMinutes: number;
-  configFields: Array<ConnectorField>;
-  secretFields: Array<ConnectorField>;
+  configFields: Array<SecurityEventConnectorField>;
+  secretFields: Array<SecurityEventConnectorField>;
   /*
    * Whether the provider distinguishes alerting from non-alerting records
    * so the "alerts only" toggle on the connection means something.
@@ -717,6 +762,34 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           placeholder: "us-east-1",
         },
         {
+          // The form asks it only where the server lets the second be chosen.
+          key: "authMethod",
+          title: translationKey("How OneUptime signs in"),
+          description: translationKey(
+            "Both can go on to sign in to an IAM role, such as one in another AWS account.",
+          ),
+          type: "dropdown",
+          // Left out, the connector signs in with the access key (defaultValue).
+          required: false,
+          options: [
+            {
+              label: translationKey("Access key"),
+              value: "access-key",
+              description: translationKey(
+                "An IAM user's access key ID and secret access key, stored encrypted.",
+              ),
+            },
+            {
+              label: translationKey("This server's AWS identity"),
+              value: "server-identity",
+              description: translationKey(
+                "The role AWS gives this server on Amazon EKS, ECS or EC2. No key is stored, and its credentials renew on their own.",
+              ),
+            },
+          ],
+          defaultValue: "access-key",
+        },
+        {
           key: "accessKeyId",
           title: translationKey("Access key ID"),
           description: translationKey(
@@ -725,6 +798,18 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           type: "text",
           required: true,
           placeholder: "AKIA...",
+          showWhen: { key: "authMethod", values: ["access-key"] },
+        },
+        {
+          key: "roleArn",
+          title: translationKey("IAM role ARN"),
+          description: translationKey(
+            "A role OneUptime signs in to before it reads findings, such as one in the Security Hub administrator account.",
+          ),
+          type: "text",
+          required: false,
+          placeholder: "arn:aws:iam::123456789012:role/OneUptimeSecurityHub",
+          isAdvancedWhen: { key: "authMethod", values: ["access-key"] },
         },
       ],
       secretFields: [
@@ -736,6 +821,7 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           ),
           type: "password",
           required: true,
+          showWhen: { key: "authMethod", values: ["access-key"] },
         },
         {
           key: "sessionToken",
@@ -745,6 +831,7 @@ export const SecurityEventConnectorCatalog: Array<SecurityEventConnectorDefiniti
           ),
           type: "password",
           required: false,
+          showWhen: { key: "authMethod", values: ["access-key"] },
         },
       ],
     },
@@ -1334,6 +1421,65 @@ export function getSecurityEventConnectorDefinition(
   return SecurityEventConnectorCatalog.find(
     (definition: SecurityEventConnectorDefinition): boolean => {
       return definition.provider === provider;
+    },
+  );
+}
+
+/*
+ * Whether a connection set up as `config` made one of these choices. One that
+ * does not say made the setting's default, as the server reads it.
+ */
+export function isConnectorSettingChosen(data: {
+  definition: Pick<SecurityEventConnectorDefinition, "configFields">;
+  choice: ConnectorSettingChoice;
+  config: Record<string, unknown> | null | undefined;
+}): boolean {
+  const { definition, choice, config }: typeof data = data;
+  const said: string = String(config?.[choice.key] ?? "").trim();
+  const setting: ConnectorField | undefined = definition.configFields.find(
+    (field: ConnectorField): boolean => {
+      return field.key === choice.key;
+    },
+  );
+
+  return choice.values.includes(said || String(setting?.defaultValue ?? ""));
+}
+
+/*
+ * Whether a connection set up as `config` has a setting or a credential
+ * (SecurityEventConnectorField.showWhen): one it does not have is not asked
+ * for, and not sent.
+ */
+export function isConnectorFieldAsked(data: {
+  definition: Pick<SecurityEventConnectorDefinition, "configFields">;
+  field: SecurityEventConnectorField;
+  config: Record<string, unknown> | null | undefined;
+}): boolean {
+  const choice: ConnectorSettingChoice | undefined = data.field.showWhen;
+
+  return (
+    !choice ||
+    isConnectorSettingChosen({
+      definition: data.definition,
+      choice,
+      config: data.config,
+    })
+  );
+}
+
+/*
+ * The credentials a connection set up as `config` has: none for one that
+ * signs in to AWS as the server OneUptime runs on.
+ */
+export function getAskedConnectorSecrets(data: {
+  definition: SecurityEventConnectorDefinition;
+  config: Record<string, unknown> | null | undefined;
+}): Array<SecurityEventConnectorField> {
+  const { definition, config }: typeof data = data;
+
+  return definition.secretFields.filter(
+    (field: SecurityEventConnectorField): boolean => {
+      return isConnectorFieldAsked({ definition, field, config });
     },
   );
 }

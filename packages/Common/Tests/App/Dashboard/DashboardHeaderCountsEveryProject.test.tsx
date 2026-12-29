@@ -19,10 +19,11 @@ import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import ModelEventType from "../../../Types/Realtime/ModelEventType";
-import DashboardHeader, {
+import DashboardHeader from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
+import {
+  HEADER_COUNT_EVENT_TYPES,
   HEADER_COUNT_REFRESH_INTERVAL_IN_MS,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Header";
-import { HEADER_COUNT_EVENT_TYPES } from "../../../../App/FeatureSet/Dashboard/src/Components/Header/HeaderLiveCounts";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Header/HeaderLiveCounts";
 import {
   MAX_LIVE_PROJECTS,
   getLiveProjectIds,
@@ -32,8 +33,8 @@ import {
 /*
  * THE HEADER'S COUNTS HEAR EVERY PROJECT THEY COUNT (issue #6917).
  *
- * The bell counts active incidents, alerts and episodes across every project
- * the person belongs to, but heard only the open project's changes: an
+ * The bell counts unacknowledged incidents, alerts and episodes across every
+ * project the person belongs to, but heard only the open project's changes: an
  * alert raised in project B, with project A open, did not move the count
  * until a reload. And the subscriptions were made once, when the header was
  * first drawn - on the first page of a session, before the person's projects
@@ -239,9 +240,16 @@ function active(): Array<Listener> {
   });
 }
 
-// Each live subscription as model:event:project, sorted.
+/*
+ * Each live subscription to the records counted as model:event:project,
+ * sorted. Their owners are heard in the open project alone, which
+ * BellWaitingForYou.test.tsx holds it to.
+ */
 function subscriptions(): Array<string> {
   return active()
+    .filter((listener: Listener): boolean => {
+      return !listener.modelName.includes("Owner");
+    })
     .map((listener: Listener): string => {
       return `${listener.modelName}:${listener.eventType}:${listener.tenantId}`;
     })
@@ -348,7 +356,7 @@ describe("which projects the header's counts hear", () => {
 
     expect(projectsHeard()).toEqual([PROJECT_A, PROJECT_B]);
     // 4 kinds x 3 kinds of change x 2 projects.
-    expect(active()).toHaveLength(24);
+    expect(subscriptions()).toHaveLength(24);
   });
 
   test("the projects listed after the header was drawn - the first page of a session - are heard once they are", async () => {

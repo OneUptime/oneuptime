@@ -2640,7 +2640,7 @@ test.describe("keyboard only", () => {
     await page.keyboard.press("Enter");
 
     const item: Locator = page.getByRole("button", {
-      name: "2 Active Incidents",
+      name: "2 Unacknowledged Incidents",
     });
 
     await page.keyboard.press("Tab");
@@ -2648,9 +2648,7 @@ test.describe("keyboard only", () => {
     expect(await focusRingOf(item)).not.toBe("none");
 
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("keyboard-log")).toHaveText(
-      "bell:active-incidents",
-    );
+    await expect(page.getByTestId("keyboard-log")).toHaveText("bell:incidents");
     await expect(item).toBeHidden();
 
     // Open again, and leave with Escape: the focus is back on the bell.
@@ -2693,21 +2691,16 @@ test.describe("keyboard only", () => {
           ),
         ).toHaveText("Nothing can reach you yet.");
 
-        // Under On-Call, after the duty it is about.
+        // Under On-Call.
         const onCallHeading: Locator = page.getByText("On-Call", {
           exact: true,
         });
-        const onCallItem: Locator = page.getByRole("button", {
-          name: "You are on call",
-        });
-        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+        const [headingBox, setupBox] = (await boxesInOneFrame([
           onCallHeading,
-          onCallItem,
           box,
-        ])) as [FrameBox, FrameBox, FrameBox];
+        ])) as [FrameBox, FrameBox];
 
-        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
-        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
+        expect(setupBox.y).toBeGreaterThan(headingBox.y);
 
         // Hide is a button of its own, a finger's size under a finger, inside the panel.
         const hide: Locator = page.getByTestId(
@@ -2761,7 +2754,7 @@ test.describe("keyboard only", () => {
 
         await page.getByRole("button", { name: "View notifications" }).click();
         await expect(
-          page.getByRole("button", { name: "2 Active Incidents" }),
+          page.getByRole("button", { name: "2 Unacknowledged Incidents" }),
         ).toBeVisible();
         await expectNoAxeViolations(page, {
           include: ['[data-testid="bell-holder"]'],

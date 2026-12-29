@@ -34,7 +34,7 @@ const ALL: Has = Has {
     memberships: 1,
     addresses: 1,
     rules: 10,
-    settings: 55,
+    settings: 56,
     reminders: 1,
     set_ups: 0,
     news: 1,

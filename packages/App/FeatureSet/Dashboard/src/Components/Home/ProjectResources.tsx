@@ -1,10 +1,9 @@
 import { HOME_ROW_CARD_BODY_CLASS_NAME } from "./HomeRowCard";
 import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { getWholeListRoute } from "../../Utils/RememberingLists";
 import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
 import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
-import Route from "Common/Types/API/Route";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { getProductsInUse } from "Common/Types/Product/ProductUsage";
@@ -916,9 +915,7 @@ const ProjectResources: FunctionComponent<ComponentProps> = (
               return (
                 <li key={resource.key}>
                   <AppLink
-                    to={RouteUtil.populateRouteParams(
-                      RouteMap[resource.pageMap] as Route,
-                    )}
+                    to={getWholeListRoute(resource.pageMap)}
                     onNavigateComplete={() => {
                       UiAnalytics.capture("dashboard/home/resource-opened", {
                         projectId: projectIdString,

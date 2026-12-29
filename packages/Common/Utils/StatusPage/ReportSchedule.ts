@@ -5,7 +5,9 @@ import { JSONObject } from "../../Types/JSON";
 import PositiveNumber from "../../Types/PositiveNumber";
 import StatusPageReportPeriodType from "../../Types/StatusPage/StatusPageReportPeriodType";
 import Timezone from "../../Types/Timezone";
-import StatusPageReportPeriodUtil from "./ReportPeriod";
+import StatusPageReportPeriodUtil, {
+  StatusPageReportPeriod,
+} from "./ReportPeriod";
 import moment from "moment-timezone";
 
 /*
@@ -45,6 +47,7 @@ export interface StatusPageReportScheduleColumns {
   reportRecurringInterval?: Recurring | JSONObject | null | undefined;
   reportTimezone?: Timezone | string | null | undefined;
   reportPeriodType?: StatusPageReportPeriodType | string | null | undefined;
+  reportDataInDays?: number | string | null | undefined;
   sendNextReportBy?: Date | string | null | undefined;
 }
 
@@ -61,6 +64,24 @@ export interface StatusPageReportNextSend {
   sendAt: Date | undefined;
   // The timezone its time and the period it covers are read in.
   timezone: Timezone;
+}
+
+/*
+ * What a schedule means, for whoever reads it: the team on the settings
+ * screen, a visitor beside the choice to get the reports.
+ */
+export interface StatusPageReportScheduleFacts {
+  // When the next report goes out; undefined while there is no schedule.
+  nextSendAt: Date | undefined;
+  // The timezone that time and the period are read in.
+  timezone: Timezone;
+  // How often one goes out; undefined while it is not set.
+  recurring: Recurring | undefined;
+  periodType: StatusPageReportPeriodType;
+  // The days a rolling report covers.
+  rollingDays: number;
+  // What the next report covers; undefined while there is no next report.
+  period: StatusPageReportPeriod | undefined;
 }
 
 export default class StatusPageReportScheduleUtil {
@@ -319,6 +340,56 @@ export default class StatusPageReportScheduleUtil {
         after: after,
       }),
       timezone: timezone,
+    };
+  }
+
+  /*
+   * When the next report goes out and what it covers. With `isDraft`, from a
+   * form being filled in: there is no send time the server worked out yet,
+   * so it is worked out from the schedule the way the server will on save.
+   */
+  public static getFacts(data: {
+    columns: StatusPageReportScheduleColumns;
+    isDraft?: boolean | undefined;
+    now?: Date | undefined;
+  }): StatusPageReportScheduleFacts {
+    const columns: StatusPageReportScheduleColumns = data.columns;
+    const now: Date = data.now || OneUptimeDate.getCurrentDate();
+    const timezone: Timezone = this.getTimezone(columns.reportTimezone);
+    const recurring: Recurring | undefined = this.toRecurring(
+      columns.reportRecurringInterval,
+    );
+    const periodType: StatusPageReportPeriodType =
+      columns.reportPeriodType ===
+      StatusPageReportPeriodType.PreviousCalendarPeriod
+        ? StatusPageReportPeriodType.PreviousCalendarPeriod
+        : StatusPageReportPeriodType.Rolling;
+    const days: number = Number(columns.reportDataInDays);
+    const rollingDays: number =
+      Number.isFinite(days) && days >= 1
+        ? Math.floor(days)
+        : StatusPageReportPeriodUtil.DEFAULT_REPORT_DATA_IN_DAYS;
+
+    const nextSendAt: Date | undefined = data.isDraft
+      ? this.getNextReportDate({ ...columns, after: now })
+      : this.getNextSend(columns, now).sendAt;
+
+    return {
+      nextSendAt: nextSendAt,
+      timezone: timezone,
+      recurring: recurring,
+      periodType: periodType,
+      rollingDays: rollingDays,
+      period: nextSendAt
+        ? StatusPageReportPeriodUtil.getReportPeriod({
+            periodType: periodType,
+            reportRecurringInterval: recurring,
+            reportDataInDays: rollingDays,
+            timezone: timezone,
+            // A calendar report's window depends on when it is sent.
+            sentAt: nextSendAt,
+          })
+        : undefined,
     };
   }
 

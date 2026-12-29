@@ -43,7 +43,10 @@ import {
  * that offers a move - the Change state to menu of the dashboard's event
  * header, the Change State forms in Slack and Microsoft Teams - offers only
  * the states getStatesToMoveTo leaves, so nobody is offered a move that would
- * be refused. OneStateMoveRuleGuard keeps every state timeline on it.
+ * be refused. OneStateMoveRuleGuard keeps every state timeline on it. Which
+ * of those states are for the record at all - one may be only for certain
+ * labels - is Common/Utils/StateLabels' to say: that limits what is offered,
+ * and refuses nothing.
  *
  * The one move back up a list is OneUptime's own: a grouping rule with a
  * reopen window reopens a recently resolved episode when a matching incident

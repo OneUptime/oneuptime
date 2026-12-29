@@ -345,6 +345,7 @@
         "Send notification when I am added as an owner of a runbook",
         "Send notification when I am added as an owner of a runner",
         "Send runner status changed notification when I am the owner of the runner",
+        "Send notification when a workflow I own starts failing or works again",
         "Send notification when I am added as an owner of an on-call policy",
         "Send notification when I am added as an owner of an on-call schedule",
         "Send missed call notification when I am the owner of the incoming call policy",

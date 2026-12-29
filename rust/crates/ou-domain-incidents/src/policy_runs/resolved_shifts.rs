@@ -4,8 +4,8 @@
 //! `OnCallShiftMaterializer.diffPolicyVariant`).
 
 use crate::schedule_math::{
-    group_events_into_timeline_shifts, LayerInput, ScheduleEvent, ScheduleResolution,
-    SimulationCaps, TimelineShift, UserOverrideRecord,
+    group_events_into_timeline_shifts, LayerInput, OverrideContext, ScheduleEvent,
+    ScheduleResolution, SimulationCaps, TimelineShift, UserOverrideRecord,
 };
 use crate::setup_health::schedule::expansion_window;
 use crate::state::StoredUserOverride;
@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 /// The shifts of one schedule that overlap a window, each with its true start and end.
 pub(crate) struct ResolvedShifts {
-    /// The roster's: with the overrides of the policy that pages the schedule when it is the only
-    /// one, else with the global ones only.
+    /// The roster's: with the schedule's own overrides, those of the policy that pages it when it is
+    /// the only one, and the global ones.
     pub(crate) roster: Vec<TimelineShift>,
     /// Those of each of several policies with overrides of its own, in the order they were given.
     pub(crate) by_policy: Vec<PolicyShifts>,
@@ -38,9 +38,10 @@ pub(crate) struct PolicyShifts {
     pub(crate) shifts: Vec<(TimelineShift, String)>,
 }
 
-/// Works out who is on call in a schedule with `layers`, paged by the policies `policy_ids`, over
-/// `[window_start, window_end)`. `overrides` are the project's.
+/// Works out who is on call in the schedule `schedule_id` with `layers`, paged by the policies
+/// `policy_ids`, over `[window_start, window_end)`. `overrides` are the project's.
 pub(crate) fn resolve_shifts(
+    schedule_id: &str,
     layers: &[LayerInput],
     overrides: &[StoredUserOverride],
     policy_ids: &[String],
@@ -52,7 +53,7 @@ pub(crate) fn resolve_shifts(
         .flat_map(|layer| &layer.users)
         .map(|user| user.to_ascii_lowercase())
         .collect();
-    // The roster's context: the one policy the schedule is attached to, when there is one.
+    // The roster's context: the schedule, and the one policy it is attached to, when there is one.
     let only_policy = match policy_ids {
         [only] => Some(only.as_str()),
         _ => None,
@@ -62,20 +63,21 @@ pub(crate) fn resolve_shifts(
     } else {
         expansion_window(layers, window_start, window_end)
     };
+    let context = OverrideContext::in_schedule(schedule_id);
     let in_context = |policy: Option<&str>| {
         overrides_in_context(
             overrides,
             &schedule_users,
             expansion_start,
             expansion_end,
-            policy,
+            context.for_policy(policy),
         )
     };
     let resolve = |overrides: &[UserOverrideRecord], policy: Option<&str>| {
         ScheduleResolution::resolve(
             layers,
             overrides,
-            policy,
+            context.for_policy(policy),
             expansion_start,
             expansion_end,
             SimulationCaps::calendar_feed(),
@@ -97,16 +99,16 @@ pub(crate) fn resolve_shifts(
         for policy in policy_ids {
             let own_rows: Vec<&StoredUserOverride> = in_context(Some(policy))
                 .into_iter()
-                .filter(|item| scope_of(&item.record).is_some())
+                .filter(|item| item.record.policy_id().is_some())
                 .collect();
             if own_rows.is_empty() {
                 continue;
             }
             let own = records_of(&own_rows);
             participating.extend(own_rows.into_iter().cloned());
-            let context: Vec<UserOverrideRecord> =
+            let with_own: Vec<UserOverrideRecord> =
                 own.iter().chain(&roster_overrides).cloned().collect();
-            let resolution = resolve(&context, Some(policy));
+            let resolution = resolve(&with_own, Some(policy));
             truncated = truncated || resolution.truncated;
             let segments = overlapping(resolution.events, window_start, window_end);
             note_people(&mut user_ids, &segments, &own);
@@ -154,22 +156,14 @@ fn note_people(
     }
 }
 
-/// The policy an override is for; `None` for a global one.
-fn scope_of(record: &UserOverrideRecord) -> Option<&str> {
-    record
-        .on_call_duty_policy_id
-        .as_deref()
-        .filter(|policy| !policy.is_empty())
-}
-
 /// The overrides that bear on a schedule over its expansion (`selectOverridesForSchedule`):
-/// of its people, overlapping it, and global or of `policy_id`.
+/// of its people, overlapping it, and counting in `context`.
 fn overrides_in_context<'a>(
     overrides: &'a [StoredUserOverride],
     schedule_users: &HashSet<String>,
     expansion_start: DateTime<Utc>,
     expansion_end: DateTime<Utc>,
-    policy_id: Option<&str>,
+    context: OverrideContext<'_>,
 ) -> Vec<&'a StoredUserOverride> {
     overrides
         .iter()
@@ -177,10 +171,7 @@ fn overrides_in_context<'a>(
             item.record.starts_at <= expansion_end && item.record.ends_at >= expansion_start
         })
         .filter(|item| schedule_users.contains(&item.record.override_user_id.to_ascii_lowercase()))
-        .filter(|item| match scope_of(&item.record) {
-            None => true,
-            Some(scope) => policy_id.is_some_and(|policy| policy.eq_ignore_ascii_case(scope)),
-        })
+        .filter(|item| item.record.applies_in(context))
         .collect()
 }
 
@@ -244,14 +235,18 @@ fn differing_shifts(
 /// (`findOverridePolicyId`): of the overrides that took part with the same two people and the
 /// same times, the one for `preferred` (the policy whose shift it is), else none when one of them
 /// is global, else the first one's. A skip names nobody to match its override by: its shift names
-/// the policy already.
+/// the policy already. One on the schedule comes before all of these, and its shift names it.
 fn name_override_policy(
     shift: &mut TimelineShift,
     participating: &[StoredUserOverride],
     preferred: Option<&str>,
 ) {
     let (start, end) = (shift.start, shift.end);
-    let Some(meta) = shift.override_meta.as_mut().filter(|meta| !meta.is_skip) else {
+    let Some(meta) = shift
+        .override_meta
+        .as_mut()
+        .filter(|meta| !meta.is_skip && meta.on_call_duty_policy_schedule_id.is_none())
+    else {
         return;
     };
     let starts_at = meta.override_starts_at.unwrap_or(start);
@@ -260,9 +255,10 @@ fn name_override_policy(
         .iter()
         .map(|item| &item.record)
         .filter(|record| {
-            record
-                .override_user_id
-                .eq_ignore_ascii_case(&meta.original_user_id)
+            record.schedule_id().is_none()
+                && record
+                    .override_user_id
+                    .eq_ignore_ascii_case(&meta.original_user_id)
                 && record
                     .route_alerts_to_user_id
                     .as_deref()
@@ -274,16 +270,16 @@ fn name_override_policy(
     let of_preferred = preferred.and_then(|policy| {
         matches
             .iter()
-            .filter_map(|record| scope_of(record))
+            .filter_map(|record| record.policy_id())
             .find(|scope| scope.eq_ignore_ascii_case(policy))
     });
-    let is_global = matches.iter().any(|record| scope_of(record).is_none());
+    let is_global = matches.iter().any(|record| record.policy_id().is_none());
     meta.on_call_duty_policy_id = of_preferred
         .or_else(|| {
             matches
                 .first()
                 .filter(|_| !is_global)
-                .and_then(|record| scope_of(record))
+                .and_then(|record| record.policy_id())
         })
         .map(str::to_string);
 }
@@ -294,11 +290,13 @@ mod tests {
     use crate::schedule_math::{LayerConfig, RestrictionTimes, RotationInterval, RotationUnit};
     use chrono::Duration;
 
-    /// Ana takes every turn, and is away for the year. On Payments alone Ben covers for her.
-    #[test]
-    fn a_policy_has_its_cover_on_call_in_a_schedule_that_has_nobody() {
-        let day = |day: i64| DateTime::UNIX_EPOCH + Duration::days(day);
-        let layer = LayerInput {
+    fn day(day: i64) -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH + Duration::days(day)
+    }
+
+    /// The layer in which Ana takes every turn.
+    fn ana_alone() -> LayerInput {
+        LayerInput {
             layer_id: "layer".to_string(),
             priority: 1,
             users: vec!["ana".to_string()],
@@ -310,34 +308,112 @@ mod tests {
                 timezone: Some("UTC".to_string()),
             },
             holidays: Vec::new(),
-        };
-        let away = |policy: Option<&str>, cover: Option<&str>| StoredUserOverride {
-            id: policy.unwrap_or("project").to_string(),
+        }
+    }
+
+    /// Ana away for the year, on `schedule` or on `policy` or, naming neither, everywhere.
+    fn away(
+        (schedule, policy): (Option<&str>, Option<&str>),
+        cover: Option<&str>,
+    ) -> StoredUserOverride {
+        StoredUserOverride {
+            id: schedule.or(policy).unwrap_or("project").to_string(),
             project_id: "project".to_string(),
             record: UserOverrideRecord {
                 override_user_id: "ana".to_string(),
                 route_alerts_to_user_id: cover.map(str::to_string),
                 on_call_duty_policy_id: policy.map(str::to_string),
+                on_call_duty_policy_schedule_id: schedule.map(str::to_string),
                 starts_at: day(0),
                 ends_at: day(365),
             },
-        };
-        let overrides = [away(None, None), away(Some("payments"), Some("ben"))];
-        let policies = ["payments", "search"].map(str::to_string);
-        let resolved = resolve_shifts(&[layer], &overrides, &policies, day(120), day(122));
-        assert!(resolved.roster.is_empty());
+        }
+    }
+
+    /// Who is on call through each policy that has shifts of its own.
+    fn on_call_by_policy(resolved: &ResolvedShifts) -> Vec<(&str, Vec<&str>)> {
         let on_call = resolved.by_policy.iter().map(|of_policy| {
             let people = of_policy.all.iter().map(|shift| shift.user_id.as_str());
             let mut people: Vec<&str> = people.collect();
             people.dedup();
             (of_policy.policy_id.as_str(), people)
         });
-        let on_call: Vec<(&str, Vec<&str>)> = on_call.collect();
-        assert_eq!(on_call, [("payments", vec!["ben"])]);
+        on_call.collect()
+    }
+
+    /// Ana takes every turn, and is away for the year. On Payments alone Ben covers for her.
+    #[test]
+    fn a_policy_has_its_cover_on_call_in_a_schedule_that_has_nobody() {
+        let on_payments = (None, Some("payments"));
+        let overrides = [away((None, None), None), away(on_payments, Some("ben"))];
+        let policies = ["payments", "search"].map(str::to_string);
+        let resolved = resolve_shifts(
+            "nights",
+            &[ana_alone()],
+            &overrides,
+            &policies,
+            day(120),
+            day(122),
+        );
+        assert!(resolved.roster.is_empty());
+        assert_eq!(on_call_by_policy(&resolved), [("payments", vec!["ben"])]);
         // The calendars and the schedule show all of these beside the schedule's own.
         let shown = resolved.by_policy.iter().flat_map(|of| &of.shifts);
         let shown: Vec<&TimelineShift> = shown.map(|(shift, _)| shift).collect();
         let all = resolved.by_policy.iter().flat_map(|of| &of.all);
         assert_eq!(shown, all.collect::<Vec<_>>());
+    }
+
+    /// An override on the schedule is the schedule's own: whoever covers has its shifts for every
+    /// policy that pages through it, before what a policy or the whole project says, and not one
+    /// of another schedule's.
+    #[test]
+    fn a_schedules_override_is_on_call_for_every_policy_that_pages_it() {
+        let overrides = [
+            away((None, None), Some("dan")),
+            away((None, Some("payments")), Some("ben")),
+            away((Some("nights"), None), Some("cat")),
+        ];
+        let policies = ["payments", "search"].map(str::to_string);
+        let of = |schedule: &str| {
+            resolve_shifts(
+                schedule,
+                &[ana_alone()],
+                &overrides,
+                &policies,
+                day(120),
+                day(122),
+            )
+        };
+        let on_roster = |resolved: &ResolvedShifts| {
+            let mut people: Vec<String> = resolved
+                .roster
+                .iter()
+                .map(|shift| shift.user_id.clone())
+                .collect();
+            people.dedup();
+            people
+        };
+        let nights = of("nights");
+        assert_eq!(on_roster(&nights), ["cat"]);
+        // Payments has an override of its own, and pages Cat all the same: nothing to tell apart.
+        assert_eq!(on_call_by_policy(&nights), [("payments", vec!["cat"])]);
+        assert!(nights.by_policy.iter().all(|of| of.shifts.is_empty()));
+        // What put Ana aside is the schedule's, not Payments' nor the project's.
+        for shift in &nights.roster {
+            let meta = shift.override_meta.as_ref();
+            assert_eq!(
+                meta.map(|meta| (
+                    meta.on_call_duty_policy_schedule_id.as_deref(),
+                    meta.on_call_duty_policy_id.as_deref()
+                )),
+                Some((Some("nights"), None))
+            );
+        }
+        // On another schedule it is not there, and Payments' own is used before the project's.
+        let days = of("days");
+        assert_eq!(on_roster(&days), ["dan"]);
+        assert_eq!(on_call_by_policy(&days), [("payments", vec!["ben"])]);
+        assert!(days.by_policy.iter().all(|of| !of.shifts.is_empty()));
     }
 }

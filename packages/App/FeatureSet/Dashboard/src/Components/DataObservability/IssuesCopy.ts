@@ -19,7 +19,10 @@ import {
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * THE ISSUES PAGE'S WORDS, FILTERS AND WAY IN (#6549).
@@ -38,6 +41,18 @@ export const DATA_OBSERVABILITY_ISSUES_LIST_ID: string =
 export const ISSUE_SINGULAR_LABEL: string = translationKey("Issue");
 export const ISSUE_PLURAL_LABEL: string = translationKey("Issues");
 
+/*
+ * Nothing needs anyone, but only as somebody dismissed what did: neither the
+ * page nor the Overview says that all is well then.
+ */
+export const ISSUES_WERE_DISMISSED: PluralTemplate = {
+  one: "{{count}} issue was dismissed. It stays hidden while the same problem goes on.",
+  other:
+    "{{count}} issues were dismissed. Each stays hidden while the same problem goes on.",
+};
+
+export const SHOW_DISMISSED: string = translationKey("Show Dismissed");
+
 // The Alert filter's choice for both: what the page opens on.
 export const ANY_ALERT_FILTER: string = "any";
 
@@ -47,6 +62,12 @@ export interface IssuesFilter {
   // An owner's key ("user:<id>", "team:<id>"), or DATA_OBSERVABILITY_NO_OWNER_FILTER.
   owner?: string | undefined;
   alert?: DataObservabilityIssueAlertFilter | undefined;
+  /*
+   * The issues somebody dismissed, instead of the ones that need someone:
+   * which of the two lists is open. The filters narrow either, so clearing
+   * them leaves it as it is.
+   */
+  isDismissed?: boolean | undefined;
 }
 
 /*
@@ -155,9 +176,14 @@ export function readIssuesFilter(value: unknown): IssuesFilter {
     filter.alert = raw["alert"] as DataObservabilityIssueAlertFilter;
   }
 
+  if (raw["isDismissed"] === true) {
+    filter.isDismissed = true;
+  }
+
   return filter;
 }
 
+// Whether anything narrows the list that is open.
 export function hasIssuesFilter(filter: IssuesFilter): boolean {
   return Boolean(
     filter.kind || filter.dataStoreId || filter.owner || filter.alert,
@@ -184,6 +210,10 @@ export function toIssuesFilterState(filter: IssuesFilter): JSONObject | null {
     state["alert"] = filter.alert;
   }
 
+  if (filter.isDismissed) {
+    state["isDismissed"] = true;
+  }
+
   return Object.keys(state).length > 0 ? state : null;
 }
 
@@ -206,6 +236,7 @@ export function toIssuesRequest(data: {
       : {}),
     ...(data.filter.owner ? { owner: data.filter.owner } : {}),
     ...(data.filter.alert ? { alert: data.filter.alert } : {}),
+    ...(data.filter.isDismissed ? { isDismissed: true } : {}),
     skip: (page - 1) * itemsOnPage,
     limit: itemsOnPage,
   };
@@ -246,6 +277,7 @@ export function normalizeDataObservabilityIssues(
     items,
     count: numberOr(value.count, items.length),
     totalCount: numberOr(value.totalCount, items.length),
+    dismissedCount: numberOr(value.dismissedCount, 0),
     skip: numberOr(value.skip, 0),
     limit: numberOr(value.limit, DEFAULT_DATA_OBSERVABILITY_ISSUES_PAGE),
     stores: arrayOr<DataObservabilityStoreSummary>(value.stores),

@@ -16,9 +16,10 @@ const FILLED_BY_THE_SERVER: [&str; 4] = ["_id", "createdAt", "updatedAt", "versi
 
 /// What the server notes on a record for itself. No request reads or writes these, so the schema
 /// does not have them. The migration that made one says what it is for.
-const ONLY_IN_THE_DATABASE: [&str; 10] = [
+const ONLY_IN_THE_DATABASE: [&str; 12] = [
     "CloudCostView.groupsMadeFor",
     "CodeRepository.codeHostRepositoryId",
+    "DataCheck.healthChangedAt",
     "DataSecurityIssue.openedAt",
     "DataStore.nameAtSource",
     "InstanceHealthFindingPeriod.fixSince",
@@ -27,6 +28,7 @@ const ONLY_IN_THE_DATABASE: [&str; 10] = [
     "Monitor.whileAlertPolicyIsOff",
     "Probe.setByItsEnvironment",
     "TraceScrubRule.deletedServiceName",
+    "Workflow.workedAgainAt",
 ];
 
 /// The columns of the tables `$1`.

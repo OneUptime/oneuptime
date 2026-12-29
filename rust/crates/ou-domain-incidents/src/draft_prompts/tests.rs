@@ -202,6 +202,10 @@ fn a_record_with_nothing_but_a_title_says_so_and_is_held_to_the_record() {
         messages[1].content,
         "Based on the following incident data, please generate a comprehensive incident postmortem:\n\n# Incident Information\n\n**Title:** Checkout down\n\n**Description:** N/A\n\n**Severity:** N/A\n\n**Current State:** N/A\n\n**Created At:** N/A\n\n"
     );
+    // The table that tracking a note's action items reads whole.
+    assert!(messages[0].content.contains(
+        "Write the Action Items section as a table with the columns Action, Owner, Priority and Due Date, one action item a row. A priority is High, Medium or Low."
+    ));
     // An empty template is no template, as `if (template)` reads it.
     let with_empty = incident_note_messages(&data, NoteAudience::Public, Some(""));
     assert!(with_empty[0]

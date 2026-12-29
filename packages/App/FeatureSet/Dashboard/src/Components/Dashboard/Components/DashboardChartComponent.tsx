@@ -54,6 +54,9 @@ import InvestigationDrawer from "../../Telemetry/LazyInvestigationDrawer";
 import useEventTimeReferenceLines, {
   EventTimeReferenceLines,
 } from "../../Metrics/Utils/UseEventTimeReferenceLines";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -521,6 +524,13 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
       opensEvents: !isPreview,
     });
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
   /*
    * The setup prompt outranks the loading skeleton and the error, as on
    * the Value and Gauge widgets: there is nothing to load, and nothing
@@ -599,6 +609,7 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
       <DashboardMetricChartHeading
         title={props.component.arguments.chartTitle}
         description={props.component.arguments.chartDescription}
+        followedMonitor={followedMonitor}
         actions={
           showOpenInExplorer ? (
             <div className="flex flex-shrink-0 items-center gap-0.5">

@@ -229,6 +229,9 @@ pub(super) fn prometheus_table(data: &JsObject, max_rows: usize) -> Result<JsVal
     for name in labels.chain(["value".to_string(), "timestamp".to_string()]) {
         columns.place_of(&name);
     }
+    // An instant query reads every series at one time, unless each was last heard of at its own.
+    let are_of_one_time = series.windows(2).all(|two| two[0].1 == two[1].1);
+    columns.query_time_column = are_of_one_time.then_some("timestamp");
     let mut rows = RowsRead::under(columns, max_rows);
     for (labels, time, value) in series {
         let labels = labels.into_iter();
@@ -670,6 +673,9 @@ mod tests {
             { "metric": { "job": "cron" }, "value": [1798189200, "3"] },
         ] });
         let column = |name: &str, kind: &str| json!({ "key": name, "title": name, "type": kind });
+        // The one time that every row of an answer has is when the query was read.
+        let mut read_at = column("timestamp", "Date");
+        read_at["isQueryTime"] = json!(true);
         let at = "2026-12-25T09:00:00.000Z";
         let rows = [
             json!({ "__name__": "up", "job": "api", "host": null, "value": null, "timestamp": at }),
@@ -681,7 +687,7 @@ mod tests {
             column("job", "Text"),
             column("host", "Text"),
             column("value", "Number"),
-            column("timestamp", "Date"),
+            read_at,
         ]);
         for (most, are_cut) in [(3, false), (2, true)] {
             assert_eq!(
@@ -693,10 +699,19 @@ mod tests {
         assert_eq!(
             table(scalar, 9)?,
             json!({
-                "columns": [column("value", "Number"), column("timestamp", "Date")],
+                "columns": [column("value", "Number"), read_at],
                 "rows": [{ "value": 42, "timestamp": at }],
                 "truncated": false,
             })
+        );
+        // Of series that were last heard of at times of their own, the times are news.
+        let of_their_own = json!({ "resultType": "vector", "result": [
+            { "metric": {}, "value": [1798189200, "1"] },
+            { "metric": {}, "value": [1798189260, "2"] },
+        ] });
+        assert_eq!(
+            table(of_their_own, 9)?["columns"],
+            json!([column("value", "Number"), column("timestamp", "Date")])
         );
         let empty = json!({ "resultType": "vector", "result": [] });
         assert_eq!(

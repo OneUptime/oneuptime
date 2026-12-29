@@ -151,12 +151,22 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
 /*
  * Header batches notification-bell counts through POST /dashboard/header-counts
- * and falls back to ModelAPI.count when API.post is unavailable or fails.
+ * and falls back to ModelAPI.count when API.post is unavailable or fails. It
+ * reads what the person is on duty for with a GET: nothing here, and
+ * OnDutyInTheTopBar holds the pill they get otherwise.
  */
 jest.mock("../../../UI/Utils/API/API", () => {
   return {
     __esModule: true,
     default: {
+      get: async () => {
+        return {
+          jsonData: {},
+          isFailure: () => {
+            return false;
+          },
+        };
+      },
       post: async () => {
         return {
           data: {
@@ -414,40 +424,40 @@ describe("dashboard header on small screens", () => {
       "visible at 375px",
     );
 
-    // Two of the alert categories have something in them: incidents and alerts.
-    expect(await screen.findByText("2")).toBeInTheDocument();
+    // Every incident and alert that waits, as the panel's lines add up to.
+    expect(
+      await screen.findByText(`${INCIDENT_COUNT + ALERT_COUNT}`),
+    ).toBeInTheDocument();
   });
 
-  test("the bell's panel opens on a phone and lists what is active", async () => {
+  test("the bell's panel opens on a phone and lists what nobody has acknowledged", async () => {
     await renderHeader();
 
     fireEvent.click(getButton(/View notifications/));
 
     expect(
-      await screen.findByText(`${INCIDENT_COUNT} Active Incidents`),
+      await screen.findByText(`${INCIDENT_COUNT} Unacknowledged Incidents`),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(`${ALERT_COUNT} Active Alerts`),
+      screen.getByText(`${ALERT_COUNT} Unacknowledged Alerts`),
     ).toBeInTheDocument();
   });
 
   test("that panel is narrow enough to sit inside a phone screen", async () => {
     /*
      * The panel hangs off the bell, which is a couple of button widths in from
-     * the right edge. At a fixed w-80 its left edge lands past the left edge of
-     * a 375px viewport, so the fix that put the bell on phones has to bring the
-     * panel with it.
+     * the right edge. LayeredPopover slides it along until both its edges are
+     * inside the window, which it can for a panel no wider than the window.
      */
     await renderHeader();
 
     fireEvent.click(getButton(/View notifications/));
 
-    await screen.findByText(`${INCIDENT_COUNT} Active Incidents`);
+    await screen.findByText(`${INCIDENT_COUNT} Unacknowledged Incidents`);
     const panel: HTMLElement = screen.getByTestId("notification-bell-dropdown");
 
-    expect(panel).not.toBeNull();
-    expect(panel.className).toContain("w-64");
-    expect(panel.className).toContain("sm:w-80");
+    expect(panel.className).toContain("w-80");
+    expect(panel.className).toContain("max-w-[calc(100vw-1rem)]");
   });
 
   test("search, Ask AI and help stay behind on a phone, where the phone's menu carries Search and Help", async () => {

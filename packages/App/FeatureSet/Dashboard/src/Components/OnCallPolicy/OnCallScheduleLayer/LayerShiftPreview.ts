@@ -5,7 +5,10 @@ import Recurring from "Common/Types/Events/Recurring";
 import { HolidayDates } from "Common/Types/OnCallDutyPolicy/HolidayCalendar";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
-import { UserOverrideRecord } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
+import {
+  UserOverrideContext,
+  UserOverrideRecord,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
 import User from "Common/Models/DatabaseModels/User";
@@ -112,10 +115,11 @@ export interface LayerPreviewParams {
    */
   overrides?: Array<UserOverrideRecord> | undefined;
   /*
-   * The policy whose scoped overrides apply. Without it, the resolution
-   * honours global overrides only, so passing `overrides` alone is not enough.
+   * The schedule and the policy whose own overrides apply. Without it, the
+   * resolution honours global overrides only, so passing `overrides` alone is
+   * not enough.
    */
-  currentOnCallDutyPolicyId?: string | undefined;
+  overrideContext?: UserOverrideContext | undefined;
   /*
    * The holidays the layer is off on, those of its holiday calendar (#12639):
    * on them nobody in it is on call, as the server pages it.
@@ -232,7 +236,7 @@ export const getLayerPreviewEvents: (
     calendarStartDate: windowStart,
     calendarEndDate: windowEnd,
     overrides: params.overrides,
-    currentOnCallDutyPolicyId: params.currentOnCallDutyPolicyId,
+    ...params.overrideContext,
   }).events;
 
   return { events, now, windowStart, windowEnd };

@@ -88,6 +88,13 @@ export type GlobalOverrideAccess =
 export const GLOBAL_OVERRIDE_LIMITED_REASON: string =
   "Cover arranged in the app applies to every on-call policy in this project, and your permission to add user overrides covers only some of them. Add the override on the policy's own User Overrides page on the web instead.";
 
+/*
+ * The same, for the cover of a shift the server was asked about, schedule
+ * and policies: the Dashboard's words for it.
+ */
+export const SCHEDULE_OVERRIDE_LIMITED_REASON: string =
+  "Your permission to add user overrides covers neither this schedule nor any on-call policy that uses it.";
+
 export const GLOBAL_OVERRIDE_NOT_ALLOWED_REASON: string =
   "You do not have permission to add user overrides in this project, so cover cannot be arranged in the app.";
 

@@ -124,6 +124,7 @@ Arrastra una fila por su asa para moverla. El nuevo orden se guarda al soltarla;
 | **Nombre**      | Sí          | Al menos dos caracteres. El texto de ejemplo sugiere algo como «Investigating».                                                                                                                                                                                    |
 | **Descripción** | No          | Texto libre que explica cuándo está un incidente en este estado.                                                                                                                                                                                                   |
 | **Color**       | Sí          | Ya elegido cuando se abre el formulario: un color que todavía no usa ningún estado de la lista, para que un estado nuevo nunca salga del mismo rojo que el de arriba. Elige otro de la fila de colores con nombre (Rojo, Naranja, Lima, Verde, Verde azulado, Azul, Índigo, Morado, Magenta, Rosa), o usa **Color personalizado** para un color de marca exacto como `#fd625e`. |
+| **Solo para incidentes con estas etiquetas** | No | En **Más campos**, para un estado que has añadido. Con etiquetas, el estado solo se ofrece en los incidentes que tienen alguna de ellas; vacío, en todos los incidentes. Consulta [Limitar un estado a algunos incidentes](#limitar-un-estado-a-algunos-incidentes). |
 
 El color tiñe la etiqueta del estado y el punto delante de su nombre en cada selector de estado: los formularios de declaración y de plantilla, la acción masiva **Cambiar estado**, el menú de estados de la cabecera y las condiciones de reglas y filtros. Todos esos selectores listan los estados en el orden en que los pone esta página.
 
@@ -138,6 +139,29 @@ No puedes definir los tres indicadores desde este formulario: pertenecen a las f
 
 > [!NOTE]
 > En OneUptime Cloud, añadir o cambiar estados y gravedades de incidente requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar los que hayas añadido.
+
+## Limitar un estado a algunos incidentes
+
+Algunos pasos son de un solo tipo de incidente: «Autoridad notificada» significa algo en una filtración de datos y nada en una página lenta. Dale una etiqueta a un estado así y solo se ofrecerá en los incidentes que tengan esa etiqueta.
+
+:::steps
+### Etiquetar los incidentes
+
+Quien declara el incidente puede elegir la etiqueta, o la añade una regla: en **Incidentes → Reglas → Reglas de etiquetas**, una regla puede coincidir con un incidente por su título, su gravedad, sus monitores, las etiquetas de estos o su **Tipo de monitor**. Consulta [Reglas de etiquetas y propietarios](/docs/configuration/label-and-owner-rules).
+
+### Dar la etiqueta al estado
+
+Ve a **Incidentes → Ajustes → Estados y gravedades → Estado del incidente** y edita el estado. En **Más campos**, elige la etiqueta en **Solo para incidentes con estas etiquetas**; si hay varias, a un incidente le basta con una. La lista muestra ahora la columna **Se ofrece en** con las etiquetas de cada estado, o **Todos los incidentes** si un estado no tiene ninguna.
+:::
+
+A un incidente sin la etiqueta ya no se le ofrece el estado: ni en los botones y la barra de progreso de su página, ni en **Cambiar estado** en la lista, ni en su cronología, ni en Slack, Microsoft Teams, Mattermost o la aplicación móvil. Un cambio masivo deja ese incidente como está y dice por qué. Cuando declaras un incidente, **Estado inicial** ofrece el estado en cuanto eliges la etiqueta.
+
+- **Los estados predefinidos son para todos los incidentes.** Reconocer y resolver, a mano o automáticamente, funciona desde cualquier estado.
+- **Un incidente se queda en el estado en que está**, aunque pierda la etiqueta, y avanza desde ahí.
+- **Los filtros siguen mostrando todos los estados**, para que encuentres los incidentes de cualquiera de ellos.
+- **Un episodio se rige por sus propias etiquetas**, que puede añadir una regla de la pestaña **Reglas de episodios**. Sus incidentes cambian con él, tengan las etiquetas que tengan.
+- **Si eliminas la etiqueta**, también desaparece del estado. Un estado que se queda sin etiquetas vuelve a ofrecerse en todos los incidentes.
+- **Las etiquetas deciden qué se ofrece, no qué se permite.** La API, Terraform y los flujos de trabajo pueden llevar un incidente a cualquier estado posterior. En la API, las etiquetas son el campo `onlyForLabels` del estado.
 
 ## El orden es una restricción real, no una preferencia de visualización
 
@@ -223,6 +247,7 @@ Un incidente queda reconocido desde el momento en que pasa a tu estado reconocid
 - **El SLA se marca como respondido**, en el primer movimiento de ese tipo; avanzar luego por estados posteriores conserva esa hora.
 - **El tiempo hasta el reconocimiento corre hasta ese primer movimiento**: el indicador de la **Vista general** del incidente, la métrica **Time to Acknowledge**, una medición que termina cuando **Se reconoce el incidente**, y el MTTA de los resúmenes de Slack y Microsoft Teams. Un incidente que pasó directamente de **Identificado** a **Investigating** quedó reconocido entonces; uno resuelto de inmediato quedó reconocido al resolverse.
 - **Un filtro Reconocido** —en el widget de lista de incidentes de un panel, por ejemplo— muestra los incidentes en tu estado reconocido y en cualquier estado posterior, antes de resolverse.
+- **La lista de incidentes dice quién lo reconoció**, en su columna **Reconocido por** o, donde la lista no tiene sitio para ella, bajo el estado del incidente: quien hizo ese primer movimiento, desde el panel, la aplicación móvil, un aviso, Slack o Microsoft Teams. Una clave de API, un flujo de trabajo o el propio OneUptime aparecen como tales. Un incidente resuelto antes de que nadie lo reconociera nombra a la persona que lo resolvió, o a nadie si no fue una persona, y uno que vuelve a estar abierto no nombra a nadie. El filtro **Reconocido por**, encima de la lista, encuentra los incidentes que reconoció una persona.
 
 Las alertas y los episodios siguen la misma regla, con tus estados de alerta.
 
@@ -269,7 +294,7 @@ El elemento del menú lateral lleva una insignia roja con un contador que usa la
 
 La consecuencia práctica: un estado personalizado que añadas por encima del estado resuelto mantiene los incidentes en esta lista —«Mitigated» no es «terminado»—, y uno que coloques después los saca de ella, como hace el estado resuelto. Las alertas y los episodios siguen la misma regla con sus propios estados, y los contadores del menú lateral, los recordatorios, las páginas de estado y la aplicación móvil la leen todos.
 
-**Todos los proyectos**, en la parte superior de esta lista cuando perteneces a más de un proyecto, la abre para todos los proyectos a los que perteneces a la vez, con el proyecto de cada incidente al lado. La campana de notificaciones y **Incidentes activos** en la paleta de comandos también la abren. Los incidentes de cada proyecto siguen sus propios estados, cada incidente se abre en su propio proyecto y ves lo que podrías ver en ese proyecto: nada de un proyecto donde tu rol no puede leer incidentes, o que exige el inicio de sesión único hasta que inicies sesión con él, y un incidente privado solo si es tuyo o de uno de tus equipos. **No reconocido** reduce la lista a los incidentes que siguen en el estado de creación de su proyecto. La campana cuenta esos, y abre la lista mostrándolos.
+**Todos los proyectos**, en la parte superior de esta lista cuando perteneces a más de un proyecto, la abre para todos los proyectos a los que perteneces a la vez, con el proyecto de cada incidente al lado. La campana de notificaciones y **Incidentes activos** en la paleta de comandos también la abren. Los incidentes de cada proyecto siguen sus propios estados, cada incidente se abre en su propio proyecto y ves lo que podrías ver en ese proyecto: nada de un proyecto donde tu rol no puede leer incidentes, o que exige el inicio de sesión único hasta que inicies sesión con él, y un incidente privado solo si es tuyo o de uno de tus equipos. **No reconocido** reduce la lista a los incidentes que siguen en el estado de creación de su proyecto. **Esperándote** y **Esperando a otros** los separan según quién debe ocuparse de ellos, como hace la campana: consulta [Qué cuenta la campana](/docs/introduction/home#qué-cuenta-la-campana).
 
 ## Avisar a los suscriptores de la página de estado de un cambio de estado
 

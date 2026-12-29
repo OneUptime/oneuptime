@@ -913,6 +913,8 @@ impl PgPlatformStore {
                      JOIN "OnCallDutyPolicyScheduleLayerUser" lu
                        ON lu."userId" = o."overrideUserId"
                       AND lu."projectId" = o."projectId"
+                      AND (o."onCallDutyPolicyScheduleId" IS NULL
+                           OR o."onCallDutyPolicyScheduleId" = lu."onCallDutyPolicyScheduleId")
                       AND lu."deletedAt" IS NULL
                      WHERE o."routeAlertsToUserId" = $1 AND o."projectId" = ANY($2)
                        AND o."deletedAt" IS NULL
@@ -981,7 +983,8 @@ impl PgPlatformStore {
             CalendarFeedKind::ScheduledMaintenanceProject => Vec::new(),
             // `getCandidateScheduleIdsForUser`: the schedules whose layers have the owner,
             // and, unless the feed leaves them out, those whose layers have someone the owner
-            // covers for through an override overlapping the feed's window.
+            // covers for through an override overlapping the feed's window - of one on a schedule,
+            // that schedule alone.
             CalendarFeedKind::OnCallUser => {
                 let Some(user_uuid) = feed.user_id.as_deref().and_then(id_of) else {
                     return Ok(facts);
@@ -1027,6 +1030,8 @@ impl PgPlatformStore {
                              JOIN "OnCallDutyPolicyScheduleLayerUser" lu
                                ON lu."userId" = o."overrideUserId"
                               AND lu."projectId" = o."projectId"
+                              AND (o."onCallDutyPolicyScheduleId" IS NULL
+                                   OR o."onCallDutyPolicyScheduleId" = lu."onCallDutyPolicyScheduleId")
                               AND lu."deletedAt" IS NULL
                              WHERE $4 AND o."routeAlertsToUserId" = $2
                                AND o."projectId" = $1 AND o."deletedAt" IS NULL

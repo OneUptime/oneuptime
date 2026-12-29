@@ -1,4 +1,5 @@
 use super::access::may_change_global;
+use super::scope::USER_OVERRIDE_ONE_SCOPE_REFUSAL;
 use super::*;
 use chrono::TimeZone;
 
@@ -58,6 +59,115 @@ fn only_new_time_can_make_an_overlap() {
     assert!(adds_time(saved, (at(10, 0, 0), at(13, 0, 0))));
     assert!(adds_time(saved, (at(13, 0, 0), at(14, 0, 0))));
     assert!(!adds_time(saved, (at(14, 0, 0), at(13, 0, 0))));
+}
+
+/// A row of the table, as `json` is one.
+fn row(json: Value) -> PgRow {
+    json.as_object().cloned().unwrap_or_default()
+}
+
+const SCHEDULE: &str = "66666666-6666-4666-8666-66666666666a";
+const POLICY: &str = "44444444-4444-4444-8444-44444444444a";
+
+#[test]
+fn an_override_is_on_a_schedule_on_a_policy_or_everywhere() -> Result<(), DbError> {
+    let on_schedule = Scope::Schedule(SCHEDULE.to_string());
+    let on_policy = Scope::Policy(POLICY.to_string());
+    let reference = |id: &str| json!({ "_id": id });
+    for (written, scope) in [
+        (
+            json!({ "onCallDutyPolicyScheduleId": SCHEDULE.to_uppercase() }),
+            &on_schedule,
+        ),
+        (
+            json!({ "onCallDutyPolicySchedule": reference(SCHEDULE) }),
+            &on_schedule,
+        ),
+        (
+            json!({ "onCallDutyPolicyScheduleId": SCHEDULE, "onCallDutyPolicyId": null }),
+            &on_schedule,
+        ),
+        (json!({ "onCallDutyPolicyId": POLICY }), &on_policy),
+        (
+            json!({ "onCallDutyPolicy": reference(POLICY), "onCallDutyPolicyScheduleId": null }),
+            &on_policy,
+        ),
+        (
+            json!({ "onCallDutyPolicyId": null, "onCallDutyPolicyScheduleId": null }),
+            &Scope::Global,
+        ),
+        (json!({}), &Scope::Global),
+    ] {
+        assert_eq!(&scope_of_write(&row(written.clone()))?, scope, "{written}");
+    }
+    // Under any name of the two, both is refused.
+    for (schedule, policy) in [
+        ("onCallDutyPolicyScheduleId", "onCallDutyPolicyId"),
+        ("onCallDutyPolicyScheduleId", "onCallDutyPolicy"),
+        ("onCallDutyPolicySchedule", "onCallDutyPolicyId"),
+        ("onCallDutyPolicySchedule", "onCallDutyPolicy"),
+    ] {
+        let both = row(json!({ schedule: SCHEDULE, policy: POLICY }));
+        let refusal = scope_of_write(&both).err().map(|error| error.to_string());
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|said| said.contains(USER_OVERRIDE_ONE_SCOPE_REFUSAL)),
+            "{schedule} and {policy}: {refusal:?}"
+        );
+    }
+
+    // What each names itself by in a row, and what is read back of it.
+    for scope in [&on_schedule, &on_policy, &Scope::Global] {
+        let mut saved = row(json!({ "onCallDutyPolicyId": null }));
+        if let Some((column, id)) = scope.columns() {
+            saved.insert(column.to_string(), json!(id));
+        }
+        assert_eq!(&Scope::of_row(&saved), scope);
+        assert_eq!(is_any_global(&[saved]), *scope == Scope::Global);
+    }
+    assert_eq!(on_schedule.schedule_id(), Some(SCHEDULE));
+    assert_eq!(on_schedule.policy_id(), None);
+    assert_eq!(on_policy.policy_id(), Some(POLICY));
+    assert_eq!(on_policy.schedule_id(), None);
+    assert!(!is_any_global(&[]));
+    assert!(is_any_global(&[
+        row(json!({ "onCallDutyPolicyScheduleId": SCHEDULE })),
+        row(json!({})),
+    ]));
+    Ok(())
+}
+
+#[test]
+fn a_feed_names_the_schedule_an_override_is_on_or_else_the_policy() {
+    let person = md(&["Ada"], &[]);
+    let rest = md(&["What changed."], &[]);
+    let mut policy = ToldPolicy {
+        policy_id: POLICY.to_string(),
+        name: "Payments".to_string(),
+        link: "https://oneuptime.example.com/policy".to_string(),
+        schedule: None,
+        overridden_schedules: Vec::new(),
+    };
+    let said = |policy: &ToldPolicy| feed_sentence("Changed **", &person, policy, rest.clone());
+    assert_eq!(
+        said(&policy).as_str(),
+        "Changed **Ada** for the [On-Call Policy Payments](https://oneuptime.example.com/policy). What changed."
+    );
+    policy.overridden_schedules = vec!["Night".to_string(), "Secondary".to_string()];
+    assert_eq!(
+        said(&policy).as_str(),
+        "Changed **Ada** for the [On-Call Policy Payments](https://oneuptime.example.com/policy). What changed. Their shifts on **Night, Secondary** follow the override on the schedule."
+    );
+    policy.overridden_schedules.clear();
+    policy.schedule = Some((
+        "Secondary".to_string(),
+        "https://oneuptime.example.com/schedule".to_string(),
+    ));
+    assert_eq!(
+        said(&policy).as_str(),
+        "Changed **Ada** for the [On-Call Schedule Secondary](https://oneuptime.example.com/schedule). What changed."
+    );
 }
 
 #[test]

@@ -1683,4 +1683,36 @@ describe("ValueFormatter", () => {
       }
     });
   });
+
+  describe("getShownDecimals", () => {
+    test("a number rounded to them is the number formatValue writes", () => {
+      for (const value of [
+        0, 1, 1.234, 9.996, 9.994, 10.04, 10.06, 99.94, 99.96, 100.4, 100.6,
+        999, 0.5, 0.999, 0.0149, 0.00012345, -1.239, -12.36, -0.0678,
+      ]) {
+        const factor: number = Math.pow(
+          10,
+          ValueFormatter.getShownDecimals(value, false),
+        );
+
+        expect(Math.round(value * factor) / factor).toBeCloseTo(
+          Number(ValueFormatter.formatValue(value, "")),
+          10,
+        );
+      }
+    });
+
+    test("a percentage keeps two, however large it is", () => {
+      for (const value of [0, 0.123, 7.129, 79.996, 100, 436.641]) {
+        const factor: number = Math.pow(
+          10,
+          ValueFormatter.getShownDecimals(value, true),
+        );
+
+        expect(`${(Math.round(value * factor) / factor).toFixed(2)}%`).toBe(
+          ValueFormatter.formatValue(value, "%"),
+        );
+      }
+    });
+  });
 });

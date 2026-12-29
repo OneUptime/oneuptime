@@ -650,7 +650,7 @@ describe("the category select", () => {
     },
   );
 
-  test("Jira's seventeen come in two parts, its incident and its alert templates", () => {
+  test("Jira's nineteen come in three parts: its incident templates, its alert ones, and those for action items", () => {
     renderPicker();
     showView(WorkflowTemplateCategory.Jira);
 
@@ -661,8 +661,8 @@ describe("the category select", () => {
       groups.map((group: HTMLElement): string => {
         return group.getAttribute("aria-label") || "";
       }),
-    ).toEqual(["Incidents", "Alerts"]);
-    expect(listedIds()).toHaveLength(17);
+    ).toEqual(["Incidents", "Alerts", "Action Items"]);
+    expect(listedIds()).toHaveLength(19);
 
     for (const group of groups) {
       const part: string = group.getAttribute("aria-label") || "";
@@ -1620,7 +1620,7 @@ describe("the keyboard, in the list", () => {
     );
   });
 
-  test("the arrows walk across Jira's two parts as one list", () => {
+  test("the arrows walk across Jira's parts as one list", () => {
     renderPicker();
     showView(WorkflowTemplateCategory.Jira);
 

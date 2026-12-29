@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import React from "react";
+import React, { ReactElement } from "react";
 import Table, {
   TABLE_SETTLING_STYLE,
 } from "../../../../UI/Components/Table/Table";
@@ -161,11 +161,17 @@ const fakeBrowser: (rules: { areRowsDrawn: boolean }) => Browser = (rules: {
   };
 };
 
-const drawTable: () => void = (): void => {
-  render(
+const TableUnderTest: (props: {
+  data?: Array<Row> | undefined;
+  isLoading?: boolean | undefined;
+}) => ReactElement = (props: {
+  data?: Array<Row> | undefined;
+  isLoading?: boolean | undefined;
+}): ReactElement => {
+  return (
     <Table<Row>
       id="services-table"
-      data={ROWS}
+      data={props.data || ROWS}
       columns={COLUMNS}
       singularLabel="Service"
       pluralLabel="Services"
@@ -173,13 +179,17 @@ const drawTable: () => void = (): void => {
       totalItemsCount={ROWS.length}
       itemsOnPage={10}
       error=""
-      isLoading={false}
+      isLoading={Boolean(props.isLoading)}
       onNavigateToPage={(): void => {}}
       sortOrder={SortOrder.Ascending}
       sortBy={null}
       onSortChanged={(): void => {}}
-    />,
+    />
   );
+};
+
+const drawTable: () => void = (): void => {
+  render(<TableUnderTest />);
 };
 
 const content: () => HTMLElement = (): HTMLElement => {
@@ -245,6 +255,58 @@ describe("a table's rows drawn before the page has their rules", () => {
 
     expect(content()).not.toHaveAttribute(TABLE_SETTLING_ATTRIBUTE);
     expect(content().getAttribute("style") || "").toBe("");
+  });
+});
+
+/*
+ * A first visit to a list one column too wide for its card: the incidents
+ * list on a 1280px screen beside the side menu, once it said who
+ * acknowledged each one. Its placeholders were held back as rows are, until
+ * the page's fonts were in, and the card stayed blank meanwhile.
+ */
+describe("the placeholders of a first page", () => {
+  test("are shown while the table is measured, and the rows that take their place are held back", () => {
+    const browser: Browser = fakeBrowser({ areRowsDrawn: true });
+    const fonts: { status: string; ready: Promise<void> } = {
+      status: "loading",
+      ready: new Promise<void>((): void => {}),
+    };
+
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: fonts,
+    });
+    jest
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element): DOMRect {
+        const width: number =
+          this.getAttribute("data-testid") === "table-scroll"
+            ? 936
+            : this.tagName === "TABLE"
+              ? 1077
+              : 0;
+
+        return { width: width, height: 40 } as DOMRect;
+      });
+
+    try {
+      const { rerender } = render(
+        <TableUnderTest data={[]} isLoading={true} />,
+      );
+
+      expect(screen.getByTestId("table-skeleton-loader")).toBeInTheDocument();
+      expect(content()).not.toHaveAttribute(TABLE_SETTLING_ATTRIBUTE);
+      expect(content().getAttribute("style") || "").toBe("");
+
+      rerender(<TableUnderTest />);
+
+      expect(screen.getByText("Checkout API")).toBeInTheDocument();
+      expect(content()).toHaveAttribute(TABLE_SETTLING_ATTRIBUTE, "true");
+      expect(content().style.opacity).toBe("0");
+    } finally {
+      delete (document as unknown as { fonts?: unknown }).fonts;
+      browser.restore();
+    }
   });
 });
 

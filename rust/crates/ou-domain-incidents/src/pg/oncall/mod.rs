@@ -515,8 +515,9 @@ impl PgOnCallStore {
         let sql = format!(
             r#"SELECT jsonb_build_object('id', o."_id", 'projectId', o."projectId",
                    'overrideUserId', o."overrideUserId", 'routeAlertsToUserId', o."routeAlertsToUserId",
-                   'onCallDutyPolicyId', o."onCallDutyPolicyId", 'startsAt', o."startsAt",
-                   'endsAt', o."endsAt")
+                   'onCallDutyPolicyId', o."onCallDutyPolicyId",
+                   'onCallDutyPolicyScheduleId', o."onCallDutyPolicyScheduleId",
+                   'startsAt', o."startsAt", 'endsAt', o."endsAt")
                FROM "OnCallDutyPolicyUserOverride" o WHERE {filter} AND o."deletedAt" IS NULL
                ORDER BY o."startsAt", o."createdAt", o."_id""#
         );
@@ -530,6 +531,7 @@ impl PgOnCallStore {
                     override_user_id: row.override_user_id,
                     route_alerts_to_user_id: row.route_alerts_to_user_id,
                     on_call_duty_policy_id: row.on_call_duty_policy_id,
+                    on_call_duty_policy_schedule_id: row.on_call_duty_policy_schedule_id,
                     starts_at: row.starts_at,
                     ends_at: row.ends_at,
                 },

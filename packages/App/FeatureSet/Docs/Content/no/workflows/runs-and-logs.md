@@ -5,6 +5,7 @@ Hver gang en arbeidsflyt kjører, lagrer OneUptime en oversikt over hva som skje
 :::cards
 - [Status for en kjøring](#status-for-en-kjøring): Hva Planlagt, Venter, Utført og de andre statusene betyr.
 - [Les en kjøring](#les-en-kjøring): Følg veien en kjøring tok, blokk for blokk.
+- [Få vite når en arbeidsflyt feiler](#få-vite-når-en-arbeidsflyt-feiler): Eierne får vite det én gang, og én gang til når den virker igjen.
 - [Feilsøking](#feilsøking): En arbeidsflyt som ikke kjørte, en blokk som aldri kjørte, en verdi som kom tom frem.
 :::
 
@@ -110,6 +111,16 @@ De samme to nedlastingene finnes i menyen **⋯** for hver kjøring i begge list
 Filene får navn etter arbeidsflyten, kjøringen og når den startet, i UTC, slik at en mappe med dem sorteres etter arbeidsflyt og deretter tid: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 En nedlasting inneholder ingenting du ikke allerede kunne lese i kjøringen. Hemmeligheter og felt som en blokk merker som sensitive, skjules når kjøringen registreres, så de er skjult i filen også, og alle som kan åpne en kjøring, kan laste den ned.
+
+## Få vite når en arbeidsflyt feiler
+
+Når en arbeidsflyt begynner å feile, får eierne en e-post med årsaken og en lenke til kjøringene. De får vite det én gang, ikke for hver kjøring som feiler, og én gang til når den virker igjen: en kjøring har gått bra, og ingen har feilet på en time. En arbeidsflyt uten eiere varsler Prosjekteierne. Vil du få vite det på en annen kanal, eller ikke i det hele tatt, endrer du **Arbeidsflyt feiler** i [varslingsinnstillingene](/docs/notifications/notification-settings) dine.
+
+Så lenge den feiler, viser arbeidsflyten **Feiler** ved siden av **Aktivert** i **Arbeidsflyter**, og dens egen side sier siden når.
+
+En kjøring som noen har startet for hånd, også en testkjøring, sier ikke fra til noen om at den feilet: den som startet den, ser det.
+
+På din egen installasjon kan OneUptimes egne målinger si hvilken arbeidsflyt som feilet, for et varsel utenfor OneUptime: se [Innstillingene](/docs/self-hosted/monitor-oneuptime#innstillingene).
 
 ## Feilsøking
 

@@ -11,7 +11,8 @@
  *
  *   - it boots: every module of its import graph loaded, the migrations ran,
  *     and /status/ready answers (database, cache and ClickHouse reached),
- *     in a container whose root file system is read-only;
+ *     in a container with a read-only root file system, no capability and no
+ *     way to gain one;
  *   - it reads its key from a file only its user may read, set up as the
  *     hardening guide says (#17341);
  *   - each frontend's page and its bundle (Accounts, Dashboard, Admin
@@ -391,8 +392,10 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         "  app:",
         "    ports:",
         `      - "127.0.0.1:${appPort}:3002"`,
-        // As a hardened install runs it (#17341).
+        // As a hardened install (#17341) and the Helm chart (#17125) run it.
         "    read_only: true",
+        "    cap_drop: [ALL]",
+        '    security_opt: ["no-new-privileges:true"]',
         "    secrets:",
         "      - encryption_secret",
         "secrets:",

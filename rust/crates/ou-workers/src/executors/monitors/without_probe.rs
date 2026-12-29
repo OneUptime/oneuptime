@@ -182,8 +182,9 @@ fn message(
     recipient: &Recipient,
 ) -> SendUserNotificationRequest {
     let monitors = &recipient.monitors;
+    // Every monitor there, whatever filters its reader left on the list (`RememberedFilters.ts`).
     let list_link = format!(
-        "{}/dashboard/{project_id}/monitors/probe-disabled",
+        "{}/dashboard/{project_id}/monitors/probe-disabled?filters=none",
         deps.public_base_url()
     );
     // Where there is room for one link only, a single monitor's own page says more.

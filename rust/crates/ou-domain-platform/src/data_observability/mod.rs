@@ -32,7 +32,8 @@
 //!
 //! And what the product's pages ask of its databases, over HTTP: [`store_routes`] serves the
 //! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
-//! needs someone ([`attention`]), within what the caller may read ([`read_scope`]).
+//! needs someone ([`attention`]) but for what people dismissed ([`issue_dismissals`]), within what
+//! the caller may read ([`read_scope`]).
 
 pub mod record_monitor;
 
@@ -63,6 +64,7 @@ pub mod dataverse_tables;
 pub mod engines;
 pub mod event_monitor;
 pub mod failing_rows;
+pub mod issue_dismissals;
 pub mod js;
 pub mod lineage;
 pub mod metric_rows;

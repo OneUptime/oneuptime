@@ -1,0 +1,65 @@
+# OneUptime's own metrics of workflow runs name the workflow only when the
+# operator turns openTelemetryExporter.workflowAttributes on: they then hold
+# the names of the workflows of every project on the server. The workers run
+# the workflows, and the app pods do where no worker is enabled, so both get
+# it.
+suite: telemetry workflow attributes
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: leaves the names out by default
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
+          any: true
+
+  - it: names the workflows on the app pods when turned on
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.workflowAttributes: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
+            value: "true"
+
+  - it: names the workflows on the worker pods, which run them
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      openTelemetryExporter.workflowAttributes: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
+            value: "true"
+
+  - it: rejects a value that is not true or false
+    templates:
+      - templates/app.yaml
+    set:
+      openTelemetryExporter.workflowAttributes: "yes please"
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/openTelemetryExporter/workflowAttributes': got string, want boolean

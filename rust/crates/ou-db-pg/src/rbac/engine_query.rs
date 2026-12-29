@@ -960,19 +960,32 @@ impl RbacEngine {
         });
         if let Some((parent_rule, parent_table)) = parent {
             self.check_parent_read(table, parent_table, props, op, held)?;
-            let parent_preds = self.build_record_scope_predicates(
-                parent_table,
-                props,
-                DatabaseRequestType::Read,
-                held,
-            )?;
-            predicates.extend(parent_condition(table, &parent_rule, parent_preds));
+            let read = DatabaseRequestType::Read;
+            // The rows on the record of another kind, which they are read through instead.
+            let other = other_parent_rule(table)
+                .and_then(|rule| find_table(&rule.parent_table).map(|kind| (rule, kind)));
+            let or_on_other = |on_parent, narrowed: &dyn Fn(&PgTableDescriptor) -> _| match &other {
+                Some((rule, kind)) => {
+                    let of_other = reads_some_of(kind, held).then(|| narrowed(kind));
+                    on_either_parent(rule, on_parent, of_other)
+                }
+                None => on_parent,
+            };
+            let parent_preds =
+                self.build_record_scope_predicates(parent_table, props, read, held)?;
+            predicates.extend(or_on_other(
+                parent_condition(table, &parent_rule, parent_preds),
+                &|kind| Self::own_record_scope_predicates(kind, props, read, held),
+            ));
             // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
             // the caller may update - their update grants on the parent's table limited to
             // labels or to owned records, and their blocks with labels on updating it.
             if op == DatabaseRequestType::Update {
                 let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
-                predicates.extend(parent_condition(table, &parent_rule, update_preds));
+                predicates.extend(or_on_other(
+                    parent_condition(table, &parent_rule, update_preds),
+                    &|kind| Self::own_record_scope_predicates(kind, props, op, held),
+                ));
             }
         }
 
@@ -1167,6 +1180,7 @@ impl RbacEngine {
                     positive_branches.push(owned_records_condition(
                         table,
                         props,
+                        op,
                         user_uuid,
                         grant_team_ids.into_iter().collect(),
                     ));

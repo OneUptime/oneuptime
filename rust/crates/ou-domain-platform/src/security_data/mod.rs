@@ -360,6 +360,10 @@ fn playbook_and_block_routes() -> Router<Arc<PlatformDomainState>> {
             post(security_connections::post_test),
         )
         .route(
+            "/security-event-connection/aws-role-setup",
+            get(security_connections::get_aws_role_setup),
+        )
+        .route(
             "/security-event-connection/field-choices",
             post(security_connections::post_field_choices),
         )

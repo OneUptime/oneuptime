@@ -4,8 +4,15 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { BELL_KINDS } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ProductUsage } from "Common/Types/Product/ProductUsage";
+import {
+  getEmptyProjectProductsAnswer,
+  toProjectProductsAnswerJSON,
+} from "Common/Types/Product/ProjectProductsAnswer";
 import TopSection from "Common/UI/Components/TopSection/TopSection";
 import API from "Common/UI/Utils/API/API";
 import GlobalConfigUtil from "Common/UI/Utils/GlobalConfig";
@@ -21,17 +28,32 @@ import DashboardHeader from "../../App/FeatureSet/Dashboard/src/Components/Heade
 import HowOneUptimeWorksDialog from "../../App/FeatureSet/Dashboard/src/Components/Home/HowOneUptimeWorksDialog";
 import DashboardNavbar from "../../App/FeatureSet/Dashboard/src/Components/NavBar/NavBar";
 import EventName from "../../App/FeatureSet/Dashboard/src/Utils/EventName";
+import {
+  ActiveIncidentsFixture,
+  answerActiveIncidentsCount,
+  answerActiveIncidentsList,
+  installActiveIncidentsFixture,
+  isActiveIncidentsPath,
+} from "./ActiveIncidentsFixture";
 
 /*
  * ?header=true: the top of every Dashboard page - the production header
  * (Components/Header/Header) and nav bar (Components/NavBar/NavBar), stacked
  * in Common's TopSection as the Dashboard's MasterPage stacks them - in a
- * project named "Acme Commerce Production" with 2 active incidents and 3
- * active alerts. The page's reading language is ?lang= (en, de, ar or fa:
+ * project named "Acme Commerce Production" with 2 incidents and 3 alerts
+ * nobody has acknowledged. The page's reading language is ?lang= (en, de, fr, ar or fa:
  * the Arabic and Persian pages read right to left) and ?theme=dark draws it
  * dark, with the
  * Dashboard's own fonts, tailwind.config and Theme.css (server.js).
  * ?projects=many lists six more projects in the picker (MORE_PROJECTS).
+ * ?bell= says whose the work nobody has acknowledged is, for the bell
+ * (BELL_STATES, HeaderBell.spec.ts); without it the server counts it all and
+ * does not say whose it is, as one with no way to tell answers. With it, the
+ * address a line about incidents opens draws the list
+ * (ActiveIncidentsFixture.js).
+ * ?duty=on has the person on duty for two on-call policies, one of them by
+ * name and by a schedule (ON_DUTY, OnDutyPill.spec.ts); without it nobody is
+ * on call.
  * ?palette=true mounts the Dashboard's Search (Cmd/Ctrl+K) beside them, as
  * App.tsx does, so the header's Search, the phone menu's and the keys open
  * it (PaletteOnPhonesAndDesktops.spec.ts): its Glossary, its docs search
@@ -44,6 +66,9 @@ import EventName from "../../App/FeatureSet/Dashboard/src/Utils/EventName";
  * search's answer until the spec gives it
  * (window.__answerHeldMemberSearches), as a slow server would, so what
  * Search does while it still searches is looked at for as long as needed.
+ *
+ * ?records=true draws a record's own page under the header, to scroll past
+ * its title (RecordPageFixture.js, RecordNameInTopBar.spec.ts).
  *
  * The header's reads are answered here, with nothing sent: the counts, the
  * current on-call lookup, whether the signed-in person (Morgan Lee) has
@@ -64,8 +89,8 @@ const query = new URLSearchParams(window.location.search);
 
 export const isHeaderMode = query.get("header") === "true";
 
-// The languages the header is drawn in here: one long, two right to left.
-const HEADER_LANGUAGES = ["en", "de", "ar", "fa"];
+// The languages the header is drawn in here: two long, two right to left.
+const HEADER_LANGUAGES = ["en", "de", "fr", "ar", "fa"];
 
 export const headerLanguage =
   isHeaderMode && HEADER_LANGUAGES.includes(query.get("lang"))
@@ -87,6 +112,101 @@ export const MORE_PROJECTS = [
 ];
 
 const listsMoreProjects = isHeaderMode && query.get("projects") === "many";
+
+/*
+ * ?bell=: what POST /dashboard/header-counts answers about the work nobody
+ * has acknowledged. For each kind, how many in all, how many of them wait
+ * for others alone and how many have no owner; and what else the project
+ * counts.
+ */
+const BELL_STATES = {
+  // Some of it the reader's own, or nobody's; some of it others'.
+  yours: {
+    incidents: [5, 2, 1],
+    alerts: [4, 3, 0],
+    alertEpisodes: [1, 1, 0],
+    unresolvedExceptionsCount: 7,
+  },
+  // Every bit of it others'.
+  others: { incidents: [2, 2, 0], alerts: [3, 3, 0] },
+  // Everything acknowledged.
+  quiet: {},
+  // An alert storm: more than the bell has room to write.
+  storm: { alerts: [1240, 0, 1240] },
+};
+
+const bellState = isHeaderMode ? BELL_STATES[query.get("bell")] : undefined;
+
+/*
+ * ?duty=on: the on-call lookup's answer for someone two policies would page
+ * now. One of them pages them twice over, by name and by a schedule.
+ */
+const isOnDuty = isHeaderMode && query.get("duty") === "on";
+
+const NOBODY_ON_DUTY = {
+  escalationRulesByUser: [],
+  escalationRulesByTeam: [],
+  escalationRulesBySchedule: [],
+};
+
+function escalationRule(id, policy) {
+  return {
+    _id: `00000000-0000-4000-8000-0000000000${id}`,
+    projectId: PROJECT_ID,
+    onCallDutyPolicy: policy,
+  };
+}
+
+const PAYMENTS_POLICY = {
+  _id: "00000000-0000-4000-8000-0000000000a1",
+  name: "Payments primary",
+};
+
+const WEB_POLICY = {
+  _id: "00000000-0000-4000-8000-0000000000a2",
+  name: "Web and API",
+};
+
+const ON_DUTY = {
+  escalationRulesByUser: [escalationRule("b1", PAYMENTS_POLICY)],
+  escalationRulesByTeam: [escalationRule("b2", WEB_POLICY)],
+  escalationRulesBySchedule: [escalationRule("b3", PAYMENTS_POLICY)],
+};
+
+// The header's counts, as the server words them.
+function headerCounts() {
+  const nothing = {
+    incidentsCount: 0,
+    alertsCount: 0,
+    alertEpisodesCount: 0,
+    incidentEpisodesCount: 0,
+    invitationsCount: 0,
+    securityCasesCount: 0,
+    securityApprovalsCount: 0,
+    dataSecurityIssuesCount: 0,
+    dataObservabilityIssuesCount: 0,
+    unresolvedExceptionsCount: 0,
+    aiInsightsCount: 0,
+  };
+
+  if (!bellState) {
+    return { ...nothing, incidentsCount: 2, alertsCount: 3 };
+  }
+
+  const answer = { ...nothing };
+
+  for (const kind of BELL_KINDS) {
+    const [all, forOthers, withoutOwner] = bellState[kind] || [0, 0, 0];
+    answer[`${kind}Count`] = all;
+    answer[`${kind}ForOthersCount`] = forOthers;
+    answer[`${kind}WithoutOwnerCount`] = withoutOwner;
+  }
+
+  return {
+    ...answer,
+    unresolvedExceptionsCount: bellState.unresolvedExceptionsCount || 0,
+  };
+}
 
 // ?palette=true: the Dashboard's Search, mounted beside the header.
 export const mountsPalette = isHeaderMode && query.get("palette") === "true";
@@ -264,7 +384,7 @@ function installPaletteFixture(counted) {
   return { heldMemberAnswers };
 }
 
-function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
+export function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
   const project = new Project();
   project.id = new ObjectID(id);
   project.name = name;
@@ -320,8 +440,18 @@ export function installHeaderFixture() {
   ModelAPI.getCommonHeaders = () => {
     return { tenantid: PROJECT_ID };
   };
+  if (bellState) {
+    installActiveIncidentsFixture();
+  }
+
   ModelAPI.count = async (options) => {
     counted.requests.push(`count ${options.modelType.name}`);
+
+    const activeIncidents = answerActiveIncidentsCount(options);
+
+    if (activeIncidents !== null) {
+      return activeIncidents;
+    }
 
     if (options.modelType === Incident) {
       return 2;
@@ -336,30 +466,21 @@ export function installHeaderFixture() {
   // The incident and alert states the counts are read by: none needed here.
   ModelAPI.getList = async (options) => {
     counted.requests.push(`list ${options.modelType.name}`);
-    return { data: [], count: 0, skip: 0, limit: 0 };
+    return (
+      answerActiveIncidentsList(options) || {
+        data: [],
+        count: 0,
+        skip: 0,
+        limit: 0,
+      }
+    );
   };
   API.post = async (options) => {
     const url = options.url.toString();
     counted.requests.push(`POST ${url}`);
 
     if (url.endsWith("/dashboard/header-counts")) {
-      return new HTTPResponse(
-        200,
-        {
-          incidentsCount: 2,
-          alertsCount: 3,
-          alertEpisodesCount: 0,
-          incidentEpisodesCount: 0,
-          invitationsCount: 0,
-          securityCasesCount: 0,
-          securityApprovalsCount: 0,
-          dataSecurityIssuesCount: 0,
-          dataObservabilityIssuesCount: 0,
-          unresolvedExceptionsCount: 0,
-          aiInsightsCount: 0,
-        },
-        {},
-      );
+      return new HTTPResponse(200, headerCounts(), {});
     }
 
     if (mountsPalette && url.endsWith("/team-member/search-members")) {
@@ -400,6 +521,21 @@ export function installHeaderFixture() {
   API.get = async (options) => {
     counted.requests.push(`GET ${options.url.toString()}`);
 
+    // ?bell=: the project uses the products whose open work the bell counts.
+    if (bellState && options.url.toString().endsWith("/project-products")) {
+      const usage = bellState.unresolvedExceptionsCount
+        ? { [ProductKey.Exceptions]: ProductUsage.InUse }
+        : {};
+      return new HTTPResponse(
+        200,
+        toProjectProductsAnswerJSON({
+          ...getEmptyProjectProductsAnswer(),
+          usage: usage,
+        }),
+        {},
+      );
+    }
+
     /*
      * Whether the person can be reached when they are paged (GET
      * /on-call-readiness/user/:userId), which the bell reads: they are on
@@ -427,16 +563,8 @@ export function installHeaderFixture() {
       );
     }
 
-    // The current on-call lookup: nobody is on call.
-    return new HTTPResponse(
-      200,
-      {
-        escalationRulesByUser: [],
-        escalationRulesByTeam: [],
-        escalationRulesBySchedule: [],
-      },
-      {},
-    );
+    // The current on-call lookup.
+    return new HTTPResponse(200, isOnDuty ? ON_DUTY : NOBODY_ON_DUTY, {});
   };
   GlobalConfigUtil.fetchVars = async () => {
     return { disableUserProjectCreation: false };
@@ -504,6 +632,11 @@ export function HeaderFixture(props) {
         >
           {props.search || ""}
         </p>
+        {bellState && isActiveIncidentsPath(props.pathname) ? (
+          <ActiveIncidentsFixture />
+        ) : (
+          <></>
+        )}
       </main>
     </div>
   );

@@ -1,33 +1,61 @@
 import MonitorElement from "../../Components/Monitor/Monitor";
 import ProjectElement from "../../Components/Project/Project";
+import { ActiveRecordsView } from "../../Components/ActiveRecords/ActiveRecords";
+import { getProjectFilter } from "../../Components/ActiveRecords/ProjectFilter";
+import useActiveRecordsViews, {
+  ActiveRecordsPageCopy,
+  ActiveRecordsViews,
+} from "../../Components/ActiveRecords/useActiveRecordsViews";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { CrossProjectPageProps } from "../../Types/CrossProjectPageProps";
 import { getLiveProjectObjectIds } from "../../Utils/LiveProjects";
 import Route from "Common/Types/API/Route";
 import { Black } from "Common/Types/BrandColors";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { BellKind } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import ModelAPI, {
-  ListResult,
-  RequestOptions,
-} from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { APP_API_URL } from "Common/UI/Config";
-import URL from "Common/Types/API/URL";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Alert from "Common/Models/DatabaseModels/Alert";
-import Project from "Common/Models/DatabaseModels/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+
+const COPY: ActiveRecordsPageCopy = {
+  [ActiveRecordsView.All]: {
+    description:
+      "Alerts that are not resolved yet, from every project you belong to. Open one to see what set it off and who is on it.",
+    emptyState: {
+      isAllClear: true,
+      title: "No active alerts",
+      description: "Nice work! Every alert is resolved.",
+    },
+  },
+  [ActiveRecordsView.NotAcknowledged]: {
+    description:
+      "Alerts nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+    emptyState: {
+      isAllClear: true,
+      title: "No alerts to acknowledge",
+      description: "Every active alert has someone on it.",
+    },
+  },
+};
+
+const TABLE_ID: string = "active-alerts-table";
 
 const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
   props: CrossProjectPageProps,
 ): ReactElement => {
+  const views: ActiveRecordsViews<Alert> = useActiveRecordsViews<Alert>({
+    kind: BellKind.Alerts,
+    modelType: Alert,
+    tableId: TABLE_ID,
+    copy: COPY,
+  });
+
   return (
     <Page
       title={"Active Alerts"}
@@ -47,32 +75,21 @@ const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
       <ModelTable<Alert>
         modelType={Alert}
         name="Active Alerts"
-        id="active-alerts-table"
-        userPreferencesKey="active-alerts-table"
+        id={TABLE_ID}
+        userPreferencesKey={TABLE_ID}
         saveFilterProps={{
-          tableId: "active-alerts-table",
+          tableId: TABLE_ID,
         }}
         isDeleteable={false}
-        query={{
-          currentAlertState: {
-            /*
-             * In the state new ones start in - not "the state numbered
-             * 1": states are dragged into any order, and the first one
-             * need not be where new ones start.
-             */
-            isCreatedState: true,
-          },
-        }}
-        fetchRequestOptions={
-          {
-            isMultiTenantRequest: true,
-          } as RequestOptions
-        }
+        query={views.query}
+        fetchRequestOptions={views.requestOptions}
         /*
          * The alerts of every project are listed, so a change in any of
          * them reads the page again - not only one in the open project.
          */
         liveProjectIds={getLiveProjectObjectIds(props.projects)}
+        onFetchSuccess={views.readCounts}
+        topContent={views.buttons}
         selectMoreFields={{
           projectId: true,
           alertNumberWithPrefix: true,
@@ -84,14 +101,9 @@ const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
         showViewIdButton={true}
         cardProps={{
           title: "Active Alerts",
-          description:
-            "Alerts nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+          description: views.description,
         }}
-        emptyState={{
-          isAllClear: true,
-          title: "No active alerts",
-          description: "Nice work! Every alert is resolved.",
-        }}
+        emptyState={views.emptyState}
         singularName="Active Alert"
         pluralName="Active Alerts"
         onViewPage={(item: Alert): Promise<Route> => {
@@ -104,51 +116,7 @@ const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
           );
         }}
         filters={[
-          {
-            field: {
-              projectId: true,
-            },
-            title: "Project",
-            type: FieldType.EntityArray,
-            filterEntityType: Project,
-            filterDropdownField: {
-              label: "name",
-              value: "_id",
-            },
-            fetchFilterDropdownOptions: async (): Promise<
-              Array<DropdownOption>
-            > => {
-              const projects: ListResult<Project> =
-                await ModelAPI.getList<Project>({
-                  modelType: Project,
-                  query: {},
-                  limit: 100,
-                  skip: 0,
-                  select: {
-                    name: true,
-                    _id: true,
-                  },
-                  sort: {
-                    name: SortOrder.Ascending,
-                  },
-                  requestOptions: {
-                    isMultiTenantRequest: true,
-                    overrideRequestUrl: URL.fromString(
-                      APP_API_URL.toString(),
-                    ).addRoute("/project/list-user-projects"),
-                  },
-                });
-
-              return projects.data.map((project: Project): DropdownOption => {
-                return {
-                  label: project.name || "",
-                  value: project._id || "",
-                  // A project's name is its owner's, drawn as written.
-                  isUserContent: true,
-                };
-              });
-            },
-          },
+          getProjectFilter<Alert>(),
           {
             field: {
               alertNumber: true,

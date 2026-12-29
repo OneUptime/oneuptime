@@ -14,6 +14,7 @@ import {
 } from "../../Utils/ListUrlStateKeys";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
+import { RememberedList } from "Common/UI/Utils/RememberedFilters";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
 import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
@@ -45,13 +46,25 @@ import ServiceLevelObjectiveOwnerUser from "Common/Models/DatabaseModels/Service
  * filtered.
  *
  * Kept in the address as every list's chips are ("home-facets"), so a
- * filtered Home can be bookmarked and shared, and Back returns to it. Home
- * opens on the whole project otherwise: a filter nobody remembers setting
- * must never hide an incident.
+ * filtered Home can be bookmarked and shared, and Back returns to it - and
+ * remembered, so that Home opens for a team's responder as they left it
+ * (#16266). A filter set another day must never hide an incident unseen:
+ * the chip stands right above what it narrows, Home's words say that it is
+ * filtered, and the bell counts what waits for the reader whatever Home
+ * leaves out.
  */
 
 // Where Home keeps its chips in its address: "home-facets".
 export const HOME_URL_STATE_KEY: string = "home";
+
+// And the kind picked under Needs attention: ?attention=alerts.
+export const HOME_ATTENTION_PARAM: string = "attention";
+
+// What Home remembers for its reader, for useRememberedFilters.
+export const HOME_REMEMBERED_FILTERS: RememberedList = {
+  listKey: HOME_URL_STATE_KEY,
+  pageParams: [HOME_ATTENTION_PARAM],
+};
 
 /*
  * The kinds Home counts and lists by owner, with their owner tables. The

@@ -14,12 +14,21 @@
 //! A connection is opened and closed again; until one opens it says so and
 //! tries again three seconds later, for as long as it takes: the Job's own
 //! deadline (migrate.activeDeadlineSeconds) is what gives up. It exits 0.
+//!
+//! A try that gets no answer is given up after 15 seconds. While a database
+//! restarts, in the same upgrade, no pod stands behind its address, and the
+//! system would wait two minutes for an answer to that one try.
 
 use std::io::Write;
 use std::time::Duration;
 
 use clap::Args;
 use tokio::net::TcpStream;
+use tokio::time::{sleep, timeout};
+
+/// How many pauses a try may last: 15 seconds, in which a system has asked the
+/// second DNS server too for the address of the name.
+const PAUSES_PER_TRY: u32 = 5;
 
 /// How long it waits between two tries, as the loop's `sleep 3`.
 pub const PAUSE: Duration = Duration::from_secs(3);
@@ -38,12 +47,17 @@ pub struct WaitForArgs {
 }
 
 /// Waits until `args.host` takes a connection on `args.port`, trying again
-/// `pause` after each try that failed, and says so on `out`: its exit code.
+/// `pause` after each try that failed or got no answer, and says so on `out`:
+/// its exit code.
 pub async fn wait_for(args: &WaitForArgs, pause: Duration, out: &mut dyn Write) -> i32 {
     let (name, host, port) = (&args.name, &args.host, args.port);
-    while TcpStream::connect((host.as_str(), port)).await.is_err() {
+    let limit = pause * PAUSES_PER_TRY;
+    while !matches!(
+        timeout(limit, TcpStream::connect((host.as_str(), port))).await,
+        Ok(Ok(_))
+    ) {
         let _ = writeln!(out, "waiting for {name} at {host}:{port} ...");
-        tokio::time::sleep(pause).await;
+        sleep(pause).await;
     }
     let _ = writeln!(out, "{name} reachable at {host}:{port}");
     0

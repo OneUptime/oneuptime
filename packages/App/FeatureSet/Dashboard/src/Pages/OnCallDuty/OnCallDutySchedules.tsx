@@ -40,6 +40,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import OnCallDutyScheduleDuplicatePlan from "../../Utils/DuplicatePlans/OnCallDutyScheduleDuplicatePlan";
 import Route from "Common/Types/API/Route";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   Fragment,
   FunctionComponent,
@@ -71,6 +72,9 @@ const OnCallDutyPage: FunctionComponent<
       ownerTeamModelType: OnCallDutyPolicyScheduleOwnerTeam,
       resourceIdField: "onCallDutyPolicyScheduleId",
     });
+
+  // The list opens with the filters its reader last set on it (#16266).
+  useRememberedFilters({ listKey: "on-call-schedules-table" });
 
   /*
    * The Owner and Labels chips above the table, as on the policies list: a

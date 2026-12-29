@@ -16,6 +16,21 @@ export interface RecordOwnersAndLabels {
   refetch: () => Promise<void>;
 }
 
+// A record's labels alone, under the one key every reader of them shares.
+export function useRecordLabels(
+  list: FilterableList,
+  projectId: string,
+  recordId: string,
+): UseQueryResult<Array<RecordLabel>, Error> {
+  return useQuery({
+    queryKey: ["record-labels", list, projectId, recordId],
+    queryFn: (): Promise<Array<RecordLabel>> => {
+      return fetchRecordLabels(projectId, list, recordId);
+    },
+    enabled: Boolean(projectId) && Boolean(recordId),
+  });
+}
+
 /*
  * A record's owners and labels, read beside its detail (they are an extra
  * to the record, not part of it: a failure here never takes the screen
@@ -34,13 +49,11 @@ export function useRecordOwnersAndLabels(
     },
     enabled: enabled,
   });
-  const labels: UseQueryResult<Array<RecordLabel>, Error> = useQuery({
-    queryKey: ["record-labels", list, projectId, recordId],
-    queryFn: (): Promise<Array<RecordLabel>> => {
-      return fetchRecordLabels(projectId, list, recordId);
-    },
-    enabled: enabled,
-  });
+  const labels: UseQueryResult<Array<RecordLabel>, Error> = useRecordLabels(
+    list,
+    projectId,
+    recordId,
+  );
 
   return {
     owners: owners.data ?? [],

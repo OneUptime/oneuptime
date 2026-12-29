@@ -17,10 +17,12 @@ export interface LogsPaginationProps {
    * range while the next page loads: they are what the reader sees.
    */
   isLoading?: boolean | undefined;
+  // The page could not be read: the footer says nothing of its logs.
+  isError?: boolean | undefined;
   /*
    * Set when `totalItems` is not a total but the lower bound the logs list
-   * endpoint answers with: the footer then pages forward while more logs
-   * follow, and prints no "of N" and no page numbers it cannot know.
+   * endpoint answers with: the footer then numbers the pages it knows of,
+   * and prints no "of N" and no last page.
    */
   hasMore?: boolean | undefined;
   // Logs this page rendered, so the printed range never runs past them.
@@ -49,7 +51,7 @@ const LogsPagination: FunctionComponent<LogsPaginationProps> = (
       isCompact={true}
       className="bg-gray-50/50"
       isLoading={Boolean(props.isLoading)}
-      isError={false}
+      isError={Boolean(props.isError)}
       isDisabled={Boolean(props.isDisabled)}
       onNavigateToPage={(pageNumber: number, itemsOnPage: number) => {
         if (itemsOnPage !== props.pageSize) {

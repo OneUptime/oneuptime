@@ -69,6 +69,7 @@ De voorwaarden van een regel bepalen op welke waarschuwingen ze werkt, en lezen 
 | Voorwaarde                                                    | Vergelijkt met                                                                                                 |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitoren**, **Ernstniveaus van waarschuwingen**, **Waarschuwingslabels**, **Monitorlabels** | **Heeft een van**, **Heeft alle** of **Heeft geen van** de waarden die je kiest.                 |
+| **Monitortype**, in label- en groeperingsregels | **Is gelijk aan** of **Is niet gelijk aan** het type dat je kiest. |
 | **Waarschuwingstitel**, **Waarschuwingsbeschrijving**, **Monitornaam**, **Monitorbeschrijving** | **Bevat**, **Bevat niet**, **Is gelijk aan**, **Is niet gelijk aan**, **Begint met**, **Eindigt met**, zonder op hoofdletters te letten, of **Komt overeen met patroon** en **Komt niet overeen met patroon**, voor een reguliere expressie of een `*`-jokerteken. |
 
 Met twee of meer voorwaarden kies je **Voldoet aan alle**, waarbij elke voorwaarde moet gelden, of **Voldoet aan één**, waarbij één genoeg is. Episoderegels matchen in plaats daarvan op de ernst, labels, titel en beschrijving van een episode.

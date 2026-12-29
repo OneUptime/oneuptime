@@ -5,6 +5,7 @@ Elke keer dat een workflow draait, slaat OneUptime op wat er gebeurde — wannee
 :::cards
 - [Statussen van een uitvoering](#statussen-van-een-uitvoering): Wat Gepland, Wachten, Uitgevoerd en de andere statussen betekenen.
 - [Een uitvoering lezen](#een-uitvoering-lezen): Volg het pad dat een uitvoering nam, blok voor blok.
+- [Horen wanneer een workflow mislukt](#horen-wanneer-een-workflow-mislukt): De eigenaren horen het één keer, en nog één keer wanneer hij weer werkt.
 - [Problemen oplossen](#problemen-oplossen): Een workflow die niet draaide, een blok dat nooit draaide, een waarde die leeg binnenkwam.
 :::
 
@@ -110,6 +111,16 @@ Dezelfde twee downloads staan in het menu **⋯** van elke uitvoering in beide l
 Bestanden krijgen de naam van de workflow, de uitvoering en wanneer die startte, in UTC, zodat een map ermee sorteert op workflow en daarna op tijd: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 Een download bevat niets wat je niet al in de uitvoering kon lezen. Geheimen en velden die een blok als gevoelig markeert, worden afgeschermd als de uitvoering wordt vastgelegd, dus ook in het bestand, en iedereen die een uitvoering kan openen, kan haar downloaden.
+
+## Horen wanneer een workflow mislukt
+
+Wanneer een workflow begint te mislukken, krijgen de eigenaren een e-mail met de reden en een link naar de uitvoeringen. Ze horen het één keer, niet bij elke uitvoering die mislukt, en nog één keer wanneer hij weer werkt: een uitvoering is goed gegaan en een uur lang is er geen mislukt. Een workflow zonder eigenaren laat het de Projecteigenaren weten. Wil je het via een ander kanaal horen, of helemaal niet, wijzig dan **Workflow mislukt** in je [meldingsinstellingen](/docs/notifications/notification-settings).
+
+Zolang hij mislukt, toont de workflow **Mislukt** naast **Ingeschakeld** in **Workflows**, en zijn eigen pagina zegt sinds wanneer.
+
+Een uitvoering die iemand met de hand startte, ook een testrun, meldt aan niemand dat hij mislukte: wie hem startte, ziet het.
+
+Op een eigen installatie kunnen de metrics van OneUptime zelf zeggen welke workflow mislukte, voor een waarschuwing buiten OneUptime: zie [De instellingen](/docs/self-hosted/monitor-oneuptime#de-instellingen).
 
 ## Problemen oplossen
 

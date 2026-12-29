@@ -407,6 +407,11 @@ describe("property: every board reads every id setting as text, in every shape",
       DashboardComponentType.CloudCost,
       ["cloudAccountId", "cloudCostGroupId", "cloudCostViewId"],
     ],
+    // The monitor a widget follows (#16498).
+    [DashboardComponentType.Value, ["statusMonitorId"]],
+    [DashboardComponentType.DataSourceValue, ["statusMonitorId"]],
+    [DashboardComponentType.Chart, ["statusMonitorId"]],
+    [DashboardComponentType.DataSourceChart, ["statusMonitorId"]],
   ];
 
   test("the sweep covers every id setting there is", () => {

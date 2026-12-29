@@ -1,6 +1,7 @@
 //! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, webhook HMAC
 //! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 
+mod aws_partition;
 pub mod aws_sigv4;
 mod body_budget;
 pub mod client;
@@ -27,6 +28,7 @@ mod user_agent;
 pub mod webhook;
 mod webhook_allowlist;
 
+pub use aws_partition::{aws_home_region, aws_partition, is_aws_role_arn};
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
 pub use body_budget::{BodyBudget, BodyMemory};
 pub use client::{

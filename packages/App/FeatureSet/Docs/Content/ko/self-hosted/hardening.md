@@ -5,7 +5,7 @@
 OneUptime용 DISA STIG는 없습니다. 이 가이드는 STIG와 SRG 검토가 Kubernetes 위의 애플리케이션에 흔히 요구하는 것을 따르며, 요구 사항을 OneUptime이 아니라 플랫폼이 충족하는 경우에는 그렇다고 밝힙니다. 인가에 무엇이 필요한지는 평가자가 결정합니다.
 
 :::cards
-- [최소 권한](#최소-권한으로-컨테이너-실행하기): 보안 컨텍스트, 그리고 root로 실행되는 컨테이너와 그 이유.
+- [최소 권한](#최소-권한으로-컨테이너-실행하기): 각 컨테이너가 할 수 있는 일, 그리고 더 많은 일을 할 수 있는 컨테이너와 그 이유.
 - [네트워크](#트래픽을-경계-안에-유지하기): 스스로 외부로 연결하지 않는 설치와 네트워크 정책.
 - [ID 관리](#로그인할-수-있는-사람-제어하기): 모든 사람을 위한 싱글 사인온, 2단계 인증, 세션 제한.
 - [FIPS 140](#암호화와-fips-140): OneUptime의 이미지가 사용하는 것과 검증된 모듈이 들어갈 자리.
@@ -13,29 +13,26 @@ OneUptime용 DISA STIG는 없습니다. 이 가이드는 STIG와 SRG 검토가 K
 
 ## 최소 권한으로 컨테이너 실행하기
 
-앱, 워커, 텔레메트리 라이터는 UID 1000으로, 프로브는 UID 65532로 실행됩니다. Kubernetes에 이를 알리고, 이들이 사용하지 않는 것은 빼세요:
+Helm 차트는 아무것도 설정하지 않아도 각 컨테이너에 필요한 것만 줍니다. OneUptime의 서비스는 UID 1000으로, 인그레스 게이트웨이는 nginx 자체 사용자로, 프로브는 UID 65532로 실행됩니다. 어느 것도 root로 실행되지 않고, 실행 중에 권한을 더 얻지 않으며, Kubernetes API 토큰을 갖지 않습니다. 모두 `RuntimeDefault` seccomp 프로필 아래에서, 쓸 수 없는 루트 파일 시스템 위에서 실행됩니다.
+
+일부 컨테이너는 의도적으로 더 많은 것을 유지합니다:
+
+| 컨테이너 | 유지하는 것 | 이유 |
+| --- | --- | --- |
+| PostgreSQL과 ClickHouse | root로 시작한 다음 자체 사용자로 바뀝니다. | 설치에 이미 있는 데이터를 그 사용자에게 넘기기 위해서입니다. |
+| 프로브 | `NET_RAW`와 `NET_BIND_SERVICE` capability | 핑을 보내고 1024 미만의 포트에서 수신하기 위해서입니다. |
+| 글로벌 Runner | 사용자를 바꿀 권한 | 각 단계를 별도의 사용자로 실행하기 위해서입니다. |
+
+Pod Security `restricted`를 강제하는 네임스페이스가 요구하는 것처럼 이것까지 빼려면 값 하나를 설정하세요. 그러면 각 단계는 Runner 자체 사용자로 실행됩니다:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-`worker`와 `telemetryWriter`를 실행한다면 그 아래에도 같은 값을 설정하세요. 각 서비스는 자체 `podSecurityContext`와 `containerSecurityContext`를 받으며, 최상위 값은 이를 설정하지 않은 모든 서비스에 적용됩니다. 먼저 자체 어드미션 정책을 적용한 스테이징 클러스터에서 설정을 시험해 보세요.
+OpenShift에서는 `openshift`를, GKE Autopilot에서는 `gke-autopilot`을 설정하세요. [각 컨테이너가 할 수 있는 일](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)에 모든 컨테이너와 그 사용자가 나와 있습니다. 서비스 자체의 `podSecurityContext`나 `containerSecurityContext`에 설정한 값은 차트의 값보다 우선합니다.
 
-컨테이너 하나는 의도적으로 root로 시작합니다:
-
-| 컨테이너 | 이유 | 제한하는 것 |
-| --- | --- | --- |
-| 인그레스 게이트웨이(nginx) | 설치를 제공하는 유일한 진입점입니다. | 네트워크 정책과, 그 네임스페이스에 적용하는 Kubernetes Pod Security 수준. |
+차트는 의도적으로 CPU 제한을 설정하지 않습니다. 제한에 도달한 컨테이너는 노드가 한가해도 0.1초마다 남은 시간 동안 멈추고, 응답 중이던 모든 요청이 기다립니다. 정책에서 CPU 제한을 요구한다면 `<service>.resources.limits.cpu`를 설정하세요.
 
 ## 트래픽을 경계 안에 유지하기
 
@@ -320,7 +317,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | 요구 사항 | 충족되는 곳 |
 | --- | --- |
-| root 없이, 권한 상승 없이, capability를 제거한 채 실행되는 컨테이너 | 위와 같은 `app`, `worker`, `telemetryWriter` 보안 컨텍스트, 프로브의 기본값 |
+| root 없이, 권한 상승 없이, capability를 제거한 채 실행되는 컨테이너 | Helm 차트의 기본값, 그리고 데이터베이스, 프로브, 글로벌 Runner에는 `platform.preset: restricted` |
 | 필요하지 않은 아웃바운드 연결 없음 | 에어갭용 값과 네트워크 정책 |
 | 암호화된 전송 | 로드 밸런서나 인그레스의 TLS |
 | 중앙 로그인, 다단계 인증 | **로그인에 SSO 필수**를 켠 SSO, ID 공급자의 인증 요소 |

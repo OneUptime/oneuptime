@@ -4,7 +4,6 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
-import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -29,13 +28,11 @@ import type {
 export const EVENT_STICKY_COMMAND_BAR_TEST_IDS: {
   bar: string;
   identifier: string;
-  title: string;
   duration: string;
   actions: string;
 } = {
   bar: "event-sticky-command-bar",
   identifier: "event-sticky-command-bar-number",
-  title: "event-sticky-command-bar-title",
   duration: "event-sticky-command-bar-duration",
   actions: "event-sticky-command-bar-actions",
 };
@@ -123,7 +120,6 @@ function getStickySecondaryActions(
 export interface EventStickyCommandBarProps {
   isVisible: boolean;
   identifier?: string | undefined;
-  title?: string | undefined;
   currentState?: EventStateItem | undefined;
   stateList: StateMoveList;
   severity?: { name: string; color: Color } | undefined;
@@ -193,7 +189,11 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
       role="region"
       aria-label={translateLabel("Quick triage bar")}
       data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.bar}
-      style={{ top: "var(--app-header-height, 0px)" }}
+      /*
+       * Right under the top bar, whatever it is drawn among: a page's blocks
+       * are kept apart by margins, and one of those moved it down from there.
+       */
+      style={{ top: "var(--app-header-height, 0px)", margin: 0 }}
       className="fixed inset-x-0 z-20 border-b border-gray-200 bg-white shadow-sm"
     >
       <div className="mx-auto flex max-w-screen-2xl items-center justify-between gap-2 px-4 py-2 sm:px-6 lg:px-8">
@@ -207,20 +207,6 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
         )}
         {/* Gives way to the buttons, down to nothing on a phone. */}
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          {props.identifier && props.title && (
-            <span aria-hidden="true" className="shrink-0 text-gray-400">
-              <InlineSeparator markOnly />
-            </span>
-          )}
-          {props.title && (
-            <span
-              className="min-w-0 truncate text-sm font-semibold text-gray-900"
-              title={props.title}
-              data-testid={EVENT_STICKY_COMMAND_BAR_TEST_IDS.title}
-            >
-              {props.title}
-            </span>
-          )}
           {props.currentState && (
             <span className="max-sm:hidden shrink-0 sm:inline-flex">
               <Pill

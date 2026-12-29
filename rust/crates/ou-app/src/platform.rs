@@ -23,6 +23,7 @@ use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_domain_incidents::hooks::FormFollowUpStateChangeNotifier;
+use ou_domain_incidents::responders::Responders;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
@@ -71,15 +72,16 @@ pub(crate) fn workspace_user_groups(parts: WiringParts<'_>) -> WorkspaceUserGrou
 /// ([`PlatformDomainState::wiring`]): its rate limits counted and its connect flows' OAuth states
 /// kept in the app's cache (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in single-node
 /// mode), an imported dashboard's queries converted - and what a person asks OneUptime AI to
-/// write, written - through `project_llm`, its code changes asked for through `code_tasks`, and
-/// what is approved or rejected in Mattermost decided by `public_note_approvals` and
-/// `workflow_approvals`.
+/// write, written - through `project_llm`, its code changes asked for through `code_tasks`, what
+/// is approved or rejected in Mattermost decided by `public_note_approvals` and
+/// `workflow_approvals`, and what the bell's reader answers for told by `responders`.
 pub(crate) fn build_state(
     parts: WiringParts<'_>,
     project_llm: Arc<dyn ProjectLlm>,
     code_tasks: Arc<CodeTaskApiState>,
     public_note_approvals: Arc<dyn PublicNoteApprovalPresses>,
     workflow_approvals: Arc<dyn WorkflowApprovalPresses>,
+    responders: Arc<dyn Responders>,
 ) -> (Arc<PlatformDomainState>, WiredParts) {
     let WiringParts {
         config: app_config,
@@ -217,7 +219,8 @@ pub(crate) fn build_state(
     .with_import_query_converter(Arc::new(LiveImportQueryConverter::new(project_llm)))
     .with_code_tasks(code_tasks)
     .with_public_note_approvals(public_note_approvals)
-    .with_workflow_approvals(workflow_approvals);
+    .with_workflow_approvals(workflow_approvals)
+    .with_responders(responders);
     let wiring = state.wiring();
     (Arc::new(state), wiring)
 }

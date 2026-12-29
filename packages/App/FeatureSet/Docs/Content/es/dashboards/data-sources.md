@@ -79,7 +79,7 @@ Edita un panel, haz clic en **Añadir widget** y elige un widget del grupo Fuent
 - Elige la **Fuente de datos** y escribe la **Consulta**. El editor indica el lenguaje de consulta y muestra un ejemplo para el tipo.
 - En un gráfico, **Añadir consulta** superpone más consultas en los mismos ejes, y **Leyenda (opcional)** nombra cada serie a partir de sus etiquetas: `{{instance}} — errors` escribe delante la etiqueta `instance` de la serie.
 - En un valor o un indicador, **Reducir** convierte los puntos en un solo número: el último valor (el predeterminado), el primero, la media, la suma, el mínimo o el máximo. **Unidad** añade un sufijo, y escala las unidades conocidas: `Bytes` se lee como 1.5 MB, y `ms` como 2.4 s.
-- En una tabla, cualquier consulta de solo lectura funciona, y sus filas se muestran tal como llegan.
+- En una tabla, cualquier consulta de solo lectura funciona, y sus filas se muestran tal como llegan. En **Columnas**, desmarca una columna para ocultarla, arrastra las columnas al orden que quieras y abre una para ponerle nombre, para fijar los decimales y la unidad de sus números, o para colorearla por umbrales o [asignaciones de valores](/docs/dashboards/widgets#asignaciones-de-valores). Una columna oculta sigue ordenando las filas. Una tabla nueva oculta la columna `timestamp` de una consulta PromQL, que es igual en todas las filas.
 
 ## Escribir una consulta
 

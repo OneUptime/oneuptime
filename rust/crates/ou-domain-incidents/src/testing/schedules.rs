@@ -62,9 +62,12 @@ pub(crate) async fn service_over_schedules(
         }
     }
     for item in &overrides {
-        let policy = &item.record.on_call_duty_policy_id;
-        let row =
-            json!({ "_id": item.id, "projectId": item.project_id, "onCallDutyPolicyId": policy });
+        let row = json!({
+            "_id": item.id,
+            "projectId": item.project_id,
+            "onCallDutyPolicyId": item.record.on_call_duty_policy_id,
+            "onCallDutyPolicyScheduleId": item.record.on_call_duty_policy_schedule_id,
+        });
         add("OnCallDutyPolicyUserOverride", row);
     }
     let config = PgServiceConfig::without_key();

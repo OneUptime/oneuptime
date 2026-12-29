@@ -8,14 +8,18 @@ import Recurring from "Common/Types/Events/Recurring";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
 import Timezone from "Common/Types/Timezone";
-import { StatusPageReportScheduleWrite } from "Common/Utils/StatusPage/ReportSchedule";
+import StatusPageReportScheduleUtil, {
+  StatusPageReportScheduleFacts,
+  StatusPageReportScheduleWrite,
+} from "Common/Utils/StatusPage/ReportSchedule";
 import {
+  doesPageSendReports,
   getReportCardSelect,
   getReportPeriodDates,
   getReportScheduleDraft,
-  getReportScheduleFacts,
   getReportSwitchDescription,
   getShownReportColumns,
+  NEW_SUBSCRIBERS_SWITCH_COLUMN,
   pickReportColumns,
   REPORT_CARD_COLUMNS,
   REPORT_FREQUENCY_COPY,
@@ -23,7 +27,6 @@ import {
   REPORT_SCHEDULE_COLUMNS,
   REPORT_SWITCH_COLUMN,
   ReportScheduleColumns,
-  ReportScheduleFacts,
   ROLLING_DAYS_TEMPLATE,
   StatusPageReportsCopy,
 } from "../../FeatureSet/Dashboard/src/Components/StatusPage/StatusPageReportsCopy";
@@ -51,6 +54,11 @@ import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages"
  * would bring the old dialog back), the schedule dialog to one page that
  * never asks for the switch, the copy helpers to the server's rules, and
  * every new string to a translation in all sixteen other Dashboard locales.
+ *
+ * A second switch on the card says whether new email subscribers get the
+ * reports (#12474); whoever is subscribed chooses for themselves, and Email
+ * Subscribers offers a team member the same choice, on a page that sends
+ * reports.
  */
 
 const DASHBOARD_SRC: string = path.join(
@@ -80,6 +88,8 @@ const COPY_FILE: string = "Components/StatusPage/StatusPageReportsCopy.ts";
 const CARD_FILE: string = "Components/StatusPage/StatusPageReportsCard.tsx";
 const FORM_FILE: string =
   "Components/StatusPage/StatusPageReportScheduleForm.tsx";
+const SUBSCRIBERS_FILE: string =
+  "Components/StatusPage/StatusPageSubscriberList.tsx";
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
@@ -159,10 +169,24 @@ describe("the switch", () => {
     }
   });
 
-  test("the switch and the schedule need the same plan to change, so a switch the plan allows never saves a schedule it refuses", () => {
+  test("the switch for new subscribers writes a boolean of its own, on until it is turned off", () => {
+    const statusPage: StatusPage = new StatusPage();
+
+    expect(NEW_SUBSCRIBERS_SWITCH_COLUMN).toBe("sendReportsToNewSubscribers");
+    expect(
+      statusPage.getTableColumnMetadata(NEW_SUBSCRIBERS_SWITCH_COLUMN)?.type,
+    ).toBe(TableColumnType.Boolean);
+    expect(
+      statusPage.getTableColumnMetadata(NEW_SUBSCRIBERS_SWITCH_COLUMN)
+        ?.defaultValue,
+    ).toBe(true);
+  });
+
+  test("the switches and the schedule need the same plan to change, so a switch the plan allows never saves a schedule it refuses", () => {
     const statusPage: StatusPage = new StatusPage();
     const plans: Array<PlanType | undefined> = [
       REPORT_SWITCH_COLUMN,
+      NEW_SUBSCRIBERS_SWITCH_COLUMN,
       ...REPORT_SCHEDULE_COLUMNS,
       "sendNextReportBy",
     ].map((column: string): PlanType | undefined => {
@@ -190,7 +214,11 @@ describe("the Reports page", () => {
     expect(page).not.toContain("formSteps");
     expect(page).not.toContain("stepId");
 
-    for (const column of [REPORT_SWITCH_COLUMN, ...REPORT_SCHEDULE_COLUMNS]) {
+    for (const column of [
+      REPORT_SWITCH_COLUMN,
+      NEW_SUBSCRIBERS_SWITCH_COLUMN,
+      ...REPORT_SCHEDULE_COLUMNS,
+    ]) {
       expect([column, page.includes(column)]).toEqual([column, false]);
     }
   });
@@ -198,13 +226,15 @@ describe("the Reports page", () => {
 
 describe("one place", () => {
   /*
-   * The switch's column, and the two halves of the schedule. The other
+   * The switches' columns, and the two halves of the schedule. The other
    * report columns' names are also template variables
    * (report.reportTimezone) on the subscriber template pages.
    */
   const OWNED: Record<string, Array<string>> = {
     // The copy's column lists, and the card's switch and first read.
     isReportEnabled: [COPY_FILE, CARD_FILE],
+    // The copy's column lists, the card's switch, and what Add Subscriber starts with.
+    sendReportsToNewSubscribers: [COPY_FILE, CARD_FILE, SUBSCRIBERS_FILE],
     // The copy's column lists, and the dialog's field.
     reportStartDateTime: [COPY_FILE, FORM_FILE],
     // The same, and the card's permission check for Edit Schedule.
@@ -306,6 +336,7 @@ describe("the schedule dialog", () => {
 
     expect(REPORT_CARD_COLUMNS).toEqual([
       REPORT_SWITCH_COLUMN,
+      NEW_SUBSCRIBERS_SWITCH_COLUMN,
       ...REPORT_SCHEDULE_COLUMNS,
       "sendNextReportBy",
     ]);
@@ -343,10 +374,11 @@ describe("what the card shows", () => {
       isOn: true,
       now: NOW,
     });
-    const facts: ReportScheduleFacts = getReportScheduleFacts({
-      columns: shown,
-      now: NOW,
-    });
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: shown,
+        now: NOW,
+      });
 
     expect(facts.nextSendAt?.toISOString()).toBe("2026-11-01T09:00:00.000Z");
     expect(facts.recurring?.toString()).toBe("1 Month");
@@ -367,19 +399,22 @@ describe("what the card shows", () => {
   });
 
   test("a rolling report covers the days before it is sent", () => {
-    const facts: ReportScheduleFacts = getReportScheduleFacts({
-      columns: {
-        reportStartDateTime: OneUptimeDate.fromString(
-          "2026-10-05T09:00:00.000Z",
-        ),
-        reportRecurringInterval: every(EventInterval.Week, 1),
-        reportTimezone: Timezone.UTC,
-        reportPeriodType: StatusPageReportPeriodType.Rolling,
-        reportDataInDays: 7,
-        sendNextReportBy: OneUptimeDate.fromString("2026-10-05T09:00:00.000Z"),
-      },
-      now: NOW,
-    });
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: OneUptimeDate.fromString(
+            "2026-10-05T09:00:00.000Z",
+          ),
+          reportRecurringInterval: every(EventInterval.Week, 1),
+          reportTimezone: Timezone.UTC,
+          reportPeriodType: StatusPageReportPeriodType.Rolling,
+          reportDataInDays: 7,
+          sendNextReportBy: OneUptimeDate.fromString(
+            "2026-10-05T09:00:00.000Z",
+          ),
+        },
+        now: NOW,
+      });
 
     expect(facts.rollingDays).toBe(7);
     expect(getReportPeriodDates(facts.period!)).toBe(
@@ -388,33 +423,37 @@ describe("what the card shows", () => {
   });
 
   test("a saved page the server has scheduled nothing for shows no next report, whatever its schedule says", () => {
-    const facts: ReportScheduleFacts = getReportScheduleFacts({
-      columns: {
-        isReportEnabled: true,
-        reportStartDateTime: OneUptimeDate.fromString(
-          "2026-10-05T09:00:00.000Z",
-        ),
-        reportRecurringInterval: every(EventInterval.Week, 1),
-        reportTimezone: Timezone.UTC,
-      },
-      now: NOW,
-    });
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          isReportEnabled: true,
+          reportStartDateTime: OneUptimeDate.fromString(
+            "2026-10-05T09:00:00.000Z",
+          ),
+          reportRecurringInterval: every(EventInterval.Week, 1),
+          reportTimezone: Timezone.UTC,
+        },
+        now: NOW,
+      });
 
     expect(facts.nextSendAt).toBeUndefined();
     expect(facts.period).toBeUndefined();
   });
 
   test("a draft is worked out from its schedule, not from a send time the server has not worked out yet", () => {
-    const facts: ReportScheduleFacts = getReportScheduleFacts({
-      columns: {
-        reportStartDateTime: "2026-10-10T07:30:00.000Z",
-        reportRecurringInterval: every(EventInterval.Day, 1).toJSON(),
-        reportTimezone: Timezone.UTC,
-        sendNextReportBy: OneUptimeDate.fromString("2027-01-01T00:00:00.000Z"),
-      },
-      isDraft: true,
-      now: NOW,
-    });
+    const facts: StatusPageReportScheduleFacts =
+      StatusPageReportScheduleUtil.getFacts({
+        columns: {
+          reportStartDateTime: "2026-10-10T07:30:00.000Z",
+          reportRecurringInterval: every(EventInterval.Day, 1).toJSON(),
+          reportTimezone: Timezone.UTC,
+          sendNextReportBy: OneUptimeDate.fromString(
+            "2027-01-01T00:00:00.000Z",
+          ),
+        },
+        isDraft: true,
+        now: NOW,
+      });
 
     expect(facts.nextSendAt?.toISOString()).toBe("2026-10-10T07:30:00.000Z");
   });
@@ -505,6 +544,39 @@ describe("what the card shows", () => {
   });
 });
 
+/*
+ * Whether Email Subscribers offers a subscriber's report choice: only on a
+ * page that sends reports to its subscribers.
+ */
+describe("the choice to get reports", () => {
+  test("is offered on a page that sends them, and on no other", () => {
+    const pageWith: (columns: Partial<StatusPage>) => StatusPage = (
+      columns: Partial<StatusPage>,
+    ): StatusPage => {
+      return Object.assign(new StatusPage(), columns);
+    };
+
+    expect(doesPageSendReports(pageWith({ isReportEnabled: true }))).toBe(true);
+    expect(
+      doesPageSendReports(
+        pageWith({ isReportEnabled: true, sendSubscriberNotifications: true }),
+      ),
+    ).toBe(true);
+
+    expect(doesPageSendReports(null)).toBe(false);
+    expect(doesPageSendReports(pageWith({}))).toBe(false);
+    expect(doesPageSendReports(pageWith({ isReportEnabled: false }))).toBe(
+      false,
+    );
+    // A page that emails its subscribers nothing sends no report either.
+    expect(
+      doesPageSendReports(
+        pageWith({ isReportEnabled: true, sendSubscriberNotifications: false }),
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("translations", () => {
   const english: Record<string, unknown> = readLocale("en");
 
@@ -516,6 +588,9 @@ describe("translations", () => {
     StatusPageReportsCopy.switchOnDescription,
     StatusPageReportsCopy.switchOffDescription,
     StatusPageReportsCopy.switchOffWithScheduleDescription,
+    StatusPageReportsCopy.newSubscribersTitle,
+    StatusPageReportsCopy.newSubscribersOnDescription,
+    StatusPageReportsCopy.newSubscribersOffDescription,
     StatusPageReportsCopy.editScheduleButton,
     StatusPageReportsCopy.editScheduleTitle,
     StatusPageReportsCopy.editScheduleDescription,

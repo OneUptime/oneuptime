@@ -109,6 +109,8 @@ const MIRRORED_JOBS = {
   "test-release.yaml: test-helm-chart": "index.sh",
   // kind's node image, by its digest, and the OpenTelemetry collector the
   // Kubernetes agent's image is built FROM (suites/cost-engine-metrics.sh).
+  // The cluster pulls the datastores of suites/container-hardening.sh from
+  // mirror.gcr.io itself (ci-values.yaml).
   "common-jobs.yaml: helm-test": "HelmChart/Tests/run.sh",
   // Pulls kind's node image, by its digest, and every image of the agent
   // chart's render (the OpenTelemetry collector, OBI and the profiler) and of

@@ -396,6 +396,8 @@ pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize 
             let statement = sqlx::query(
                 r#"UPDATE "DataCheck"
                    SET "health" = $2, "healthRank" = $3,
+                       "healthChangedAt" = CASE WHEN "health" IS DISTINCT FROM $2 THEN now()
+                                                ELSE "healthChangedAt" END,
                        "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
                    WHERE "_id" = $1
                      AND ("health" IS DISTINCT FROM $2 OR "healthRank" IS DISTINCT FROM $3)"#,

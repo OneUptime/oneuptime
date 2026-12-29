@@ -51,6 +51,7 @@ command palette.
 | `?scenario=` | `busy` (default: 2 open incidents, 3 open alerts, 2 monitors not operational, 2 SLOs burning, 1 maintenance window in progress and 3 coming up), `healthy` (nothing open, 1 window coming up), `quiet` (healthy with nothing scheduled: the all-clear beside Your project alone), `attention` (alerts, a degraded monitor and an SLO at risk, no incident), `maintenance` (only a window in progress), `new` (a project made a minute ago), `many` (busy with 9 open incidents) |
 | `?role=`     | `owner` (default, ProjectOwner), `viewer` (may read, may create nothing)                                                                                                                                                                                                                    |
 | `?fail=`     | comma separated: `overview` (every Incident list fails, so Home's batch does), `overview-once` (only the first one does), `resources` (every Status Page count fails), `upcoming` (the upcoming maintenance list fails)                                                                    |
+| `?hold=`     | `overview`: Home's one request is never answered, so its skeletons stay |
 | `?lang=`     | `de` reads the German locale file                                                                                                                                                                                                                                                           |
 | `?theme=`    | `dark` adds `html.dark`                                                                                                                                                                                                                                                                     |
 | `?welcome=`  | The Welcome checklist's answer (`GET /api/welcome-checklist`), built with the real rules in `Common/Types/WelcomeChecklist`: `ask` (nobody has answered for a new project yet: the question first), `half` (the four steps, the monitor's first check in), `hidden` (hidden by this person), `gaps` (the four steps, the monitor's and who is told's done while only email pages the owner, a status page that shows no monitor and an invitation nobody accepted, each said under its step), `more` (a website project whose two steps are done: More to set up, with the owner's phone, the status page that shows no monitor and the team). Without it, a new project skipped the question and every other scenario finished the checklist |
@@ -61,8 +62,8 @@ command palette.
 `HomeOverview.spec.ts`:
 
 - **A busy project**: the red headline and its sentence, "Updated just now", the five numbers
-  (archived monitors and disabled or archived SLOs left out) and their status lines; the open
-  work in urgency order with its "9 open" total, an incident row's number, severity, state and
+  (archived monitors and disabled or archived SLOs left out), each said once; the open
+  work in urgency order, all ten counted by All, an incident row's number, severity, state and
   age, a monitor row, an SLO with no budget left, a window that ends in 40 minutes, and a row
   opening its incident; Home with no side menu, each number and each View all opening its
   product's own list (the SLOs list with its Status and Enabled chips set to the SLOs at risk)
@@ -74,7 +75,7 @@ command palette.
   Incident and the Create menu's three items, one opening Create Monitor; a viewer gets no
   create actions.
 - **The verdicts**: healthy ("All systems operational", "11 monitors are operational...", and
-  Budgets healthy opening the whole SLOs list), needs attention ("4 issues need attention"), maintenance in progress, a new project (the
+  the SLOs' zero opening the whole SLOs list), needs attention, maintenance in progress, a new project (the
   checklist under the headline, every resource to set up, no maintenance card) and more open
   incidents than a group shows ("View all 9").
 - **What do you want to do first?** (issue #6803): at 1280px and 390px, a new project's owner
@@ -96,8 +97,22 @@ command palette.
 - **The requests**: one list per open kind, five rows each, the upcoming card's three, soonest
   first, and the two set-up totals.
 - **Screens and themes**: 390px (one column, nothing wider than the screen), 768px (the numbers
-  two to a row) and the dark theme (every card on a dark surface).
-- **The row under the health card**: at 1440px and 1280px, in every scenario (quiet, healthy,
+  on one row) and the dark theme (every card on a dark surface).
+- **The status strip** (#16257): from 1440px down to 320px, in English, the dark theme, German and
+  Persian, how much of the screen it takes at most, its words beside the numbers from xl up and over
+  them below it, nothing cut off and no axe rule broken; the first open incident on the first screen
+  of a laptop and a phone; as tall while it loads (`?hold=overview`) as once it has loaded; filtered
+  by owner (`?home-facets=`), whose numbers these are; a number and its name as one link, with the
+  keyboard's ring.
+- **Whose each row is** (#16255): the rows of Needs attention from 1440px down to 320px, in English,
+  the dark theme, German and Persian, with a long team's name: how tall a row may be, how much of it
+  its name keeps, nothing cut off and no axe rule broken; the first owner's name and "+1", No owner,
+  and Yours on what the reader owns or is paged for, with why under the pointer; what nobody has
+  picked up first and bold, however old.
+- **Home, opened again** (#16266): on the owner and on the kind of open work its reader left it on,
+  at 1280px and 390px, with the chip and Clear all in sight; one click clears it for good; a link to
+  Home (`?filters=none`) shows what it says and leaves alone what is remembered.
+- **The row under the status strip**: at 1440px and 1280px, in every scenario (quiet, healthy,
   maintenance, attention, busy, many, many with nothing coming up, new, the batch failing, German
   and dark), Needs attention and the side column's last card end on one line, with Explore 20px
   under it; all clear, a new project's "Problems will show up here" and a failed list sit in the

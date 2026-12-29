@@ -5,6 +5,7 @@ import ListResult from "Common/Types/BaseDatabase/ListResult";
 import ModelListCache from "Common/UI/Utils/ModelListCache";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
+import { ONLY_FOR_LABELS_SELECT } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 
 export default class AlertStateUtil {
@@ -45,9 +46,10 @@ export default class AlertStateUtil {
   /*
    * The project's alert states as an alert's page draws them (#12443): its
    * header's buttons and state menu, the state timeline, the response times
-   * and the metrics panel - name, colour, place, archived, and every flag.
-   * Through ModelListCache: opening one alert after another reads them once
-   * a minute, not once per alert. The Alert States settings page drops them
+   * and the metrics panel - name, colour, place, archived, every flag, and
+   * the labels a state is only for (Common/Utils/StateLabels). Through
+   * ModelListCache: opening one alert after another reads them once a
+   * minute, not once per alert. The Alert States settings page drops them
    * when it changes one.
    */
   public static async getAlertStatesToDraw(
@@ -71,6 +73,7 @@ export default class AlertStateUtil {
           isAcknowledgedState: true,
           isResolvedState: true,
           isArchived: true,
+          ...ONLY_FOR_LABELS_SELECT,
         },
         projectId: projectId,
       });

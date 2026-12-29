@@ -8,7 +8,7 @@ use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeed
 use super::security_case_lines as lines;
 use super::security_case_task::changed;
 use async_trait::async_trait;
-use ou_db_pg::typed_values::url_from_string;
+use ou_db_pg::typed_values::web_address;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
     OnDelete, OnUpdate, PgRow, PgService, UpdateBy,
@@ -44,17 +44,9 @@ fn read_name(value: Option<&Value>) -> String {
 
 /// Where linked evidence is kept, as Node's `URL` writes it (`readEvidenceUrl`).
 fn read_url(value: Option<&Value>) -> Result<String, DbError> {
-    let text = match value {
-        Some(Value::Object(wire)) => wire.get("value").and_then(Value::as_str),
-        value => value.and_then(Value::as_str),
-    };
-    text.map(js::trim)
-        .filter(|text| !text.is_empty())
-        .and_then(|text| url_from_string(text).ok())
-        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-        .ok_or_else(|| {
-            bad_data("A link needs an http or https address of where the evidence is kept.")
-        })
+    web_address(value).ok_or_else(|| {
+        bad_data("A link needs an http or https address of where the evidence is kept.")
+    })
 }
 
 fn check_description(value: Option<&Value>) -> Result<(), DbError> {
@@ -324,6 +316,8 @@ mod tests {
                 json!({"_type": "URL", "value": "http://tickets.example"}),
                 true,
             ),
+            // The name of a case in another tool, and no address.
+            (json!("EDR-4821"), false),
             (json!("ftp://files.example/x"), false),
             (json!("javascript:alert(1)"), false),
             (json!(" "), false),

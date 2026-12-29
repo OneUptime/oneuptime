@@ -12,6 +12,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
@@ -32,6 +34,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"

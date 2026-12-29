@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use ou_db_pg::job_with_record::next_turn;
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
-    WorkspaceMessagesOfMany, WorkspaceRecord, WorkspaceType, OWED_POSTS_JOB,
-    RECORD_FOLLOW_UP_QUEUE, TRIES_OF_OWED_POSTS,
+    DescriptionToPost, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessageOfMany, WorkspaceMessagesOfMany, WorkspaceRecord, WorkspaceType,
+    OWED_POSTS_JOB, RECORD_FOLLOW_UP_QUEUE, TRIES_OF_OWED_POSTS,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::again::until_it_works;
@@ -654,7 +654,7 @@ impl RecordChannels {
             if !connected.iter().any(|name| name == workspace.as_str()) {
                 continue;
             }
-            let (markdown, mentions) = own_words(message, workspace);
+            let (markdown, mentions) = own_words(message, workspace, DescriptionToPost::Full);
             let said = log_text(&[PostBlock::Markdown(markdown.to_string())], mentions);
             let mut entry = Entry::new(record, workspace, Action::SendMessage, "", "");
             entry.message = Some(&said);

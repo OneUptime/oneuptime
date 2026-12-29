@@ -157,8 +157,8 @@ const PROJECT_PROVIDER_STRINGS: Array<string> = [
 /*
  * What the Dashboard draws under an Amazon SES config's Role ARN (#7378):
  * how to make the role, folded, and why it cannot be shown. Drawn by the
- * panel the page hands the builder (AmazonSesRoleSetupPanel), not the
- * builder itself.
+ * panel the page hands the builder (AmazonSesRoleSetupPanel) and the fold it
+ * draws (AwsRoleSetupFold), not the builder itself.
  */
 const ROLE_SETUP_STRINGS: Array<string> = [
   "Set Up the Role in AWS",
@@ -169,12 +169,13 @@ const ROLE_SETUP_STRINGS: Array<string> = [
   "Read the guide",
 ];
 
-const ROLE_SETUP_FILE: string = path.join(
-  DASHBOARD_SRC,
-  "Components",
-  "CustomSMTP",
-  "AmazonSesRoleSetupPanel.tsx",
-);
+// The panel, and the fold it draws with other forms that sign in to a role.
+const ROLE_SETUP_FILES: Array<string> = [
+  path.join("CustomSMTP", "AmazonSesRoleSetupPanel.tsx"),
+  path.join("Connections", "AwsRoleSetupFold.tsx"),
+].map((file: string): string => {
+  return path.join(DASHBOARD_SRC, "Components", file);
+});
 
 /*
  * The strings only the instance's Amazon SES card draws: how it signs in,
@@ -389,9 +390,9 @@ describe("the mail server forms' strings", () => {
   });
 
   test("the Amazon SES role's setup panel draws each of its strings, written whole", () => {
-    const panel: string = stripComments(
-      fs.readFileSync(ROLE_SETUP_FILE, "utf8"),
-    );
+    const panel: string = ROLE_SETUP_FILES.map((file: string): string => {
+      return stripComments(fs.readFileSync(file, "utf8"));
+    }).join("\n");
 
     expect(
       ROLE_SETUP_STRINGS.filter((text: string): boolean => {

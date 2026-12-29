@@ -35,6 +35,12 @@ pub fn any_record(
     if row.contains_key("criteria") && row.contains_key("isEnabled") {
         row.insert("isEnabled".to_string(), json!(false));
     }
+    // And no user override be both on a policy and on a schedule.
+    let has_both =
+        ["onCallDutyPolicyId", "onCallDutyPolicyScheduleId"].map(|key| row.contains_key(key));
+    if table.table_name == "OnCallDutyPolicyUserOverride" && has_both == [true, true] {
+        row.insert("onCallDutyPolicyScheduleId".to_string(), Value::Null);
+    }
     row
 }
 

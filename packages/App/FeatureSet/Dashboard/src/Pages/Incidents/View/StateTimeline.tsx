@@ -33,7 +33,9 @@ import {
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
+import { useStateTimelineFormFields } from "../../../Components/EventView/useOfferedStates";
 import useStateTimelineRowDelete, {
   StateTimelineRowDeleteProps,
 } from "../../../Components/StateTimeline/StateTimelineRowDelete";
@@ -120,6 +122,15 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  // Of the project's states, the ones this incident's labels allow (#13775).
+  const formFields: Array<ModelField<IncidentStateTimeline>> =
+    useStateTimelineFormFields<IncidentStateTimeline, Incident>({
+      fields: INCIDENT_STATE_TIMELINE_FORM_FIELDS,
+      list: StateListType.IncidentState,
+      recordType: Incident,
+      recordId: modelId,
+    });
 
   /*
    * The incident's only state can't be deleted, and every other row's Delete
@@ -221,7 +232,7 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
         ariaLabel="State timeline of this incident"
         emptyMessage="No state recorded for this incident yet."
         isCreateable={true}
-        formFields={INCIDENT_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         onBeforeCreate={onBeforeCreate}
         singularName={stateRowDelete.singularName}
         isDeleteable={true}
@@ -345,7 +356,7 @@ const IncidentViewStateTimeline: FunctionComponent<PageComponentProps> = (
           rightElement: viewSwitch,
         }}
         noItemsMessage={"No state recorded for this incident yet."}
-        formFields={INCIDENT_STATE_TIMELINE_FORM_FIELDS}
+        formFields={formFields}
         showRefreshButton={true}
         viewPageRoute={Navigation.getCurrentRoute()}
         filters={[

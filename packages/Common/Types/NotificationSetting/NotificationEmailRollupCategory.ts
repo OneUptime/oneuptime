@@ -267,6 +267,9 @@ export const ROLLUP_CATEGORY_BY_EVENT_TYPE: Record<
    */
   [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
     RollupCategory.DashboardsAndAutomation,
+  // So one expired password that fails twenty workflows at once rolls up too (#14848).
+  [NotificationSettingEventType.SEND_WORKFLOW_FAILING_OWNER_NOTIFICATION]:
+    RollupCategory.DashboardsAndAutomation,
 
   /*
    * Incoming Call Policies. A category of its own so a burst of on-call

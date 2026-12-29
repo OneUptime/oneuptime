@@ -27,7 +27,7 @@ use crate::hooks::UpdateBy;
 use crate::labelled_references::labelled_references;
 use crate::metadata::{find_table, parent_list_rule};
 use crate::owned_scope::{
-    not_kept_under_an_owned_parent, owned_only_team_ids, owned_through, parents_plural_name,
+    not_kept_under_an_owned_parent, owned_only_team_ids, owned_through, parents_plural_name_of,
     OwnedThrough,
 };
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
@@ -267,7 +267,8 @@ impl PgService {
                 ),
                 (false, true) => format!(
                     "Your access lets you change {plural} only for records with one of these labels: {labels}, or for the {} you or your teams own.",
-                    owned_through(table.table_name).map_or("records", parents_plural_name)
+                    owned_through(table.table_name)
+                        .map_or("records", |model| parents_plural_name_of(model, after))
                 ),
                 (false, false) => format!(
                     "Your access lets you change {plural} only for records with one of these labels: {labels}."

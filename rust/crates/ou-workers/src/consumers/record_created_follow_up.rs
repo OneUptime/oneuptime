@@ -910,6 +910,7 @@ impl RecordCreatedFollowUpConsumer {
                 created.markdown,
                 EntryAuthor::default(),
             );
+            message.less_description = created.less_description;
             message.blocks = vec![WorkspaceMessageBlocks::CreatedCard];
             message.announces_record = true;
             message

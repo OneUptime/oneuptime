@@ -22,8 +22,10 @@
 # password as a file of their own (oneuptime-postgres-password,
 # tests/postgres-password-file_test.yaml), and the pods that take telemetry
 # (app, worker, telemetry-writer) mount their write-ahead log on an emptyDir
-# volume by default (telemetry-wal, tests/telemetry-wal_test.yaml), so every
-# count below includes those.
+# volume by default (telemetry-wal, tests/telemetry-wal_test.yaml). Those pods
+# and the migrate Job's run on a read-only root file system, with a /tmp of
+# their own (oneuptime-tmp, tests/container-hardening_test.yaml). Every count
+# below includes those.
 suite: extra env, volumes and volume mounts
 release:
   name: oneuptime
@@ -32,7 +34,7 @@ tests:
   # ---------------------------------------------------------------------------
   # Unset is a no-op: no key, not an empty one.
   # ---------------------------------------------------------------------------
-  - it: leaves app with only its PostgreSQL password file, chart findings and telemetry WAL when nothing is set
+  - it: leaves app with only its PostgreSQL password file, chart findings, telemetry WAL and /tmp when nothing is set
     templates:
       - templates/app.yaml
     documentSelector:
@@ -41,7 +43,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 3
+          count: 4
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -67,9 +69,9 @@ tests:
               sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 3
+          count: 4
 
-  - it: leaves worker with only its PostgreSQL password file and telemetry WAL when nothing is set
+  - it: leaves worker with only its PostgreSQL password file, telemetry WAL and /tmp when nothing is set
     templates:
       - templates/worker.yaml
     documentSelector:
@@ -81,7 +83,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -99,7 +101,7 @@ tests:
               sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
 
   - it: leaves global-runner untouched when nothing is set
     templates:
@@ -128,7 +130,7 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].volumeMounts
 
-  - it: leaves telemetry-writer with only its PostgreSQL password file and telemetry WAL when nothing is set
+  - it: leaves telemetry-writer with only its PostgreSQL password file, telemetry WAL and /tmp when nothing is set
     templates:
       - templates/telemetry-writer.yaml
     documentSelector:
@@ -140,7 +142,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -158,7 +160,7 @@ tests:
               sizeLimit: 1Gi
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
 
   - it: leaves test-server untouched when nothing is set
     templates:
@@ -175,17 +177,23 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].volumeMounts
 
-  - it: leaves the migrate Job untouched when nothing is set
+  - it: leaves the migrate Job with only its /tmp when nothing is set
     templates:
       - templates/migrate-job.yaml
     documentSelector:
       path: kind
       value: Job
     asserts:
-      - notExists:
+      - equal:
           path: spec.template.spec.volumes
-      - notExists:
+          value:
+            - name: oneuptime-tmp
+              emptyDir: {}
+      - equal:
           path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: oneuptime-tmp
+              mountPath: /tmp
 
   - it: leaves the e2e cron untouched when nothing is set
     templates:
@@ -239,8 +247,8 @@ tests:
               medium: Memory
               sizeLimit: "1Mi"
 
-  # Eight: the status page micro-cache's disk (#12394) and the disk of the
-  # cache of the frontends' files (#12395) among them.
+  # Nine: the status page micro-cache's disk (#12394), the disk of the cache of
+  # the frontends' files (#12395) and its /tmp among them.
   - it: leaves nginx's own volumes alone when nothing is set
     templates:
       - templates/nginx.yaml
@@ -250,10 +258,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 8
+          count: 9
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 8
+          count: 9
 
   - it: leaves pgbouncer's own volumes alone when nothing is set
     templates:
@@ -494,7 +502,7 @@ tests:
             name: synthetic-runtime-tmp
             mountPath: /tmp
 
-  - it: keeps all eight of nginx's own volumes alongside the extra
+  - it: keeps all nine of nginx's own volumes alongside the extra
     templates:
       - templates/nginx.yaml
     documentSelector:
@@ -504,10 +512,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 9
+          count: 10
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 9
+          count: 10
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:

@@ -9,7 +9,9 @@
 //! OTLP/JSON, and [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
 //!
 //! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
-//! id or an address. A metric keeps at most [`MOST_SERIES`] series, whatever it is recorded with.
+//! address, and an id only of what people set up, as a custom channel or, where an operator asks
+//! for it, the workflow that ran. A metric keeps at most [`MOST_SERIES`] series, whatever it is
+//! recorded with.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -896,7 +898,7 @@ mod tests {
         db.response.status_code gen_ai.request.model http.response.status_code \
         messaging.operation.name notification.custom_channel.id \
         notification.custom_channel.name oneuptime.drop_filter.id oneuptime.project.id \
-        semaphore.namespace workflow.component.id";
+        semaphore.namespace workflow.component.id workflow.id workflow.name";
 
     /// An attribute that is new belongs in one of the two lists. Its value is never one a
     /// request, a webhook or a telemetry payload made up, as it came.

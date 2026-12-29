@@ -3,7 +3,14 @@ import useTranslator from "../../Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
 export interface FilterButtonOption {
+  // In English, looked up in the reader's language where it is drawn.
   label: string;
+  /*
+   * The label is a name someone wrote - an on-call policy's - or words
+   * already in the reader's language: drawn as given, never looked up, as a
+   * Dropdown's option and a Pill are.
+   */
+  isUserContent?: boolean | undefined;
   value: string;
   badge?: number | undefined;
 }
@@ -55,7 +62,7 @@ const FilterButtons: FunctionComponent<ComponentProps> = (
             onClick={() => {
               props.onSelect(option.value);
             }}
-            className={`px-3 py-1.5 text-xs rounded-md font-medium transition-all duration-150 ${
+            className={`inline-flex items-center justify-center px-3 py-1.5 text-xs rounded-md font-medium transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 ${
               isActive
                 ? "bg-indigo-100 text-indigo-800 ring-1 ring-inset ring-indigo-200"
                 : "bg-white text-gray-600 ring-1 ring-inset ring-gray-200 hover:bg-gray-50 hover:text-gray-800"
@@ -63,16 +70,18 @@ const FilterButtons: FunctionComponent<ComponentProps> = (
             role="radio"
             aria-checked={isActive}
           >
-            {translator.translateText(option.label)}
+            {option.isUserContent
+              ? option.label
+              : translator.translateText(option.label)}
             {option.badge !== undefined && option.badge > 0 && (
               <span
-                className={`ml-1.5 inline-flex min-w-[1.25rem] justify-center px-1 py-0 text-xs rounded-full ${
+                className={`ms-1.5 inline-flex min-w-[1.25rem] justify-center px-1 py-0 text-xs rounded-full ${
                   isActive
                     ? "bg-indigo-200 text-indigo-900"
-                    : "bg-gray-100 text-gray-500"
+                    : "bg-gray-100 text-gray-600"
                 }`}
               >
-                {option.badge}
+                {translator.formatNumber(option.badge)}
               </span>
             )}
           </button>

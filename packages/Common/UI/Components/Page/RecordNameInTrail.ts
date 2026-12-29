@@ -88,6 +88,27 @@ export function getRecordCrumbName(link: Link): string | undefined {
 }
 
 /*
+ * The record a page is about, as its trail calls it: the last crumb that
+ * stands for one, "INC-18" and "Manually declared", or a name alone. Null
+ * for a trail that names no record.
+ */
+export function getRecordOfTrail(
+  links: Array<Link> | undefined,
+): { number: string | undefined; name: string } | null {
+  for (const link of [...(links || [])].reverse()) {
+    const name: string | undefined = link.isRecordName
+      ? link.title
+      : link.recordName;
+
+    if (name && name.trim()) {
+      return { number: link.recordNumber, name: name };
+    }
+  }
+
+  return null;
+}
+
+/*
  * What a crumb's title reads, wherever the trail is drawn - the trail
  * itself, the browser tab, the phone's menu button. Looked up once:
  * English is looked up here; a record's name (Link.isRecordName) and a

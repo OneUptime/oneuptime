@@ -79,7 +79,7 @@ Rediger et dashbord, klikk på **Legg til widget**, og velg en widget fra gruppe
 - Velg **Datakilde**, og skriv **Spørring**. Redigeringsprogrammet navngir spørrespråket og viser et eksempel for typen.
 - På et diagram legger **Legg til spørring** flere spørringer på de samme aksene, og **Legend (optional)** navngir hver serie ut fra etikettene: `{{instance}} — errors` skriver seriens etikett `instance` foran.
 - På en verdi eller en måler gjør **Slå sammen** punktene om til ett tall: den siste verdien (standard), den første, gjennomsnittet, summen, minimum eller maksimum. **Enhet** legger til et suffiks og skalerer de kjente enhetene: `Bytes` leses som 1.5 MB, `ms` som 2.4 s.
-- På en tabell fungerer enhver skrivebeskyttet spørring, og radene vises slik de kommer tilbake.
+- På en tabell fungerer enhver skrivebeskyttet spørring, og radene vises slik de kommer tilbake. Under **Kolonner** fjerner du avmerkingen for en kolonne for å skjule den, drar kolonnene i den rekkefølgen du vil ha, og åpner en for å gi den et navn, for å velge desimaler og enhet for tallene eller for å farge den etter terskler eller [verditilordninger](/docs/dashboards/widgets#verditilordninger). En skjult kolonne sorterer fortsatt radene. En ny tabell skjuler kolonnen `timestamp` fra en PromQL-spørring, som er lik i alle rader.
 
 ## Skriv en spørring
 

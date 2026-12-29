@@ -1,11 +1,17 @@
 import ProjectElement from "../../Components/Project/Project";
+import { ActiveRecordsView } from "../../Components/ActiveRecords/ActiveRecords";
+import { getProjectFilter } from "../../Components/ActiveRecords/ProjectFilter";
+import useActiveRecordsViews, {
+  ActiveRecordsPageCopy,
+  ActiveRecordsViews,
+} from "../../Components/ActiveRecords/useActiveRecordsViews";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { CrossProjectPageProps } from "../../Types/CrossProjectPageProps";
 import { getLiveProjectObjectIds } from "../../Utils/LiveProjects";
 import Route from "Common/Types/API/Route";
 import { Black } from "Common/Types/BrandColors";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { BellKind } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
 import Page from "Common/UI/Components/Page/Page";
@@ -13,22 +19,45 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import ModelAPI, {
-  ListResult,
-  RequestOptions,
-} from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { APP_API_URL } from "Common/UI/Config";
-import URL from "Common/Types/API/URL";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
-import Project from "Common/Models/DatabaseModels/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
+const COPY: ActiveRecordsPageCopy = {
+  [ActiveRecordsView.All]: {
+    description:
+      "Incident episodes that are not resolved yet, from every project you belong to. Open one to see the incidents grouped in it.",
+    emptyState: {
+      isAllClear: true,
+      title: "No active episodes",
+      description: "Nice work! Every episode is resolved.",
+    },
+  },
+  [ActiveRecordsView.NotAcknowledged]: {
+    description:
+      "Incident episodes nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+    emptyState: {
+      isAllClear: true,
+      title: "No episodes to acknowledge",
+      description: "Every active episode has someone on it.",
+    },
+  },
+};
+
+const TABLE_ID: string = "active-incident-episodes-table";
+
 const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
   props: CrossProjectPageProps,
 ): ReactElement => {
+  const views: ActiveRecordsViews<IncidentEpisode> =
+    useActiveRecordsViews<IncidentEpisode>({
+      kind: BellKind.IncidentEpisodes,
+      modelType: IncidentEpisode,
+      tableId: TABLE_ID,
+      copy: COPY,
+    });
+
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<IncidentEpisode>({ modelType: IncidentEpisode });
 
@@ -51,32 +80,21 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
       <ModelTable<IncidentEpisode>
         modelType={IncidentEpisode}
         name="Active Incident Episodes"
-        id="active-incident-episodes-table"
-        userPreferencesKey="active-incident-episodes-table"
+        id={TABLE_ID}
+        userPreferencesKey={TABLE_ID}
         saveFilterProps={{
-          tableId: "active-incident-episodes-table",
+          tableId: TABLE_ID,
         }}
         isDeleteable={false}
-        query={{
-          currentIncidentState: {
-            /*
-             * In the state new ones start in - not "the state numbered
-             * 1": states are dragged into any order, and the first one
-             * need not be where new ones start.
-             */
-            isCreatedState: true,
-          },
-        }}
-        fetchRequestOptions={
-          {
-            isMultiTenantRequest: true,
-          } as RequestOptions
-        }
+        query={views.query}
+        fetchRequestOptions={views.requestOptions}
         /*
          * The incident episodes of every project are listed, so a change in any of
          * them reads the page again - not only one in the open project.
          */
         liveProjectIds={getLiveProjectObjectIds(props.projects)}
+        onFetchSuccess={views.readCounts}
+        topContent={views.buttons}
         selectMoreFields={{
           projectId: true,
           episodeNumberWithPrefix: true,
@@ -91,11 +109,9 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
         }}
         cardProps={{
           title: "Active Incident Episodes",
-          description:
-            "Incident episodes nobody has acknowledged yet, from every project you belong to. Open one to acknowledge it.",
+          description: views.description,
         }}
-        noItemsMessage="No active episodes. All episodes are resolved."
-        emptyState={{ isAllClear: true }}
+        emptyState={views.emptyState}
         singularName="Active Incident Episode"
         pluralName="Active Incident Episodes"
         onViewPage={(item: IncidentEpisode): Promise<Route> => {
@@ -108,51 +124,7 @@ const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
           );
         }}
         filters={[
-          {
-            field: {
-              projectId: true,
-            },
-            title: "Project",
-            type: FieldType.EntityArray,
-            filterEntityType: Project,
-            filterDropdownField: {
-              label: "name",
-              value: "_id",
-            },
-            fetchFilterDropdownOptions: async (): Promise<
-              Array<DropdownOption>
-            > => {
-              const projects: ListResult<Project> =
-                await ModelAPI.getList<Project>({
-                  modelType: Project,
-                  query: {},
-                  limit: 100,
-                  skip: 0,
-                  select: {
-                    name: true,
-                    _id: true,
-                  },
-                  sort: {
-                    name: SortOrder.Ascending,
-                  },
-                  requestOptions: {
-                    isMultiTenantRequest: true,
-                    overrideRequestUrl: URL.fromString(
-                      APP_API_URL.toString(),
-                    ).addRoute("/project/list-user-projects"),
-                  },
-                });
-
-              return projects.data.map((project: Project): DropdownOption => {
-                return {
-                  label: project.name || "",
-                  value: project._id || "",
-                  // A project's name is its owner's, drawn as written.
-                  isUserContent: true,
-                };
-              });
-            },
-          },
+          getProjectFilter<IncidentEpisode>(),
           {
             field: {
               episodeNumber: true,

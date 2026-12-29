@@ -88,6 +88,32 @@ describe("MaterializedShiftUtil.toJSON / fromJSON", () => {
 
     const back: MaterializedShift = MaterializedShiftUtil.fromJSON(json);
     expect("onCallDutyPolicyId" in back.override!).toBe(false);
+    expect("onCallDutyPolicyScheduleId" in json.override!).toBe(false);
+    expect("onCallDutyPolicyScheduleId" in back.override!).toBe(false);
+  });
+
+  // #16273: "This schedule", so a reader never takes it for every schedule.
+  test("an override for one schedule names it on both sides, and no policy", () => {
+    const onSchedule: MaterializedShift = shift({
+      start: at("2026-09-01T07:00:00Z"),
+      end: at("2026-09-01T15:00:00Z"),
+      override: {
+        originalUserId: "user-b",
+        originalUserName: "Bob",
+        overrideStartsAt: at("2026-09-01T06:00:00Z"),
+        overrideEndsAt: at("2026-09-01T18:00:00Z"),
+        onCallDutyPolicyScheduleId: "sched-1",
+      },
+    });
+
+    const json: MaterializedShiftJson =
+      MaterializedShiftUtil.toJSON(onSchedule);
+
+    expect(json.override!.onCallDutyPolicyScheduleId).toBe("sched-1");
+    expect("onCallDutyPolicyId" in json.override!).toBe(false);
+    expect(
+      MaterializedShiftUtil.fromJSON(JSON.parse(JSON.stringify(json))),
+    ).toEqual(onSchedule);
   });
 
   test("toJSON copies the policies array so later mutation does not leak", () => {
