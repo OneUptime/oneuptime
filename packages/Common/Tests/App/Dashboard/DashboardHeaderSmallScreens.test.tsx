@@ -436,9 +436,8 @@ describe("dashboard header on small screens", () => {
   test("that panel is narrow enough to sit inside a phone screen", async () => {
     /*
      * The panel hangs off the bell, which is a couple of button widths in from
-     * the right edge. At a fixed w-80 its left edge lands past the left edge of
-     * a 375px viewport, so the fix that put the bell on phones has to bring the
-     * panel with it.
+     * the right edge. LayeredPopover slides it along until both its edges are
+     * inside the window, which it can for a panel no wider than the window.
      */
     await renderHeader();
 
@@ -447,9 +446,8 @@ describe("dashboard header on small screens", () => {
     await screen.findByText(`${INCIDENT_COUNT} Unacknowledged Incidents`);
     const panel: HTMLElement = screen.getByTestId("notification-bell-dropdown");
 
-    expect(panel).not.toBeNull();
-    expect(panel.className).toContain("w-64");
-    expect(panel.className).toContain("sm:w-80");
+    expect(panel.className).toContain("w-80");
+    expect(panel.className).toContain("max-w-[calc(100vw-1rem)]");
   });
 
   test("search, Ask AI and help stay behind on a phone, where the phone's menu carries Search and Help", async () => {
