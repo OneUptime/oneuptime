@@ -1186,6 +1186,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         project_id,
         device_id: dev_id,
         device_name: "Switch-1",
+        site: None,
         probe_id,
         is_online: true,
         report: &walk_report,

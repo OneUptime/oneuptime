@@ -466,10 +466,11 @@ test.describe("a column's edge in the header", () => {
 /*
  * At 1280px the list gives way to fit the fixture's card, Affected
  * Resources cut short near its least width (useTableScrollState): where a
- * column is sized from its whole width, the window is wide enough for
- * every value whole.
+ * column is sized from its whole width, the list is drawn across a window
+ * wide enough for every value whole.
  */
-const WHOLE_WIDTH: number = 1600;
+const WHOLE_WIDTH: number = 1760;
+const WHOLE_INCIDENTS: string = `${INCIDENTS}?wide=1`;
 
 test.describe("dragging an edge", () => {
   test("makes the column narrower and wider, its values following, and the width is there on the next visit", async ({
@@ -477,7 +478,7 @@ test.describe("dragging an edge", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENTS, WHOLE_WIDTH);
+    await open(page, WHOLE_INCIDENTS, WHOLE_WIDTH);
 
     const header: Locator = headerOf(page, "monitors");
     const before: number = await widthOf(header);
@@ -504,7 +505,7 @@ test.describe("dragging an edge", () => {
     );
 
     // The next visit draws it as it was left.
-    await open(page, INCIDENTS, WHOLE_WIDTH);
+    await open(page, WHOLE_INCIDENTS, WHOLE_WIDTH);
 
     expect(Math.abs((await widthOf(header)) - wider)).toBeLessThanOrEqual(1);
   });
@@ -584,7 +585,7 @@ test.describe("dragging an edge", () => {
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENTS, WHOLE_WIDTH);
+    await open(page, WHOLE_INCIDENTS, WHOLE_WIDTH);
 
     const edge: Locator = edgeOf(page, "monitors");
     const header: Locator = headerOf(page, "monitors");

@@ -112,7 +112,12 @@ Android opens its **Do Not Disturb access** list. Turn the access on for OneUpti
 Tap **Alarm Sound** under the switch. Besides the phone's own sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. A critical page plays at the phone's alarm volume, so keep that turned up.
 :::
 
-Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the phone's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the phone muted to hear what a page will do.
+Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the phone's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the phone silenced the way you silence it at night, to hear what a page will do.
+
+In versions newer than 1.8.0, a critical page rings as an alarm, so you also hear it on a phone set to vibrate or silent. Up to 1.8.0 it rings through Do Not Disturb only: update the app.
+
+> [!IMPORTANT]
+> A Samsung phone plays no notification sound at all on **Mute** or **Vibrate**, so no page rings then. For a quiet night, keep it on **Sound** and turn on **Do not disturb**, or a Mode such as Sleep, with alarms allowed in it. The app's **Settings** say so while the phone is on Mute or Vibrate.
 
 ## Keep pages from arriving late
 
@@ -146,8 +151,11 @@ The app could not reach `https://<your-oneuptime>/api/status`. Check the address
 - On a self-hosted OneUptime, check that your server can reach its push relay: see [Push Notifications](/docs/self-hosted/push-notifications#network-access).
 :::
 
-:::details Critical alerts stay quiet in Do Not Disturb
-Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing. Usually Do Not Disturb access was not allowed: allow it under **Settings → Notifications → Do Not Disturb access**, then go back to the app. If you chose an alarm sound, that sound's notification channel must be allowed to override Do Not Disturb too.
+:::details Critical alerts stay quiet on a silenced phone
+- Update the app: up to version 1.8.0, a critical page stays silent on a phone set to vibrate or silent.
+- Open the app's **Settings**: the lines under **Critical On-Call Alerts** say what keeps pages quiet, and open the right setting. Often Do Not Disturb access was not allowed: allow it under **Settings → Notifications → Do Not Disturb access**, then go back to the app. If you chose an alarm sound, that sound's notification channel must be allowed to override Do Not Disturb too.
+- Allow alarms in Do Not Disturb, and in every Mode that turns it on.
+- Keep a Samsung phone on **Sound**, not on **Mute** or **Vibrate**.
 :::
 
 :::details "App not installed" when you install the APK

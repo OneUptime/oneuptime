@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import { SeededRandom, seededRandom } from "Common/Tests/Helpers/SeededRandom";
 import {
   CommentsLayout,
   FOLLOWING,
@@ -99,17 +100,12 @@ function follow(
   });
 }
 
-// Numbers from a seed (mulberry32): the same ones on every run.
+// Whole numbers from a seed: the same ones on every run.
 function numbersFrom(seed: number): (from: number, to: number) => number {
-  let state: number = seed;
+  const random: SeededRandom = seededRandom(seed);
 
   return (from: number, to: number): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed: number = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    const share: number = ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-
-    return Math.floor(from + share * (to - from + 1));
+    return from + random(to - from + 1);
   };
 }
 

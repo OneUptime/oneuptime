@@ -102,7 +102,7 @@ Pendant son absence :
 - Chacun de ses tours revient à la personne suivante de la couche qui n'est pas absente, dans chaque planning dont elle fait partie. Les tours des autres ne bougent pas, et les siens lui reviennent dès son retour.
 - Si tout le monde dans une couche est absent, la couche n'a personne d'astreinte et les couches en dessous prennent le relais. La couche indique **Tout le monde dans cette couche est absent en ce moment**.
 - Les règles d'escalade qui la visent directement, ou via une équipe, ne l'alertent pas. L'exécution de la politique indique qu'elle est absente, et jusqu'à quand.
-- Sa ligne dans la couche indique jusqu'à quand elle est absente, et le planning final ainsi que la **Chronologie des astreintes** montrent qui assure chacun de ses tours.
+- Sa ligne dans la couche indique jusqu'à quand elle est absente, et le planning final ainsi que la **Chronologie des astreintes** montrent qui assure chacun de ses tours. Dans le calendrier du planning final, chacun de ces tours est marqué **⇄** et nomme les deux personnes : celle qui est d'astreinte et celle dont c'est le tour.
 
 Choisissez plutôt quelqu'un sous **Qui remplace ?**, et cette personne reçoit toutes ses alertes, de chaque planning et de chaque politique, au lieu que la rotation reprenne ses tours.
 

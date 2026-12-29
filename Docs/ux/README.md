@@ -412,6 +412,14 @@ work out, starts from a default for everything else, and folds what most people 
   is `isCompact`: 28px tall, 44px under a finger, and otherwise the same picker (#9310).
   Enforced by
   [RawSelectGuard](../../packages/Common/Tests/UI/Components/RawSelectGuard.test.ts).
+- **A picker's list shows whole names, and finds them by their words.** Names are built from parts,
+  and the last part is what tells two of them apart: "Add responder" listed "Alpha Service - Team
+  X..." twice, the Primary and the Secondary cut off, and typing "alpha primary" found neither
+  (#14304). A name in an open list goes on to the next line (`OptionName`): a phone has no pointer
+  to read a tooltip with. What is typed is looked for word by word, in any order, in the list and
+  on the server (`SearchWords`). A section's heading says once what its rows are and stays in sight
+  above them, so no row repeats it. Enforced by
+  [PickersShowWholeNamesGuard](../../packages/Common/Tests/App/Dashboard/PickersShowWholeNamesGuard.test.tsx).
 - **One color picker:** named swatches first, a custom color for an exact code. Enforced by
   [OneColorPickerGuard](../../packages/Common/Tests/UI/Components/ColorPicker/OneColorPickerGuard.test.ts).
 - **One Owners field,** not an owner-teams dropdown beside an owner-users one. Enforced by
@@ -689,7 +697,9 @@ work out, starts from a default for everything else, and folds what most people 
   is listed in `LEFT_OUT` with its reason. Enforced by
   [TableColumnResizeCoverage](../../packages/Common/Tests/UI/Components/Table/ColumnResize/TableColumnResizeCoverage.test.ts).
 - **On a narrow screen, columns fold under another column** the page names (`foldInto`): an
-  incident's severity under its state. Enforced by
+  incident's severity under its state. A column added to a list that fills its card folds before the
+  others (`foldsFirst`), so the list keeps every column it had: who acknowledged an alert goes under
+  its state while its severity, duration, labels and owners stay side by side (#21627). Enforced by
   [TableFoldIntoGuard](../../packages/App/Tests/Dashboard/TableFoldIntoGuard.test.ts).
 - **A phone's card keeps what the list is read for.** A phone draws each row as a card and leaves
   out the columns marked `hideOnMobile`: labels, owners, a second date. Never the fact people open
@@ -938,6 +948,14 @@ what was further down.
   (`growsWhenLegendWraps={false}`), or draws no legend. Enforced by
   [ChartsGrowWithTheirLegendGuard](../../packages/App/Tests/Dashboard/ChartsGrowWithTheirLegendGuard.test.ts)
   and [ChartLegendRows](../../packages/Common/Tests/UI/Components/Charts/ChartLegendRows.test.tsx).
+- **A chart in a widget draws its plot first.** A dashboard widget cannot grow, so whatever stands around
+  a plot is taken from the plot: a chart of three series, in a widget as large as it is added, drew its
+  title, its search, its sort and its chips, and no line (#22008). A widget tells its chart group the
+  room there is (`hostHeightInPx`, `hostWidthInPx`). A short chart then names its series on one line in
+  place of their controls, and keeps its title and its description to a line each, the whole description
+  under the pointer; a very short one leaves out the title its widget already says. A chart on a page
+  loses nothing: there the card grows. Enforced by
+  [ChartGroupInAWidget](../../packages/Common/Tests/UI/Components/Charts/ChartGroupInAWidget.test.tsx).
 - **A chart's title is the one thing its row must say.** The zoom hint beside it is the shared
   `TimeRangeZoomHint`, never drawn on a phone's width or on a screen that is only touched, where no
   finger drags or double-clicks, and a title row wraps, so a hint that does not fit beside the title

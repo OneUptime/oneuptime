@@ -112,7 +112,12 @@ Android öffnet seine Liste **Zugriff auf „Bitte nicht stören“**. Schalten 
 Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Telefons bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Ein kritischer Alarm spielt mit der Weckerlautstärke des Telefons, lassen Sie diese also aufgedreht.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Telefon eine **Testbenachrichtigung**, um zu hören, was eine Warnung tun wird.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie eine **Testbenachrichtigung**, während das Telefon so stummgeschaltet ist wie nachts, um zu hören, was eine Warnung tun wird.
+
+In Versionen nach 1.8.0 klingelt ein kritischer Alarm wie ein Wecker, Sie hören ihn also auch auf einem Telefon, das auf Vibrieren oder Lautlos steht. Bis einschließlich 1.8.0 klingelt er nur durch „Bitte nicht stören“ hindurch: Aktualisieren Sie die App.
+
+> [!IMPORTANT]
+> Ein Samsung-Telefon spielt auf **Lautlos** oder **Vibrieren** überhaupt keinen Benachrichtigungston ab, dann klingelt also kein Alarm. Lassen Sie es für eine ruhige Nacht auf **Ton** und schalten Sie **Nicht stören** oder einen Modus wie „Schlafen“ ein, in dem Wecker erlaubt sind. Die **Settings** der App sagen es, solange das Telefon auf Lautlos oder Vibrieren steht.
 
 ## Verhindern, dass Alarme verspätet ankommen
 
@@ -146,8 +151,11 @@ Die App konnte `https://<your-oneuptime>/api/status` nicht erreichen. Prüfen Si
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass Ihr Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).
 :::
 
-:::details Kritische Warnungen bleiben bei „Bitte nicht stören“ still
-Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Meist wurde der Zugriff auf „Bitte nicht stören“ nicht erlaubt: Erlauben Sie ihn unter **Einstellungen → Benachrichtigungen → Zugriff auf „Bitte nicht stören“** und gehen Sie zurück zur App. Haben Sie einen Alarmton gewählt, muss auch der Benachrichtigungskanal dieses Tons „Bitte nicht stören“ übergehen dürfen.
+:::details Kritische Warnungen bleiben auf einem stummgeschalteten Telefon still
+- Aktualisieren Sie die App: Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht.
+- Öffnen Sie in der App **Settings**: Die Zeilen unter **Critical On-Call Alerts** sagen, was Alarme still hält, und öffnen die richtige Einstellung. Oft wurde der Zugriff auf „Bitte nicht stören“ nicht erlaubt: Erlauben Sie ihn unter **Einstellungen → Benachrichtigungen → Zugriff auf „Bitte nicht stören“** und gehen Sie zurück zur App. Haben Sie einen Alarmton gewählt, muss auch der Benachrichtigungskanal dieses Tons „Bitte nicht stören“ übergehen dürfen.
+- Erlauben Sie Wecker in „Bitte nicht stören“ und in jedem Modus, der es einschaltet.
+- Lassen Sie ein Samsung-Telefon auf **Ton**, nicht auf **Lautlos** oder **Vibrieren**.
 :::
 
 :::details „App nicht installiert“, wenn Sie das APK installieren

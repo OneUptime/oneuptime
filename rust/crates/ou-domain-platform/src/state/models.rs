@@ -503,6 +503,10 @@ pub struct StatusPageMasterPageRecord {
     pub allow_subscribers_to_choose_event_types: bool,
     /// Whether subscribers are limited to private users.
     pub limit_subscribers_to_private_users: bool,
+    /// The reports it emails its subscribers, as its Subscribe pages tell of them: whether new
+    /// subscribers get them, and their schedule, by the columns' names. None on a page that sends
+    /// none.
+    pub reports: Option<Value>,
     /// Whether SSO is required for login.
     pub require_sso_for_login: bool,
     /// Raw `enableMagicLinkLogin` switch stored on the row.
@@ -578,6 +582,7 @@ impl Default for StatusPageMasterPageRecord {
             allow_subscribers_to_choose_resources: false,
             allow_subscribers_to_choose_event_types: false,
             limit_subscribers_to_private_users: false,
+            reports: None,
             require_sso_for_login: false,
             enable_magic_link_login: true,
             show_incidents_on_status_page: true,

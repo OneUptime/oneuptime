@@ -136,6 +136,8 @@ Zet het batterijgebruik van de app in de Android-instellingen voor OneUptime On-
 
 :::details Kritieke meldingen klinken niet door de stille modus heen
 Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er op die telefoon ontbreekt. Controleer daarna onder **Gebruikersinstellingen → Hoe ik bereikbaar ben** of de bereikbaarheidsregel die de oproep stuurde op **Kritieke waarschuwing** staat, niet op **Normaal**. Elke telefoon heeft een eigen schakelaar.
+
+Werk op Android ook de app bij: tot en met versie 1.8.0 blijft een kritieke oproep stil op een telefoon die op trillen of stil staat. Een Samsung-telefoon moet op **Geluid** staan, met **Niet storen** voor een rustige nacht: zie [Door de stille modus heen klinken](/docs/mobile-desktop-apps/android-installation#door-de-stille-modus-heen-klinken).
 :::
 
 ### Desktop-app

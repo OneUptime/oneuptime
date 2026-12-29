@@ -168,7 +168,8 @@ impl PgProbeStore {
             else {
                 continue;
             };
-            let run = self.schedules.next_run(interval, now, fallback);
+            let monitor = (row.monitor_id, interval);
+            let run = self.schedules.next_run(monitor, now, fallback);
             if !run.readable {
                 unreadable.push(json!({
                     "monitorProbeId": row.id.to_string(),

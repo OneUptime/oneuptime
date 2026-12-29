@@ -389,6 +389,12 @@ export default class SubscriberNotificationTemplateVariables {
          */
         return [
           ...statusPageVariables,
+          // Its reader can stop the report alone there, and keep the rest.
+          {
+            name: "manageSubscriptionUrl",
+            description:
+              "URL the subscriber uses to manage or cancel their subscription",
+          },
           {
             name: "report.reportDates",
             description: "The reporting period as a range",

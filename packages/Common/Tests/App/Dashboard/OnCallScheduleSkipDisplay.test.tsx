@@ -75,7 +75,7 @@ jest.mock("../../../UI/Utils/Project", () => {
   };
 });
 
-// The calendar as a list that keeps each event's label, class and tooltip.
+// The calendar as a list that keeps each block's words, class and tooltip.
 jest.mock("../../../UI/Components/Calendar/Calendar", () => {
   return {
     __esModule: true,
@@ -92,7 +92,9 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
                 data-event-start={new Date(event.start).toISOString()}
                 data-event-end={new Date(event.end).toISOString()}
               >
-                {event.title}
+                {props.renderEventContent
+                  ? props.renderEventContent(event)
+                  : event.title}
               </li>
             );
           })}
@@ -330,8 +332,7 @@ describe("the final schedule, with Alice skipped", () => {
 
     const block: HTMLElement = await findSkipBlock();
 
-    expect(block.textContent).toContain(CAROL);
-    expect(block.textContent).toContain(`covering ${ALICE}`);
+    expect(block).toHaveTextContent(`⇄ ${CAROL} for ${ALICE}`);
     expect(block.getAttribute("data-event-start")).toBe(
       aliceAway.startsAt.toISOString(),
     );

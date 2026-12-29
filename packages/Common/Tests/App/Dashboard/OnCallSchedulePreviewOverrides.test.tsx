@@ -79,9 +79,9 @@ jest.mock("../../../UI/Utils/Project", () => {
 /*
  * react-big-calendar renders a grid that is awkward to assert against and slow
  * to mount. What matters here is the event list the preview hands it, so the
- * calendar is replaced by a plain list of event titles. The substitution is
- * visible in the DOM either way, so a regression that stops relabelling events
- * still fails.
+ * calendar is replaced by a plain list of what the preview draws in each
+ * block. The substitution is visible in the DOM either way, so a regression
+ * that stops relabelling events still fails.
  */
 jest.mock("../../../UI/Components/Calendar/Calendar", () => {
   return {
@@ -92,7 +92,9 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
           {(props.events || []).map((event: any, index: number) => {
             return (
               <li key={index} data-testid="calendar-event">
-                {event.title}
+                {props.renderEventContent
+                  ? props.renderEventContent(event)
+                  : event.title}
               </li>
             );
           })}
@@ -447,7 +449,7 @@ describe("Schedule preview reflects the overrides that alert routing applies (is
           titles.some((title: string) => {
             return (
               title.includes(USER_B_NAME) &&
-              title.includes(`covering ${USER_A_NAME}`)
+              title.includes(`for ${USER_A_NAME}`)
             );
           }),
         ).toBe(true);

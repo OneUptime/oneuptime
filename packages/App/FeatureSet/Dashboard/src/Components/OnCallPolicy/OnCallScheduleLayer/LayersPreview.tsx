@@ -1,4 +1,5 @@
 import ActiveOverridesCard from "./ActiveOverridesCard";
+import CalendarShiftTitle from "./CalendarShiftTitle";
 import { getCoverageWindowEnd } from "./CoverageWindow";
 import FinalScheduleSummary from "./FinalScheduleSummary";
 import OnCallHoursSuggestion, {
@@ -16,14 +17,12 @@ import UserOverrideFormModal, {
 } from "../UserOverrides/UserOverrideFormModal";
 import {
   OVERRIDE_EVENT_CLASS_NAME,
-  OVERRIDE_TITLE_MARKER,
   OverrideSummaryRow,
   buildOverrideEventTooltip,
   buildOverrideSummaryRows,
   buildPlainEventTooltip,
   describeOverrideScope,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
   formatUserLabel,
   getUserDisplayName,
 } from "./OverridePresentation";
@@ -92,6 +91,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -849,85 +849,92 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         }),
     );
 
-    const previewEvents: Array<PreviewCalendarEvent> = events.map(
-      (event: CalendarEvent): PreviewCalendarEvent => {
-        const previewEvent: PreviewCalendarEvent = {
-          ...event,
-          originalStartMs: event.start.getTime(),
-          originalEndMs: event.end.getTime(),
-        };
-        const meta: OverrideEventMeta | null =
-          UserOverrideUtil.getOverrideMeta(event);
-        const displayedUserId: string = event.title;
-        const displayedInfo: UserInfo | undefined =
-          allUsersById[displayedUserId];
+    /*
+     * On the minute, as the timeline and the summary above read them
+     * (ShiftSeamUtil): the engine ends a shift one second before a layer
+     * above it takes over, and its block said "10:00 AM - 11:59 AM" right
+     * over one that starts at 12:00 PM.
+     */
+    const previewEvents: Array<PreviewCalendarEvent> =
+      ShiftSeamUtil.normalizeSeams(events).map(
+        (event: CalendarEvent): PreviewCalendarEvent => {
+          const previewEvent: PreviewCalendarEvent = {
+            ...event,
+            originalStartMs: event.start.getTime(),
+            originalEndMs: event.end.getTime(),
+          };
+          const meta: OverrideEventMeta | null =
+            UserOverrideUtil.getOverrideMeta(event);
+          const displayedUserId: string = event.title;
+          const displayedInfo: UserInfo | undefined =
+            allUsersById[displayedUserId];
 
-        previewEvent.shiftUserId = displayedUserId;
-        previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
-        // The person's colour, and the ink that reads on it (4.5:1 or more).
-        previewEvent.color = colors.getColor(displayedUserId);
-        previewEvent.textColor = colors.getInk(displayedUserId);
+          previewEvent.shiftUserId = displayedUserId;
+          previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
+          // The person's colour, and the ink that reads on it (4.5:1 or more).
+          previewEvent.color = colors.getColor(displayedUserId);
+          previewEvent.textColor = colors.getInk(displayedUserId);
 
-        if (!meta) {
+          if (!meta) {
+            /*
+             * The block shows the name, as an override's block does; the
+             * address is in its tooltip with the times. "Nina Patel
+             * (nina@example.com)" broke in a week's narrow column as
+             * "(nina@exampl / e.com)" on every block.
+             */
+            previewEvent.title = getUserDisplayName(displayedInfo);
+            previewEvent.desc = buildPlainEventTooltip({
+              userLabel: formatUserLabel(displayedInfo),
+              start: event.start,
+              end: event.end,
+              timezone: viewAsTimezone,
+            });
+            return previewEvent;
+          }
+
           /*
-           * The block shows the name, as an override's block does; the
-           * address is in its tooltip with the times. "Nina Patel
-           * (nina@example.com)" broke in a week's narrow column as
-           * "(nina@exampl / e.com)" on every block.
+           * An overridden block carries FOUR cues, because no single one survives
+           * every way this grid gets read. Its words say it - the substitute's
+           * name, and under it whose shift this is (CalendarShiftTitle); the
+           * leading marker survives a column too narrow for them; the accent
+           * stripe (drawn in the OVERRIDDEN person's colour, see Calendar.css)
+           * survives one too narrow for any text at all; and the tooltip carries
+           * the full statement, including the override's own window and whether
+           * it is global.
            */
-          previewEvent.title = getUserDisplayName(displayedInfo);
-          previewEvent.desc = buildPlainEventTooltip({
-            userLabel: formatUserLabel(displayedInfo),
-            start: event.start,
-            end: event.end,
+          const substituteName: string = getUserDisplayName(displayedInfo);
+          const originalName: string = getUserDisplayName(
+            allUsersById[meta.originalUserId],
+          );
+
+          const policyId: string = meta.onCallDutyPolicyId || "";
+
+          previewEvent.title = substituteName;
+          previewEvent.desc = buildOverrideEventTooltip({
+            substituteName,
+            originalName,
+            overrideStartsAt: meta.overrideStartsAt,
+            overrideEndsAt: meta.overrideEndsAt,
+            scope: describeOverrideScope({
+              onCallDutyPolicyId: meta.onCallDutyPolicyId,
+              ...(policyId && policyNameById[policyId]
+                ? { policyName: policyNameById[policyId]! }
+                : {}),
+            }),
             timezone: viewAsTimezone,
+            isSkip: UserOverrideUtil.isSkipMeta(meta),
           });
+          previewEvent.accentColor = colors.getColor(meta.originalUserId);
+          previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
+          previewEvent.overrideOriginalUserName = originalName;
+          previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
+          previewEvent.overrideIsPolicyScoped = Boolean(
+            meta.onCallDutyPolicyId,
+          );
+
           return previewEvent;
-        }
-
-        /*
-         * An overridden block carries FOUR cues, because no single one survives
-         * every way this grid gets read. The label says it in words; the leading
-         * marker survives a column too narrow for words; the accent stripe (drawn
-         * in the OVERRIDDEN person's colour, see Calendar.css) survives a column
-         * too narrow for any text at all, and is the only cue that also says
-         * WHOSE shift this was; and the tooltip carries the full statement,
-         * including the override's own window and whether it is global.
-         */
-        const substituteName: string = getUserDisplayName(displayedInfo);
-        const originalName: string = getUserDisplayName(
-          allUsersById[meta.originalUserId],
-        );
-
-        const policyId: string = meta.onCallDutyPolicyId || "";
-
-        previewEvent.title = formatOverrideEventTitle({
-          substituteName,
-          originalName,
-        });
-        previewEvent.desc = buildOverrideEventTooltip({
-          substituteName,
-          originalName,
-          overrideStartsAt: meta.overrideStartsAt,
-          overrideEndsAt: meta.overrideEndsAt,
-          scope: describeOverrideScope({
-            onCallDutyPolicyId: meta.onCallDutyPolicyId,
-            ...(policyId && policyNameById[policyId]
-              ? { policyName: policyNameById[policyId]! }
-              : {}),
-          }),
-          timezone: viewAsTimezone,
-          isSkip: UserOverrideUtil.isSkipMeta(meta),
-        });
-        previewEvent.accentColor = colors.getColor(meta.originalUserId);
-        previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
-        previewEvent.overrideOriginalUserName = originalName;
-        previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
-        previewEvent.overrideIsPolicyScoped = Boolean(meta.onCallDutyPolicyId);
-
-        return previewEvent;
-      },
-    );
+        },
+      );
 
     setCalendarEvents(previewEvents);
   }, [
@@ -1028,6 +1035,21 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     [],
   );
 
+  // "Wed, Dec 9, 9:00 AM - Thu, Dec 10, 9:00 AM", in the zone of the grid.
+  const describeInterval: (start: Date, end: Date) => string = useCallback(
+    (start: Date, end: Date): string => {
+      return ScheduleTimelineLayout.formatInterval({
+        start: start,
+        end: end,
+        timezone: viewAsTimezone,
+        use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+      });
+    },
+    [viewAsTimezone],
+  );
+
+  const openEventId: number | undefined = activePopover?.event.id;
+
   const renderCalendarEventContent: (event: CalendarEvent) => ReactElement =
     useCallback(
       (event: CalendarEvent): ReactElement => {
@@ -1039,17 +1061,40 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             type="button"
             data-testid="layers-preview-calendar-event"
             data-user-id={previewEvent.shiftUserId}
-            className="block w-full truncate text-left focus:outline-none focus-visible:underline"
+            className="oneuptime-calendar-event-link block w-full text-start"
+            aria-haspopup="dialog"
+            aria-expanded={previewEvent.id === openEventId}
+            /*
+             * The block's words, and when: written over them in a week, and
+             * nowhere on a month's block.
+             */
+            aria-label={joinList(
+              [
+                previewEvent.title,
+                previewEvent.overrideOriginalUserName
+                  ? translator.translateTemplate("for {{name}}", {
+                      name: previewEvent.overrideOriginalUserName,
+                    })
+                  : "",
+                describeInterval(
+                  new Date(previewEvent.originalStartMs ?? event.start),
+                  new Date(previewEvent.originalEndMs ?? event.end),
+                ),
+              ].filter(Boolean),
+            )}
             onClick={(clickEvent: React.MouseEvent<HTMLButtonElement>) => {
               clickEvent.stopPropagation();
               openShiftPopover(previewEvent, clickEvent.currentTarget);
             }}
           >
-            {previewEvent.title}
+            <CalendarShiftTitle
+              userName={previewEvent.title}
+              coversForUserName={previewEvent.overrideOriginalUserName}
+            />
           </button>
         );
       },
-      [openShiftPopover],
+      [openShiftPopover, openEventId, describeInterval, translator],
     );
 
   const handleCalendarEventClick: (event: CalendarEvent) => void = useCallback(
@@ -1332,10 +1377,10 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       )}
 
       {/*
-       * The substitutions in force, spelled out above the grid. The grid can
-       * only ever show the RESULT of an override — it has no way to say what it
-       * would have shown without one — so this card is the only place the
-       * overridden person is named at all.
+       * The substitutions in force, spelled out above the grid. A block of the
+       * grid names who covers and who for, but not until when the override
+       * runs, whether every policy follows it, or a cover whose shifts are on
+       * another page of the calendar.
        */}
       {overrideSummaryRows.length > 0 && (
         <div className="mb-4">
@@ -1343,21 +1388,6 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             rows={overrideSummaryRows}
             userById={allUsersById}
             timezone={viewAsTimezone}
-          />
-        </div>
-      )}
-
-      {hasActiveOverrides && (
-        <div className="mt-2 text-xs text-gray-500">
-          <TranslatedSentence
-            template="A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope."
-            slots={{
-              marker: (
-                <span className="font-medium text-indigo-600">
-                  {OVERRIDE_TITLE_MARKER} {translator.translateText("covering")}
-                </span>
-              ),
-            }}
           />
         </div>
       )}
@@ -1545,12 +1575,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             shiftStart.getTime() <= now.getTime() &&
             shiftEnd.getTime() > now.getTime();
           const isShiftHighlighted: boolean = highlightedUserId === shiftUserId;
-          const shiftInterval: string = ScheduleTimelineLayout.formatInterval({
-            start: shiftStart,
-            end: shiftEnd,
-            timezone: viewAsTimezone,
-            use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
-          });
+          const shiftInterval: string = describeInterval(shiftStart, shiftEnd);
           const shiftDuration: string = ScheduleTimelineLayout.formatDuration(
             shiftEnd.getTime() - shiftStart.getTime(),
             translator,
