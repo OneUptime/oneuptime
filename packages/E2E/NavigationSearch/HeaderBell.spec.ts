@@ -342,12 +342,12 @@ test.describe("the bell, by whose work waits", () => {
     expect(new URL(page.url()).search).toBe("");
   });
 
-  test("the list's views fit a phone and a desktop, in long words and right to left", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    for (const look of LOOKS) {
+  for (const look of LOOKS) {
+    test(`${look.label}: the list's views fit, on a phone and on a desktop`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
       for (const width of [1280, 768, 390, 320]) {
         await open(page, {
           bell: "yours",
@@ -366,9 +366,9 @@ test.describe("the bell, by whose work waits", () => {
           "waiting-for-others",
         ]) {
           const button: Locator = view(page, each);
-          const what: string = `${each} at ${width}px, ${look.label}`;
+          const what: string = `${each} at ${width}px`;
 
-          // Soft, so that one run names every language and width that fails.
+          // Soft, so that one run names every width that fails.
           await expect.soft(button, what).toBeInViewport({ ratio: 1 });
           expect
             .soft(
@@ -390,14 +390,14 @@ test.describe("the bell, by whose work waits", () => {
         }
 
         await expectNoSidewaysScroll(page, {
-          message: `the list at ${width}px, ${look.label}`,
+          message: `the list at ${width}px`,
           soft: true,
         });
 
         if (width !== 768) {
           await expectNoAxeViolations(page, {
             include: ["main"],
-            message: `the list at ${width}px, ${look.label}`,
+            message: `the list at ${width}px`,
           });
           await screenshot(
             page,
@@ -406,8 +406,8 @@ test.describe("the bell, by whose work waits", () => {
           );
         }
       }
-    }
-  });
+    });
+  }
 
   test("only others have some: a dot, and no number", async ({
     page,
@@ -597,7 +597,10 @@ test("on a phone each line is tall enough for a finger", async ({
     item(page, "incidentsForOthers"),
     item(page, "unresolvedExceptions"),
   ])) {
-    expect(box.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_IN_PX);
+    // To the pixel: on a phone's screen 44 is measured as 43.99997.
+    expect(Math.round(box.height)).toBeGreaterThanOrEqual(
+      MIN_TOUCH_TARGET_IN_PX,
+    );
   }
 
   await item(page, "alertsForOthers").tap();
