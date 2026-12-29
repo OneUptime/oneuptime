@@ -3413,17 +3413,24 @@
       ]
     },
     {
-      "method": "POST",
-      "path": "/api/monitor-template/{}/sync-to-linked-monitors",
+      "method": "GET",
+      "path": "/api/monitor-template/{}/differences",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/monitor-template/{}/differences/{}",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {
       "method": "POST",
       "path": "/api/monitor-template/{}/sync-to-monitor/{}",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts"
       ]
     },
     {

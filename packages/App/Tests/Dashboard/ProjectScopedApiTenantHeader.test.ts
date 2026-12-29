@@ -41,12 +41,11 @@ const TENANT_HEADER: string = "headers: ModelAPI.getCommonHeaders(),";
  * rather than a misleading permissions list.
  */
 const PROJECT_SCOPED_ROUTES: Array<string> = [
-  "/sync-to-linked-monitors",
-  "/sync-to-monitor/",
   /*
-   * A template's /unlink-monitor/ is reached through the template change
-   * module since #11411, and checked there (below). Its /link-monitor/ is
-   * reached by nothing in the Dashboard: a link is a change (#11574).
+   * A template's own routes are reached through the template change module
+   * since #11411 and #16490, and checked there (below). Its /link-monitor/ and
+   * /sync-to-linked-monitors are reached by nothing in the Dashboard: a link
+   * and a sync are changes the server runs (#11574, #16490).
    */
   "/incident/generate-postmortem-from-ai/",
   "/incident-episode/generate-postmortem-from-ai/",
@@ -90,20 +89,20 @@ const PROJECT_SCOPED_ROUTES: Array<string> = [
 
 /*
  * The pages known to reach one of those routes. These name FILES rather than
- * counting calls: a page that grows a fourth sync button is the normal way this
- * feature area changes, and the new call is then checked for the header like
- * the rest. What the list is here to catch is the opposite — a page dropping
- * out of the sweep entirely, which is the shape a broken scanner takes and
- * which would otherwise let every assertion below pass over an empty set.
+ * counting calls: a page that grows another button is the normal way it
+ * changes, and the new call is then checked for the header like the rest.
+ * What the list is here to catch is the opposite — a page dropping out of the
+ * sweep entirely, which is the shape a broken scanner takes and which would
+ * otherwise let every assertion below pass over an empty set.
  *
  * `routePrefix` belongs to the per-page describe at the bottom of this file and
  * to nothing else. It is the prefix that covers every raw call the page makes,
  * which is what lets that describe demand a resolved route for all of them
- * rather than only for the ones the scanner happened to recognise. It is
- * deliberately not a member of PROJECT_SCOPED_ROUTES: "/monitor-template/"
- * stands for a whole family of routes, so a new /monitor-template/... call is
- * covered the day it lands. The sweep matches PROJECT_SCOPED_ROUTES itself and
- * never reads this field.
+ * rather than only for the ones the scanner happened to recognise. It need not
+ * be a member of PROJECT_SCOPED_ROUTES: "/scheduled-maintenance" stands for a
+ * whole family of routes, so a new /scheduled-maintenance... call is covered
+ * the day it lands. The sweep matches PROJECT_SCOPED_ROUTES itself and never
+ * reads this field.
  */
 interface GuardedPage {
   page: Array<string>;
@@ -111,10 +110,6 @@ interface GuardedPage {
 }
 
 const GUARDED_PAGES: Array<GuardedPage> = [
-  {
-    page: ["Pages", "Monitor", "Settings", "MonitorTemplatesView.tsx"],
-    routePrefix: "/monitor-template/",
-  },
   {
     // The incident's postmortem, written together: its workspace asks AI for a draft.
     page: ["Components", "Postmortem", "Document", "PostmortemWorkspace.tsx"],
@@ -248,16 +243,18 @@ const NOTE_GENERATOR_PAGES: Array<Array<string>> = [
 /*
  * Changing monitors' template (#11411) reaches its routes through one
  * module, Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts: a
- * template's page and the monitor lists' dialogs call its functions, each
- * hands getJson or postJson one of its table's routes
+ * template's page, a monitor's and the monitor lists' dialogs call its
+ * functions, each hands getJson or postJson one of its table's routes
  * (MONITOR_TEMPLATE_CHANGE_ROUTES), and those two make the module's only raw
- * calls, to the route they are handed. Link Existing Monitors and Move to
- * Another Template start one change the server runs
- * (/monitor-template-change/...), and Unlink from Template posts a
- * template's /unlink-monitor/. The table builds each route, so the raw-call
- * sweep above never sees one in a call; they are checked through the module
- * instead, as the note generator's are. What each call sends and how its
- * answer is read is tested in MonitorTemplateChangeApi.test.ts.
+ * calls, to the route they are handed. Link Existing Monitors, Move to
+ * Another Template and a sync of every linked monitor start one change the
+ * server runs (/monitor-template-change/...); Unlink from Template and Sync
+ * from Template post a template's own route for one monitor, and its
+ * /differences says which monitors a sync would change (#16490). The table
+ * builds each route, so the raw-call sweep above never sees one in a call;
+ * they are checked through the module instead, as the note generator's are.
+ * What each call sends and how its answer is read is tested in
+ * MonitorTemplateChangeApi.test.ts.
  */
 const MONITOR_TEMPLATE_CHANGE_FILE: Array<string> = [
   "Components",
@@ -266,24 +263,35 @@ const MONITOR_TEMPLATE_CHANGE_FILE: Array<string> = [
   "MonitorTemplateChangeApi.ts",
 ];
 
-// The routes only the module may name. A template's /unlink-monitor/ is one.
+// The routes only the module may name, three of them a template's own.
 const MONITOR_TEMPLATE_CHANGE_MODULE_ROUTES: Array<string> = [
   "/monitor-template-change/",
   "/unlink-monitor/",
+  "/sync-to-monitor/",
+  "/differences",
 ];
 
 /*
- * A template's /link-monitor/, which nothing in the Dashboard reaches: Link
- * Existing Monitors and Move to Another Template start a change the server
- * runs, which links each monitor itself (#11574). Before #11411 the browser
- * linked monitors one request at a time.
+ * A template's routes that nothing in the Dashboard reaches, since a change
+ * the server runs does what they do. /link-monitor/: Link Existing Monitors
+ * and Move to Another Template link each monitor there (#11574); before
+ * #11411 the browser linked monitors one request at a time.
+ * /sync-to-linked-monitors: it answers once every monitor is synced, which a
+ * template with thousands of them does not do before a proxy gives up on the
+ * request (#16490).
  */
-const LINK_ONE_MONITOR_ROUTE: string = "/link-monitor/";
+const ROUTES_A_CHANGE_STANDS_FOR: Array<string> = [
+  "/link-monitor/",
+  "/sync-to-linked-monitors",
+];
 
 // How the module asks for the routes it is the way to.
 const MONITOR_TEMPLATE_CHANGE_CALLS: Array<string> = [
   "await postJson(MONITOR_TEMPLATE_CHANGE_ROUTES.start, {",
   "await postJson( MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne( data.monitorTemplateId, data.monitorId, ),",
+  "await postJson( MONITOR_TEMPLATE_CHANGE_ROUTES.syncOne( data.monitorTemplateId, data.monitorId, ),",
+  "await getJson( MONITOR_TEMPLATE_CHANGE_ROUTES.differences(monitorTemplateId), );",
+  "await getJson( MONITOR_TEMPLATE_CHANGE_ROUTES.differencesOfOne( data.monitorTemplateId, data.monitorId, ), );",
 ];
 
 interface RawApiCall {
@@ -781,17 +789,20 @@ describe("project-scoped routes reached through the template change module", () 
     ]);
   });
 
-  test("no file names a template's link-monitor route: a link is a change the server runs (#11574)", () => {
-    const filesNamingIt: Array<string> = [];
+  test.each(ROUTES_A_CHANGE_STANDS_FOR)(
+    "no file names a template's %s: it is a change the server runs",
+    (route: string) => {
+      const filesNamingIt: Array<string> = [];
 
-    for (const file of listSourceFiles(DASHBOARD_SRC)) {
-      if (fs.readFileSync(file, "utf8").includes(LINK_ONE_MONITOR_ROUTE)) {
-        filesNamingIt.push(path.relative(DASHBOARD_SRC, file));
+      for (const file of listSourceFiles(DASHBOARD_SRC)) {
+        if (fs.readFileSync(file, "utf8").includes(route)) {
+          filesNamingIt.push(path.relative(DASHBOARD_SRC, file));
+        }
       }
-    }
 
-    expect(filesNamingIt).toEqual([]);
-  });
+      expect(filesNamingIt).toEqual([]);
+    },
+  );
 });
 
 /*
