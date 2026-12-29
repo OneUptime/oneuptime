@@ -6,7 +6,7 @@ use std::process::Command;
 use ou_db_pg::run_release_migrations;
 use ou_ops::release_migrations::{pending_migration_count, release_migrations_of};
 use ou_ops::runner::SystemRunner;
-use ou_ops::update_parity::{facts_of_psql_output, read_facts_sql, PreUpgradeFacts};
+use ou_ops::update_check::{facts_of_psql_output, read_facts_sql, PreUpgradeFacts};
 
 /// `command` without this process's environment, but with its coverage
 /// profile file where it has one, so a coverage run counts what `command`

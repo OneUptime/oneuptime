@@ -1,5 +1,5 @@
 //! Comprehensive tests for `memory_budget.rs`, `rollback.rs`, `upgrade_postgres.rs`,
-//! `update.rs`, `update_parity.rs`, and `encryption_secret/{mod,rotation}.rs`.
+//! `update.rs`, `update_check.rs`, and `encryption_secret/{mod,rotation}.rs`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;

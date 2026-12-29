@@ -59,7 +59,7 @@ use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{
     check_major_version_jump, merge_env_template, parse_version, run as run_update, UpdateArgs,
 };
-use ou_ops::update_parity::{
+use ou_ops::update_check::{
     apply_changed_defaults, describe_breaking_changes, facts_of_psql_output, is_covering_backup,
     judge_pre_upgrade_run, parse_breaking_changes_ledger, BackupRunRow, PreUpgradeFacts,
     PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE, STOPPED_AFTER_MS, UNCLAIMED_AFTER_MS,

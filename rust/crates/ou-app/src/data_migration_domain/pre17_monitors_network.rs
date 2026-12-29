@@ -12,8 +12,8 @@
 
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps};
+use ou_domain_core::monitor_lifecycle::extract_auto_resolve_templates;
 use ou_domain_core::monitor_status_hooks::record_monitoring_switch;
-use ou_domain_core::monitors_parity::extract_auto_resolve_templates;
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use ou_domain_core::network_site_rollup::is_monitor_backed;
 use ou_model_hooks::monitoring_interval::normalize_interval;

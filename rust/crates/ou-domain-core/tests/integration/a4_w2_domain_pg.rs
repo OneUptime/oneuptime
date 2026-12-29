@@ -21,7 +21,7 @@ use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::hooks::{register_model_hooks_with_billing_and_limits, ProjectBillingConfig};
 use ou_domain_core::live_clients::{derive_aws_external_id, LiveCloudConnectionClient};
-use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
+use ou_domain_core::monitor_lifecycle::MonitorLifecycleHooks;
 use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::state::{CloudConnectionClient, ConnectionTestContext};
 use ou_domain_core::{

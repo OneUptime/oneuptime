@@ -24,14 +24,14 @@ use service_and_k8s_queries::{
 };
 
 pub(super) use crate::infra_inventory::assert_server_product_is_on;
-pub(super) use crate::monitor_uptime::{group_summary, monitor_summary, Span};
-pub(super) use crate::monitors_parity::{
+pub(super) use crate::monitor_lifecycle::{
     clear_monitor_criteria, compute_recommendation_coverage, extract_hosts_from_monitor_steps,
     has_monitor_criteria, parse_iana_timezone, parse_list_telemetry_monitor_ids,
     parse_recommendation_questions, parse_series_open_records_request,
     parse_template_change_settings, parse_template_sync_fields, serialize_template_change_view,
     CriteriaReplacedBecause,
 };
+pub(super) use crate::monitor_uptime::{group_summary, monitor_summary, Span};
 pub(super) use crate::probe_valkey;
 pub(super) use crate::shown_image_access::{
     build_pg_service, enrich_props_for_project, extract_row_uuid, is_access_refusal,

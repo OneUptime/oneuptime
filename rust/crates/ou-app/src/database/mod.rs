@@ -68,7 +68,7 @@ use ou_domain_core::billing_projects::BalanceRechargesRelay;
 use ou_domain_core::hooks::{
     CoreHookDeps, ProjectBillingConfig, PublicNoteApproverReconcilerRelay,
 };
-use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
+use ou_domain_core::monitor_lifecycle::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;

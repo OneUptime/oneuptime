@@ -42,7 +42,7 @@ use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
     resolve_xcp_ng_token_expiry_targets, run_warn_expiring_xcp_ng_tokens,
 };
 use ou_domain_core::kubernetes_views::part as k8s_view_part;
-use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
+use ou_domain_core::monitor_lifecycle::register_monitor_lifecycle_hooks;
 use ou_domain_core::network_alert_policy_engine::{
     policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext,
 };

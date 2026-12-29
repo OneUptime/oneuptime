@@ -35,7 +35,7 @@ use crate::settings::{
 };
 use crate::start::start;
 use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
-use crate::update_parity::{
+use crate::update_check::{
     apply_changed_defaults, ask_are_scheduled_backups_on, describe_breaking_changes,
     format_duration_ms, read_breaking_changes_ledger, take_pre_upgrade_backup, PreUpgradeOutcome,
     KEEP_OLD_DEFAULTS_SETTING, RELEASES_URL,

@@ -38,9 +38,9 @@ mod js_pattern;
 pub mod kubernetes_views;
 pub mod live_clients;
 pub mod metric_readers;
+pub mod monitor_lifecycle;
 pub mod monitor_status_hooks;
 pub mod monitor_uptime;
-pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_alert_policy_engine;
 pub mod network_controller;
@@ -877,7 +877,7 @@ pub(crate) fn generate_random_secret_uuid() -> String {
 /// required tags' (`cloud_tags`), the moves off the metrics clouds deprecate
 /// (`retired_cloud_metrics`), the telemetry ingestion budgets' metrics
 /// (`telemetry_ingestion_budget_metrics`), what a change of a monitor left open
-/// (`monitors_parity`), what a device management connection that is off or deleted did
+/// (`monitor_lifecycle`), what a device management connection that is off or deleted did
 /// (`device_management`), what could not be done of a delivery of the GitHub App (`github`) and
 /// what somebody who left a project left behind there (`project_defaults`).
 pub fn register_executors(
@@ -892,7 +892,7 @@ pub fn register_executors(
     cloud_tags::register_executors(registry, deps);
     retired_cloud_metrics::register_executors(registry, deps);
     telemetry_ingestion_budget_metrics::register_executors(registry, deps);
-    monitors_parity::register_executors(registry, deps);
+    monitor_lifecycle::register_executors(registry, deps);
     device_management::gone::register_executors(registry, deps);
     github::installation_repositories::register_executors(registry, deps);
     project_defaults::register_executors(registry, deps);

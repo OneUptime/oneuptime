@@ -5,7 +5,7 @@
 //! - `MonitorTemplateCustomFieldUtil` non-blank overlay preserving per-monitor values + `false`/`0`
 //! - `MonitorCriteriaClear` and `MonitorAutoResolveTemplates` (`of_criteria_removed` & `of_templates_removed`)
 
-use ou_domain_core::monitors_parity::{
+use ou_domain_core::monitor_lifecycle::{
     apply_template_fields_to_monitor_with_provenance, auto_resolve_templates_of_criteria_removed,
     auto_resolve_templates_of_templates_removed, build_device_url,
     build_synced_network_device_monitor_steps, clear_monitor_criteria,

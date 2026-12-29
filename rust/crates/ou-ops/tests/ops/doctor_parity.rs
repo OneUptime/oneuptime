@@ -59,7 +59,7 @@ use ou_ops::ingress::{follow_ingress_port, ingress_url_of, FollowResult};
 use ou_ops::preflight_checks::HostInfo;
 use ou_ops::runner::{Command, Finished, Input, Runner};
 use ou_ops::settings::{Environment, Settings};
-use ou_ops::update_parity::changed_default_findings;
+use ou_ops::update_check::changed_default_findings;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, SanType,
 };

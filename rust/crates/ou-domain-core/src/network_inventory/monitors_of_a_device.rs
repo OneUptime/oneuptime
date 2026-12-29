@@ -15,7 +15,7 @@ use super::{
     PgPool, Query, Row, Serialize, State, Uuid, Value,
 };
 use crate::device_address_scope::AmbiguousAddress;
-use crate::monitors_parity::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
+use crate::monitor_lifecycle::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
 use crate::monitors_probes::{
     bare_host, devices_at, monitor_checked_host, probes_of, seen_from_probes, SeenFromProbes,
 };

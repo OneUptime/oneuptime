@@ -3,7 +3,7 @@
 //! one is made with, and the monitors a device has already, so none is made twice
 //! (`DeviceMonitorDuplicates`, `DeviceMonitorDuplicateCheck`).
 
-use crate::monitors_parity::{
+use crate::monitor_lifecycle::{
     is_device_target_monitor_type, is_device_url_monitor_type, read_device_url_parts,
     read_step_port, read_step_url_text, rebind_network_device_monitor_steps,
     retarget_device_monitor_steps, steps_of,

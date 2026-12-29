@@ -6,7 +6,9 @@ use crate::gone_connections::{connections, monitor, Retail, Watching, READ_AGE};
 use crate::support::{keyless, AnyError, TestResult};
 use ou_db_pg::testing::Outage;
 use ou_db_pg::{InteractionProps, StepsLeft, UpdateBy, UserType};
-use ou_domain_core::monitors_parity::{AutoResolveTemplateIds, OpenRecords, RESOLVE_LEFT_OPEN_JOB};
+use ou_domain_core::monitor_lifecycle::{
+    AutoResolveTemplateIds, OpenRecords, RESOLVE_LEFT_OPEN_JOB,
+};
 use ou_testkit::or_skip;
 use serde_json::{json, Map, Value};
 use sqlx::PgConnection;

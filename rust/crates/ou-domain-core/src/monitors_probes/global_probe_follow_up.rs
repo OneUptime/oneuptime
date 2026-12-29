@@ -21,7 +21,7 @@ use super::{
 use crate::device_address_scope::{
     seen_from, AmbiguousAddress, DeviceAt, ProbeReach, SeenAt, WhySeen,
 };
-use crate::monitors_parity::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
+use crate::monitor_lifecycle::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};

@@ -88,7 +88,7 @@ use crate::preflight_checks::{
 };
 use crate::runner::{Command, Finished, Runner};
 use crate::settings::{is_placeholder_value, Environment, Settings};
-use crate::update_parity::{changed_default_findings, read_template_settings};
+use crate::update_check::{changed_default_findings, read_template_settings};
 use crate::CONFIG_FILE;
 
 /// Where OneUptime says how it is.

@@ -12,7 +12,7 @@ use ou_ops::release_migrations::{
 };
 use ou_ops::runner::Finished;
 use ou_ops::update::{run as run_update, UpdateArgs};
-use ou_ops::update_parity::{
+use ou_ops::update_check::{
     facts_of_psql_output, read_facts_sql, take_pre_upgrade_backup, PreUpgradeOutcome,
     PRE_UPGRADE_MARK as MARK,
 };

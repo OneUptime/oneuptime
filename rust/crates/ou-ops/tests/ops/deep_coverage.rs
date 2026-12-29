@@ -1,5 +1,5 @@
 //! Deep behavioral coverage for remaining `ou-ops` paths:
-//! `update_parity`, `update`, `rollback`, `upgrade_postgres`, `doctor/mod`,
+//! `update_check`, `update`, `rollback`, `upgrade_postgres`, `doctor/mod`,
 //! `doctor/config_checks`, `doctor/quickstart`, `init`, `clickhouse`,
 //! `memory_budget`, `encryption_secret/rotation`, `in_container`, and `lib::run`.
 
@@ -55,7 +55,7 @@ use ou_ops::rollback::{self, RollbackArgs};
 use ou_ops::runner::{Command, Finished, Output, Runner};
 use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{self, UpdateArgs};
-use ou_ops::update_parity::{
+use ou_ops::update_check::{
     apply_changed_defaults, ask_are_scheduled_backups_on, cancel_run_sql, format_duration_ms,
     is_covering_backup, judge_pre_upgrade_run, take_pre_upgrade_backup, withdraw_run_sql,
     BackupRunRow, PreUpgradeFacts, PreUpgradeOutcome, PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE,
@@ -2903,7 +2903,7 @@ async fn push_ops_past_95_percent() {
     let applied_keep =
         apply_changed_defaults(raw_old, Some(&tpl_new), Some("18.8.0"), Some("true"));
     let _ = applied_keep;
-    let old_def_f = ou_ops::update_parity::changed_default_findings(raw_old, Some(&tpl_new));
+    let old_def_f = ou_ops::update_check::changed_default_findings(raw_old, Some(&tpl_new));
     assert!(!old_def_f.is_empty());
 
     // 5c. doctor/schedules Cron up-to-date + missing_bins + write-failure branches

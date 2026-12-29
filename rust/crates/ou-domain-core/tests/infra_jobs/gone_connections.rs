@@ -15,7 +15,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::device_management::{queue_what_was_left_open, CLOSE_WHAT_IS_LEFT_JOB};
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
-use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
+use ou_domain_core::monitor_lifecycle::MonitorLifecycleHooks;
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_model_hooks::ModelHookDeps;
 use ou_testkit::{or_skip, TestClickHouseDatabase, TestPgDatabase};

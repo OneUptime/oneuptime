@@ -21,7 +21,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
-use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
+use ou_domain_core::monitor_lifecycle::register_monitor_lifecycle_hooks;
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
 use ou_domain_core::network_alert_policy_engine::{
     MonitorPlanCheck, PolicyEngine, PolicyRunContext,

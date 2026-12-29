@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::cloud_shared::{read_text, select_of};
-use crate::monitors_parity::{
+use crate::monitor_lifecycle::{
     is_device_target_monitor_type, is_device_url_monitor_type, is_non_empty_destination,
     read_device_url_host, read_id_string, read_step_url_text, steps_of, unwrap_step_container,
 };
