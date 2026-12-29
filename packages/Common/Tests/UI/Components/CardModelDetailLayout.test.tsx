@@ -82,6 +82,7 @@ import CardSections from "../../../UI/Components/Card/CardSections";
 import { CARD_RULED_BODY_CLASS_NAME } from "../../../UI/Components/Card/CardSurface";
 import CardModelDetail, {
   CARD_MODEL_DETAIL_BODY_CLASS_NAME,
+  CARD_MODEL_DETAIL_HEADERLESS_BODY_CLASS_NAME,
   CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME,
 } from "../../../UI/Components/ModelDetail/CardModelDetail";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
@@ -120,6 +121,7 @@ const CARD_PADDING_IN_PX: (width: number) => number = (
 };
 
 interface CardOptions {
+  isHeaderHidden?: boolean | undefined;
   documentationLink?: Route | URL | undefined;
   videoLink?: Route | URL | undefined;
   buttons?: Array<ReactElement> | undefined;
@@ -132,11 +134,15 @@ const probeCard: (options?: CardOptions) => ReactElement = (
   return (
     <CardModelDetail<Probe>
       name="Probe Details"
-      cardProps={{
-        title: "Probe Details",
-        description: "Where the probe runs.",
-        buttons: options?.buttons,
-      }}
+      cardProps={
+        options?.isHeaderHidden
+          ? { isHeaderHidden: true }
+          : {
+              title: "Probe Details",
+              description: "Where the probe runs.",
+              buttons: options?.buttons,
+            }
+      }
       isEditable={options?.isEditable !== false}
       documentationLink={options?.documentationLink}
       videoLink={options?.videoLink}
@@ -224,6 +230,37 @@ describe("the fields' box", () => {
       // And back in to the title's edge.
       expect(padding.left).toBe(CARD_PADDING_IN_PX(width));
       expect(padding.right).toBe(CARD_PADDING_IN_PX(width));
+    },
+  );
+
+  /*
+   * A card whose fields say what it is has no header (Card's
+   * isHeaderHidden). The ruled body then began at the card's own top edge,
+   * and its rule ran straight across, past the rounded corners.
+   */
+  test("in a card with no header it has no rule: nothing is above the fields to part them from", async () => {
+    await renderLoaded(probeCard({ isHeaderHidden: true, isEditable: false }));
+
+    const body: HTMLElement = screen.getByTestId("card-model-detail-body");
+
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(body.className).toBe(CARD_MODEL_DETAIL_HEADERLESS_BODY_CLASS_NAME);
+    expect(body.className).not.toContain("border-t");
+  });
+
+  test.each([320, 390, 768, 1280])(
+    "with no header the fields still start at the card's own edge at %ipx",
+    async (width: number) => {
+      await renderLoaded(
+        probeCard({ isHeaderHidden: true, isEditable: false }),
+      );
+
+      const body: HTMLElement = screen.getByTestId("card-model-detail-body");
+      const nothing: { left: number; right: number } = { left: 0, right: 0 };
+
+      // The card's own padding holds them: the body adds none of its own.
+      expect(resolveMargin(body.className, width)).toMatchObject(nothing);
+      expect(resolvePadding(body.className, width)).toMatchObject(nothing);
     },
   );
 
