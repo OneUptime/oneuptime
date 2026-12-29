@@ -28343,7 +28343,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Flytt ned",
   "Move each workload to a namespace of its own.": "Flytt hver arbeidsbelastning til et eget navnerom.",
-  "Move episode to": "Flytt episode til",
   "Move group down": "Flytt gruppen ned",
   "Move group up": "Flytt gruppen opp",
   "Move layer down (lower priority)": "Flytt lag ned (lavere prioritet)",
@@ -63554,6 +63553,7 @@
     "then": "deretter",
     "title": "Hurtigtaster",
     "triageAcknowledge": "Bekreft hendelse eller varsel",
+    "triageNextState": "Gå til neste tilstand",
     "triagePostUpdate": "Publiser oppdatering eller legg til notat",
     "triageResolve": "Løs hendelse eller varsel"
   },

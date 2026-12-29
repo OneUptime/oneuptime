@@ -28343,7 +28343,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Переместить вниз",
   "Move each workload to a namespace of its own.": "Перенесите каждую рабочую нагрузку в отдельное пространство имён.",
-  "Move episode to": "Перевести эпизод в",
   "Move group down": "Переместить группу вниз",
   "Move group up": "Переместить группу вверх",
   "Move layer down (lower priority)": "Переместить слой вниз (ниже приоритет)",
@@ -63554,6 +63553,7 @@
     "then": "затем",
     "title": "Сочетания клавиш",
     "triageAcknowledge": "Подтвердить инцидент или оповещение",
+    "triageNextState": "Перейти к следующему состоянию",
     "triagePostUpdate": "Опубликовать обновление или добавить заметку",
     "triageResolve": "Разрешить инцидент или оповещение"
   },
