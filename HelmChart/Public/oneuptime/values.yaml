@@ -3241,6 +3241,13 @@ probes:
     # reported offline; lower this only for an agent with an unusually small
     # maximum message size.
     snmpGetChunkSize:
+    # The address the probe reaches OneUptime at. Empty: this release's own app,
+    # by its name in the cluster. Set it for a probe in a release of its own, in
+    # another namespace or cluster (docs/configuration.md, "A probe in a
+    # namespace of its own"), such as
+    # http://oneuptime-app.oneuptime.svc.cluster.local:3002, or your
+    # installation's URL.
+    oneuptimeUrl: ""
     key:
     # Reference a Secret you manage for this probe's PROBE_KEY, instead of the
     # value the chart generates into `<release>-secrets`. PROBE_KEY is the probe's

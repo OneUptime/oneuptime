@@ -1093,3 +1093,52 @@ describeWithHelm("without a preset, a container has what it needs", () => {
     });
   });
 });
+
+// --- A probe in a release of its own ------------------------------------------
+
+describeWithHelm("a probe in a namespace of its own (#16332)", () => {
+  const HEADING = "A probe in a namespace of its own";
+
+  const probeAlone = (values = {}) => {
+    return podSpecsOf({
+      ...documentedValues("# probe-values.yaml\n", HEADING),
+      ...values,
+    });
+  };
+
+  test("the values the documentation gives run the probe and nothing else", () => {
+    expect(names(probeAlone())).toEqual(["Deployment/oneuptime-probe-one"]);
+  });
+
+  test("it reaches the first release's app, and registers with that release's key", () => {
+    const [{ spec }] = probeAlone();
+    const env = Object.fromEntries(
+      spec.containers[0].env.map(({ name, value, valueFrom }) => {
+        return [name, valueFrom ? valueFrom.secretKeyRef : value];
+      }),
+    );
+    // The address the first release gives its own probe.
+    const [own] = podSpecsOf({})
+      .filter(({ where }) => {
+        return where === "Deployment/oneuptime-probe-one";
+      })
+      .map((probe) => {
+        return probe.spec.containers[0].env.find(({ name }) => {
+          return name === "ONEUPTIME_URL";
+        }).value;
+      });
+
+    expect(env.ONEUPTIME_URL).toBe(own);
+    expect(env.REGISTER_PROBE_KEY).toEqual({
+      name: "oneuptime-register-probe-key",
+      key: "register-probe-key",
+    });
+  });
+
+  test("a namespace that enforces baseline takes it, and one that enforces restricted takes it with the preset", () => {
+    expect(problemsByPod(probeAlone(), baselineProblemsOf)).toEqual({});
+    expect(
+      problemsByPod(probeAlone({ platform: { preset: "restricted" } })),
+    ).toEqual({});
+  });
+});

@@ -1100,6 +1100,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.key`                                | Probe key. Set to a long random string to secure your probes.         | `nil`   |
 | `probes.<key>.existingSecret.name`                | Read this probe's `PROBE_KEY` from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil`   |
 | `probes.<key>.existingSecret.passwordKey`         | Key inside that Secret.                                               | `nil`   |
+| `probes.<key>.oneuptimeUrl`                       | The address the probe reaches OneUptime at. Empty: this release's app, by its name in the cluster. For a probe in a release of its own, see [A probe in a namespace of its own](#a-probe-in-a-namespace-of-its-own). | `""`    |
 | `probes.<key>.monitoringWorkers`                  | Number of parallel processes used to monitor resources.               | `3`     |
 | `probes.<key>.monitorFetchLimit`                  | Monitors each worker asks for at a time: the probe checks up to `monitoringWorkers` × this many at once. For tens of thousands of monitors, 50: see [Running many monitors](production-checklist.md#running-many-monitors). | `10`    |
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
@@ -1419,6 +1420,67 @@ cloudnative-pg:
     runAsUser: null
     runAsGroup: null
 ```
+
+### A probe in a namespace of its own
+
+You may want a probe apart from OneUptime's own pods: in a namespace with other
+network policies, or in another cluster. Install the chart a second time there,
+with the probe alone:
+
+```yaml
+# probe-values.yaml
+probes:
+  one:
+    name: "Branch office"
+    # OneUptime's app by its name in the cluster, or, from another cluster, the
+    # address people open OneUptime at.
+    oneuptimeUrl: http://oneuptime-app.oneuptime.svc.cluster.local:3002
+
+# The key a new probe registers with: OneUptime's own.
+externalSecrets:
+  registerProbeKey:
+    existingSecret:
+      name: oneuptime-register-probe-key
+      passwordKey: register-probe-key
+
+# Everything else runs in OneUptime's own release.
+app:
+  enabled: false
+nginx:
+  enabled: false
+globalRunner:
+  enabled: false
+postgresql:
+  enabled: false
+clickhouse:
+  enabled: false
+valkey:
+  enabled: false
+migrate:
+  enabled: false
+doctor:
+  schedule:
+    enabled: false
+testHook:
+  enabled: false
+```
+
+```bash
+kubectl create namespace oneuptime-probes
+kubectl create secret generic oneuptime-register-probe-key --namespace oneuptime-probes \
+  --from-literal=register-probe-key="$(kubectl get secret oneuptime-secrets --namespace oneuptime \
+    -o jsonpath='{.data.register-probe-key}' | base64 --decode)"
+helm install oneuptime-probes oneuptime/oneuptime --namespace oneuptime-probes \
+  --values probe-values.yaml
+```
+
+The probe then shows in the Admin Dashboard under **Settings → Global Probes**, as
+the others do. If it takes the place of the first release's, set
+`probes.one.enabled: false` there. Upgrade both releases together.
+
+A probe for one project needs none of this: a
+[custom probe](https://oneuptime.com/docs/probe/custom-probe) runs from a manifest
+of its own, in any namespace.
 
 ### Spreading replicas across nodes
 

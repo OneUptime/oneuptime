@@ -195,8 +195,12 @@ spec:
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
             {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name (printf "probe-%s" $key))) | nindent 12 }}
+            # Its own address of OneUptime, for a probe in a release of its own
+            # (docs/configuration.md, "A probe in a namespace of its own").
             - name: ONEUPTIME_URL
-              {{- if $ingestEnabled }}
+              {{- if $val.oneuptimeUrl }}
+              value: {{ include "oneuptime.envValue" $val.oneuptimeUrl }}
+              {{- else if $ingestEnabled }}
               value: http://{{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.ingest.ports.http }}
               {{- else }}
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}
