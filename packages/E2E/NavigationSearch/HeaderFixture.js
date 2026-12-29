@@ -64,6 +64,9 @@ import {
  * (window.__answerHeldMemberSearches), as a slow server would, so what
  * Search does while it still searches is looked at for as long as needed.
  *
+ * ?records=true draws a record's own page under the header, to scroll past
+ * its title (RecordPageFixture.js, RecordNameInTopBar.spec.ts).
+ *
  * The header's reads are answered here, with nothing sent: the counts, the
  * current on-call lookup, whether the signed-in person (Morgan Lee) has
  * notifications to finish setting up, the global config and the live
@@ -342,7 +345,7 @@ function installPaletteFixture(counted) {
   return { heldMemberAnswers };
 }
 
-function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
+export function makeProject(id = PROJECT_ID, name = PROJECT_NAME) {
   const project = new Project();
   project.id = new ObjectID(id);
   project.name = name;
