@@ -70572,6 +70572,7 @@
   "Delivery Report Secret": "Secret de rapport de remise",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Saisissez ce point de terminaison HTTPS dans votre abonnement à la rubrique AWS SNS pour les événements d'état de remise des SMS.",
   "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS.",
+  "(lasts {{duration}})": "(dure {{duration}})",
   "Check Turned Off": "Vérification désactivée",
   "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle."
 }
