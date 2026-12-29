@@ -789,6 +789,10 @@ const SETTINGS = {
     path: "probes.one.holdResultsWhenOffline",
     as: asBoolean,
   },
+  GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: {
+    path: "probes.one.internetAccessCheckEnabled",
+    as: asBoolean,
+  },
   GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
     path: "probes.one.sendRecentLogs",
     as: asBoolean,
@@ -820,6 +824,7 @@ const SETTINGS = {
   GLOBAL_PROBE_2_NO_PROXY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_PROXY_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SEND_RECENT_LOGS: { reason: PROBE_TWO },
   GLOBAL_RUNNER_KEY: { path: "globalRunner.key", always: true },
   GLOBAL_RUNNER_REPLICAS: { path: "globalRunner.replicaCount", as: asInteger },
