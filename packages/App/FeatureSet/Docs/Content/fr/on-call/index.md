@@ -96,7 +96,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 
 **Politiques** et **Plannings** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** liste les outils de chat que le projet a connectés, ou **Connecter un espace de travail** s'il n'en a aucun.
 
-Tant que vous êtes d'astreinte pour une politique, dans n'importe lequel de vos projets, la barre du haut affiche **D'astreinte**. Sur un téléphone, c'est un combiné vert. Cliquez dessus pour ouvrir **Mes politiques d'astreinte** : chaque politique pour laquelle vous êtes d'astreinte, dans tous vos projets, et si vous y êtes nommé, dans une équipe ou dans un planning.
+Tant que vous êtes d'astreinte pour une politique, dans n'importe lequel de vos projets, la barre du haut affiche **D'astreinte**. Sur un petit écran, c'est un combiné vert. Cliquez dessus pour ouvrir **Mes politiques d'astreinte** : chaque politique pour laquelle vous êtes d'astreinte, dans tous vos projets, et si vous y êtes nommé, dans une équipe ou dans un planning.
 
 ## Dépannage
 

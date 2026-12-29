@@ -13,9 +13,9 @@ import { contrastOf, expectDrawnWhole } from "../SuiteHelpers/Popups";
  * That someone is on call was a line of the notification bell, seen by
  * whoever opened it. It is a state, not a notification: a small green pill
  * now stands before the bell for as long as it lasts, and opens My On-Call
- * Policies. From a tablet up it says "On duty"; on a phone it is its icon
- * alone, so that the project's name keeps its first word, and a screen
- * reader hears the same words.
+ * Policies. From a laptop up it says "On duty"; on a phone and a tablet it
+ * is its icon alone, so that the project's name keeps its first word, and a
+ * screen reader hears the same words.
  *
  * ?duty=on puts the reader on duty for two policies (ON_DUTY in
  * HeaderFixture.js).
@@ -27,8 +27,10 @@ const FIRST_WORD: string = "Acme";
 const HEIGHT: number = 760;
 // The header's row: Common's Header is h-16.
 const HEADER_HEIGHT_IN_PX: number = 64;
-// Tailwind's md, from which the pill has its words.
+// Tailwind's md, from which the header has Search and Help beside the pill.
 const TABLET_STARTS_AT: number = 768;
+// Tailwind's lg, from which the pill has its words.
+const LAPTOP_STARTS_AT: number = 1024;
 const MIN_TEXT_CONTRAST: number = 4.5;
 // Between two buttons of the header: a finger gets 44px for each of them.
 const GAP_IN_PX: number = 8;
@@ -43,7 +45,7 @@ const LOCALES: string = path.resolve(
   "../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-type Language = "en" | "de" | "ar" | "fa";
+type Language = "en" | "de" | "fr" | "ar" | "fa";
 type LocaleTree = { [key: string]: string | LocaleTree };
 
 const pageErrors: Map<Page, Array<string>> = new Map();
@@ -174,6 +176,7 @@ const LOOKS: Array<{ label: string; lang: Language; theme?: "dark" }> = [
   { label: "in English, light", lang: "en" },
   { label: "in English, dark", lang: "en", theme: "dark" },
   { label: "in German, light", lang: "de" },
+  { label: "in French, light, the longest", lang: "fr" },
   { label: "in Persian, dark, right to left", lang: "fa", theme: "dark" },
   { label: "in Arabic, light, right to left", lang: "ar" },
 ];
@@ -247,6 +250,9 @@ test.describe("on duty, in the top bar", () => {
     }: {
       page: Page;
     }) => {
+      // The bar at five widths, each with its accessibility check.
+      test.slow();
+
       const words: (key: string) => string = wordsIn(look.lang);
       const isRightToLeft: boolean = look.lang === "fa" || look.lang === "ar";
 
@@ -295,14 +301,17 @@ test.describe("on duty, in the top bar", () => {
           }
         }
 
-        if (width >= TABLET_STARTS_AT) {
+        if (width >= LAPTOP_STARTS_AT) {
           // Its words, on one line.
           expect(duty!.width).toBeGreaterThan(duty!.height * 1.5);
-          // The picker gives way, but the name still reads.
-          expect(project!.width, `at ${width}px`).toBeGreaterThanOrEqual(150);
         } else {
           // A round mark, as tall as it is wide.
           expect(Math.abs(duty!.width - duty!.height)).toBeLessThanOrEqual(1);
+        }
+
+        if (width >= TABLET_STARTS_AT) {
+          // The picker gives way, but the name still reads.
+          expect(project!.width, `at ${width}px`).toBeGreaterThanOrEqual(150);
         }
 
         const room: { shown: number; needed: number } =
