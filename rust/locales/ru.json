@@ -394,6 +394,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "Также близко к лимиту, как только по прогнозу до заполнения остаётся {{nearDays}}; если остаётся {{criticalDays}}, главным администраторам снова отправляется письмо.",
   "Need help?": "Нужна помощь?",
   "Need help? Ask your server's admin.": "Нужна помощь? Обратитесь к администратору вашего сервера.",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "Нужна помощь? Обратитесь к пользователю {{inviter}}, который вас добавил, или напишите на {{address}}.",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "Нужна помощь? Обратитесь к пользователю {{inviter}}, который вас добавил, или к администратору вашего сервера.",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "Нужна помощь? Обратитесь к пользователю {{inviter}}, который вас пригласил, или напишите на {{address}}.",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "Нужна помощь? Обратитесь к пользователю {{inviter}}, который вас пригласил, или к администратору вашего сервера.",
   "Need help? Write to {{address}}.": "Нужна помощь? Напишите на {{address}}.",

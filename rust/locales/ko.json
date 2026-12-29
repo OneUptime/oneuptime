@@ -394,6 +394,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "{{nearDays}} 안에 가득 찰 것으로 예측되면 한도에 근접으로 표시됩니다. {{criticalDays}} 안이면 마스터 관리자에게 이메일을 다시 보냅니다.",
   "Need help?": "도움이 필요하신가요?",
   "Need help? Ask your server's admin.": "도움이 필요하신가요? 서버 관리자에게 문의하세요.",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "도움이 필요하신가요? 회원님을 추가한 {{inviter}} 님에게 문의하거나 {{address}}(으)로 문의하세요.",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "도움이 필요하신가요? 회원님을 추가한 {{inviter}} 님이나 서버 관리자에게 문의하세요.",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "도움이 필요하신가요? 회원님을 초대한 {{inviter}} 님에게 문의하거나 {{address}}(으)로 문의하세요.",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "도움이 필요하신가요? 회원님을 초대한 {{inviter}} 님이나 서버 관리자에게 문의하세요.",
   "Need help? Write to {{address}}.": "도움이 필요하신가요? {{address}}(으)로 문의하세요.",

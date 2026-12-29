@@ -394,6 +394,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "預測在 {{nearDays}} 內會填滿時，也為接近上限；在 {{criticalDays}} 內會填滿時，會再次寄電子郵件給主要管理員。",
   "Need help?": "需要協助？",
   "Need help? Ask your server's admin.": "需要協助？請聯絡您的伺服器管理員。",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "需要協助？請聯絡將您新增到專案的 {{inviter}}，或寄信至 {{address}}。",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "需要協助？請聯絡將您新增到專案的 {{inviter}}，或您的伺服器管理員。",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "需要協助？請聯絡邀請您的 {{inviter}}，或寄信至 {{address}}。",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "需要協助？請聯絡邀請您的 {{inviter}}，或您的伺服器管理員。",
   "Need help? Write to {{address}}.": "需要協助？請寄信至 {{address}}。",

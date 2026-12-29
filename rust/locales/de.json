@@ -394,6 +394,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "Auch nahe am Grenzwert, sobald die Prognose bis zum Volllaufen höchstens {{nearDays}} ergibt; bei höchstens {{criticalDays}} erhalten Master-Administratoren erneut eine E-Mail.",
   "Need help?": "Brauchen Sie Hilfe?",
   "Need help? Ask your server's admin.": "Brauchen Sie Hilfe? Fragen Sie Ihren Server-Administrator.",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "Brauchen Sie Hilfe? Fragen Sie {{inviter}}, die Person, die Sie hinzugefügt hat, oder schreiben Sie an {{address}}.",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "Brauchen Sie Hilfe? Fragen Sie {{inviter}}, die Person, die Sie hinzugefügt hat, oder Ihren Server-Administrator.",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "Brauchen Sie Hilfe? Fragen Sie {{inviter}}, die Person, die Sie eingeladen hat, oder schreiben Sie an {{address}}.",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "Brauchen Sie Hilfe? Fragen Sie {{inviter}}, die Person, die Sie eingeladen hat, oder Ihren Server-Administrator.",
   "Need help? Write to {{address}}.": "Brauchen Sie Hilfe? Schreiben Sie an {{address}}.",

@@ -395,6 +395,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_359_050_000, name: "LimitStatesToLabels"),
         migration!(timestamp: 1_809_359_051_000, name: "LabelByMonitorType"),
         migration!(timestamp: 1_809_359_060_000, name: "LetSubscribersChooseReports"),
+        migration!(timestamp: 1_809_359_080_000, name: "AddTeamMembersWithoutInvitation"),
         migration!(timestamp: 1_809_359_100_000, name: "KeepPriorityAndLinkOfActionItems"),
         migration!(timestamp: 1_809_359_120_000, name: "KeepWhenHealthOfChecksChanged"),
         migration!(timestamp: 1_809_359_160_000, name: "KeepSinceWhenWorkflowsFail"),

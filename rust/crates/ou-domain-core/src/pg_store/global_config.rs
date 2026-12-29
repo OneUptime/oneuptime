@@ -8,7 +8,8 @@
 //! - Server switches (`disableUserProjectCreation`, `disablePushNotifications`,
 //!   `letProjectsChooseCallVoice`, `requireSsoForLogin`, `disableSignup`,
 //!   `allowUnverifiedAdminPhoneNotifications`, `disableMagicLinkLogin`,
-//!   `requireTwoFactorAuthForMasterAdmins`, `suggestServerAccountsWhenInviting`);
+//!   `requireTwoFactorAuthForMasterAdmins`, `suggestServerAccountsWhenInviting`,
+//!   `addTeamMembersWithoutInvitation`);
 //! - Server retention ceilings (`maxIncidentRetentionInDays`,
 //!   `maxAlertRetentionInDays`, `maxTelemetryRetentionInDays`);
 //! - Email and SMS/Call setup & health (SMTP / SendGrid / Amazon SES / Mailgun /
@@ -55,6 +56,7 @@ const SETTINGS_SQL: &str = r#"SELECT "masterApiKey", "masterApiKeyHint", "isMast
     "requireTwoFactorAuthForMasterAdmins",
     "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
     "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
+    "addTeamMembersWithoutInvitation",
     "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost",
     "smtpPort", "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
     "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
@@ -429,6 +431,8 @@ impl PgCoreStore {
             config.max_telemetry_retention_in_days = row.try_get("maxTelemetryRetentionInDays")?;
             config.suggest_server_accounts_when_inviting =
                 flag(row, "suggestServerAccountsWhenInviting")?;
+            config.add_team_members_without_invitation =
+                flag(row, "addTeamMembersWithoutInvitation")?;
 
             let health: Option<Value> = row.try_get("serverSendingHealth")?;
             config.server_sending_health = health.clone();
@@ -560,6 +564,10 @@ impl PgCoreStore {
         set!(
             "suggestServerAccountsWhenInviting",
             suggest_server_accounts_when_inviting
+        );
+        set!(
+            "addTeamMembersWithoutInvitation",
+            add_team_members_without_invitation
         );
         if after.server_sending_health.is_some() {
             set!("serverSendingHealth", server_sending_health);
@@ -861,10 +869,11 @@ mod tests {
                    "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
                    "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
                    "requireTwoFactorAuthForMasterAdmins", "suggestServerAccountsWhenInviting",
+                   "addTeamMembersWithoutInvitation",
                    "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail",
                    "callAndSmsProvider", "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber")
                VALUES ($1, 1, NOW(), NOW(), TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE,
-                       FALSE, TRUE, 'Custom SMTP', 'smtp.example.com', 587, 'ops@example.com',
+                       FALSE, TRUE, TRUE, 'Custom SMTP', 'smtp.example.com', 587, 'ops@example.com',
                        'Twilio', 'AC123', 'tok123', '+15551234567')"#,
         )
         .bind(Uuid::nil())
@@ -874,6 +883,7 @@ mod tests {
         let loaded = store.get_global_config().await?;
         assert!(loaded.is_master_api_key_enabled);
         assert!(loaded.let_projects_choose_call_voice);
+        assert!(loaded.add_team_members_without_invitation);
         assert_eq!(
             loaded.email_sent_through.as_deref(),
             Some("smtp.example.com")

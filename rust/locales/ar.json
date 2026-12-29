@@ -394,6 +394,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "ويُعدّ قريبًا من الحد أيضًا متى توقّعنا امتلاءه خلال مدة ({{nearDays}})؛ وإن توقّعنا امتلاءه خلال مدة ({{criticalDays}})، يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى.",
   "Need help?": "هل تحتاج إلى مساعدة؟",
   "Need help? Ask your server's admin.": "هل تحتاج إلى مساعدة؟ اسأل مسؤول الخادم لديك.",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "هل تحتاج إلى مساعدة؟ اسأل {{inviter}}، الذي أضافك، أو راسل {{address}}.",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "هل تحتاج إلى مساعدة؟ اسأل {{inviter}}، الذي أضافك، أو مسؤول الخادم لديك.",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "هل تحتاج إلى مساعدة؟ اسأل {{inviter}}، الذي دعاك، أو راسل {{address}}.",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "هل تحتاج إلى مساعدة؟ اسأل {{inviter}}، الذي دعاك، أو مسؤول الخادم لديك.",
   "Need help? Write to {{address}}.": "هل تحتاج إلى مساعدة؟ راسل {{address}}.",

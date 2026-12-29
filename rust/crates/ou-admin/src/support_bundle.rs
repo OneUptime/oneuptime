@@ -719,6 +719,7 @@ pub const SUPPORT_BUNDLE_SETTING_SWITCHES: &[&str] = &[
     "requireTwoFactorAuthForMasterAdmins",
     "disableUserProjectCreation",
     "suggestServerAccountsWhenInviting",
+    "addTeamMembersWithoutInvitation",
     "useSeparateSsoSessionLengths",
     "isMasterApiKeyEnabled",
     // Notifications.

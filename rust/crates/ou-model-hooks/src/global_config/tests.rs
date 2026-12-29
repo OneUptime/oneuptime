@@ -445,6 +445,37 @@ fn the_accounts_numbers_are_asked_for_only_when_a_write_changes_them() {
     assert_eq!(js_text_of(&json!(0)), "");
 }
 
+/// Adding people without an invitation waits for a confirmation when it is turned on, and is
+/// never turned on on OneUptime Cloud, whatever the database would read as on (#14611).
+#[test]
+fn adding_people_without_an_invitation_is_confirmed_and_never_on_cloud() {
+    let write = |value: &Value| map_of(json!({ ADD_WITHOUT_INVITATION_COLUMN: value }));
+    let refused = |value: &Value, is_billing_enabled: bool| match validate_adding_without_invitation(
+        &write(value),
+        is_billing_enabled,
+    ) {
+        Err(DbError::BadData(why)) => Some(why),
+        Err(other) => Some(format!("refused for another reason: {other}")),
+        Ok(()) => None,
+    };
+    for on in [json!(true), json!("true"), json!(1)] {
+        assert!(needs_a_confirmation(&write(&on)), "{on}");
+        assert_eq!(
+            refused(&on, true).as_deref(),
+            Some(ADD_WITHOUT_INVITATION_NOT_ON_CLOUD_MESSAGE),
+            "{on}"
+        );
+        assert_eq!(refused(&on, false), None, "{on}");
+    }
+    for off in [json!(false), Value::Null] {
+        assert!(!needs_a_confirmation(&write(&off)), "{off}");
+        assert_eq!(refused(&off, true), None, "{off}");
+    }
+    assert!(!needs_a_confirmation(&map_of(json!({
+        "suggestServerAccountsWhenInviting": true,
+    }))));
+}
+
 /// The channels whose test a save starts again: those whose set-up it writes, as Node's
 /// `ServerChannelSetup` lists them.
 #[test]

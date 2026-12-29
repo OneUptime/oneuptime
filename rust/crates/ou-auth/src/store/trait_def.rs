@@ -141,8 +141,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         self.confirm_user_email_change(user_id, new_email).await
     }
-    /// Returns `true` when `user_id` has at least one pending (unaccepted) team invitation.
-    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError>;
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
