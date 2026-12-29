@@ -3413,6 +3413,7 @@ async fn private_status_page_reads_accept_authorized_api_keys() -> TestResult {
 
     let content_with = |inc: &str, ep: &str, sm: &str| StatusPageContent {
         overall_status: "Operational".to_string(),
+        resources: vec![json!({ "name": "API" })],
         incidents: vec![json!({ "id": inc, "title": "API latency" })],
         episodes: vec![json!({ "id": ep, "title": "Latency episode" })],
         scheduled_maintenances: vec![json!({ "id": sm, "title": "DB upgrade" })],
