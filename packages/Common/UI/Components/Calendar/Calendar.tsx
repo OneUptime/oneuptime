@@ -12,13 +12,12 @@ import OneUptimeDate from "../../../Types/Date";
 import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
 import {
   getReadingDirection,
-  ReadingDirection,
   RIGHT_TO_LEFT,
 } from "../../../Types/ReadingDirection";
-import { getLineDirection } from "../../Utils/LineDirection";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { StyledDayEvent, layoutDayEvents } from "./CalendarDayLayout";
+import CalendarEventTitle from "./CalendarEventTitle";
 import {
   CalendarEventAppearance,
   getOverlayEventStyle,
@@ -740,76 +739,6 @@ export const getCalendarMessages: (
 };
 
 /*
- * The class a block carries when its title reads the other way from the
- * page (LineDirection): an English maintenance title, a person's name in
- * Latin letters, on a Persian page. Calendar.css turns the block's words
- * that way, so a title cut short in a narrow day loses its end ("Database
- * upg..."), not its start ("...rade"), and a short one still starts where
- * the page's lines do. A title that reads as the page does carries none.
- */
-export const EVENT_TITLE_DIRECTION_CLASS_NAMES: Record<
-  ReadingDirection,
-  string
-> = {
-  ltr: "oneuptime-calendar-event--reads-ltr",
-  rtl: "oneuptime-calendar-event--reads-rtl",
-};
-
-export const getEventTitleClassName: (
-  title: string | undefined,
-  pageLanguage: string | undefined,
-) => string | undefined = (
-  title: string | undefined,
-  pageLanguage: string | undefined,
-): string | undefined => {
-  const direction: ReadingDirection | undefined = getLineDirection(
-    title,
-    pageLanguage,
-  );
-
-  return direction ? EVENT_TITLE_DIRECTION_CLASS_NAMES[direction] : undefined;
-};
-
-/*
- * The box react-big-calendar draws each block in. An overlay's block - an
- * event from another calendar - opens nothing, so a keyboard does not stop
- * on it: the week's and the day's blocks are buttons a keyboard reaches
- * (TimeGridEvent), and an overlay's showed no focus ring for a stop that did
- * nothing. A screen reader still reads it where it is. Every other block is
- * left as the library draws it.
- */
-export type CalendarEventWrapperProps = EventWrapperProps<CalendarEvent> & {
-  children?: React.ReactNode;
-};
-
-// What the wrapper changes on the block it is handed.
-interface CalendarEventBlockProps {
-  tabIndex?: number | undefined;
-  role?: string | undefined;
-}
-
-export const CalendarEventWrapper: FunctionComponent<
-  CalendarEventWrapperProps
-> = (props: CalendarEventWrapperProps): ReactElement => {
-  const child: React.ReactNode = props.children;
-
-  if (
-    props.event?.appearance === CalendarEventAppearance.Overlay &&
-    React.isValidElement(child)
-  ) {
-    const block: ReactElement<CalendarEventBlockProps> =
-      child as ReactElement<CalendarEventBlockProps>;
-
-    return React.cloneElement(block, {
-      ...(block.props.tabIndex !== undefined ? { tabIndex: -1 } : {}),
-      ...(block.props.role === "button" ? { role: undefined } : {}),
-    });
-  }
-
-  return <>{child}</>;
-};
-
-/*
  * A page's own drawing of an event's block (renderEventContent), handed to
  * the block through a context rather than through a new component, as the
  * toolbar's status is: react-big-calendar remounts every block whose
@@ -825,6 +754,54 @@ export const CalendarEventContentContext: React.Context<
   undefined,
 );
 
+/*
+ * The box react-big-calendar draws each block in. In a week and a day it is
+ * a button a keyboard reaches (TimeGridEvent), and one that does nothing
+ * when it is pressed there. Two kinds of block are none:
+ *
+ *   - an overlay's, an event from another calendar: there is nothing to
+ *     open. A screen reader still reads it where it is;
+ *   - one whose page draws a button of its own in it (renderEventContent):
+ *     a keyboard stops on that button, which opens the event, and not on
+ *     the block around it first, as in the "+N more" list.
+ *
+ * Every other block is left as the library draws it.
+ */
+export type CalendarEventWrapperProps = EventWrapperProps<CalendarEvent> & {
+  children?: React.ReactNode;
+};
+
+// What the wrapper changes on the block it is handed.
+interface CalendarEventBlockProps {
+  tabIndex?: number | undefined;
+  role?: string | undefined;
+}
+
+export const CalendarEventWrapper: FunctionComponent<
+  CalendarEventWrapperProps
+> = (props: CalendarEventWrapperProps): ReactElement => {
+  const child: React.ReactNode = props.children;
+  const holdsItsOwnControl: boolean = Boolean(
+    useContext(CalendarEventContentContext),
+  );
+
+  if (
+    (holdsItsOwnControl ||
+      props.event?.appearance === CalendarEventAppearance.Overlay) &&
+    React.isValidElement(child)
+  ) {
+    const block: ReactElement<CalendarEventBlockProps> =
+      child as ReactElement<CalendarEventBlockProps>;
+
+    return React.cloneElement(block, {
+      ...(block.props.tabIndex !== undefined ? { tabIndex: -1 } : {}),
+      ...(block.props.role === "button" ? { role: undefined } : {}),
+    });
+  }
+
+  return <>{child}</>;
+};
+
 // The content react-big-calendar draws in an event's block: the same component for good.
 export const ConnectedCalendarEventContent: FunctionComponent<
   EventProps<CalendarEvent>
@@ -834,7 +811,7 @@ export const ConnectedCalendarEventContent: FunctionComponent<
     | undefined = useContext(CalendarEventContentContext);
 
   if (!renderEventContent) {
-    return <>{eventProps.title}</>;
+    return <CalendarEventTitle title={eventProps.event.title} />;
   }
 
   return renderEventContent(eventProps.event);
@@ -874,8 +851,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
   const isRightToLeft: boolean =
     getReadingDirection(translator.language) === RIGHT_TO_LEFT;
 
-  const drawsEventContent: boolean = Boolean(props.renderEventContent);
-
   /*
    * The pieces a caller replaces: an event's content, and the header of a
    * month view's day. Rebuilt only when the caller's renderers change, so
@@ -894,11 +869,8 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     const replaced: Components<CalendarEvent> = {
       toolbar: ConnectedCalendarToolbar,
       eventWrapper: CalendarEventWrapper,
+      event: ConnectedCalendarEventContent,
     };
-
-    if (drawsEventContent) {
-      replaced.event = ConnectedCalendarEventContent;
-    }
 
     const renderDayAction: ((date: Date) => ReactElement | null) | undefined =
       props.renderDayAction;
@@ -970,12 +942,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     }
 
     return replaced;
-  }, [
-    drawsEventContent,
-    props.renderDayAction,
-    hasShortDayNames,
-    translator.language,
-  ]);
+  }, [props.renderDayAction, hasShortDayNames, translator.language]);
 
   const views: Array<View> = useMemo(() => {
     return props.views && props.views.length > 0
@@ -1009,7 +976,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
   const eventStyleGetter: EventPropGetter<any> = (
     event: CalendarEvent,
   ): { className?: string | undefined; style?: React.CSSProperties } => {
-    const ownClassName: string | undefined = event.className
+    const className: string | undefined = event.className
       ? event.className.toString()
       : undefined;
 
@@ -1025,16 +992,10 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         ? { backgroundColor: event.color.toString() }
         : {};
 
-      return ownClassName
-        ? { style: backgroundStyle, className: ownClassName }
+      return className
+        ? { style: backgroundStyle, className: className }
         : { style: backgroundStyle };
     }
-
-    // The block's words read the way its title does (getEventTitleClassName).
-    const className: string | undefined =
-      [ownClassName, getEventTitleClassName(event.title, translator.language)]
-        .filter(Boolean)
-        .join(" ") || undefined;
 
     const backgroundColor: string =
       event.color?.toString() || Blue500.toString();
@@ -1284,9 +1245,11 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
                       className="rbc-event-content"
                       title={tooltip || undefined}
                     >
-                      {props.renderEventContent
-                        ? props.renderEventContent(event)
-                        : event.title}
+                      {props.renderEventContent ? (
+                        props.renderEventContent(event)
+                      ) : (
+                        <CalendarEventTitle title={event.title} />
+                      )}
                     </div>
                   </div>
                 );
