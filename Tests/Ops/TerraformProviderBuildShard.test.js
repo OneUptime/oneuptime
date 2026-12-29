@@ -126,7 +126,10 @@ describe("GoreleaserTargets.js", () => {
       const parsedYaml = yaml.load(rendered);
 
       expect(parsedYaml.version).toBe(2);
-      expect(parsedYaml.builds[0].flags).toContain("-trimpath");
+      expect(parsedYaml.builds[0].flags).toEqual([
+        "-trimpath",
+        "-buildvcs=false",
+      ]);
       expect(parsedYaml.builds[0].mod_timestamp).toBe("{{ .CommitTimestamp }}");
       expect(parsedYaml.archives[0].files[0].info.mtime).toBe(
         "{{ .CommitDate }}",

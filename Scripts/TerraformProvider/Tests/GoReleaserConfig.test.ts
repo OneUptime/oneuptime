@@ -13,9 +13,16 @@
  * out. So init failed with "checksum list has unexpected SHA-256 hash".
  *
  * With the commit's time on every file instead, a rebuild is the same bytes.
- * The build below needs goreleaser, go and git, as the Terraform Provider
+ *
+ * And the same bytes as the published ones, which each release's notes promise
+ * (#11464). A release builds its zips in shards, before the tagged commit
+ * exists, each in a repository build-release-shard.sh makes for it. From
+ * 18.1.0 on, until -buildvcs=false, Go stamped that repository's commit into
+ * the binary, and whoever built the tag got other zips.
+ *
+ * The builds below need goreleaser, go and git, as the Terraform Provider
  * Generation workflow installs them (GoReleaser as release.yml does); without
- * them it is skipped, saying so, except in CI, where it fails.
+ * them they are skipped, saying so, except in CI, where they fail.
  */
 
 import crypto from "crypto";
@@ -27,6 +34,7 @@ import { TerraformProviderGenerator } from "../Core/TerraformProviderGenerator";
 import { TerraformProviderConfig } from "../Core/Types";
 
 const TAG: string = "v1.2.3";
+const ZIP: string = "terraform-provider-oneuptime_1.2.3_linux_amd64.zip";
 
 let outputDir: string;
 let config: string;
@@ -87,9 +95,13 @@ describe("the provider's .goreleaser.yml", () => {
     expect(archives.match(/- src:/g)).toHaveLength(2);
   });
 
-  test("puts no build time into the binary, and no checkout path", () => {
+  test("puts no build time into the binary, no checkout path and no commit", () => {
     expect(config).not.toMatch(/\{\{\s*\.(Date|Now|Timestamp)\b/);
     expect(section("builds")).toContain("- -trimpath");
+    expect(section("builds")).toContain("- -buildvcs=false");
+    expect(section("builds")).not.toMatch(
+      /\{\{\s*\.(Full|Short)?Commit\s*\}\}/,
+    );
   });
 
   test("still makes the zips, SHA256SUMS, manifest and signature the registries read", () => {
@@ -180,6 +192,127 @@ function asBefore(goreleaserConfig: string): string {
   return before;
 }
 
+// The config without -buildvcs=false: Go stamps the commit it builds in.
+function withCommitStamped(goreleaserConfig: string): string {
+  const stamped: string = goreleaserConfig.replace(
+    /^ {6}- -buildvcs=false\n/m,
+    "",
+  );
+  if (stamped === goreleaserConfig) {
+    throw new Error("Could not take -buildvcs=false out of .goreleaser.yml");
+  }
+  return stamped;
+}
+
+// Makes a provider repository with this config in work, TAG on its one commit.
+function makeProviderRepository(
+  work: string,
+  goreleaserConfig: string,
+): string {
+  const origin: string = path.join(work, "origin");
+  fs.mkdirSync(origin);
+  fs.writeFileSync(
+    path.join(origin, "main.go"),
+    'package main\n\nimport "fmt"\n\nvar version string = "dev"\n\nfunc main() {\n\tfmt.Println("terraform-provider-oneuptime", version)\n}\n',
+  );
+  fs.writeFileSync(
+    path.join(origin, "go.mod"),
+    "module github.com/oneuptime/terraform-provider-oneuptime\n\ngo 1.25.0\n",
+  );
+  for (const file of ["LICENSE", "terraform-registry-manifest.json"]) {
+    fs.copyFileSync(path.join(outputDir, file), path.join(origin, file));
+  }
+  fs.writeFileSync(
+    path.join(origin, "README.md"),
+    "# OneUptime Terraform Provider\n",
+  );
+  fs.writeFileSync(path.join(origin, ".goreleaser.yml"), goreleaserConfig);
+  fs.writeFileSync(path.join(origin, ".gitignore"), "dist/\n");
+  runOrThrow("git", ["init", "-q", "-b", "master"], origin);
+  runOrThrow("git", ["add", "-A"], origin);
+  runOrThrow("git", ["commit", "-q", "-m", "provider"], origin);
+  runOrThrow("git", ["tag", "-a", TAG, "-m", `Release ${TAG}`], origin);
+  return origin;
+}
+
+// The zips and SHA256SUMS in a folder, name to SHA-256.
+function hashesOf(folder: string): Map<string, string> {
+  return new Map(
+    fs
+      .readdirSync(folder)
+      .filter((file: string) => {
+        return file.endsWith(".zip") || file.endsWith("_SHA256SUMS");
+      })
+      .sort()
+      .map((file: string) => {
+        return [
+          file,
+          crypto
+            .createHash("sha256")
+            .update(fs.readFileSync(path.join(folder, file)))
+            .digest("hex"),
+        ];
+      }),
+  );
+}
+
+// Builds TAG in a clone of its own, as anyone does who checks a release.
+function buildTag(origin: string, clone: string): Map<string, string> {
+  runOrThrow("git", ["clone", "-q", origin, clone], path.dirname(clone));
+  runOrThrow("git", ["checkout", "-q", TAG], clone);
+  runOrThrow(
+    "goreleaser",
+    [
+      "release",
+      "--clean",
+      "--skip=publish,sign",
+      "--parallelism",
+      "1",
+      "--config",
+      ".goreleaser.yml",
+    ],
+    clone,
+    { GORELEASER_CURRENT_TAG: TAG },
+  );
+  return hashesOf(path.join(clone, "dist"));
+}
+
+// Builds the same files as a release does: in a shard, at the commit's time.
+function buildShard(origin: string, zips: string): Map<string, string> {
+  runOrThrow(
+    "bash",
+    [
+      path.join(__dirname, "..", "build-release-shard.sh"),
+      "--version",
+      TAG.slice(1),
+      "--targets",
+      "linux_amd64",
+      "--provider-dir",
+      origin,
+      "--output-dir",
+      zips,
+      "--commit-date",
+      runOrThrow("git", ["show", "-s", "--format=%cI", "HEAD"], origin).trim(),
+      "--parallelism",
+      "1",
+    ],
+    origin,
+  );
+  return hashesOf(zips);
+}
+
+// Runs a build in a folder of its own, removed afterwards.
+function inWorkFolder<T>(build: (work: string) => T): T {
+  const work: string = fs.mkdtempSync(
+    path.join(os.tmpdir(), "tfgen-reproducible-"),
+  );
+  try {
+    return build(work);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 /*
  * Builds TAG of a provider repository with this config twice, each from a
  * clone of its own made a few seconds after the other, as a second release
@@ -187,78 +320,32 @@ function asBefore(goreleaserConfig: string): string {
  * to SHA-256.
  */
 function buildTwice(goreleaserConfig: string): Array<Map<string, string>> {
-  const work: string = fs.mkdtempSync(
-    path.join(os.tmpdir(), "tfgen-reproducible-"),
-  );
-  try {
-    const origin: string = path.join(work, "origin");
-    fs.mkdirSync(origin);
-    fs.writeFileSync(
-      path.join(origin, "main.go"),
-      'package main\n\nimport "fmt"\n\nvar version string = "dev"\n\nfunc main() {\n\tfmt.Println("terraform-provider-oneuptime", version)\n}\n',
-    );
-    fs.writeFileSync(
-      path.join(origin, "go.mod"),
-      "module github.com/oneuptime/terraform-provider-oneuptime\n\ngo 1.25.0\n",
-    );
-    for (const file of ["LICENSE", "terraform-registry-manifest.json"]) {
-      fs.copyFileSync(path.join(outputDir, file), path.join(origin, file));
-    }
-    fs.writeFileSync(
-      path.join(origin, "README.md"),
-      "# OneUptime Terraform Provider\n",
-    );
-    fs.writeFileSync(path.join(origin, ".goreleaser.yml"), goreleaserConfig);
-    fs.writeFileSync(path.join(origin, ".gitignore"), "dist/\n");
-    runOrThrow("git", ["init", "-q", "-b", "master"], origin);
-    runOrThrow("git", ["add", "-A"], origin);
-    runOrThrow("git", ["commit", "-q", "-m", "provider"], origin);
-    runOrThrow("git", ["tag", "-a", TAG, "-m", `Release ${TAG}`], origin);
+  return inWorkFolder((work: string) => {
+    const origin: string = makeProviderRepository(work, goreleaserConfig);
 
     return ["a", "b"].map((name: string, index: number) => {
       if (index > 0) {
         // A later checkout: its files' times on disk are later too.
         spawnSync("sleep", ["2"]);
       }
-      const clone: string = path.join(work, name);
-      runOrThrow("git", ["clone", "-q", origin, clone], work);
-      runOrThrow("git", ["checkout", "-q", TAG], clone);
-      runOrThrow(
-        "goreleaser",
-        [
-          "release",
-          "--clean",
-          "--skip=publish,sign",
-          "--parallelism",
-          "1",
-          "--config",
-          ".goreleaser.yml",
-        ],
-        clone,
-        { GORELEASER_CURRENT_TAG: TAG },
-      );
-      const dist: string = path.join(clone, "dist");
-      return new Map(
-        fs
-          .readdirSync(dist)
-          .filter((file: string) => {
-            return file.endsWith(".zip") || file.endsWith("_SHA256SUMS");
-          })
-          .sort()
-          .map((file: string) => {
-            return [
-              file,
-              crypto
-                .createHash("sha256")
-                .update(fs.readFileSync(path.join(dist, file)))
-                .digest("hex"),
-            ];
-          }),
-      );
+      return buildTag(origin, path.join(work, name));
     });
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
+  });
+}
+
+// The SHA-256 of the zip a release publishes, and of the zip its tag builds.
+function buildReleaseAndTag(goreleaserConfig: string): {
+  released: string | undefined;
+  fromTag: string | undefined;
+} {
+  return inWorkFolder((work: string) => {
+    const origin: string = makeProviderRepository(work, goreleaserConfig);
+
+    return {
+      released: buildShard(origin, path.join(work, "shard")).get(ZIP),
+      fromTag: buildTag(origin, path.join(work, "clone")).get(ZIP),
+    };
+  });
 }
 
 describe("a provider built twice from the same commit", () => {
@@ -283,7 +370,7 @@ describe("a provider built twice from the same commit", () => {
 
       expect([...(first?.keys() || [])]).toEqual([
         "terraform-provider-oneuptime_1.2.3_SHA256SUMS",
-        "terraform-provider-oneuptime_1.2.3_linux_amd64.zip",
+        ZIP,
       ]);
       expect(second).toEqual(first);
     },
@@ -296,12 +383,38 @@ describe("a provider built twice from the same commit", () => {
       expect(missing).toEqual([]);
       const [first, second] = buildTwice(asBefore(forOneTarget(config)));
 
-      const zip: string = "terraform-provider-oneuptime_1.2.3_linux_amd64.zip";
-      expect(first?.get(zip)).toMatch(/^[0-9a-f]{64}$/);
-      expect(second?.get(zip)).not.toBe(first?.get(zip));
+      expect(first?.get(ZIP)).toMatch(/^[0-9a-f]{64}$/);
+      expect(second?.get(ZIP)).not.toBe(first?.get(ZIP));
       expect(
         second?.get("terraform-provider-oneuptime_1.2.3_SHA256SUMS"),
       ).not.toBe(first?.get("terraform-provider-oneuptime_1.2.3_SHA256SUMS"));
+    },
+    240000,
+  );
+
+  buildTest(
+    "is the zip its release published, which a shard built (#11464)",
+    () => {
+      expect(missing).toEqual([]);
+      const { released, fromTag } = buildReleaseAndTag(forOneTarget(config));
+
+      expect(released).toMatch(/^[0-9a-f]{64}$/);
+      expect(fromTag).toBe(released);
+    },
+    240000,
+  );
+
+  buildTest(
+    "was another zip than the published one while Go stamped the commit into it",
+    () => {
+      expect(missing).toEqual([]);
+      const { released, fromTag } = buildReleaseAndTag(
+        withCommitStamped(forOneTarget(config)),
+      );
+
+      expect(released).toMatch(/^[0-9a-f]{64}$/);
+      expect(fromTag).toMatch(/^[0-9a-f]{64}$/);
+      expect(fromTag).not.toBe(released);
     },
     240000,
   );
