@@ -3140,6 +3140,82 @@ test.describe("an incident's Postmortem page", () => {
       );
     }
 
+    /*
+     * Pressed where it stands, once it stands still, as a hand would. A
+     * locator's own click scrolls the page when its first try finds the
+     * control still on its way in, and the page's place is what is read here.
+     */
+    async function pressWhereItStands(
+      page: Page,
+      locator: Locator,
+    ): Promise<void> {
+      let last: string = "";
+
+      await expect
+        .poll(async (): Promise<boolean> => {
+          const [now] = await boxesInOneFrame([locator]);
+          const place: string = JSON.stringify(now);
+          const isStill: boolean = place === last;
+          last = place;
+
+          return isStill;
+        })
+        .toBe(true);
+      await expect(locator).toBeInViewport({ ratio: 1 });
+
+      const [box] = await boxesInOneFrame([locator]);
+      await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    }
+
+    // What is read first: the postmortem's first block under where it is read, by its place in it, and its top.
+    interface FirstRead {
+      block: number;
+      top: number;
+    }
+
+    async function firstRead(page: Page): Promise<FirstRead> {
+      return await page.evaluate((): FirstRead => {
+        const scroller: Element = document.querySelector(
+          '[data-testid="postmortem-scroller"]',
+        )!;
+        const isFullScreen: boolean =
+          document
+            .querySelector('[data-testid="postmortem-view"]')!
+            .getAttribute("data-full-screen") === "true";
+        const readFrom: number = isFullScreen
+          ? scroller.getBoundingClientRect().top
+          : parseFloat(
+              getComputedStyle(document.documentElement).getPropertyValue(
+                "--app-header-height",
+              ) || "0",
+            );
+        const blocks: Array<Element> = Array.from(
+          document.querySelector(
+            '[data-testid="collaborative-editor-content"]',
+          )!.children,
+        );
+        const block: number = blocks.findIndex((element: Element): boolean => {
+          const box: DOMRect = element.getBoundingClientRect();
+
+          return box.height > 0 && box.bottom > readFrom;
+        });
+
+        return { block, top: blocks[block]!.getBoundingClientRect().top };
+      });
+    }
+
+    // It is where it was on the screen, whatever the lines after it do: they wrap anew in another width.
+    async function expectReadWhereItWas(
+      page: Page,
+      read: FirstRead,
+    ): Promise<void> {
+      const top: number = await topOf(
+        editor(page).locator(`> :nth-child(${read.block + 1})`),
+      );
+
+      expect(Math.abs(top - read.top)).toBeLessThan(2);
+    }
+
     function thread(page: Page, number: number): Locator {
       return page
         .getByTestId("postmortem-open-threads")
@@ -3290,18 +3366,19 @@ test.describe("an incident's Postmortem page", () => {
       await screenshot(page, "tab-long-full-screen", false);
 
       // Out of it, and in again: the same words at the same height, and their threads there at once.
-      const words: Locator = wordsOfThread(page, fullScreen.wordsWhole[1]!);
-      const wordsTop: number = await topOf(words);
+      const inFullScreen: FirstRead = await firstRead(page);
+      expect(inFullScreen.block).toBeGreaterThan(20);
 
       await page.keyboard.press("Escape");
       await expect(postmortemView(page)).toHaveAttribute(
         "data-full-screen",
         "false",
       );
-      expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+      await expectReadWhereItWas(page, inFullScreen);
       expectInStep(await atRest(page), "back in the page");
-      expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+      await expectReadWhereItWas(page, inFullScreen);
 
+      const inPage: FirstRead = await firstRead(page);
       await fullScreenButton(page).evaluate((button: HTMLElement): void => {
         button.focus({ preventScroll: true });
       });
@@ -3310,8 +3387,9 @@ test.describe("an incident's Postmortem page", () => {
         "data-full-screen",
         "true",
       );
-      expect(Math.abs((await topOf(words)) - wordsTop)).toBeLessThan(2);
+      await expectReadWhereItWas(page, inPage);
       expectInStep(await atRest(page), "full screen again");
+      await expectReadWhereItWas(page, inPage);
     });
 
     test("the comments scrolled are the reader's own at once, and go along again when the postmortem is scrolled", async ({
@@ -3366,9 +3444,10 @@ test.describe("an incident's Postmortem page", () => {
       const reading: CommentsNow = await readOn(page, 9000);
       const number: number = reading.threadsWhole[0]!;
 
-      await thread(page, number)
-        .getByTestId("postmortem-comment-reply-button")
-        .click();
+      await pressWhereItStands(
+        page,
+        thread(page, number).getByTestId("postmortem-comment-reply-button"),
+      );
       const box: Locator = thread(page, number).getByTestId(
         "postmortem-comment-reply-text",
       );
@@ -3422,7 +3501,7 @@ test.describe("an incident's Postmortem page", () => {
         "postmortem-comment-quote",
       );
       const quoteTop: number = await topOf(quote);
-      await quote.click();
+      await pressWhereItStands(page, quote);
       await expect
         .poll(async (): Promise<Array<number>> => {
           return (await commentsNow(page)).wordsWhole;
@@ -3472,16 +3551,27 @@ test.describe("an incident's Postmortem page", () => {
       const above: Locator = page.getByTestId(
         "postmortem-threads-above-button",
       );
-      let now: CommentsNow = await atRest(page);
-      const seen: Set<number> = new Set(now.threadsWhole);
+      // Read on to where the comments stand beside the text, their foot on screen.
+      const reading: CommentsNow = await readOn(page, 700);
+      let now: CommentsNow = reading;
 
       expect(now.open).toBe(42);
+
+      // From the first thread on.
+      if ((await above.count()) > 0) {
+        await pressWhereItStands(page, above);
+        now = await atRest(page);
+      }
+
+      expect(now.comments).toBe(0);
       await expect(above).toHaveCount(0);
+      const seen: Set<number> = new Set(now.threadsWhole);
+      expect(seen.has(1)).toBe(true);
 
       // Down to the last thread, the postmortem where it is.
       while ((await below.count()) > 0) {
         const { comments }: CommentsNow = now;
-        await below.click();
+        await pressWhereItStands(page, below);
         await expect
           .poll(async (): Promise<number> => {
             return (await commentsNow(page)).comments;
@@ -3499,14 +3589,14 @@ test.describe("an incident's Postmortem page", () => {
       expect(now.threadsAtAll).toContain(42);
       expect(new Set([...seen, 42]).size).toBe(42);
       expect(now.below).toBe(0);
-      expect(now.postmortem).toBe(0);
+      expect(now.postmortem).toBe(reading.postmortem);
 
       // And back up to the first.
       seen.clear();
 
       while ((await above.count()) > 0) {
         const { comments }: CommentsNow = now;
-        await above.click();
+        await pressWhereItStands(page, above);
         await expect
           .poll(async (): Promise<number> => {
             return (await commentsNow(page)).comments;
@@ -3523,6 +3613,7 @@ test.describe("an incident's Postmortem page", () => {
       expect(seen.has(1)).toBe(true);
       expect(seen.size).toBeGreaterThan(35);
       expect(now.comments).toBe(0);
+      expect(now.postmortem).toBe(reading.postmortem);
     });
 
     test("by keyboard: Tab goes to the threads above, below, then the first in view; Enter goes on, and the focus is never lost", async ({
@@ -3733,14 +3824,20 @@ test.describe("an incident's Postmortem page", () => {
         });
 
       await page.mouse.click(paragraph.x, paragraph.y, { clickCount: 3 });
-      await page.getByTestId("collaborative-editor-comment").click();
+      await pressWhereItStands(
+        page,
+        page.getByTestId("collaborative-editor-comment"),
+      );
       const box: Locator = page.getByTestId("postmortem-comment-new-thread");
       await expect(box).toBeInViewport({ ratio: 1 });
       await expect(box).toContainText(paragraph.words);
       expect((await atRest(page)).postmortem).toBe(reading.postmortem);
 
       await page.keyboard.type("Is this in the runbook?");
-      await box.getByTestId("postmortem-comment-new-submit").click();
+      await pressWhereItStands(
+        page,
+        box.getByTestId("postmortem-comment-new-submit"),
+      );
 
       const written: Locator = page
         .getByTestId("postmortem-comment-thread")
