@@ -112,6 +112,7 @@ pub mod unique_constraints;
 mod unknown_choices;
 pub mod unused_code_connections;
 mod update_scope;
+pub mod whose_record;
 pub mod workspace_messaging;
 pub mod writes_with_record;
 pub mod written_rows;
