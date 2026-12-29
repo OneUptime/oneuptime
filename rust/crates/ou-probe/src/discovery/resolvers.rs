@@ -88,7 +88,7 @@ pub(super) async fn can_ping_with_fping(
     if hears_itself(fping_bin).await != Ok(Some(false)) {
         return true;
     }
-    tracing::info!("This probe's fping hears no answer without raw sockets (the NET_RAW capability), as fping from version 5.2 does, so this scan runs one ping per address.");
+    tracing::info!("This probe's fping hears no answers without raw sockets (the NET_RAW capability). From version 5.2 on it needs none. This scan runs one ping per address.");
     false
 }
 
