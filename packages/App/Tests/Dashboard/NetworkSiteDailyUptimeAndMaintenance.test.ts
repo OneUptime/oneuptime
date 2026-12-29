@@ -161,12 +161,18 @@ describe("SiteStatusHero shows a daily figure beside the 30-day one", () => {
     /*
      * Seven tiles in a six-column grid wraps one of them onto its own row
      * on wide screens, which reads as a rendering bug. Every tile opens with
-     * the shared title (which carries its (i)), so the titles count them.
+     * the shared title (which carries its (i)), so the titles count them:
+     * seven, and an eighth at a site that has monitors (#22009), where they
+     * stand in two even rows of four.
      */
     const tileCount: number = (source.match(/<SiteHeroTileTitle\b/g) || [])
       .length;
-    expect(tileCount).toBe(7);
-    expect(source).toContain("xl:grid-cols-7");
+    expect(tileCount).toBe(8);
+    expect(source).toContain(
+      squash(`monitorCount > 0
+            ? "grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 xl:grid-cols-4"
+            : "grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 xl:grid-cols-7"`),
+    );
     expect(source).toContain(squash("{[0, 1, 2, 3, 4, 5, 6].map("));
   });
 });

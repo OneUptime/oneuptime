@@ -1,5 +1,5 @@
 import { RESOURCE_PAGE_PRODUCTS } from "./ProductOfRoute";
-import { ProjectProductsState } from "./ProjectProductsStore";
+import ProjectProducts, { ProjectProductsState } from "./ProjectProductsStore";
 import useProjectProducts from "./UseProjectProducts";
 import PageMap from "../PageMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
@@ -8,6 +8,8 @@ import ProductKey from "Common/Types/Product/ProductKey";
 import { ProductUsage } from "Common/Types/Product/ProductUsage";
 import { ProjectProductsAnswer } from "Common/Types/Product/ProjectProductsAnswer";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import ProjectUtil from "Common/UI/Utils/Project";
+import { useSyncExternalStore } from "react";
 
 /*
  * ANOTHER PRODUCT, INSIDE A RESOURCE'S OWN PAGES (#9547).
@@ -105,3 +107,23 @@ const useIsProductShownInResources: (product: ProductInResources) => boolean = (
 };
 
 export default useIsProductShownInResources;
+
+/*
+ * The same rule for one field or column of another product's, whose own
+ * permission its page asks: a monitor offers the network site it is at only
+ * where the project uses Network (#22009). Drawn again when this changes,
+ * and not with every answer of the store: a form a person is filling in
+ * reads its pickers again each time it is drawn.
+ */
+export const useIsProductUsed: (product: ProductKey) => boolean = (
+  product: ProductKey,
+): boolean => {
+  const isUsed: () => boolean = (): boolean => {
+    return isProductShownInResources(
+      ProjectProducts.getState(ProjectUtil.getCurrentProjectId()).answer,
+      product,
+    );
+  };
+
+  return useSyncExternalStore(ProjectProducts.subscribe, isUsed, isUsed);
+};

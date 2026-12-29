@@ -1,3 +1,4 @@
+import { SiteContents } from "./SiteContents";
 import { SiteUnitStats } from "./SiteHierarchyTypes";
 import {
   formatList,
@@ -324,6 +325,8 @@ export interface MarkedSite extends NamedSiteHealth {
   status: string;
   // What tells it from another of its name: its type, or what it is in.
   detail: string;
+  // The devices and monitors that make up its status, where they are known.
+  contents?: SiteContents | undefined;
 }
 
 // A marker names this many of its sites; its list names every one.

@@ -1,5 +1,6 @@
-//! What a network device takes from the monitors that watch it, and the rollups its site is then
-//! due (Node's `NetworkDeviceService.refreshStampedMonitorStatus`,
+//! What a network device takes from the monitors that watch it, and the rollups that its site, and
+//! the site such a monitor is at itself, are then due (Node's
+//! `NetworkDeviceService.refreshStampedMonitorStatus`,
 //! `NetworkSiteService.onMonitorStatusChanged` and `NetworkSiteRollupQueue`).
 //!
 //! A device carries a status (`currentMonitorStatusId`) that its pill, the map and the health of
@@ -125,6 +126,11 @@ const STAMP_POLLED_DEVICES_SQL: &str = r#"
     )
     SELECT "projectId", "siteId" FROM "reached""#;
 
+/// The sites these monitors are at themselves (`Monitor.siteId`), each with its project.
+const SITES_OF_MONITORS_SQL: &str = r#"
+    SELECT DISTINCT "projectId", "siteId" FROM "Monitor"
+    WHERE "_id" = ANY($1) AND "siteId" IS NOT NULL AND "deletedAt" IS NULL"#;
+
 /// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's rollup
 /// job within seconds (`requestRollupsForSitesAndAncestors`): they are made due now, and the job
 /// is queued. Never fails: a site left due is rolled up by the stale-rollup sweep.
@@ -169,8 +175,8 @@ pub async fn queue_site_rollup_job(pool: &PgPool, project_id: Uuid) {
     }
 }
 
-/// [`request_site_rollups`] of the sites of these devices, each with its project; a device that
-/// is in no site asks for none.
+/// [`request_site_rollups`] of the sites of these devices or monitors, each with its project; one
+/// that is at no site asks for none.
 pub async fn roll_up_sites(pool: &PgPool, sites: impl IntoIterator<Item = (Uuid, Option<Uuid>)>) {
     let mut by_project: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
     for (project_id, site_id) in sites {
@@ -240,14 +246,40 @@ pub async fn forget_polls_nobody_renews(
     Ok(count)
 }
 
+/// The sites these monitors are at, to roll up. Never fails: a site that could not be read is
+/// rolled up by its safety net.
+async fn sites_of_monitors(pool: &PgPool, monitor_ids: &[Uuid]) -> Vec<(Uuid, Option<Uuid>)> {
+    let sites = sqlx::query_as(SITES_OF_MONITORS_SQL)
+        .bind(monitor_ids)
+        .fetch_all(pool)
+        .await;
+    sites.unwrap_or_else(|error| {
+        tracing::error!(
+            error = %error,
+            "Could not read the network sites of monitors {monitor_ids:?}, so their health does not follow at once"
+        );
+        Vec::new()
+    })
+}
+
+/// Has the sites these monitors are at rolled up, when something other than their status says
+/// whether they count: a maintenance event that holds them, say.
+pub async fn roll_up_sites_of_monitors(pool: &PgPool, monitor_ids: &[Uuid]) {
+    if monitor_ids.is_empty() {
+        return;
+    }
+    let sites = sites_of_monitors(pool, monitor_ids).await;
+    roll_up_sites(pool, sites).await;
+}
+
 /// Has every device these monitors watch take their status, once it changed, and its site rolled
-/// up (`onMonitorStatusChanged`). Never fails: the change of status stands whatever becomes of
-/// the devices.
+/// up, as the sites the monitors are at themselves (`onMonitorStatusChanged`). Never fails: the
+/// change of status stands whatever becomes of the devices.
 pub async fn follow_monitor_status(pool: &PgPool, monitor_ids: &[Uuid]) {
     if monitor_ids.is_empty() {
         return;
     }
-    let mut sites = Vec::new();
+    let mut sites = sites_of_monitors(pool, monitor_ids).await;
     match restamp(pool, MonitorBacked::BoundTo(monitor_ids)).await {
         Ok(devices) => {
             sites.extend(

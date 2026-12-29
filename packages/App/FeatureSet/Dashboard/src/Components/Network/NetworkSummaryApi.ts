@@ -5,6 +5,11 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { APP_API_URL } from "Common/UI/Config";
+import ObjectID from "Common/Types/ObjectID";
+import {
+  SiteMonitorHealthResponse,
+  parseSiteMonitorHealthResponse,
+} from "../NetworkSite/SiteHierarchyTypes";
 
 /*
  * The dashboard's door to the Network area's aggregate endpoints.
@@ -280,25 +285,62 @@ export async function fetchNetworkOverview(): Promise<NetworkOverviewSummary> {
   };
 }
 
+// How many devices and monitors the sites have, keyed by site id.
+export interface SiteCounts {
+  // The devices attached to each site itself.
+  devices: Record<string, number>;
+  /*
+   * The monitors at each site and at every site below it (#22009). The server
+   * adds them up: a monitor that stands for a device is not counted at the
+   * sites that count that device.
+   */
+  monitors: Record<string, number>;
+}
+
 /**
- * How many devices are attached to each site, keyed by site id.
+ * How many devices are attached to each site, and how many monitors are at it
+ * or below it.
  *
- * Sites with no devices are absent rather than zero — the tree already reads
- * this with a `|| 0` fallback, and sending a row per empty site would put back
- * a payload proportional to the estate for no information.
+ * Sites with none are absent rather than zero — the tree already reads this
+ * with a `|| 0` fallback, and sending a row per empty site would put back a
+ * payload proportional to the estate for no information.
  */
-export async function fetchSiteDeviceCounts(): Promise<Record<string, number>> {
+export async function fetchSiteCounts(): Promise<SiteCounts> {
   const json: JSONObject = await postSummary("/network-site/device-counts");
 
-  const counts: Record<string, number> = {};
+  const countsOf: (list: string, count: string) => Record<string, number> = (
+    list: string,
+    count: string,
+  ): Record<string, number> => {
+    const counts: Record<string, number> = {};
 
-  for (const entry of readObjectArray(json, "counts")) {
-    const siteId: string = readString(entry, "siteId");
+    for (const entry of readObjectArray(json, list)) {
+      const siteId: string = readString(entry, "siteId");
 
-    if (siteId) {
-      counts[siteId] = readNumber(entry, "deviceCount");
+      if (siteId) {
+        counts[siteId] = readNumber(entry, count);
+      }
     }
-  }
 
-  return counts;
+    return counts;
+  };
+
+  return {
+    devices: countsOf("counts", "deviceCount"),
+    monitors: countsOf("monitorCounts", "monitorCount"),
+  };
+}
+
+/**
+ * How the monitors at one site itself are, and which are not operational
+ * (#22009), for the site's Overview.
+ *
+ * None for somebody who may not read monitors, and no error.
+ */
+export async function fetchSiteMonitorHealth(
+  siteId: ObjectID,
+): Promise<SiteMonitorHealthResponse> {
+  return parseSiteMonitorHealthResponse(
+    await postSummary(`/network-site/${siteId.toString()}/monitor-health`),
+  );
 }

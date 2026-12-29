@@ -67,6 +67,12 @@ import {
   canReadMonitorDevice,
   getMonitorNetworkDeviceFormField,
 } from "../../Components/Monitor/MonitorNetworkDeviceField";
+import {
+  MONITOR_SITE_QUERY_PARAM,
+  canReadMonitorSite,
+  getMonitorSiteFormField,
+} from "../../Components/Monitor/MonitorSiteField";
+import useIsMonitorSiteOffered from "../../Components/Monitor/useIsMonitorSiteOffered";
 import DeviceWebUiUtil, {
   DEVICE_MONITOR_CHECK_QUERY_PARAM,
   DeviceMonitorCheck,
@@ -382,13 +388,14 @@ interface MetricViewThresholdSource {
 }
 
 /*
- * What to Monitor's More fields: the description, the labels and - for a
- * monitor that checks a host - the network device it checks (issue #9545),
- * folded at the end of the step. None is needed on the way to a first
- * monitor - the step asks only what to monitor, where it is and what to call
- * it - and the section says "Configured" once one is filled in (a
- * template's labels, a device's page's device). Built once, so the fields
- * fold under the one header.
+ * What to Monitor's More fields: the description, the labels, for a monitor
+ * that checks a host the network device it checks (issue #9545), and the
+ * network site the monitor is at (issue #22009), folded at the end of the
+ * step. None is needed on the way to a first monitor - the step asks only
+ * what to monitor, where it is and what to call it - and the section says
+ * "Configured" once one is filled in (a template's labels, a device's page's
+ * device, a site's page's site). Built once, so the fields fold under the
+ * one header.
  */
 const MONITOR_INFO_MORE_FIELDS: FormFieldCollapsibleSection<Monitor> =
   getAdvancedFormSection<Monitor>();
@@ -422,6 +429,7 @@ const MonitorCreate: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const isSiteOffered: boolean = useIsMonitorSiteOffered();
   // Whether the server can email the project's owners, as the card says.
   const serverEmail: ServerEmail = useServerEmail();
   const monitorTemplateId: string | null =
@@ -2006,6 +2014,21 @@ const MonitorCreate: FunctionComponent<
     }
 
     /*
+     * "Create Monitor" on a network site's Monitors page (issue #22009): the
+     * monitor is at that site already. Only for a reader the form asks the
+     * site of: the server checks they may read it.
+     */
+    const siteId: string =
+      Navigation.getQueryStringByName(MONITOR_SITE_QUERY_PARAM)?.trim() || "";
+
+    if (ObjectID.isValidUUID(siteId) && canReadMonitorSite()) {
+      setInitialValues((current: JSONObject): JSONObject => {
+        return { ...current, site: siteId };
+      });
+      return;
+    }
+
+    /*
      * Weakest prefill, so it goes last: preselect the monitor type alone.
      * Synchronous — with no monitorSteps in the initial values the steps
      * form bootstraps itself and auto-fills the operational status, so
@@ -2397,6 +2420,21 @@ const MonitorCreate: FunctionComponent<
                             values.monitorType as MonitorType | undefined,
                           );
                         },
+                      }),
+                    ]
+                  : []),
+                /*
+                 * The network site it is at (issue #22009), for a monitor of
+                 * any type: its status counts toward the site's health.
+                 * Folded, as most monitors are at no site, and only in a
+                 * project that uses Network; opened from a site's page it is
+                 * there, and is that site already.
+                 */
+                ...(isSiteOffered || Boolean(initialValues["site"])
+                  ? [
+                      getMonitorSiteFormField({
+                        stepId: "monitor-info",
+                        collapsibleSection: MONITOR_INFO_MORE_FIELDS,
                       }),
                     ]
                   : []),

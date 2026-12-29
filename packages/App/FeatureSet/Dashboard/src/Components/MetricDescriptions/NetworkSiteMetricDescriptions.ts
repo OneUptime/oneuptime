@@ -6,9 +6,9 @@
  *
  * Each text describes what the page actually computes:
  *
- *   - a site's health is rolled up from the devices at the site AND at every
- *     site beneath it, while the hero's Devices and Endpoints tiles count
- *     only what is assigned to the site itself;
+ *   - a site's health is rolled up from the devices and the monitors at the
+ *     site AND at every site beneath it, while the hero's Devices, Monitors
+ *     and Endpoints tiles count only what is assigned to the site itself;
  *   - uptime counts any non-operational status (Degraded as well as
  *     Offline) as down, subtracts scheduled maintenance from both sides of
  *     the fraction, and counts time before the site's first rollup as up -
@@ -27,6 +27,7 @@ export type NetworkSiteMetric =
   | "uptime24h"
   | "uptime30d"
   | "devices"
+  | "monitors"
   | "childSites"
   | "endpoints"
   | "uptimeWindow"
@@ -46,7 +47,7 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
 > = {
   // Site Overview hero (Components/NetworkSite/SiteStatusHero.tsx).
   health: translationKey(
-    "This site's overall status, rolled up from the devices here and at every site beneath it: the worst device status by default, or a share-of-devices-down rule set in Settings. Maintenance on this site does not hide its own outage.",
+    "This site's overall status, rolled up from the devices and monitors here and at every site beneath it: the worst status by default, or a share-down rule set in Settings. Maintenance on this site does not hide its own outage.",
   ),
   uptime24h: translationKey(
     "Share of the last 24 hours this site spent outside a non-operational status such as Degraded or Offline. Scheduled maintenance is left out, and time before the site's first health rollup counts as up.",
@@ -56,6 +57,9 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
   ),
   devices: translationKey(
     "Devices assigned directly to this site, not counting those in child sites. Up and down use each device's most recent check; devices still pending are in neither.",
+  ),
+  monitors: translationKey(
+    "Monitors assigned directly to this site, not counting those in child sites. A network device's own monitor is left out, as its device is counted already. One in maintenance or with monitoring off is only in the total.",
   ),
   childSites: translationKey(
     "Sites directly beneath this one in the hierarchy, one level down. Their own child sites are not counted here.",
@@ -74,7 +78,7 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
 
   // Child Sites tab (Pages/NetworkSite/View/ChildSites.tsx).
   childSiteStatus: translationKey(
-    "Each child site's health, rolled up from the devices at that site and at every site beneath it. No Data means nothing below it has reported yet.",
+    "Each child site's health, rolled up from the devices and monitors at that site and at every site beneath it. No Data means nothing below it has reported yet.",
   ),
 
   // Sites list summary strip (SiteSummaryTiles.ts).
@@ -82,10 +86,10 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
     "Every network site in the project at every level of the hierarchy, from regions down to single units. Selecting this tile clears the filters on the list below.",
   ),
   unhealthySites: translationKey(
-    "Sites whose health, rolled up from the devices at and beneath them, is non-operational, such as Degraded or Offline. Counts the whole project, whatever filters are set below.",
+    "Sites whose health, rolled up from the devices and monitors at and beneath them, is non-operational, such as Degraded or Offline. Counts the whole project, whatever filters are set below.",
   ),
   sitesWithoutData: translationKey(
-    "Sites with no health status yet because no device at or beneath them has reported, including sites whose last status was deleted. They are not counted as unhealthy.",
+    "Sites with no health status yet because no device or monitor at or beneath them has reported, including sites whose last status was deleted. They are not counted as unhealthy.",
   ),
   unassignedDevices: translationKey(
     "Devices in the project that are not assigned to any site, so they count toward no site's health. Selecting this tile opens them on the device list.",
@@ -93,7 +97,7 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
 
   // Sites list Status column (Pages/NetworkSite/Sites.tsx).
   siteStatus: translationKey(
-    "Each site's health, rolled up from the devices at that site and every site beneath it, leaving out child sites under maintenance: the worst device status unless its Settings set a share-of-devices-down rule. No Data means nothing below it has reported yet.",
+    "Each site's health, rolled up from the devices and monitors at that site and every site beneath it, leaving out child sites under maintenance: the worst status unless its Settings set a share-down rule. No Data means nothing below it has reported yet.",
   ),
 
   // Devices tab Status column (Pages/NetworkSite/View/Devices.tsx).
@@ -103,6 +107,6 @@ export const NETWORK_SITE_METRIC_DESCRIPTIONS: Record<
 
   // Network Map site cards (SiteCard.tsx), under Pages/NetworkSite/NetworkMap.tsx.
   siteCards: translationKey(
-    "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.",
+    "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices and monitors span every site below.",
   ),
 };

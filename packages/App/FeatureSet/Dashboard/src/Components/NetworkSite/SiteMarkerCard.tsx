@@ -1,6 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { describeSiteContents } from "./SiteContents";
 import {
   MARKER_SITES_NAMED,
   MarkedSite,
@@ -12,9 +13,10 @@ import {
 
 /*
  * What a marker of the map says under the pointer and on the keyboard's
- * focus: a site and how it is, or how many sites there are, how they are and
- * which, the ones that need a look first. The Network Map page and the
- * Network Map widget show the same card; nothing in it is pressed.
+ * focus: a site, how it is and what makes that up, or how many sites there
+ * are, how they are and which, the ones that need a look first. The Network
+ * Map page and the Network Map widget show the same card, the widget without
+ * the devices and monitors, which it does not read; nothing in it is pressed.
  */
 
 const HealthDot: FunctionComponent<{ health: SiteHealth }> = (props: {
@@ -32,7 +34,9 @@ const HealthDot: FunctionComponent<{ health: SiteHealth }> = (props: {
 /*
  * One of the sites of a marker, in the card and in the list a press opens
  * (SiteMarkerList). Its name wraps rather than being cut off, which a phone
- * could not show the rest of.
+ * could not show the rest of. The name reads in its own direction (<bdi>),
+ * its line in the card's: "Chicago" stays beside its dot in a Persian card,
+ * where a direction on the line would take it to the far side.
  */
 export const MarkedSiteLine: FunctionComponent<{ site: MarkedSite }> = (props: {
   site: MarkedSite;
@@ -40,11 +44,8 @@ export const MarkedSiteLine: FunctionComponent<{ site: MarkedSite }> = (props: {
   return (
     <span className="flex w-full min-w-0 items-baseline gap-2">
       <HealthDot health={props.site.health} />
-      <span
-        dir="auto"
-        className="min-w-0 flex-1 break-words text-start text-gray-900"
-      >
-        {props.site.name}
+      <span className="min-w-0 flex-1 break-words text-start text-gray-900">
+        <bdi>{props.site.name}</bdi>
       </span>
       <span className="max-w-[45%] break-words text-end text-gray-500">
         {props.site.status}
@@ -65,18 +66,29 @@ const SiteMarkerCard: FunctionComponent<ComponentProps> = (
   const [site]: ReadonlyArray<MarkedSite> = props.sites;
 
   if (site && props.sites.length === 1) {
+    const contents: Array<string> = site.contents
+      ? describeSiteContents(site.contents, translator)
+      : [];
+
     return (
       <div className="max-w-[16rem] p-1 text-start text-xs">
-        <p dir="auto" className="break-words font-semibold text-gray-900">
-          {site.name}
+        <p className="break-words font-semibold text-gray-900">
+          <bdi>{site.name}</bdi>
         </p>
         <p className="mt-1 flex items-baseline gap-1.5 text-gray-700">
           <HealthDot health={site.health} />
           <span className="min-w-0 break-words">{site.status}</span>
         </p>
+        {contents.length > 0 ? (
+          <p className="mt-0.5 break-words text-gray-700">
+            {formatInline(contents, translator)}
+          </p>
+        ) : (
+          <></>
+        )}
         {site.detail ? (
-          <p dir="auto" className="mt-0.5 break-words text-gray-500">
-            {site.detail}
+          <p className="mt-0.5 break-words text-gray-500">
+            <bdi>{site.detail}</bdi>
           </p>
         ) : (
           <></>

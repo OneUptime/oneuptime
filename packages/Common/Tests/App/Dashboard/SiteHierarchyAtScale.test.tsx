@@ -33,7 +33,7 @@ import { JSONObject } from "../../../Types/JSON";
  *   - shown, the sites at the top, fifty at a time, with Show more;
  *   - a site's children only when it is opened;
  *   - a search narrows the tree to what it finds and opens the sites above;
- *   - Hide sites with no devices leaves out every empty subtree;
+ *   - Hide sites with no devices or monitors leaves out every empty subtree;
  *   - the reader's choice to keep it shown is remembered.
  */
 
@@ -51,6 +51,7 @@ jest.mock("react-i18next", () => {
 
 let siteRows: Array<JSONObject> = [];
 let deviceCounts: Record<string, number> = {};
+let monitorCounts: Record<string, number> = {};
 let listCalls: number = 0;
 let countCalls: number = 0;
 let storage: Record<string, unknown> = {};
@@ -94,8 +95,11 @@ jest.mock(
   () => {
     return {
       __esModule: true,
-      fetchSiteDeviceCounts: async (): Promise<Record<string, number>> => {
-        return deviceCounts;
+      fetchSiteCounts: async (): Promise<{
+        devices: Record<string, number>;
+        monitors: Record<string, number>;
+      }> => {
+        return { devices: deviceCounts, monitors: monitorCounts };
       },
     };
   },
@@ -213,6 +217,7 @@ async function type(text: string): Promise<void> {
 beforeEach(() => {
   siteRows = estate();
   deviceCounts = { [LEEDS_STORE]: 3, [id(2, 7)]: 2 };
+  monitorCounts = {};
   listCalls = 0;
   countCalls = 0;
   storage = {};
@@ -336,12 +341,14 @@ describe("the Sites page's hierarchy, at 705 sites", () => {
     expect(rowNames()).not.toContain("Leeds");
   });
 
-  test("Hide sites with no devices leaves out every subtree that holds none", async () => {
+  test("Hide sites with no devices or monitors leaves out every subtree that holds none", async () => {
     renderTree();
     await show();
 
     await act(async (): Promise<void> => {
-      fireEvent.click(screen.getByText("Hide sites with no devices"));
+      fireEvent.click(
+        screen.getByText("Hide sites with no devices or monitors"),
+      );
     });
 
     expect(rowNames()).toEqual(["Meraki 0007", "North"]);
@@ -355,6 +362,57 @@ describe("the Sites page's hierarchy, at 705 sites", () => {
     // York's store holds nothing: York goes too.
     expect(rowNames()).toEqual(["Meraki 0007", "North", "Leeds"]);
     expect(rowOf("Meraki 0007").textContent).toContain("2 devices");
+  });
+
+  // The server counts a monitor at every site above its own too (#22009).
+  test("a site with a monitor and no device holds something, and says what", async () => {
+    monitorCounts = {
+      [NORTH]: 2,
+      [LEEDS]: 1,
+      [YORK]: 1,
+      [LEEDS_STORE]: 1,
+      [YORK_STORE]: 1,
+    };
+    renderTree();
+    await show();
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        screen.getByText("Hide sites with no devices or monitors"),
+      );
+    });
+
+    expect(rowNames()).toEqual(["Meraki 0007", "North"]);
+    expect(rowOf("North").textContent).toContain("3 devices · 2 monitors");
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(rowOf("North")).getByRole("button", { name: "Expand" }),
+      );
+    });
+
+    expect(rowNames()).toEqual(["Meraki 0007", "North", "Leeds", "York"]);
+    expect(rowOf("Leeds").textContent).toContain("3 devices · 1 monitor");
+    // No device there, so none is counted: "0 devices" would read as a fault.
+    expect(rowOf("York").textContent).toContain("1 monitor");
+    expect(rowOf("York").textContent).not.toContain("device");
+  });
+
+  test("a project whose sites are all empty says so instead of drawing nothing", async () => {
+    deviceCounts = {};
+    renderTree();
+    await show();
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        screen.getByText("Hide sites with no devices or monitors"),
+      );
+    });
+
+    expect(rowNames()).toEqual([]);
+    expect(screen.getByTestId("site-hierarchy-nothing").textContent).toBe(
+      "No site holds a device or a monitor yet.",
+    );
   });
 
   test("hiding it again folds it; the reader's choice to show it is remembered", async () => {

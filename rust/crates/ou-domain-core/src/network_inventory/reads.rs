@@ -1,8 +1,8 @@
 //! The records of a project as whoever asks may read them: what Node's routes read with `findBy`,
 //! `countBy` and `aggregateBy` and the caller's props.
 
-use super::parse_uuid;
 use super::rbac::{enriched_props, pg_service_for};
+use super::{assert_can_read, parse_uuid};
 use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::Json;
@@ -79,6 +79,12 @@ impl ProjectReads {
             props: InteractionProps::root(),
             project_id: self.project_id.clone(),
         }
+    }
+
+    /// Whether the caller may read records of `table` at all. A page leaves what it says of other
+    /// records than its own out for who may not.
+    pub(super) fn may_read(&self, table: &str) -> bool {
+        assert_can_read(table, &self.props).is_ok()
     }
 
     /// The project's records among those `query` asks for.

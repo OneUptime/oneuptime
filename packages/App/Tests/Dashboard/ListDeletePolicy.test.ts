@@ -386,8 +386,13 @@ const DELETING_WRAPPER_MODULES: Record<string, string> = {
   "Components/SecurityCase/SecurityCasesTable": "security cases",
 };
 
-// A row action that takes the record out of this list without deleting it.
-const UNLINK_ACTION_TITLE: RegExp = /title:\s*"(Unassign|Unlink|Remove)\b/;
+/*
+ * A row action that takes the record out of this list without deleting it:
+ * its title written there, or a constant named after it
+ * (REMOVE_FROM_SITE_ACTION).
+ */
+const UNLINK_ACTION_TITLE: RegExp =
+  /title:\s*(?:"(?:Unassign|Unlink|Remove)\b|(?:UNASSIGN|UNLINK|REMOVE)_)/;
 
 // A use of the monitors table that leaves isDeleteable to its default.
 const DEFAULT_DELETEABLE: RegExp = /:\(default\)$/;
@@ -528,6 +533,7 @@ describe("a list of another resource's members", () => {
     ).toEqual([
       "Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx",
       "Dashboard/src/Pages/MonitorGroup/View/Monitors.tsx",
+      "Dashboard/src/Pages/NetworkSite/View/Monitors.tsx",
       "Dashboard/src/Pages/Service/View/Monitors.tsx",
     ]);
   });

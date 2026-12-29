@@ -31,8 +31,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     poll reached it by neither ping nor SNMP, or its monitor's status),
  *     when it last answered, and View;
  *   - an Offline or Degraded site's health opens what is not operational
- *     under it: its devices that are down, then its child sites that are
- *     not operational, read when it is pressed;
+ *     under it: its devices that are down, then its monitors and its child
+ *     sites that are not operational, read when it is pressed;
+ *   - "1 offline" on the site's Monitors tile (#22009) opens that monitor,
+ *     with what set its status. A site without monitors has no such tile;
  *   - an Offline or Degraded group opens its monitors that are not
  *     operational, each with its status, what set it (the criteria and
  *     what it found, or a person's or an incident's note) and since when.
@@ -42,6 +44,7 @@ const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
 const fetchMaintenanceWindowsMock: MockFunction = getJestMockFunction();
+const fetchSiteMonitorHealthMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -80,6 +83,18 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Network/NetworkSummaryApi",
+  () => {
+    return {
+      __esModule: true,
+      fetchSiteMonitorHealth: (...args: Array<unknown>): unknown => {
+        return fetchSiteMonitorHealthMock(...args);
+      },
+    };
+  },
+);
+
 import SiteStatusHero from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteStatusHero";
 import {
   CHILD_SITE_SENTENCE,
@@ -107,6 +122,11 @@ import {
   SITE_LIST_SHOW_UNHEALTHY,
   getUnhealthySitesRoute,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteListRoute";
+import {
+  SiteMonitorHealthResponse,
+  UnhealthyMonitorView,
+  parseSiteMonitorHealthResponse,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 import {
   ResourceAttentionItem,
   ResourceAttentionSeverity,
@@ -223,6 +243,7 @@ afterEach(() => {
   getListMock.mockReset();
   countMock.mockReset();
   fetchMaintenanceWindowsMock.mockReset();
+  fetchSiteMonitorHealthMock.mockReset();
 });
 
 describe("a site's devices that are down", () => {
@@ -351,11 +372,58 @@ describe("a site's child sites that are not operational", () => {
   });
 });
 
+// A monitor at the site that is not operational, as the server names it.
+function monitorAtSite(data: {
+  id: string;
+  name: string;
+  isOfflineState: boolean;
+}): UnhealthyMonitorView {
+  return {
+    id: data.id,
+    name: data.name,
+    currentMonitorStatus: {
+      id: "88888888-8888-4888-8888-888888888888",
+      name: data.isOfflineState ? "Offline" : "Degraded",
+      color: "#e02424",
+      priority: data.isOfflineState ? 3 : 2,
+      isOperationalState: false,
+      isOfflineState: data.isOfflineState,
+    },
+  };
+}
+
+function monitorHealth(data: {
+  healthy: number;
+  notOperational: Array<UnhealthyMonitorView>;
+}): SiteMonitorHealthResponse {
+  const down: number = data.notOperational.filter(
+    (monitor: UnhealthyMonitorView): boolean => {
+      return monitor.currentMonitorStatus.isOfflineState;
+    },
+  ).length;
+
+  return {
+    monitorStats: {
+      total: data.healthy + data.notOperational.length,
+      healthy: data.healthy,
+      down: down,
+      degraded: data.notOperational.length - down,
+      unknown: 0,
+    },
+    notOperational: data.notOperational,
+    isTruncated: false,
+  };
+}
+
 // The hero's reads: the site, its devices, its counts and its timeline.
 function arrangeSite(data: {
   siteStatus: MonitorStatus;
   devices: Array<NetworkDevice>;
   children?: Array<NetworkSite> | undefined;
+  // How the monitors at the site are; it has none without this.
+  monitors?: SiteMonitorHealthResponse | undefined;
+  // The open status events of those monitors.
+  events?: Array<MonitorStatusTimeline> | undefined;
 }): void {
   const site: NetworkSite = new NetworkSite();
 
@@ -366,8 +434,16 @@ function arrangeSite(data: {
   getItemMock.mockResolvedValue(site);
   countMock.mockResolvedValue(0);
   fetchMaintenanceWindowsMock.mockResolvedValue([]);
+  fetchSiteMonitorHealthMock.mockResolvedValue(
+    data.monitors || parseSiteMonitorHealthResponse(undefined),
+  );
   getListMock.mockImplementation(
     async (args: { modelType: unknown }): Promise<unknown> => {
+      if (args.modelType === MonitorStatusTimeline) {
+        const events: Array<MonitorStatusTimeline> = data.events || [];
+        return { data: events, count: events.length };
+      }
+
       if (args.modelType === NetworkDevice) {
         return { data: data.devices, count: data.devices.length };
       }
@@ -539,6 +615,156 @@ describe("a site's hero", () => {
         }) as { query: { parentSiteId: string } } | undefined;
 
     expect(childRead?.query.parentSiteId).toBe(SITE_ID);
+  });
+
+  // A shop whose server is down is red while its router answers (#22009).
+  test("'1 offline' of the site's monitors opens that monitor, with what set its status", async () => {
+    const event: MonitorStatusTimeline = new MonitorStatusTimeline();
+    event.monitorId = new ObjectID("77777777-7777-4777-8777-777777777771");
+    event.startsAt = minutesAgo(40);
+    event.rootCause = ROOT_CAUSE;
+    arrangeSite({
+      siteStatus: status({
+        name: "Offline",
+        isOperationalState: false,
+        isOfflineState: true,
+      }),
+      devices: [
+        polledDevice({ id: "d-up", name: "core-sw-1", isReachable: true }),
+      ],
+      monitors: monitorHealth({
+        healthy: 2,
+        notOperational: [
+          monitorAtSite({
+            id: "77777777-7777-4777-8777-777777777771",
+            name: "Store server",
+            isOfflineState: true,
+          }),
+          monitorAtSite({
+            id: "77777777-7777-4777-8777-777777777772",
+            name: "Till 3",
+            isOfflineState: false,
+          }),
+        ],
+      }),
+      events: [event],
+    });
+    await renderHero();
+
+    const tile: HTMLElement = screen.getByTestId("site-hero-monitors");
+    expect(tile).toHaveTextContent("Monitors");
+    expect(tile).toHaveTextContent("4");
+    expect(tile).toHaveTextContent("2 operational");
+
+    const pill: HTMLElement = screen.getByTestId("site-hero-monitors-down");
+    expect(pill.tagName).toBe("BUTTON");
+    expect(pill).toHaveTextContent("1 offline");
+    expect(pill).toHaveTextContent("1 degraded");
+    expect(pill).toHaveAttribute("data-tone", "danger");
+
+    fireEvent.click(pill);
+    await flush();
+
+    const dialog: HTMLElement = screen.getByTestId(
+      "site-hero-monitors-down-dialog",
+    );
+    expect(
+      within(dialog)
+        .getAllByTestId("site-hero-monitors-down-dialog-name")
+        .map((name: HTMLElement): string => {
+          return name.textContent || "";
+        }),
+    ).toEqual(["Store server", "Till 3"]);
+    expect(
+      within(dialog).getAllByTestId(
+        "site-hero-monitors-down-dialog-explanation",
+      )[0],
+    ).toHaveTextContent("Website is down: Response Status Code was 503.");
+    expect(
+      within(dialog).getAllByTestId("site-hero-monitors-down-dialog-view")[0],
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("/77777777-7777-4777-8777-777777777771"),
+    );
+  });
+
+  test("an Offline site's health lists its devices, its monitors and its child sites", async () => {
+    arrangeSite({
+      siteStatus: status({
+        name: "Offline",
+        isOperationalState: false,
+        isOfflineState: true,
+      }),
+      devices: [
+        polledDevice({ id: "d-1", name: "edge-1", isReachable: false }),
+      ],
+      monitors: monitorHealth({
+        healthy: 0,
+        notOperational: [
+          monitorAtSite({
+            id: "m-1",
+            name: "Store server",
+            isOfflineState: true,
+          }),
+        ],
+      }),
+      children: [
+        childSite({
+          id: "s-b",
+          name: "Building B",
+          status: status({
+            name: "Offline",
+            isOperationalState: false,
+            isOfflineState: true,
+          }),
+        }),
+      ],
+    });
+    await renderHero();
+
+    fireEvent.click(screen.getByTestId("site-hero-health-why"));
+    await flush();
+
+    expect(
+      within(screen.getByTestId("site-hero-health-why-dialog"))
+        .getAllByTestId("site-hero-health-why-dialog-item")
+        .map((item: HTMLElement): string | null => {
+          return item.getAttribute("data-key");
+        }),
+    ).toEqual(["device-d-1", "monitor-m-1", "site-s-b"]);
+  });
+
+  test("with every monitor operational, 'offline' is a count, not a button", async () => {
+    arrangeSite({
+      siteStatus: status({ name: "Operational", isOperationalState: true }),
+      devices: [],
+      monitors: monitorHealth({ healthy: 3, notOperational: [] }),
+    });
+    await renderHero();
+
+    expect(screen.getByTestId("site-hero-monitors")).toHaveTextContent(
+      "0 offline",
+    );
+    expect(
+      screen.queryByTestId("site-hero-monitors-down"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a site with devices only has no Monitors tile, nor one whose monitors could not be read", async () => {
+    arrangeSite({
+      siteStatus: status({ name: "Operational", isOperationalState: true }),
+      devices: [
+        polledDevice({ id: "d-up", name: "core-sw-1", isReachable: true }),
+      ],
+    });
+    await renderHero();
+    expect(screen.queryByTestId("site-hero-monitors")).not.toBeInTheDocument();
+    cleanup();
+
+    fetchSiteMonitorHealthMock.mockRejectedValue(new Error("offline"));
+    await renderHero();
+    expect(screen.getByTestId("site-status-hero")).toBeInTheDocument();
+    expect(screen.queryByTestId("site-hero-monitors")).not.toBeInTheDocument();
   });
 });
 

@@ -32,7 +32,7 @@ Un type dont la vérification porte sur une adresse la demande juste après le t
 
 ### Nommer le moniteur
 
-Renseignez le **Nom**. Après une adresse, il se remplit tout seul, par exemple avec `example.com`, jusqu'à ce que vous en écriviez un vous-même. Il est utilisé dans les alertes et les titres d'incident. **Description** et **Étiquettes** sont facultatifs et attendent sous **Plus de champs**.
+Renseignez le **Nom**. Après une adresse, il se remplit tout seul, par exemple avec `example.com`, jusqu'à ce que vous en écriviez un vous-même. Il est utilisé dans les alertes et les titres d'incident. **Description** et **Étiquettes** sont facultatifs et attendent sous **Plus de champs**. Dans un projet qui utilise Réseau, **Site réseau** s'y trouve aussi : il dit où est le moniteur, et [la santé du site le compte](/docs/monitor/network-sites#moniteurs-dun-site).
 
 Un moniteur **Manuel** n'a besoin de rien de plus, donc **Créer un moniteur** se trouve sur cette étape. Pour tout autre type, cliquez sur **Suivant**.
 :::

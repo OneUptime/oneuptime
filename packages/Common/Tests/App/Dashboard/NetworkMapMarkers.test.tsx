@@ -117,6 +117,7 @@ import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
 import Navigation from "../../../UI/Utils/Navigation";
+import { emptyDeviceHealthCounts } from "../../../Utils/NetworkDevice/DeviceHealthStateUtil";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 
 const LANGUAGES: ReadonlyArray<string> = ["en", "fa"];
@@ -217,6 +218,11 @@ function siteViews(): Array<MapSiteView> {
       operationalUnits: site.status === "Operational" ? 1 : 0,
       degradedUnits: site.status === "Degraded" ? 1 : 0,
       offlineUnits: site.status === "Offline" ? 1 : 0,
+      // Two devices, and with a status four monitors, all of them well.
+      deviceStats: { ...emptyDeviceHealthCounts(), total: 2, healthy: 2 },
+      monitorStats: site.status
+        ? { ...emptyDeviceHealthCounts(), total: 4, healthy: 4 }
+        : emptyDeviceHealthCounts(),
     };
   });
 }
@@ -658,6 +664,45 @@ describe("the Network Map page's map", () => {
 
     fireEvent.mouseLeave(several);
     expect(screen.queryByTestId("site-geo-map-hover-card")).toBeNull();
+  });
+
+  // #22009: what a site's status is made of, without opening the site.
+  test("the card of one site counts its devices and its monitors", () => {
+    render(map());
+
+    fireEvent.mouseEnter(markers().one);
+
+    expect(screen.getByTestId("site-geo-map-hover-card")).toHaveTextContent(
+      "SydneyOperational2 devices · 4 monitorsNetherlands",
+    );
+  });
+
+  /*
+   * A direction on the line, rather than on the name in it, takes a Latin
+   * name to the far side of a Persian card, away from its status.
+   */
+  test("a name reads in its own direction and stays on the card's side", async () => {
+    render(map());
+    const { several, one }: Markers = markers();
+    await inLanguage("fa");
+
+    for (const [marker, names] of [
+      [one, ["Sydney", "Netherlands"]],
+      [several, WORST_FIRST.slice(0, 5)],
+    ] as Array<[HTMLElement, Array<string>]>) {
+      fireEvent.mouseEnter(marker);
+      const card: HTMLElement = screen.getByTestId("site-geo-map-hover-card");
+
+      expect(
+        Array.from(card.querySelectorAll("bdi")).map(
+          (name: Element): string => {
+            return name.textContent || "";
+          },
+        ),
+      ).toEqual(names);
+      expect(card.querySelectorAll("[dir]")).toHaveLength(0);
+      fireEvent.mouseLeave(marker);
+    }
   });
 
   test("a press opens the list, and a site in it is where the map goes on", () => {

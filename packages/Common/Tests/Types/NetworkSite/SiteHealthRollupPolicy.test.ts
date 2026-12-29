@@ -51,6 +51,15 @@ describe("parseSiteHealthRollupPolicy", () => {
     expect(labels.size).toBe(SiteHealthRollupPolicyValues.length);
   });
 
+  // A site counts devices and monitors: a label that names one is wrong of the other.
+  it("names neither devices nor monitors in a policy's label", () => {
+    for (const policy of SiteHealthRollupPolicyValues) {
+      expect(getSiteHealthRollupPolicyLabel(policy)).not.toMatch(
+        /device|monitor/i,
+      );
+    }
+  });
+
   it("keeps the default threshold inside 0..100", () => {
     expect(DefaultSiteOfflineThresholdPercent).toBeGreaterThan(0);
     expect(DefaultSiteOfflineThresholdPercent).toBeLessThanOrEqual(100);

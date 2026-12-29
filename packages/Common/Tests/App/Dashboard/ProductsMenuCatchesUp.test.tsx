@@ -326,6 +326,24 @@ describe("2. a delete on the page", () => {
     expect(remembered()?.[ProductKey.Monitors]).toBe(ProductUsage.NotSetUp);
   });
 
+  test("the last network site deleted, and no device there: Network asks and says Not set up again (#22009)", async () => {
+    serverSays(withInUse(NOT_SET_UP, ProductKey.Network));
+    await ProjectProducts.refresh(PROJECT_A);
+    expect(usageOf(ProductKey.Network)).toBe(ProductUsage.InUse);
+
+    serverSays({
+      ...NOT_SET_UP,
+      usage: {
+        ...NOT_SET_UP.usage,
+        [ProductKey.Network]: ProductUsage.NotSetUp,
+      },
+    });
+    deleted("NetworkSite");
+    await pass(DELETE_SETTLE_MS);
+
+    expect(usageOf(ProductKey.Network)).toBe(ProductUsage.NotSetUp);
+  });
+
   test("everyone drawing the products hears it", async () => {
     const listener: Mock = jest.fn();
     const stop: () => void = ProjectProducts.subscribe(

@@ -15,6 +15,12 @@ import {
 } from "./SiteHealth";
 import { formatUptimePercent } from "./SiteMapViewModel";
 import {
+  MonitorHealthCounts,
+  contentsClassName,
+  describeDevicesOfSite,
+  describeMonitorsOfSite,
+} from "./SiteContents";
+import {
   DeviceHealthCounts,
   deviceAttentionCount,
   emptyDeviceHealthCounts,
@@ -30,8 +36,8 @@ import Color from "Common/Types/Color";
 
 /*
  * Shared card body for one network site: name, site-type label, health
- * chip, unit rollup, device count and uptime. Rendered in two skins — the
- * plain SiteCard grid at the map page's root level, and the
+ * chip, unit rollup, device and monitor counts and uptime. Rendered in two
+ * skins — the plain SiteCard grid at the map page's root level, and the
  * SiteContainerGraph's React Flow node (which wraps the same body so both
  * levels speak one visual language).
  *
@@ -136,52 +142,6 @@ const leadFigure: (
   }
 };
 
-/*
- * "3 down, 1 degraded of 128 devices" — only ever rendered when at least
- * one of the two is non-zero, so the healthy case never has to read a
- * sentence built out of zeroes. One whole sentence per combination.
- */
-const describeDeviceAttention: (
-  counts: DeviceHealthCounts,
-  translator: Translator,
-) => string = (counts: DeviceHealthCounts, translator: Translator): string => {
-  const values: { down: string; degraded: string } = {
-    down: translator.formatNumber(counts.down),
-    degraded: translator.formatNumber(counts.degraded),
-  };
-
-  if (counts.down > 0 && counts.degraded > 0) {
-    return translator.translatePlural(
-      {
-        one: "{{down}} down, {{degraded}} degraded of {{count}} device",
-        other: "{{down}} down, {{degraded}} degraded of {{count}} devices",
-      },
-      counts.total,
-      values,
-    );
-  }
-
-  if (counts.down > 0) {
-    return translator.translatePlural(
-      {
-        one: "{{down}} down of {{count}} device",
-        other: "{{down}} down of {{count}} devices",
-      },
-      counts.total,
-      values,
-    );
-  }
-
-  return translator.translatePlural(
-    {
-      one: "{{degraded}} degraded of {{count}} device",
-      other: "{{degraded}} degraded of {{count}} devices",
-    },
-    counts.total,
-    values,
-  );
-};
-
 export interface SiteCardBodyProps {
   site: SiteChildView;
 }
@@ -219,8 +179,14 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
   const deviceStats: DeviceHealthCounts =
     site.deviceStats || emptyDeviceHealthCounts();
   const devicesNeedingAttention: number = deviceAttentionCount(deviceStats);
+  const monitorStats: MonitorHealthCounts =
+    site.monitorStats || emptyDeviceHealthCounts();
+  const hasMonitors: boolean = monitorStats.total > 0;
+  // "0 devices" is left unsaid of a site that its monitors speak for.
+  const showsDevices: boolean = site.deviceCount > 0 || !hasMonitors;
 
-  const hasCounts: boolean = site.childSiteCount > 0 || site.deviceCount > 0;
+  const hasCounts: boolean =
+    site.childSiteCount > 0 || site.deviceCount > 0 || hasMonitors;
   const hasUptime: boolean = site.uptimePercent !== null;
   /*
    * A site with no rollup, no uptime and nothing attached has genuinely
@@ -288,7 +254,7 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
         <div className="flex flex-1 items-center">
           <p className="text-xs leading-4 text-gray-500">
             {translator.translateText(
-              "Nothing reporting yet: no devices or sites in it.",
+              "Nothing reporting yet: no devices, monitors or sites in it.",
             )}
           </p>
         </div>
@@ -397,15 +363,22 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
             <></>
           )}
 
-          {hasCounts ? (
+          {hasCounts && (site.childSiteCount > 0 || showsDevices) ? (
             <div className="truncate text-xs leading-4 text-gray-500">
               {site.childSiteCount > 0 ? (
                 <span>
                   {translator.translatePlural(
                     { one: "{{count}} site", other: "{{count}} sites" },
                     site.childSiteCount,
-                  )}{" "}
-                  <InlineSeparator markOnly />{" "}
+                  )}
+                  {showsDevices ? (
+                    <>
+                      {" "}
+                      <InlineSeparator markOnly />{" "}
+                    </>
+                  ) : (
+                    <></>
+                  )}
                 </span>
               ) : (
                 <></>
@@ -420,20 +393,35 @@ export const SiteCardBody: FunctionComponent<SiteCardBodyProps> = (
               {devicesNeedingAttention > 0 ? (
                 <span
                   data-testid={`site-card-device-health-${site.id}`}
-                  className={`font-medium ${
-                    deviceStats.down > 0 ? "text-red-600" : "text-amber-700"
-                  }`}
+                  className={contentsClassName(deviceStats)}
                 >
-                  {describeDeviceAttention(deviceStats, translator)}
+                  {describeDevicesOfSite(deviceStats, translator)}
                 </span>
-              ) : (
+              ) : showsDevices ? (
                 <span>
                   {translator.translatePlural(
                     { one: "{{count}} device", other: "{{count}} devices" },
                     site.deviceCount,
                   )}
                 </span>
+              ) : (
+                <></>
               )}
+            </div>
+          ) : (
+            <></>
+          )}
+
+          {/*
+           * The monitors have a line of their own: after the devices on one
+           * line, "1 offline of 4 monitors" was what a narrow card cut off.
+           */}
+          {hasMonitors ? (
+            <div
+              data-testid={`site-card-monitor-health-${site.id}`}
+              className={`truncate text-xs leading-4 ${contentsClassName(monitorStats)}`}
+            >
+              {describeMonitorsOfSite(monitorStats, translator)}
             </div>
           ) : (
             <></>

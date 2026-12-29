@@ -43,6 +43,8 @@ export const PRODUCT_OF_TABLE: Readonly<Record<string, ProductKey>> = {
   CephCluster: ProductKey.Ceph,
   StorageArray: ProductKey.StorageArrays,
   NetworkDevice: ProductKey.Network,
+  // A site too: whoever made one works with Network, whatever stands there yet.
+  NetworkSite: ProductKey.Network,
   IoTFleet: ProductKey.IoT,
   XcpNgPool: ProductKey.XcpNg,
   CloudConnection: ProductKey.Cloud,

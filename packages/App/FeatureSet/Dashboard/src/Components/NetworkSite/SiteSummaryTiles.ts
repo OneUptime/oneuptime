@@ -83,7 +83,7 @@ export const SITE_SUMMARY_TILES: Array<SiteSummaryTile> = [
     label: "Sites Without Data",
     countField: "sitesWithNoData",
     attentionClassName: "text-gray-500",
-    caption: "No health rollup yet — no monitored devices below.",
+    caption: "No health rollup yet — no monitored devices or monitors below.",
     description: NETWORK_SITE_METRIC_DESCRIPTIONS.sitesWithoutData,
     action: SiteSummaryTileAction.FilterSites,
     statusFilter: SiteSummaryStatusFilter.NoData,
