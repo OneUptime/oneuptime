@@ -1,4 +1,5 @@
 import Tooltip from "../Tooltip/Tooltip";
+import DayBars, { DAY_BAR_CLASS_NAME, getDayBarStyle } from "./DayBars";
 import UptimeBarTooltip, { StatusDuration } from "./UptimeBarTooltip";
 import "./DayUptimeGraph.css";
 import { getUptimeBarProps } from "../../Utils/StatusColorStyle";
@@ -846,7 +847,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * pixels of indigo inside a seven pixel bar reads clearly against
            * every bar colour and cannot be clipped by anything.
            */
-          className={`${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
+          className={`${DAY_BAR_CLASS_NAME} ${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
             isClickable ? " cursor-pointer hover:opacity-80" : ""
           }${dayStateClassName}${
             hasMaintenance ? ` ${MAINTENANCE_BAR_CLASS_NAME}` : ""
@@ -865,7 +866,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * red of the recommended rules) gets an edge in a lighter shade of
            * itself (Utils/StatusColorStyle).
            */
-          {...getUptimeBarProps(color)}
+          {...getUptimeBarProps(color, getDayBarStyle(dayNumber))}
           onFocus={() => {
             setFocusedBarIndex(dayNumber);
           }}
@@ -904,16 +905,13 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    * Whole-pixel gaps only (1px on phones, 2px from sm up): a fractional gap
    * such as 2.5px snaps unevenly to alternating 2px and 3px gaps across 90+
    * bars - even on 2x displays in Chromium - creating clustered thick/thin
-   * bands across the strip (#13513).
-   *
-   * Left to right in every language, the oldest day first, as time runs
-   * along every chart: a Persian page lays its rows out from the right, and
-   * the strip would have put today at the left, under its "90 days ago".
+   * bands across the strip (#13513). DayBars makes every bar the same whole
+   * number of pixels too (#14992); these classes are what it falls back on.
    */
   return (
-    <div
+    <DayBars
+      barCount={days}
       className="flex items-stretch gap-[1px] sm:gap-[2px]"
-      dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({
         dayCount: days,
@@ -922,7 +920,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       data-testid="day-uptime-graph"
     >
       {getUptimeGraph()}
-    </div>
+    </DayBars>
   );
 };
 
