@@ -122,6 +122,7 @@ pub(super) use thiserror::Error;
 mod ingest;
 mod key_resources;
 mod request_rows;
+mod whole_request;
 
 static LOG_EXCEPTION_EXTRACTION_ENABLED: AtomicBool = AtomicBool::new(true);
 
