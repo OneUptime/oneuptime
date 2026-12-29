@@ -570,11 +570,14 @@ pub(super) async fn get_schedule_timeline(
             cache_end,
         );
         any_truncated |= resolved.truncated;
-        let is_shown = |shift: &TimelineShift| shift.end > window_from && shift.start < window_to;
-        let mut shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter(is_shown).collect();
-        for shift in &mut shifts {
-            shift.override_meta = shift.override_meta.take().filter(is_told);
-        }
+        let shown = |shift: TimelineShift| {
+            let is_shown = shift.end > window_from && shift.start < window_to;
+            is_shown.then(|| TimelineShift {
+                override_meta: shift.override_meta.filter(is_told),
+                ..shift
+            })
+        };
+        let shifts: Vec<TimelineShift> = resolved.roster.into_iter().filter_map(shown).collect();
         let policy_shifts: Vec<(PagingPolicy, Vec<TimelineShift>)> = resolved
             .by_policy
             .into_iter()
@@ -582,7 +585,7 @@ pub(super) async fn get_schedule_timeline(
             .filter_map(|of_policy| {
                 let policy = policies.iter().find(|p| p.id == of_policy.policy_id)?;
                 let shifts = of_policy.shifts.into_iter().map(|(shift, _)| shift);
-                let shifts: Vec<TimelineShift> = shifts.filter(is_shown).collect();
+                let shifts: Vec<TimelineShift> = shifts.filter_map(shown).collect();
                 (!shifts.is_empty()).then(|| (policy.clone(), shifts))
             })
             .collect();

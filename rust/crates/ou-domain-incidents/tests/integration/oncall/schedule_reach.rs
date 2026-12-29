@@ -20,7 +20,7 @@ const ALL: Schedules = &[OURS, PAYROLL, SHARED];
 
 pub(super) const OUR_TEAM: &str = "a1000002-0000-4000-8000-000000000001";
 pub(super) const THEIR_TEAM: &str = "a1000002-0000-4000-8000-000000000002";
-const LABEL: &str = "b1000002-0000-4000-8000-000000000001";
+pub(super) const LABEL: &str = "b1000002-0000-4000-8000-000000000001";
 
 const READ_SCHEDULES: &str = "ReadProjectOnCallDutyPolicySchedule";
 const READ_LAYERS: &str = "ReadOnCallDutyPolicyScheduleLayer";
