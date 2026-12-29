@@ -508,16 +508,20 @@ describe("an entity filter the list remembered from another day", () => {
   });
 
   test("a read that fails takes nothing out", async () => {
-    const list: CappedListServer["list"] = server.list.bind(server);
-    let isAsked: boolean = false;
-    jest.spyOn(server, "list").mockImplementation((data: never) => {
-      if ((data as { modelType: unknown }).modelType === Team) {
-        isAsked = true;
-        throw new Error("No connection");
-      }
+    type List = CappedListServer["list"];
 
-      return list(data);
-    });
+    const list: List = server.list.bind(server);
+    let isAsked: boolean = false;
+    jest
+      .spyOn(server, "list")
+      .mockImplementation((options: Parameters<List>[0]): ReturnType<List> => {
+        if (options.modelType === Team) {
+          isAsked = true;
+          throw new Error("No connection");
+        }
+
+        return list(options);
+      });
 
     openRemembering([LATE_TEAM_ID, DELETED_TEAM_ID]);
 
