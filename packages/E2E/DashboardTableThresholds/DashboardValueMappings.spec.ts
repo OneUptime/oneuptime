@@ -848,7 +848,8 @@ test.describe("a Data Source table's columns", () => {
       gripIn(card),
       gripIn(list.getByTestId("data-source-table-column").first()),
     );
-    expect(await keysInOrder()).toEqual([
+    // It takes its place once it has come down on it.
+    await expect.poll(keysInOrder).toEqual([
       "value",
       ...before.filter((key: string | null): boolean => {
         return key !== "value";
