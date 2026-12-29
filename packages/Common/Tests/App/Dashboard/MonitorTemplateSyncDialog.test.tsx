@@ -310,24 +310,27 @@ describe("the switch is there where it decides something", () => {
     MonitorTemplatePart.Interval,
     MonitorTemplatePart.Labels,
     MonitorTemplatePart.CustomFields,
-  ])("not for a sync of the %s, which writes no steps", async (part) => {
-    await openDialog({
-      customFieldNames: ["Region"],
-      sync: { part: part, linkedMonitorCount: 3 },
-    });
+  ])(
+    "not for a sync of the %s, which writes no steps",
+    async (part: MonitorTemplatePart) => {
+      await openDialog({
+        customFieldNames: ["Region"],
+        sync: { part: part, linkedMonitorCount: 3 },
+      });
 
-    expect(keepSwitch()).toBeNull();
+      expect(keepSwitch()).toBeNull();
 
-    await submit();
+      await submit();
 
-    expect(startChange).toHaveBeenCalledWith(
-      expect.objectContaining({
-        settings: expect.objectContaining({
-          sync: { fields: FIELDS_OF_PART[part], keepOwnTargets: true },
+      expect(startChange).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            sync: { fields: FIELDS_OF_PART[part], keepOwnTargets: true },
+          }),
         }),
-      }),
-    );
-  });
+      );
+    },
+  );
 
   test("every part names the template's fields it writes, no field twice", () => {
     expect(FIELDS_OF_PART).toEqual({

@@ -53,7 +53,7 @@ const SiteMonitorsNote: FunctionComponent<ComponentProps> = (
         )}
         className="font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
       >
-        {translator.translateText("View Monitors")}
+        {translator.translateTemplate("View Monitors")}
       </AppLink>
     </div>
   );

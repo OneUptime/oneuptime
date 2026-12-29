@@ -15,16 +15,18 @@ import { readRustModuleSource } from "../../Helpers/RustSource";
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
 
+const WHO_MAY_DISMISS: RegExp =
+  /const DATA_OBSERVABILITY_OPERATE: &\[&str\] = &\[([^\]]+)\]/;
+
 function rust(modulePath: string): string {
   return readRustModuleSource(path.join(REPO_ROOT, "rust/crates", modulePath));
 }
 
 describe("dismissing a data issue", () => {
   test("is locked for exactly who the server refuses", () => {
-    const allowed: RegExpExecArray | null =
-      /const DATA_OBSERVABILITY_OPERATE: &\[&str\] = &\[([^\]]+)\]/.exec(
-        rust("ou-domain-platform/src/security_data"),
-      );
+    const allowed: RegExpExecArray | null = WHO_MAY_DISMISS.exec(
+      rust("ou-domain-platform/src/security_data"),
+    );
 
     // A table's update list is what the page asks of the reader (IssueActions).
     expect([...new DataAsset().getUpdatePermissions()].sort()).toEqual(
