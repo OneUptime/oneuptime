@@ -2424,9 +2424,10 @@ test.describe("code repositories and pull requests", () => {
    * A repository is listed by the name it is called, with its GitHub
    * organization/name beside it. On a phone the two shrank alike, so a
    * short name beside a long GitHub name was cut first: "infra" read
-   * "in...". The name takes the row now, and the GitHub name at most half.
+   * "in...". The name is whole now, and a GitHub name there is no room for
+   * beside it stands under it, on a line of its own.
    */
-  test("on a phone, a short repository name is never cut short for its GitHub name", async ({
+  test("on a phone, a repository's name is whole, and its GitHub name is under it", async ({
     page,
   }: {
     page: Page;
@@ -2439,54 +2440,42 @@ test.describe("code repositories and pull requests", () => {
     await openMoreFields(dialog);
     await repositoriesPicker(dialog).click();
 
-    const option: Locator = page.getByRole("option", { name: /^infra/ });
-    await expect(option).toBeVisible();
+    for (const repository of [/^infra/, /^payments-gateway/]) {
+      const option: Locator = page.getByRole("option", { name: repository });
+      await option.scrollIntoViewIfNeeded();
+      await expect(option).toBeVisible();
 
-    const measured: {
-      name: string;
-      isNameCut: boolean;
-      isLineCut: boolean;
-      lineWidth: number;
-      rowWidth: number;
-    } = await option.evaluate((element: Element) => {
-      const spans: Array<HTMLElement> = Array.from(
-        element.querySelectorAll(":scope > span"),
-      ) as Array<HTMLElement>;
-      const name: HTMLElement = spans[0]!;
-      const line: HTMLElement = spans[1]!;
-
-      return {
-        name: name.textContent || "",
-        isNameCut: name.scrollWidth > name.clientWidth,
-        isLineCut: line.scrollWidth > line.clientWidth,
-        lineWidth: line.getBoundingClientRect().width,
-        rowWidth: element.getBoundingClientRect().width,
-      };
-    });
-
-    expect(measured.name).toBe("infra");
-    expect(measured.isNameCut).toBe(false);
-    // The GitHub name gives way, and keeps at most half of the row.
-    expect(measured.isLineCut).toBe(true);
-    expect(measured.lineWidth).toBeLessThanOrEqual(measured.rowWidth / 2 + 1);
-
-    // A long name gives way only after the GitHub name has.
-    const longName: Locator = page.getByRole("option", {
-      name: /^payments-gateway/,
-    });
-    await longName.scrollIntoViewIfNeeded();
-    const longRow: { nameWidth: number; rowWidth: number } =
-      await longName.evaluate((element: Element) => {
-        const name: HTMLElement = element.querySelector(
-          ":scope > span",
-        ) as HTMLElement;
+      const measured: {
+        name: string;
+        isNameCut: boolean;
+        nameBottom: number;
+        lineTop: number;
+        lineWidth: number;
+        rowWidth: number;
+      } = await option.evaluate((element: Element) => {
+        const [name, line] = Array.from(
+          element.querySelectorAll(":scope > span > span"),
+        ) as [HTMLElement, HTMLElement];
+        const nameBox: DOMRect = name.getBoundingClientRect();
+        const lineBox: DOMRect = line.getBoundingClientRect();
 
         return {
-          nameWidth: name.getBoundingClientRect().width,
+          name: name.textContent || "",
+          isNameCut: name.scrollWidth > name.clientWidth,
+          nameBottom: nameBox.bottom,
+          lineTop: lineBox.top,
+          lineWidth: lineBox.width,
           rowWidth: element.getBoundingClientRect().width,
         };
       });
-    expect(longRow.nameWidth).toBeGreaterThanOrEqual(longRow.rowWidth / 3);
+
+      expect(measured.name).toMatch(repository);
+      expect(measured.isNameCut).toBe(false);
+      // More of the GitHub name than the half of the row it had beside it.
+      expect(measured.lineTop).toBeGreaterThanOrEqual(measured.nameBottom - 1);
+      expect(measured.lineWidth).toBeGreaterThan(measured.rowWidth / 2);
+      expect(measured.lineWidth).toBeLessThanOrEqual(measured.rowWidth);
+    }
 
     await expectNoSidewaysScroll(page);
     await screenshot(page, "code-repositories-menu-phone");

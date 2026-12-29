@@ -419,10 +419,12 @@ describe("EntityDropdown", () => {
    * organization/name beside the name it is called. The name and the line
    * used to shrink alike, so on a phone a short name beside a long line was
    * cut first: "infra" read "in..." beside
-   * "acme-platform-engineering/terraform-infrastr...". The name takes the
-   * row now, and the line never more than half of it; the browser suite
-   * (E2E AutoRemediationRules) measures it at 390px. A name too long for
-   * the row goes on to the next line (#14304).
+   * "acme-platform-engineering/terraform-infrastr...". Then the line had up
+   * to half of the row, and a person's name in the Created By filter went on
+   * to a second line beside "ada@acm..." (#22020). The name is whole now,
+   * and a line there is no room for beside it stands under it; the browser
+   * suites (E2E AutoRemediationRules, ModelTables' RecordCreator) measure it
+   * at 390px. A name too long for the row goes on to the next line (#14304).
    */
   describe("an option's name and the line beside it", () => {
     // What the option's row holds, in order.
@@ -432,7 +434,7 @@ describe("EntityDropdown", () => {
       return Array.from(option.children) as Array<HTMLElement>;
     };
 
-    test("the name takes the row; the line keeps at most half of it, cut short first", () => {
+    test("the name is whole; the line stands at the row's end, or under the name where both do not fit", () => {
       render(
         <EntityDropdown
           ariaLabel="Team"
@@ -453,25 +455,34 @@ describe("EntityDropdown", () => {
       const option: HTMLElement = screen.getByRole("option", {
         name: /^infra/,
       });
-      const spans: Array<HTMLElement> = partsOf(option);
-      expect(spans).toHaveLength(2);
-      const name: HTMLElement = spans[0]!;
-      const line: HTMLElement = spans[1]!;
+      const [row, ...others] = partsOf(option);
+
+      expect(others).toHaveLength(0);
+      // One line at the row's two ends, or two lines: the browser's to say.
+      expect(row!.className.split(" ")).toEqual(
+        expect.arrayContaining([
+          "min-w-0",
+          "flex-1",
+          "flex-wrap",
+          "justify-between",
+        ]),
+      );
+
+      const [name, line] = partsOf(row!) as [HTMLElement, HTMLElement];
 
       expect(name).toHaveTextContent("infra");
-      expect(name.className.split(" ")).toEqual(
-        expect.arrayContaining(["min-w-0", "flex-1"]),
-      );
+      expect(name.className.split(" ")).toContain("min-w-0");
       expect(within(name).getByText("infra")).toHaveClass("whitespace-normal");
 
       expect(line).toHaveTextContent(
         "acme-platform-engineering/terraform-infrastructure-live",
       );
+      // Cut short only where a line of its own does not hold it either.
       expect(line.className.split(" ")).toEqual(
-        expect.arrayContaining(["max-w-[50%]", "flex-none", "truncate"]),
+        expect.arrayContaining(["max-w-full", "truncate"]),
       );
-      // It no longer pushes itself away from a name that shrinks with it.
-      expect(line.className.split(" ")).not.toContain("ml-auto");
+      // It takes no room from the name.
+      expect(name.className.split(" ")).not.toContain("truncate");
     });
 
     test("an option with no line is its name alone, taking the row", () => {
@@ -479,14 +490,15 @@ describe("EntityDropdown", () => {
 
       fireEvent.focus(screen.getByRole("combobox", { name: "Team" }));
 
-      const spans: Array<HTMLElement> = partsOf(
+      const [row, ...others] = partsOf(
         screen.getByRole("option", { name: "Members" }),
       );
 
-      expect(spans).toHaveLength(1);
-      expect(spans[0]!.className.split(" ")).toEqual(
+      expect(others).toHaveLength(0);
+      expect(row!.className.split(" ")).toEqual(
         expect.arrayContaining(["min-w-0", "flex-1"]),
       );
+      expect(partsOf(row!)).toHaveLength(1);
       expect(screen.getByText("Members")).toHaveClass("whitespace-normal");
     });
   });
