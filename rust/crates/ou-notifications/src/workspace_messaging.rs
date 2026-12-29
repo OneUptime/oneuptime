@@ -448,6 +448,7 @@ impl LiveWorkspaceMessaging {
 
     /// Waits until every background post or archive queued via `post_message_soon` or
     /// `archive_record_channels` has finished delivering.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn finish_queued_posts(&self) {
         self.records.finish_queued_tasks().await;
     }

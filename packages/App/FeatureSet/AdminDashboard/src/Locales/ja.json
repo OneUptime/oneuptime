@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "これらのドメインまたはそのサブドメインのメールアドレスでは、誰もサインアップできません。使用中のアカウントは引き続きサインインできます。これらのドメインのアドレスに招待された人は、シングルサインオンでのみ入れます。",
   "Edit Blocked Domains": "ブロックするドメインを編集",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "1 行に 1 つのドメインを入力します（例: example.com）。変更は次回のサインアップから適用されます。",
-  "No domains are blocked.": "ブロックされているドメインはありません。"
+  "No domains are blocked.": "ブロックされているドメインはありません。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "配信レポートシークレットは保存時に自動生成されます。保存後に設定を再度開いて完成したコールバック URL をコピーするか、「詳細設定」でカスタムの配信レポートシークレットを入力してください。",
+  "Delivery Report Callback URL": "配信レポートコールバック URL",
+  "Delivery Report Secret": "配信レポートシークレット",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS 配信ステータスイベントを受け取る AWS SNS トピックサブスクリプションにこの HTTPS エンドポイントを入力してください。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS 配信レポートを受け取る Azure Event Grid サブスクリプションにこの Webhook エンドポイントを入力してください。"
 }

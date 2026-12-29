@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.",
   "Edit Blocked Domains": "Edit Blocked Domains",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "One domain per line, such as example.com. A change applies to the next sign-up.",
-  "No domains are blocked.": "No domains are blocked."
+  "No domains are blocked.": "No domains are blocked.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.",
+  "Delivery Report Callback URL": "Delivery Report Callback URL",
+  "Delivery Report Secret": "Delivery Report Secret",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports."
 }

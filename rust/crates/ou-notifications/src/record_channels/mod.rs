@@ -177,6 +177,7 @@ impl RecordChannels {
     }
 
     /// Waits until every background post or archive queued on [`Self::record_tasks`] has finished.
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) async fn finish_queued_tasks(&self) {
         let mut rx = self.record_tasks_active.subscribe();
         let _ = rx.wait_for(|count| *count == 0).await;

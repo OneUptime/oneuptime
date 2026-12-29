@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "任何人都无法使用这些域名或其子域名下的邮箱地址注册。正在使用的账户仍可登录。以这些域名的邮箱地址受邀的人只能通过单点登录进入。",
   "Edit Blocked Domains": "编辑已屏蔽的域名",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "每行一个域名，例如 example.com。更改从下一次注册起生效。",
-  "No domains are blocked.": "没有屏蔽任何域名。"
+  "No domains are blocked.": "没有屏蔽任何域名。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "保存时会自动生成送达报告密钥。保存后重新打开设置即可复制完整的回调 URL，或在“高级”下输入自定义送达报告密钥。",
+  "Delivery Report Callback URL": "送达报告回调 URL",
+  "Delivery Report Secret": "送达报告密钥",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "请在用于接收短信送达状态事件的 AWS SNS 主题订阅中输入此 HTTPS 端点。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "请在用于接收短信送达报告的 Azure Event Grid 订阅中输入此 Webhook 端点。"
 }

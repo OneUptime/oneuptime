@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Niemand kann sich mit einer E-Mail-Adresse bei diesen Domains oder ihren Subdomains registrieren. Bereits genutzte Konten können sich weiterhin anmelden. Wer mit einer Adresse bei einer dieser Domains eingeladen wird, kommt nur über Single Sign-On hinein.",
   "Edit Blocked Domains": "Gesperrte Domains bearbeiten",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "Eine Domain pro Zeile, zum Beispiel example.com. Eine Änderung gilt ab der nächsten Registrierung.",
-  "No domains are blocked.": "Es sind keine Domains gesperrt."
+  "No domains are blocked.": "Es sind keine Domains gesperrt.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "Ein Zustellbericht-Geheimnis wird beim Speichern automatisch erzeugt. Öffnen Sie die Einstellungen nach dem Speichern erneut, um die fertige Callback-URL zu kopieren, oder geben Sie unter Erweitert ein eigenes Zustellbericht-Geheimnis ein.",
+  "Delivery Report Callback URL": "Callback-URL für Zustellberichte",
+  "Delivery Report Secret": "Zustellbericht-Geheimnis",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Geben Sie diesen HTTPS-Endpunkt in Ihrem AWS-SNS-Themenabonnement für SMS-Zustellstatusereignisse ein.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Geben Sie diesen Webhook-Endpunkt in Ihrem Azure-Event-Grid-Abonnement für SMS-Zustellberichte ein."
 }

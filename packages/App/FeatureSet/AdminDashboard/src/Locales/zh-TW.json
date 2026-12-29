@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "任何人都無法使用這些網域或其子網域的電子郵件地址註冊。使用中的帳戶仍可登入。以這些網域的電子郵件地址受邀的人只能透過單一登入進入。",
   "Edit Blocked Domains": "編輯已封鎖的網域",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "每行一個網域，例如 example.com。變更會從下一次註冊開始生效。",
-  "No domains are blocked.": "未封鎖任何網域。"
+  "No domains are blocked.": "未封鎖任何網域。",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "儲存時會自動產生送達報告密鑰。儲存後重新開啟設定即可複製完整的回呼 URL，或在「進階」下輸入自訂送達報告密鑰。",
+  "Delivery Report Callback URL": "送達報告回呼 URL",
+  "Delivery Report Secret": "送達報告密鑰",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。"
 }

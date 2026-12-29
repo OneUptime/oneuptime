@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "इन डोमेन या इनके सबडोमेन के ईमेल पते से कोई भी साइन अप नहीं कर सकता। जो खाते इस्तेमाल में हैं, वे अब भी साइन इन कर सकते हैं। इनमें से किसी डोमेन के पते पर आमंत्रित व्यक्ति केवल सिंगल साइन-ऑन से ही अंदर आ सकता है।",
   "Edit Blocked Domains": "ब्लॉक किए गए डोमेन संपादित करें",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "हर पंक्ति में एक डोमेन, जैसे example.com। बदलाव अगले साइन अप से लागू होता है।",
-  "No domains are blocked.": "कोई डोमेन ब्लॉक नहीं है।"
+  "No domains are blocked.": "कोई डोमेन ब्लॉक नहीं है।",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "सहेजने पर डिलीवरी रिपोर्ट सीक्रेट अपने आप बन जाता है। तैयार कॉलबैक URL कॉपी करने के लिए सहेजने के बाद सेटिंग्स फिर से खोलें, या उन्नत के अंतर्गत एक कस्टम डिलीवरी रिपोर्ट सीक्रेट दर्ज करें।",
+  "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
+  "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
 }

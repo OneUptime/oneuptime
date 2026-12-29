@@ -7658,5 +7658,10 @@
   "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "لا يمكن لأحد التسجيل بعنوان بريد إلكتروني في هذه النطاقات أو نطاقاتها الفرعية. لا يزال بإمكان الحسابات المستخدمة تسجيل الدخول. ومن يُدعى بعنوان في أحد هذه النطاقات لا يمكنه الدخول إلا عبر تسجيل الدخول الموحد.",
   "Edit Blocked Domains": "تعديل النطاقات المحظورة",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "نطاق واحد في كل سطر، مثل example.com. يسري أي تغيير على التسجيل التالي.",
-  "No domains are blocked.": "لا توجد نطاقات محظورة."
+  "No domains are blocked.": "لا توجد نطاقات محظورة.",
+  "A delivery report secret is generated automatically when you save. Reopen settings after saving to copy the finished callback URL, or enter a custom Delivery Report Secret under Advanced.": "يُنشأ سر تقارير التسليم تلقائيًا عند الحفظ. أعد فتح الإعدادات بعد الحفظ لنسخ عنوان URL للاستدعاء النهائي، أو أدخل سر تقارير تسليم مخصصًا ضمن متقدم.",
+  "Delivery Report Callback URL": "عنوان URL لاستدعاء تقارير التسليم",
+  "Delivery Report Secret": "سر تقارير التسليم",
+  "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "أدخل نقطة نهاية HTTPS هذه في اشتراك موضوع AWS SNS الخاص بك لأحداث حالة تسليم الرسائل النصية.",
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "أدخل نقطة نهاية Webhook هذه في اشتراك Azure Event Grid الخاص بك لتقارير تسليم الرسائل النصية."
 }
