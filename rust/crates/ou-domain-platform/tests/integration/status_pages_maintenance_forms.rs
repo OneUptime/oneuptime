@@ -3374,8 +3374,593 @@ async fn maintenance_note_attachments_enforce_label_and_owned_through_rbac_pg() 
     Ok(())
 }
 
+async fn private_status_page_reads_accept_authorized_api_keys() -> TestResult {
+    let (state, store) = common::twin_platform();
+    let project_id = Uuid::new_v4().to_string();
+    let other_project_id = Uuid::new_v4().to_string();
+    let label_a = Uuid::new_v4().to_string();
+    let label_b = Uuid::new_v4().to_string();
+    let sign_in_page = Uuid::new_v4().to_string();
+    let pw_page = Uuid::new_v4().to_string();
+    let unlabelled_page = Uuid::new_v4().to_string();
+    let ip_page = Uuid::new_v4().to_string();
+    let archived_page = Uuid::new_v4().to_string();
+    let public_page = Uuid::new_v4().to_string();
+    let embedded_form_id = Uuid::new_v4().to_string();
+    let custom_domain = format!("private-{}.status.test", sign_in_page.replace('-', ""));
+    let sign_in_inc_id = Uuid::new_v4().to_string();
+    let sign_in_ep_id = Uuid::new_v4().to_string();
+    let sign_in_sm_item_id = Uuid::new_v4().to_string();
+    let pw_inc_id = Uuid::new_v4().to_string();
+    let pw_ep_id = Uuid::new_v4().to_string();
+    let pw_sm_item_id = Uuid::new_v4().to_string();
+    let blocked_project_id = Uuid::new_v4().to_string();
+    let blocked_project_page = Uuid::new_v4().to_string();
+    let sm_id = Uuid::new_v4().to_string();
+    let note_id = Uuid::new_v4().to_string();
+    let file_id = Uuid::new_v4().to_string();
+
+    store
+        .seed_form(FormRecord {
+            id: embedded_form_id.clone(),
+            project_id: project_id.clone(),
+            share_key: Uuid::new_v4().to_string(),
+            title: "Private Intake".to_string(),
+            is_enabled: true,
+            ..FormRecord::default()
+        })
+        .await?;
+
+    let content_with = |inc: &str, ep: &str, sm: &str| StatusPageContent {
+        overall_status: "Operational".to_string(),
+        incidents: vec![json!({ "id": inc, "title": "API latency" })],
+        episodes: vec![json!({ "id": ep, "title": "Latency episode" })],
+        scheduled_maintenances: vec![json!({ "id": sm, "title": "DB upgrade" })],
+        ..StatusPageContent::default()
+    };
+
+    for (record, content) in [
+        (
+            StatusPageRecord {
+                id: sign_in_page.clone(),
+                project_id: project_id.clone(),
+                name: "Private Sign-In".to_string(),
+                is_public: false,
+                show_announcements: true,
+                show_scheduled_maintenance_events: true,
+                domains: vec![common::verified_domain(&custom_domain, None)],
+                label_ids: vec![label_a.clone()],
+                embedded_form_ids: vec![embedded_form_id.clone()],
+                ..StatusPageRecord::default()
+            },
+            content_with(&sign_in_inc_id, &sign_in_ep_id, &sign_in_sm_item_id),
+        ),
+        (
+            StatusPageRecord {
+                id: pw_page.clone(),
+                project_id: project_id.clone(),
+                name: "Private Master Password".to_string(),
+                is_public: false,
+                master_password: Some(common::hashed("secret-pass")),
+                show_announcements: true,
+                show_scheduled_maintenance_events: true,
+                label_ids: vec![label_b.clone()],
+                ..StatusPageRecord::default()
+            },
+            content_with(&pw_inc_id, &pw_ep_id, &pw_sm_item_id),
+        ),
+        (
+            StatusPageRecord {
+                id: unlabelled_page.clone(),
+                project_id: project_id.clone(),
+                name: "Private Unlabelled".to_string(),
+                is_public: false,
+                ..StatusPageRecord::default()
+            },
+            StatusPageContent::default(),
+        ),
+        (
+            StatusPageRecord {
+                id: ip_page.clone(),
+                project_id: project_id.clone(),
+                name: "Private IP Allowlist".to_string(),
+                is_public: false,
+                ip_allowlist: vec!["203.0.113.7".to_string()],
+                ..StatusPageRecord::default()
+            },
+            StatusPageContent::default(),
+        ),
+        (
+            StatusPageRecord {
+                id: archived_page.clone(),
+                project_id: project_id.clone(),
+                name: "Archived Private".to_string(),
+                is_public: false,
+                is_archived: true,
+                ..StatusPageRecord::default()
+            },
+            StatusPageContent::default(),
+        ),
+        (
+            StatusPageRecord {
+                id: blocked_project_page.clone(),
+                project_id: blocked_project_id.clone(),
+                name: "Blocked Project Private".to_string(),
+                is_public: false,
+                is_project_blocked: true,
+                ..StatusPageRecord::default()
+            },
+            StatusPageContent::default(),
+        ),
+        (
+            StatusPageRecord {
+                id: public_page.clone(),
+                project_id: project_id.clone(),
+                name: "Public Page".to_string(),
+                is_public: true,
+                ..StatusPageRecord::default()
+            },
+            StatusPageContent::default(),
+        ),
+    ] {
+        let pid = record.id.clone();
+        store.seed_status_page(record).await?;
+        store.seed_status_page_content(&pid, content).await?;
+    }
+
+    store
+        .seed_file(StoredFile {
+            id: file_id.clone(),
+            project_id: Some(project_id.clone()),
+            name: "notes.txt".to_string(),
+            file_type: "text/plain".to_string(),
+            bytes: b"private maintenance note".to_vec(),
+        })
+        .await?;
+    store
+        .seed_scheduled_maintenance(ScheduledMaintenanceRecord {
+            id: sm_id.clone(),
+            project_id: project_id.clone(),
+            title: "Maintenance".to_string(),
+            description: String::new(),
+            starts_at: Utc::now() - Duration::hours(1),
+            ends_at: Utc::now() + Duration::hours(1),
+            current_state_name: "Ongoing".to_string(),
+            status_page_ids: vec![sign_in_page.clone(), pw_page.clone()],
+            is_visible_on_status_page: true,
+            publish_on_status_page_at: None,
+            updated_at: Utc::now(),
+        })
+        .await?;
+    store
+        .seed_attachment_holder(AttachmentHolder {
+            id: note_id.clone(),
+            owner: AttachmentOwner::ScheduledMaintenancePublicNote,
+            project_id: project_id.clone(),
+            file_ids: vec![file_id.clone()],
+            status_page_ids: Vec::new(),
+            show_at: None,
+            scheduled_maintenance_id: Some(sm_id.clone()),
+            is_published: true,
+        })
+        .await?;
+
+    let resolver = common::resolver();
+    for pid in [&project_id, &other_project_id] {
+        resolver.add_project(ProjectAuthState {
+            project_id: pid.clone(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let register_key = |pid: &str, perms: Vec<UserPermission>| -> String {
+        let key = Uuid::new_v4();
+        resolver.add_project_api_key(
+            key,
+            pid,
+            Uuid::new_v4().to_string(),
+            "Status page test key",
+            UserTenantAccessPermission {
+                permissions: perms,
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        key.to_string()
+    };
+
+    let viewer_key = register_key(
+        &project_id,
+        vec![UserPermission::allow("ReadProjectStatusPage")],
+    );
+    let wildcard_key = register_key(
+        &project_id,
+        vec![UserPermission::allow("ReadAllOperationalResources")],
+    );
+    let label_a_key = register_key(
+        &project_id,
+        vec![UserPermission {
+            label_ids: vec![label_a.clone()],
+            ..UserPermission::allow("StatusPageViewer")
+        }],
+    );
+    let blocked_label_a_key = register_key(
+        &project_id,
+        vec![
+            UserPermission::allow("StatusPageViewer"),
+            UserPermission {
+                is_block_permission: true,
+                label_ids: vec![label_a.clone()],
+                ..UserPermission::allow("StatusPageViewer")
+            },
+        ],
+    );
+    let table_blocked_key = register_key(
+        &project_id,
+        vec![
+            UserPermission::allow("ProjectOwner"),
+            UserPermission {
+                is_block_permission: true,
+                ..UserPermission::allow("ReadProjectStatusPage")
+            },
+        ],
+    );
+    let incident_only_key =
+        register_key(&project_id, vec![UserPermission::allow("IncidentMember")]);
+    let other_project_key = register_key(
+        &other_project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    );
+    let master_key_uuid = Uuid::new_v4();
+    resolver.set_master_api_key(master_key_uuid, Some(Uuid::new_v4().to_string()));
+    let master_key = master_key_uuid.to_string();
+
+    let router = common::router(Arc::clone(&state));
+    let contents = if store.pool().is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    let reads = |id: &str, inc_id: &str, ep_id: &str, sm_item_id: &str| {
+        [
+            (Method::GET, format!("/api/status-page/overview/{id}")),
+            (Method::POST, format!("/api/status-page/overview/{id}")),
+            (Method::GET, format!("/api/status-page/summary/{id}")),
+            (Method::POST, format!("/api/status-page/summary/{id}")),
+            (Method::GET, format!("/api/status-page/incidents/{id}")),
+            (
+                Method::GET,
+                format!("/api/status-page/incidents/{id}/{inc_id}"),
+            ),
+            (Method::GET, format!("/api/status-page/episodes/{id}")),
+            (
+                Method::GET,
+                format!("/api/status-page/episodes/{id}/{ep_id}"),
+            ),
+            (
+                Method::GET,
+                format!("/api/status-page/scheduled-maintenance-events/{id}"),
+            ),
+            (
+                Method::GET,
+                format!("/api/status-page/scheduled-maintenance-events/{id}/{sm_item_id}"),
+            ),
+            (Method::GET, format!("/api/status-page/announcements/{id}")),
+            (
+                Method::GET,
+                format!("/api/status-page/announcements/{id}/{sm_id}"),
+            ),
+            (Method::POST, format!("/api/status-page/resources/{id}")),
+            (Method::POST, format!("/api/status-page/uptime/{id}")),
+            (
+                Method::GET,
+                format!(
+                    "/api/status-page/scheduled-maintenance-public-note/attachment/{id}/{sm_id}/{note_id}/{file_id}"
+                ),
+            ),
+        ]
+    };
+
+    // 1. A project API key with ReadProjectStatusPage (sent with ONLY the ApiKey header, no
+    //    tenantid) reads every read-only endpoint of both sign-in-only and master-password-guarded
+    //    private status pages, and responses are never marked publicly cacheable.
+    for (page_id, inc_id, ep_id, sm_item_id) in [
+        (
+            &sign_in_page,
+            &sign_in_inc_id,
+            &sign_in_ep_id,
+            &sign_in_sm_item_id,
+        ),
+        (&pw_page, &pw_inc_id, &pw_ep_id, &pw_sm_item_id),
+    ] {
+        for (method, uri) in reads(page_id, inc_id, ep_id, sm_item_id) {
+            let body = (method == Method::POST).then(|| b"{}".to_vec());
+            let resp = send(
+                &router,
+                method.clone(),
+                &uri,
+                &[
+                    ("apikey", viewer_key.as_str()),
+                    ("content-type", "application/json"),
+                ],
+                body,
+            )
+            .await?;
+            let expected = if uri.contains("/announcements/") {
+                contents
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(resp.status, expected, "{method} {uri}: {}", resp.text()?);
+            if expected == StatusCode::OK && method == Method::GET && !uri.contains("/attachment/")
+            {
+                let cc = resp.header("cache-control").unwrap_or_default();
+                assert!(cc.contains("no-store"), "{uri}: {cc}");
+                assert!(!cc.contains("public"), "{uri}: {cc}");
+            }
+        }
+    }
+
+    // 2. Verified custom domain lookup works with an ApiKey header too.
+    let by_domain = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/summary/{custom_domain}"),
+        &[("apikey", viewer_key.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(by_domain.status, StatusCode::OK, "{}", by_domain.text()?);
+
+    // 3. Operational wildcard (ReadAllOperationalResources) and Master API key both succeed.
+    for key in [&wildcard_key, &master_key] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{sign_in_page}"),
+            &[("apikey", key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "{}", resp.text()?);
+    }
+
+    // 4. Label-scoped allow permission reaches only pages carrying the granted label.
+    for (page_id, expected) in [
+        (&sign_in_page, StatusCode::OK),
+        (&pw_page, StatusCode::UNPROCESSABLE_ENTITY),
+        (&unlabelled_page, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{page_id}"),
+            &[("apikey", label_a_key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, expected, "{page_id}: {}", resp.text()?);
+    }
+
+    // 5. Labelled block permission overrides a project-wide grant on pages with the blocked label.
+    for (page_id, expected) in [
+        (&sign_in_page, StatusCode::UNPROCESSABLE_ENTITY),
+        (&pw_page, StatusCode::OK),
+        (&unlabelled_page, StatusCode::OK),
+    ] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{page_id}"),
+            &[("apikey", blocked_label_a_key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, expected, "{page_id}: {}", resp.text()?);
+    }
+
+    // 6. Table-wide block and keys lacking StatusPage read permission receive 422.
+    for key in [&table_blocked_key, &incident_only_key] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{sign_in_page}"),
+            &[("apikey", key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(
+            resp.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            resp.text()?
+        );
+    }
+
+    // 7. A valid API key from another project receives 404 (prevents cross-project enumeration).
+    let cross_project = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/summary/{sign_in_page}"),
+        &[("apikey", other_project_key.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(cross_project.status, StatusCode::NOT_FOUND);
+    assert_eq!(cross_project.json()?["message"], "Status Page not found");
+
+    // 8. Invalid, unknown, malformed, or empty ApiKey headers on a private page receive 400.
+    let unknown_uuid = Uuid::new_v4().to_string();
+    for bad_key in [unknown_uuid.as_str(), "not-a-uuid", ""] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{sign_in_page}"),
+            &[("apikey", bad_key)],
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "bad key: {bad_key:?}");
+    }
+
+    // 9. IP allowlist is still enforced when authenticating with an API key.
+    let ip_uri = format!("/api/status-page/summary/{ip_page}");
+    let blocked_ip = send(
+        &router,
+        Method::GET,
+        &ip_uri,
+        &[
+            ("apikey", viewer_key.as_str()),
+            ("x-forwarded-for", "198.51.100.20"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(blocked_ip.status, StatusCode::FORBIDDEN);
+    let allowed_ip = send(
+        &router,
+        Method::GET,
+        &ip_uri,
+        &[
+            ("apikey", viewer_key.as_str()),
+            ("x-forwarded-for", "203.0.113.7"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(allowed_ip.status, StatusCode::OK, "{}", allowed_ip.text()?);
+
+    // 10. A dashboard human user session does NOT bypass private status page sign-in / password.
+    let owner_uid = Uuid::new_v4().to_string();
+    let owner_headers = user_headers(&owner_uid, &project_id);
+    for (page_id, expected_msg) in [
+        (
+            &sign_in_page,
+            "You do not have access to this status page. Please sign in to view it.",
+        ),
+        (&pw_page, "Master password required"),
+    ] {
+        let resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{page_id}"),
+            &owner_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.json()?["message"], expected_msg);
+    }
+
+    // 11. Visitor-only routes (subscribe, manage-subscription, embedded forms) reject API keys.
+    for key in [&viewer_key, &master_key] {
+        let sub = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/subscribe/{sign_in_page}"),
+            &[("apikey", key.as_str())],
+            &json!({ "subscriberEmail": "visitor@acme.test" }),
+        )
+        .await?;
+        assert_eq!(sub.status, StatusCode::UNAUTHORIZED, "subscribe");
+
+        let manage = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/manage-subscription/{sign_in_page}"),
+            &[("apikey", key.as_str())],
+            &json!({ "subscriberEmail": "visitor@acme.test" }),
+        )
+        .await?;
+        assert_eq!(manage.status, StatusCode::UNAUTHORIZED, "manage");
+
+        let forms_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/forms/{sign_in_page}"),
+            &[("apikey", key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(forms_list.status, StatusCode::UNAUTHORIZED, "forms list");
+
+        let form_get = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/forms/{sign_in_page}/{embedded_form_id}"),
+            &[("apikey", key.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(form_get.status, StatusCode::UNAUTHORIZED, "form get");
+    }
+
+    // 12. Archived private status pages and pages of blocked projects return 404 even with a
+    //     valid API key or master API key.
+    for page_id in [&archived_page, &blocked_project_page] {
+        for key in [&viewer_key, &master_key] {
+            let resp = send(
+                &router,
+                Method::GET,
+                &format!("/api/status-page/summary/{page_id}"),
+                &[("apikey", key.as_str())],
+                None,
+            )
+            .await?;
+            assert_eq!(resp.status, StatusCode::NOT_FOUND);
+        }
+    }
+
+    // 13. An MCP delegation token does not unlock a private status page, and sending both an
+    //     MCP delegation token and an ApiKey header is rejected with 400.
+    let mcp_headers = common::mcp_member_headers(&owner_uid, &project_id, "ProjectOwner", false);
+    let mcp_only = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/summary/{sign_in_page}"),
+        &mcp_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(mcp_only.status, StatusCode::UNAUTHORIZED);
+    let mut both_headers = mcp_headers.clone();
+    both_headers.push(("apikey", viewer_key.as_str()));
+    let mcp_and_key = send(
+        &router,
+        Method::GET,
+        &format!("/api/status-page/summary/{sign_in_page}"),
+        &both_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(mcp_and_key.status, StatusCode::BAD_REQUEST);
+
+    // 14. Public status pages continue to work with or without an ApiKey header.
+    for hdrs in [
+        vec![],
+        vec![("apikey", viewer_key.as_str())],
+        vec![("apikey", other_project_key.as_str())],
+    ] {
+        let pub_resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/summary/{public_page}"),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(pub_resp.status, StatusCode::OK, "{}", pub_resp.text()?);
+    }
+
+    Ok(())
+}
+
 ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,
     a_forms_allowlist_reads_the_address_the_proxy_wrote,
+    private_status_page_reads_accept_authorized_api_keys,
 );

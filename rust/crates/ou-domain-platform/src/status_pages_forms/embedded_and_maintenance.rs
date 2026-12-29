@@ -52,7 +52,7 @@ pub(super) async fn status_page_list_forms(
 ) -> Result<Response, PlatformError> {
     let no_form = FormRateLimit::resolve_form_key(None);
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &no_form).await?;
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let page = resolve_visitor_readable_status_page(&state, &headers, &status_page_id).await?;
     let reader = signed_in_status_page_reader(&state, &headers, &page.id).await?;
     let reader = parse_follow_up_email(reader.as_deref());
     let mut forms = Vec::new();
@@ -131,7 +131,7 @@ pub(super) async fn resolve_embedded_form(
     form_id: &str,
     wanted: FormUse,
 ) -> Result<EmbeddedForm, PlatformError> {
-    let page = resolve_readable_status_page(state, headers, status_page_id).await?;
+    let page = resolve_visitor_readable_status_page(state, headers, status_page_id).await?;
     let reader = signed_in_status_page_reader(state, headers, &page.id).await?;
     let attached = page
         .embedded_form_ids

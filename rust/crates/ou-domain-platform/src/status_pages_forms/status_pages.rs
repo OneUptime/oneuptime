@@ -14,12 +14,16 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ou_base_api::extract_cookie_value;
+use ou_base_api::{extract_cookie_value, MASTER_API_KEY_AUDIT_NAME};
 use ou_config::escape::escape_xml;
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
+use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine, UserType};
+use ou_wire::HEADER_API_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
+use uuid::Uuid;
 
 // ============================================================================
 // StatusPage Handlers
@@ -161,14 +165,96 @@ pub(crate) async fn signed_in_status_page_reader(
         .await
 }
 
-/// A status page its caller may read (`StatusPageService.hasReadAccess`): one that is there,
-/// not archived and of no blocked project. An IP allow list is asked first, of a public page
-/// too; then the page is public, or private with a live private user session
-/// (`user-token-{id}`) or its master password's cookie (`status-page-master-password-{id}`).
-pub(crate) async fn resolve_readable_status_page(
+/// Message returned when an API key belongs to the status page's project but is
+/// prevented from reading this specific status page by label-scoped allow or block rules.
+const STATUS_PAGE_READ_DENIED: &str = "You do not have permissions to read this Status Page.";
+
+/// Authorizes a request carrying an `ApiKey` header to read a private status page:
+///
+/// - Validates the key via the request's verified `AuthResolver` props (enforcing key
+///   validity, expiry, enabled state, blocked project, and plan cutoffs).
+/// - Master API keys are allowed.
+/// - Project API keys must belong to the status page's project (a key for another project
+///   receives `404 Status Page not found` to prevent cross-project enumeration).
+/// - Project API keys must hold `StatusPage` read permission under the standard RBAC rules,
+///   including operational wildcard (`ReadAllOperationalResources`), table-wide block rules,
+///   label-scoped grants, and label-scoped block rules (`422` when denied).
+fn authorize_status_page_api_key(
+    headers: &RequestHeaders,
+    page: &StatusPageRecord,
+) -> Result<(), PlatformError> {
+    let props = headers.props()?;
+    if props.is_master_admin && props.api_key_name.as_deref() == Some(MASTER_API_KEY_AUDIT_NAME) {
+        return Ok(());
+    }
+    if props.user_type != UserType::Api {
+        return Err(PlatformError::BadData("Invalid API Key".to_string()));
+    }
+    let caller_project = props
+        .tenant_id
+        .as_deref()
+        .ok_or_else(|| PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()))?;
+    if !caller_project.eq_ignore_ascii_case(&page.project_id) {
+        return Err(PlatformError::NotFound(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    let Some(table) = find_table("StatusPage") else {
+        return Err(PlatformError::Internal(
+            "StatusPage table metadata is missing.".to_string(),
+        ));
+    };
+    let held = RbacEngine::held_permissions_for(props, Some(&page.project_id));
+    RbacEngine::new()
+        .check_table_permission(table, props, DatabaseRequestType::Read, &held)
+        .map_err(|err| PlatformError::NotAuthorized(err.to_string()))?;
+
+    let accepted = RbacEngine::table_permissions(table, DatabaseRequestType::Read);
+    let wildcard = operational_wildcard_for(table, DatabaseRequestType::Read);
+    let page_label_uuids: Vec<Uuid> = page
+        .label_ids
+        .iter()
+        .filter_map(|label_id| Uuid::parse_str(label_id.trim()).ok())
+        .collect();
+
+    // Labelled block permissions always override grants on status pages carrying a blocked label.
+    let blocked_labels = held.matching_labelled_block_ids(accepted, wildcard);
+    if page_label_uuids
+        .iter()
+        .any(|label_id| blocked_labels.contains(label_id))
+    {
+        return Err(PlatformError::NotAuthorized(
+            STATUS_PAGE_READ_DENIED.to_string(),
+        ));
+    }
+
+    // A project-wide grant covers every status page in the project; otherwise the status page
+    // must carry at least one label covered by a matching allow permission.
+    let matching_rows = held.matching_allow_rows(accepted, wildcard);
+    let has_project_wide = matching_rows.iter().any(|row| row.is_project_wide());
+    if !has_project_wide {
+        let granted_labels: HashSet<Uuid> = matching_rows
+            .iter()
+            .filter(|row| row.is_limited_to_labels())
+            .flat_map(|row| &row.label_ids)
+            .filter_map(|label_id| Uuid::parse_str(label_id.trim()).ok())
+            .collect();
+        if !page_label_uuids
+            .iter()
+            .any(|label_id| granted_labels.contains(label_id))
+        {
+            return Err(PlatformError::NotAuthorized(
+                STATUS_PAGE_READ_DENIED.to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+async fn resolve_status_page_with_access(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
     id_or_domain: &str,
+    allow_api_key: bool,
 ) -> Result<StatusPageRecord, PlatformError> {
     let page = resolve_status_page(state, id_or_domain).await?;
     if !ip_allowlist_allows(&page.ip_allowlist, headers.client_ip()) {
@@ -180,6 +266,10 @@ pub(crate) async fn resolve_readable_status_page(
         }));
     }
     if page.is_public {
+        return Ok(page);
+    }
+    if allow_api_key && headers.contains_key(HEADER_API_KEY) {
+        authorize_status_page_api_key(headers, &page)?;
         return Ok(page);
     }
     if signed_in_status_page_reader(state, headers, &page.id)
@@ -197,6 +287,31 @@ pub(crate) async fn resolve_readable_status_page(
         ));
     }
     Err(PlatformError::NotAuthenticated(SIGN_IN_TO_VIEW.to_string()))
+}
+
+/// A status page its caller may read on read-only Status Page API endpoints
+/// (`StatusPageService.hasReadAccess`): one that is there, not archived and of no blocked
+/// project. An IP allow list is asked first, of a public page too; then the page is public, or
+/// private with an authorized project/master `ApiKey` header, a live private user session
+/// (`user-token-{id}`), or its master password's cookie (`status-page-master-password-{id}`).
+pub(crate) async fn resolve_readable_status_page(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    id_or_domain: &str,
+) -> Result<StatusPageRecord, PlatformError> {
+    resolve_status_page_with_access(state, headers, id_or_domain, true).await
+}
+
+/// A status page a visitor may interact with on visitor-only routes (subscribing, managing
+/// subscriptions, and embedded forms): identical to [`resolve_readable_status_page`] except
+/// project `ApiKey` headers are not accepted so read-only API keys cannot perform visitor
+/// mutations or open embedded forms.
+pub(crate) async fn resolve_visitor_readable_status_page(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    id_or_domain: &str,
+) -> Result<StatusPageRecord, PlatformError> {
+    resolve_status_page_with_access(state, headers, id_or_domain, false).await
 }
 
 /// Public status page image cache lifetime (`STATUS_PAGE_IMAGE_MAX_AGE_SECONDS = 300`).
