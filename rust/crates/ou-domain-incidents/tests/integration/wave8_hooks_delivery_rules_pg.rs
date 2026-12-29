@@ -1539,6 +1539,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
         },
     };
     let inputs = ScheduleInputs {
+        schedule_id: Uuid::new_v4().to_string(),
         layers: vec![layer],
         layer_count: 1,
         assigned_user_count: 1,
