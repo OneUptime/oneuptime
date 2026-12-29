@@ -634,6 +634,12 @@ function Shell(props) {
 const CARD_WIDTH = "55rem";
 
 /*
+ * And on a run's own page at 1280px, beside On-Call's side menu: its cards
+ * are 940px wide, in the frame's 16px on either side.
+ */
+const RUN_PAGE_WIDTH = "972px";
+
+/*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
  * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
  */
@@ -643,7 +649,7 @@ function Frame(props) {
       <Shell>
         <div
           data-testid="on-call-logs-page"
-          style={{ padding: "16px", maxWidth: CARD_WIDTH }}
+          style={{ padding: "16px", maxWidth: props.width || CARD_WIDTH }}
         >
           {props.children}
         </div>
@@ -672,7 +678,7 @@ export function OnCallTimelinePage() {
 
 export function OnCallRunPage() {
   return (
-    <Frame>
+    <Frame width={RUN_PAGE_WIDTH}>
       <RunView executionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)} />
     </Frame>
   );
