@@ -10,6 +10,7 @@
 use crate::security_protected_entities::matches_pattern;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_security::log_parsers::js::{js_date_parse, js_len, js_lower, js_trim};
+use ou_wire::storable_text;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -175,7 +176,8 @@ fn from_ms(ms: i64) -> Option<DateTime<Utc>> {
 
 /// `getEntityRiskKey`: the value trimmed and case folded, hashed when too long to index whole.
 pub fn entity_risk_key(value: &str) -> String {
-    let folded = js_lower(js_trim(value));
+    let clean = storable_text(value);
+    let folded = js_lower(js_trim(&clean));
     if js_len(&folded) > ENTITY_RISK_KEY_VALUE_LIMIT {
         return format!("sha256:{}", hex::encode(Sha256::digest(folded.as_bytes())));
     }

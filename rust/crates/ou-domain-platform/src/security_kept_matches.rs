@@ -16,7 +16,7 @@ use crate::PlatformError;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_ch::{ClickHouseError, CLICKHOUSE_AWAY_MESSAGE};
 use ou_db_pg::DbError;
-use ou_wire::ExceptionCode;
+use ou_wire::{storable_text, ExceptionCode};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -51,7 +51,7 @@ impl Failure {
         let is_refusal = error.is_refusal();
         Self {
             for_the_log: format!("{what}: {error}"),
-            in_words: if is_refusal {
+            in_words: if is_refusal && !matches!(error, DbError::DatabaseRefusal(_)) {
                 error.to_string()
             } else {
                 DATABASE_FAILED.to_string()
@@ -324,14 +324,16 @@ impl Judge {
     }
 }
 
-/// Whether something that failed `tries` times since `first_tried_at` is given up.
+/// Whether something that failed `tries` times since `first_tried_at` is given up: a refusal
+/// would be refused again so it is given up at once; anything else is tried for an hour and at
+/// least [`MOST_TRIES`] times.
 fn is_given_up(
     tries: u32,
     is_refused: bool,
     first_tried_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> bool {
-    tries >= MOST_TRIES && (is_refused || now - first_tried_at >= TRIED_FOR)
+    is_refused || (tries >= MOST_TRIES && now - first_tried_at >= TRIED_FOR)
 }
 
 /// The events a run of a rule or a check of a feed judged, and when it began to.
@@ -374,11 +376,6 @@ impl KeptRun {
         }
     }
 
-    /// Whether it judged the events from `from` until `until`.
-    pub(crate) fn is_of(&self, from: DateTime<Utc>, until: DateTime<Utc>) -> bool {
-        self.judged_from == from && self.judged_until == until
-    }
-
     pub(crate) fn is_given_up(&self, is_refused: bool) -> bool {
         is_given_up(
             self.tries,
@@ -401,7 +398,8 @@ pub(crate) async fn kept_runs(
     let kept: Vec<KeptRow> = sqlx::query_as(
         r#"SELECT "source_id", "judged_from", "judged_until", "first_tried_at", "last_tried_at",
                   "tries"
-           FROM "ou_matches_to_write_again" WHERE "source_id" = ANY($1)"#,
+           FROM "ou_matches_to_write_again"
+           WHERE "source_id" = ANY($1) AND "tries" > 0"#,
     )
     .bind(source_ids)
     .fetch_all(pool)
@@ -426,11 +424,13 @@ pub(crate) async fn keep(pool: &PgPool, events: &JudgedEvents) -> Result<KeptRun
            VALUES ($1, $2, $3, $4, $5, $5, 1)
            ON CONFLICT ("source_id") DO UPDATE SET
                "first_tried_at" = CASE
-                   WHEN kept."judged_from" = EXCLUDED."judged_from"
+                   WHEN kept."tries" > 0
+                        AND kept."judged_from" = EXCLUDED."judged_from"
                         AND kept."judged_until" = EXCLUDED."judged_until"
                    THEN kept."first_tried_at" ELSE EXCLUDED."first_tried_at" END,
                "tries" = CASE
-                   WHEN kept."judged_from" = EXCLUDED."judged_from"
+                   WHEN kept."tries" > 0
+                        AND kept."judged_from" = EXCLUDED."judged_from"
                         AND kept."judged_until" = EXCLUDED."judged_until"
                    THEN kept."tries" + 1 ELSE 1 END,
                "judged_from" = EXCLUDED."judged_from",
@@ -457,11 +457,13 @@ pub(crate) async fn note_given_up(pool: &PgPool, source_id: Uuid, project_id: Uu
                 "last_tried_at", "tries", "gave_up_at", "gave_up_on")
            VALUES ($1, $2, now(), now(), now(), now(), 0, now(), $3)
            ON CONFLICT ("source_id") DO UPDATE SET
-               "gave_up_at" = EXCLUDED."gave_up_at", "gave_up_on" = EXCLUDED."gave_up_on""#,
+               "tries" = 0,
+               "gave_up_at" = EXCLUDED."gave_up_at",
+               "gave_up_on" = EXCLUDED."gave_up_on""#,
     )
     .bind(source_id)
     .bind(project_id)
-    .bind(said)
+    .bind(&*storable_text(said))
     .execute(pool)
     .await;
     if let Err(error) = noted {
@@ -473,8 +475,13 @@ pub(crate) async fn note_given_up(pool: &PgPool, source_id: Uuid, project_id: Uu
 /// no harm: only the events its rule or feed stands at are judged again.
 pub(crate) async fn forget(pool: &PgPool, source_id: Uuid) {
     let forgotten = sqlx::query(
-        r#"DELETE FROM "ou_matches_to_write_again"
-           WHERE "source_id" = $1 AND "gave_up_at" IS NULL"#,
+        r#"WITH gone AS (
+               DELETE FROM "ou_matches_to_write_again"
+               WHERE "source_id" = $1 AND "gave_up_at" IS NULL
+           )
+           UPDATE "ou_matches_to_write_again"
+           SET "tries" = 0
+           WHERE "source_id" = $1 AND "gave_up_at" IS NOT NULL"#,
     )
     .bind(source_id)
     .execute(pool)
@@ -493,7 +500,7 @@ pub(crate) async fn still_said(
 ) -> Option<String> {
     let said: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
         r#"WITH over AS (DELETE FROM "ou_matches_to_write_again"
-                         WHERE "source_id" = $1 AND "gave_up_at" <= $2)
+                         WHERE "source_id" = $1 AND "gave_up_at" <= $2 AND "tries" = 0)
            SELECT "gave_up_on" FROM "ou_matches_to_write_again"
            WHERE "source_id" = $1 AND "gave_up_at" > $2"#,
     )
@@ -532,6 +539,12 @@ mod tests {
         let refused = refused("Title is too long.");
         assert!(refused.is_refusal());
         assert_eq!(refused.in_words(), "Title is too long.");
+        let db_refused = Failure::of_write(
+            "The alert",
+            &DbError::DatabaseRefusal("invalid byte sequence for encoding \"UTF8\"".to_string()),
+        );
+        assert!(db_refused.is_refusal());
+        assert_eq!(db_refused.in_words(), DATABASE_FAILED);
         assert!(!Failure::from("a read".to_string()).is_refusal());
         let lost = Failure::of_statement("The count", &sqlx::Error::PoolTimedOut);
         assert!(!lost.is_refusal());
@@ -609,12 +622,12 @@ mod tests {
     }
 
     /// Minutes and not seconds: a managed PostgreSQL takes one to two for a standby to take over,
-    /// and longer for a new version.
+    /// and longer for a new version. A refusal will only be refused again and is given up at once.
     #[test]
-    fn a_run_is_tried_for_an_hour_and_one_that_is_refused_three_times() {
+    fn a_run_is_tried_for_an_hour_and_one_that_is_refused_is_given_up_at_once() {
         let began = DateTime::<Utc>::UNIX_EPOCH;
         let after = |minutes| began + TimeDelta::minutes(minutes);
-        assert!(!is_given_up(2, true, began, after(90)));
+        assert!(is_given_up(1, true, began, after(0)));
         assert!(is_given_up(3, true, began, after(2)));
         assert!(!is_given_up(50, false, began, after(59)));
         assert!(is_given_up(3, false, began, after(60)));

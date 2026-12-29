@@ -262,7 +262,7 @@ async fn a_match_that_cannot_be_written_is_given_up(
     run: impl AsyncFn() -> TestResult<Option<String>>,
 ) -> TestResult {
     let rounds = [
-        (["203.0.113.7", "198.51.100.1"], REFUSED, 3),
+        (["203.0.113.7", "198.51.100.1"], REFUSED, 1),
         (["203.0.113.8", "198.51.100.2"], PASSES, 4),
     ];
     for ([refused, other], code, tries) in rounds {
@@ -280,7 +280,8 @@ async fn a_match_that_cannot_be_written_is_given_up(
             world.wait("1 hour").await?;
         }
         let said = run().await?.unwrap_or_default();
-        let expected = format!("{gave_up} gave up on 1 alert after {tries} tries. ");
+        let times = if tries == 1 { "try" } else { "tries" };
+        let expected = format!("{gave_up} gave up on 1 alert after {tries} {times}. ");
         assert!(said.starts_with(&expected), "{refused}: {said}");
         assert_eq!(world.alerts_about(refused).await?, 0);
         assert_eq!(world.alerts_about(other).await?, 1);
@@ -313,15 +314,18 @@ async fn what_a_scheduled_rule_matched_is_written_once_by_the_runs_that_can() ->
     each_part_is_written_by_the_try_that_can(&world, async |nth| {
         let ran = world.run_rules(start + Duration::minutes(6) * nth).await?;
         assert_eq!(ran.rules_evaluated + ran.rules_failed, 1, "{ran:?}");
-        let (is_marked, has_failed): (bool, bool) = sqlx::query_as(
-            r#"SELECT "evaluatingUntil" IS NOT NULL, "lastFailedAt" IS NOT NULL
-               FROM "DetectionRule" WHERE "_id" = $1"#,
+        let (is_kept, has_failed): (bool, bool) = sqlx::query_as(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "ou_matches_to_write_again"
+                   WHERE "source_id" = r."_id" AND "tries" > 0
+               ), r."lastFailedAt" IS NOT NULL
+               FROM "DetectionRule" r WHERE r."_id" = $1"#,
         )
         .bind(rule)
         .fetch_one(&world.pool)
         .await?;
         let failed = ran.rules_failed == 1;
-        assert_eq!((is_marked, has_failed), (failed, failed), "run {nth}");
+        assert_eq!((is_kept, has_failed), (failed, failed), "run {nth}");
         world.text_of("DetectionRule", "lastError", rule).await
     })
     .await
@@ -436,7 +440,7 @@ async fn a_real_time_rule_goes_on_without_what_it_can_never_write() -> TestResul
     real_time::screen(&world.pool, world.project, &events).await?;
     let ends = worker.run(REAL_TIME_JOB).await?;
     let ended_well: Vec<bool> = ends.iter().map(Result::is_ok).collect();
-    assert_eq!(ended_well, [false, false, true], "{ends:?}");
+    assert_eq!(ended_well, [true], "{ends:?}");
 
     // The next events of the rule are judged, and it still says what it gave up on.
     let next = "198.51.100.2";
@@ -447,7 +451,7 @@ async fn a_real_time_rule_goes_on_without_what_it_can_never_write() -> TestResul
     let said = world.text_of("DetectionRule", "lastError", rule).await?;
     let said = said.unwrap_or_default();
     assert!(
-        said.starts_with("This run gave up on 1 alert after 3 tries. "),
+        said.starts_with("This run gave up on 1 alert after 1 try. "),
         "{said}"
     );
     for (address, alerts) in [(refused, 0), (other, 1), (next, 1)] {
@@ -599,5 +603,175 @@ async fn a_run_that_waited_too_long_for_its_turn_opens_its_case_with_the_next_on
         "SecurityEntityRisk": 1,
     });
     assert_eq!(world.written().await?, each_once);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_match_with_null_byte_or_long_value_opens_all_records_without_stalling() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
+    let world = World::new(pool, ch).await?;
+    let rule = world.rule(false).await?;
+    sqlx::query(r#"UPDATE "DetectionRule" SET "groupByField" = 'principalUser' WHERE "_id" = $1"#)
+        .bind(rule)
+        .execute(&world.pool)
+        .await?;
+
+    let start = Utc::now() - Duration::hours(1);
+    let at = start - Duration::minutes(4);
+    let long_user = format!("long-user-{}", "a".repeat(900));
+    let events = vec![
+        rules::sign_in_event(world.project, "ro\0ot", "198.51.100.201", at, at),
+        rules::sign_in_event(world.project, &long_user, "198.51.100.202", at, at),
+    ];
+    rules::store_events(&world.ch, &events).await?;
+
+    let ran = world.run_rules(start).await?;
+    assert_eq!((ran.rules_evaluated, ran.rules_failed), (1, 0), "{ran:?}");
+    assert_eq!(
+        world.text_of("DetectionRule", "lastError", rule).await?,
+        None
+    );
+
+    let written = world.written().await?;
+    assert_eq!(
+        written,
+        json!({
+            "SecurityCase": 2,
+            "SecurityDetection": 2,
+            "Alert": 2,
+            "Incident": 2,
+            FINDINGS: 2,
+            "SecurityEntityRisk": 2,
+        })
+    );
+
+    let alert_titles: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(world.project)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(alert_titles.len(), 2);
+    assert!(alert_titles
+        .iter()
+        .all(|t| t.chars().count() <= 500 && !t.contains('\0')));
+    assert!(alert_titles.iter().any(|t| t.contains("ro\u{FFFD}ot")));
+    assert!(alert_titles.iter().any(|t| t.ends_with('…')));
+
+    let risk_values: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "entityValue" FROM "SecurityEntityRisk" WHERE "projectId" = $1"#,
+    )
+    .bind(world.project)
+    .fetch_all(&world.pool)
+    .await?;
+    assert!(risk_values
+        .iter()
+        .all(|v| v.chars().count() <= 500 && !v.contains('\0')));
+    assert!(risk_values.iter().any(|v| v == "ro\u{FFFD}ot"));
+    assert!(risk_values
+        .iter()
+        .any(|v| v.starts_with("long-user-") && v.ends_with('…')));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kept_stretch_never_holds_up_later_arrivals_for_a_rule_or_feed() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
+    let world = World::new(pool, ch).await?;
+    let rule = world.rule(false).await?;
+    let start = Utc::now() - Duration::hours(2);
+
+    // First stretch: .201 hits a transient alert failure and is kept for retry.
+    refuse_inserts(&world.pool, "Alert", "198.51.100.201", u32::MAX, PASSES).await?;
+    world
+        .sign_ins(&["198.51.100.201"], start - Duration::minutes(4))
+        .await?;
+    let first = world.run_rules(start).await?;
+    assert_eq!(first.rules_failed, 1, "{first:?}");
+    assert_eq!(world.alerts_about("198.51.100.201").await?, 0);
+
+    // Later arrival: .211 arrives while .201 is still failing transiently.
+    // The very next run must judge .211 immediately without waiting an hour.
+    world
+        .sign_ins(&["198.51.100.211"], start + Duration::minutes(2))
+        .await?;
+    let second = world.run_rules(start + Duration::minutes(6)).await?;
+    assert_eq!(second.rules_failed, 1, "{second:?}");
+    assert_eq!(world.alerts_about("198.51.100.201").await?, 0);
+    assert_eq!(world.alerts_about("198.51.100.211").await?, 1);
+
+    // Once the transient failure clears, .201's alert opens and .211 is not duplicated.
+    world.takes("Alert", true).await?;
+    let third = world.run_rules(start + Duration::minutes(12)).await?;
+    assert_eq!(third.rules_evaluated, 1, "{third:?}");
+    assert_eq!(world.alerts_about("198.51.100.201").await?, 1);
+    assert_eq!(world.alerts_about("198.51.100.211").await?, 1);
+    assert_eq!(
+        world.text_of("DetectionRule", "lastError", rule).await?,
+        None
+    );
+
+    // Same guarantee for threat intel feeds: a kept transient failure never stalls later arrivals.
+    let feed = world.feed(&["203.0.113.201", "203.0.113.211"]).await?;
+    let matcher = feeds::matches(&world.pool, &world.ch)?;
+    let clock = Cell::new(Utc::now() - Duration::minutes(30));
+    refuse_inserts(&world.pool, "Alert", "203.0.113.201", u32::MAX, PASSES).await?;
+    let at1 = world.a_minute_comes(&clock).await?;
+    world.sign_ins(&["203.0.113.201"], at1).await?;
+    world.a_minute_comes(&clock).await?;
+    matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
+    assert_eq!(world.alerts_about("203.0.113.201").await?, 0);
+
+    let at2 = world.a_minute_comes(&clock).await?;
+    world.sign_ins(&["203.0.113.211"], at2).await?;
+    world.a_minute_comes(&clock).await?;
+    matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
+    assert_eq!(world.alerts_about("203.0.113.201").await?, 0);
+    assert_eq!(world.alerts_about("203.0.113.211").await?, 1);
+
+    world.takes("Alert", true).await?;
+    world.a_minute_comes(&clock).await?;
+    matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
+    assert_eq!(world.alerts_about("203.0.113.201").await?, 1);
+    assert_eq!(world.alerts_about("203.0.113.211").await?, 1);
+    assert_eq!(
+        world
+            .text_of("ThreatIntelFeed", "lastMatchError", feed)
+            .await?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_database_data_refusal_like_sqlstate_22021_or_54000_is_given_up_at_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
+    let world = World::new(pool, ch).await?;
+    let rule = world.rule(false).await?;
+    let start = Utc::now() - Duration::hours(2);
+
+    for (idx, (code, addr)) in [("22021", "198.51.100.51"), ("54000", "198.51.100.52")]
+        .into_iter()
+        .enumerate()
+    {
+        refuse_inserts(&world.pool, "Alert", addr, u32::MAX, code).await?;
+        let run_at = start + Duration::minutes(6 * i64::try_from(idx)?);
+        world
+            .sign_ins(&[addr], run_at - Duration::minutes(4))
+            .await?;
+        let ran = world.run_rules(run_at).await?;
+        assert_eq!((ran.rules_evaluated, ran.rules_failed), (1, 0), "{code}");
+        let said = world
+            .text_of("DetectionRule", "lastError", rule)
+            .await?
+            .unwrap_or_default();
+        assert!(
+            said.starts_with("This run gave up on 1 alert after 1 try. "),
+            "{code}: {said}"
+        );
+    }
     Ok(())
 }

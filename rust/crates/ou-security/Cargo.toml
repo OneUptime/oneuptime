@@ -30,6 +30,7 @@ ou-crypto.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-network-events.workspace = true
 ou-runtime.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 regex-automata.workspace = true

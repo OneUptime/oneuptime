@@ -46,6 +46,7 @@ ou-resource-policy.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
 ou-tz.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true

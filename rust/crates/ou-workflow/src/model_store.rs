@@ -850,7 +850,10 @@ pub async fn finds_record(
 /// OneUptime's in the server's log.
 pub fn refused_or_failed(error: DbError) -> WorkflowError {
     match error {
-        DbError::Database(_) | DbError::QueryTimeout(_) | DbError::ServiceUnavailable(_) => {
+        DbError::Database(_)
+        | DbError::DatabaseRefusal(_)
+        | DbError::QueryTimeout(_)
+        | DbError::ServiceUnavailable(_) => {
             tracing::error!(%error, "What a workflow's step may do could not be read");
             WorkflowError::Internal(NOT_READ.to_string())
         }

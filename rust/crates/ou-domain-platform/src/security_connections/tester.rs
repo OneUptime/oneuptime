@@ -11,6 +11,7 @@ use crate::security_data_hooks::common::now;
 use ou_security_connectors::{
     iso, CheckStatus, ConnectorCheck, ConnectorSample, ConnectorSettings, TestOptions, TestResult,
 };
+use ou_wire::{storable_json, storable_text};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -214,8 +215,8 @@ impl SecurityConnections {
         .bind(&report.started_at)
         .bind(&report.completed_at)
         .bind(json!({ "type": "test", "synchronous": true }))
-        .bind(json!(report))
-        .bind(error)
+        .bind(&*storable_json(&json!(report)))
+        .bind(&*storable_text(error))
         .execute(&self.deps.pool)
         .await;
         if let Err(error) = written {

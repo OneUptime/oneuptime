@@ -204,7 +204,9 @@ pub(super) fn fault_of_db_error(err: &DbError) -> (FaultClass, &'static str) {
             (FaultClass::ExpectedDenial, "TooManyRequestsException")
         }
         DbError::TooManyRequests(_) => (FaultClass::ExpectedDenial, "TooManyRequestsException"),
-        DbError::Database(_) | DbError::Failed(_) => (FaultClass::CodeFault, "ServerException"),
+        DbError::Database(_) | DbError::DatabaseRefusal(_) | DbError::Failed(_) => {
+            (FaultClass::CodeFault, "ServerException")
+        }
         DbError::ServiceUnavailable(_) => {
             (FaultClass::Infrastructure, "ServiceUnavailableException")
         }

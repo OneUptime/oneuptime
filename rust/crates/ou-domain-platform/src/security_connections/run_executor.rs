@@ -15,6 +15,7 @@ use ou_security::log_parsers::js::js_date_parse;
 use ou_security_connectors::catalog::PUSHED_ALERTS_NOTHING_TO_POLL;
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::Provider;
+use ou_wire::{storable_json, storable_text};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::time::Duration as StdDuration;
@@ -276,8 +277,10 @@ impl SecurityConnections {
                     .and_then(Value::as_str)
                     .and_then(js_date_parse),
             )
-            .bind(&outcome)
-            .bind(outcome.get("error").and_then(Value::as_str).unwrap_or(""))
+            .bind(&*storable_json(&outcome))
+            .bind(&*storable_text(
+                outcome.get("error").and_then(Value::as_str).unwrap_or(""),
+            ))
             .execute(&self.deps.pool)
             .await
             .map(|_| ())

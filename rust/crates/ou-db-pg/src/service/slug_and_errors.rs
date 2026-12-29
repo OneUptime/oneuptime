@@ -226,6 +226,7 @@ const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
 const INVALID_TEXT_REPRESENTATION: &str = "22P02";
 const TEXT_TOO_LONG: &str = "22001";
+const PROGRAM_LIMIT_EXCEEDED: &str = "54000";
 const QUERY_CANCELED: &str = "57014";
 
 /// How Postgres begins the 22P02 it raises for a value it cannot read as a uuid.
@@ -244,7 +245,17 @@ impl PostgresErrorTranslator {
             )),
             _ => None,
         };
-        translated.unwrap_or_else(|| DbError::Database(info.message.clone()))
+        translated.unwrap_or_else(|| {
+            if info
+                .code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("22") || code == PROGRAM_LIMIT_EXCEEDED)
+            {
+                DbError::DatabaseRefusal(info.message.clone())
+            } else {
+                DbError::Database(info.message.clone())
+            }
+        })
     }
 
     /// Translates a `sqlx::Error` into `DbError`.

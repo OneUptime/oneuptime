@@ -11,6 +11,7 @@
 use super::send::describe_text;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_security::siem_events::SecurityEventRecord;
+use ou_wire::storable_text;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -65,7 +66,7 @@ impl Refused {
             again_at: now + SHORTEST_WAIT,
             took_others: false,
             name: name_of(record),
-            reason: cut(reason, MAX_REASON_LENGTH),
+            reason: cut(&storable_text(reason), MAX_REASON_LENGTH),
         }
     }
 
@@ -259,7 +260,7 @@ impl NotSent {
             return;
         };
         waiting[at].name = name_of(record);
-        waiting[at].reason = cut(reason, MAX_REASON_LENGTH);
+        waiting[at].reason = cut(&storable_text(reason), MAX_REASON_LENGTH);
         if now - waiting[at].refused_at >= A_WEEK {
             let event = waiting.remove(at);
             self.leave_out(event, now);
@@ -407,7 +408,7 @@ fn name_of(record: &SecurityEventRecord) -> String {
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
         .find(|text| !text.is_empty())
         .unwrap_or_default();
-    cut(&describe_text(&words), MAX_NAME_LENGTH)
+    cut(&storable_text(&describe_text(&words)), MAX_NAME_LENGTH)
 }
 
 fn cut(text: &str, length: usize) -> String {

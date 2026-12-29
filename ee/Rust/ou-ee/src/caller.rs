@@ -148,7 +148,7 @@ impl Caller {
     /// The refusal of a request whose credentials do not do, or could not be checked.
     fn refused(&self, err: &DbError) -> Response {
         match err {
-            DbError::Database(_) => self.thrown_error(err),
+            DbError::Database(_) | DbError::DatabaseRefusal(_) => self.thrown_error(err),
             refused => refusal(MESSAGE, refused.http_status(), &refused.to_string()),
         }
     }

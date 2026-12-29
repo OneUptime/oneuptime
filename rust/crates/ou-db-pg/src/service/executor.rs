@@ -24,10 +24,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::TryStreamExt as _;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use ou_wire::{hold_bytes, read_stored_json};
+use ou_wire::{hold_bytes, read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
@@ -651,15 +652,31 @@ pub fn bind_sqlx_params<'q>(
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
     for p in params {
         q = match p {
-            SqlParam::Text(s) => q.bind(s),
+            SqlParam::Text(s) => match storable_text(s) {
+                Cow::Borrowed(text) => q.bind(text),
+                Cow::Owned(text) => q.bind(text),
+            },
             SqlParam::Uuid(u) => q.bind(*u),
             SqlParam::Bool(b) => q.bind(*b),
             SqlParam::I64(n) => q.bind(*n),
             SqlParam::F64(n) => q.bind(*n),
-            SqlParam::Json(v) => q.bind(sqlx::types::Json(v)),
+            SqlParam::Json(v) => match storable_json(v) {
+                Cow::Borrowed(val) => q.bind(sqlx::types::Json(val)),
+                Cow::Owned(val) => q.bind(sqlx::types::Json(val)),
+            },
             SqlParam::Bytes(bytes) => q.bind(bytes),
             SqlParam::Timestamp(ts) => q.bind(*ts),
-            SqlParam::TextArray(arr) => q.bind(arr),
+            SqlParam::TextArray(arr) => {
+                if arr.iter().any(|item| item.contains('\0')) {
+                    let cleaned: Vec<String> = arr
+                        .iter()
+                        .map(|item| storable_text(item).into_owned())
+                        .collect();
+                    q.bind(cleaned)
+                } else {
+                    q.bind(arr)
+                }
+            }
             SqlParam::UuidArray(arr) => q.bind(arr),
             SqlParam::Null => q.bind(UntypedNull),
             SqlParam::NullI64 => q.bind(None::<i64>),
@@ -686,18 +703,60 @@ pub(super) fn push_compiled(
                 DbError::Database("A condition names a parameter it does not have.".to_string())
             })?;
         match param {
-            SqlParam::Text(s) => statement.push_bind(s),
-            SqlParam::Uuid(u) => statement.push_bind(*u),
-            SqlParam::Bool(b) => statement.push_bind(*b),
-            SqlParam::I64(n) => statement.push_bind(*n),
-            SqlParam::F64(n) => statement.push_bind(*n),
-            SqlParam::Json(v) => statement.push_bind(sqlx::types::Json(v)),
-            SqlParam::Bytes(bytes) => statement.push_bind(bytes),
-            SqlParam::Timestamp(ts) => statement.push_bind(*ts),
-            SqlParam::TextArray(arr) => statement.push_bind(arr),
-            SqlParam::UuidArray(arr) => statement.push_bind(arr),
-            SqlParam::Null => statement.push_bind(UntypedNull),
-            SqlParam::NullI64 => statement.push_bind(None::<i64>),
+            SqlParam::Text(s) => match storable_text(s) {
+                Cow::Borrowed(text) => {
+                    statement.push_bind(text);
+                }
+                Cow::Owned(text) => {
+                    statement.push_bind(text);
+                }
+            },
+            SqlParam::Uuid(u) => {
+                statement.push_bind(*u);
+            }
+            SqlParam::Bool(b) => {
+                statement.push_bind(*b);
+            }
+            SqlParam::I64(n) => {
+                statement.push_bind(*n);
+            }
+            SqlParam::F64(n) => {
+                statement.push_bind(*n);
+            }
+            SqlParam::Json(v) => match storable_json(v) {
+                Cow::Borrowed(val) => {
+                    statement.push_bind(sqlx::types::Json(val));
+                }
+                Cow::Owned(val) => {
+                    statement.push_bind(sqlx::types::Json(val));
+                }
+            },
+            SqlParam::Bytes(bytes) => {
+                statement.push_bind(bytes);
+            }
+            SqlParam::Timestamp(ts) => {
+                statement.push_bind(*ts);
+            }
+            SqlParam::TextArray(arr) => {
+                if arr.iter().any(|item| item.contains('\0')) {
+                    let cleaned: Vec<String> = arr
+                        .iter()
+                        .map(|item| storable_text(item).into_owned())
+                        .collect();
+                    statement.push_bind(cleaned);
+                } else {
+                    statement.push_bind(arr);
+                }
+            }
+            SqlParam::UuidArray(arr) => {
+                statement.push_bind(arr);
+            }
+            SqlParam::Null => {
+                statement.push_bind(UntypedNull);
+            }
+            SqlParam::NullI64 => {
+                statement.push_bind(None::<i64>);
+            }
         };
         statement.push(after);
     }

@@ -95,7 +95,12 @@ pub const THREAT_INTEL_PRODUCT_NAME: &str = "OneUptime Threat Intel";
 const PIPELINE: Pipeline = Pipeline {
     name: "ThreatIntelMatcher",
     turned_on: r#"SELECT feed."projectId", '',
-            to_char(feed."lastEvaluatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            to_char(
+                CASE WHEN kept."source_id" IS NOT NULL AND kept."tries" > 0 THEN NULL
+                     ELSE feed."lastEvaluatedAt" END
+                AT TIME ZONE 'UTC',
+                'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+            ),
             GREATEST(feed."lastEvaluatedAt", kept."last_tried_at") AS "lastTurnAt"
         FROM "ThreatIntelFeed" feed
         LEFT JOIN "ou_matches_to_write_again" kept ON kept."source_id" = feed."_id"
@@ -619,9 +624,15 @@ impl ThreatIntelMatches {
     }
 }
 
+enum CheckOutcome {
+    Done(MatchResult),
+    Kept { result: MatchResult, error: String },
+}
+
 impl ThreatIntelMatches {
     /// `evaluateFeed`: checks one feed (see the module): the window its last check could not get
-    /// through first, then what arrived since.
+    /// through first, then what arrived since. A kept window that still cannot write a match
+    /// never holds up later arrivals.
     ///
     /// # Errors
     ///
@@ -633,16 +644,14 @@ impl ThreatIntelMatches {
         let last = floor_to_second(storing.clock(js_now(), settle) - settle);
         let kept = kept_runs(&self.deps.pool, &[feed.id])
             .await?
-            .remove(&feed.id)
-            .filter(|kept| {
-                feed.last_evaluated_at
-                    .is_none_or(|at| kept.judged_from >= at)
-            });
+            .remove(&feed.id);
+        let mut cursor = feed.last_evaluated_at;
         let mut from = feed
             .last_evaluated_at
             .unwrap_or_else(|| last - Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES))
             .max(last - Duration::minutes(MATCH_MAX_LOOKBACK_IN_MINUTES));
         let mut total = MatchResult::default();
+        let mut kept_error: Option<String> = None;
         if let Some(kept) = kept {
             let again = Check {
                 feed,
@@ -650,8 +659,19 @@ impl ThreatIntelMatches {
                 first_tried_at: Some(kept.first_tried_at),
                 storing,
             };
-            total.add(&self.check(&again).await?);
-            from = kept.judged_until;
+            match self.check(&again, cursor, false).await? {
+                CheckOutcome::Done(result) => {
+                    total.add(&result);
+                    cursor = Some(cursor.map_or(kept.judged_until, |c| c.max(kept.judged_until)));
+                    from = from.max(kept.judged_until);
+                }
+                CheckOutcome::Kept { result, error } => {
+                    total.add(&result);
+                    kept_error = Some(error);
+                    cursor = Some(cursor.map_or(kept.judged_until, |c| c.max(kept.judged_until)));
+                    from = from.max(kept.judged_until);
+                }
+            }
         }
         while from < last {
             let until = last.min(from + Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES));
@@ -661,14 +681,59 @@ impl ThreatIntelMatches {
                 first_tried_at: None,
                 storing,
             };
-            total.add(&self.check(&check).await?);
-            from = until;
+            match self.check(&check, cursor, kept_error.is_some()).await? {
+                CheckOutcome::Done(result) => {
+                    total.add(&result);
+                    cursor = Some(cursor.map_or(until, |c| c.max(until)));
+                    from = until;
+                }
+                CheckOutcome::Kept { result, error } => {
+                    total.add(&result);
+                    if kept_error.is_none() {
+                        kept_error = Some(error);
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(error) = kept_error {
+            return Err(error);
         }
         Ok(total)
     }
 
+    async fn advance_feed_cursor(
+        &self,
+        feed_id: Uuid,
+        cursor: DateTime<Utc>,
+        matched_indicators: u64,
+    ) -> Result<(), String> {
+        let until = date_text(cursor);
+        let mut data = Map::from_iter([("lastEvaluatedAt".to_string(), json!(&until))]);
+        if matched_indicators > 0 {
+            data.insert("lastMatchAt".to_string(), json!(until));
+        }
+        self.deps
+            .service
+            .update_one_by_id(
+                table("ThreatIntelFeed").map_err(|error| error.to_string())?,
+                feed_id,
+                data,
+                None,
+                &InteractionProps::root(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// One check, recorded on the feed.
-    async fn check(&self, check: &Check<'_>) -> Result<MatchResult, String> {
+    async fn check(
+        &self,
+        check: &Check<'_>,
+        current_cursor: Option<DateTime<Utc>>,
+        has_kept_error: bool,
+    ) -> Result<CheckOutcome, String> {
         let ch = self
             .deps
             .clickhouse
@@ -684,6 +749,28 @@ impl ThreatIntelMatches {
             MAX_FINDINGS_PER_EVALUATION + 1,
         )
         .await;
+        let next_cursor = current_cursor.map_or(window.1, |c| c.max(window.1));
+        if has_kept_error {
+            let groups = found.map_err(String::from)?;
+            let mut unwritten = Unwritten::default();
+            let (result, _) = self.record_matches(ch, check, groups, &mut unwritten).await;
+            if unwritten.is_empty() {
+                self.advance_feed_cursor(feed.id, next_cursor, result.matched_indicators)
+                    .await?;
+                return Ok(CheckOutcome::Done(result));
+            }
+            if unwritten.is_refused() {
+                let said = unwritten.as_given_up(Judge::Feed, 1);
+                tracing::warn!(feed_id = %feed.id, "ThreatIntelMatcher: {said}");
+                self.advance_feed_cursor(feed.id, next_cursor, result.matched_indicators)
+                    .await?;
+                return Ok(CheckOutcome::Done(result));
+            }
+            return Ok(CheckOutcome::Kept {
+                result,
+                error: unwritten.as_failure(),
+            });
+        }
         let mut noted: Option<KeptRun> = None;
         if !matches!(&found, Ok(groups) if groups.is_empty()) {
             // Before anything is written, so a check that is cut short is known, and done again.
@@ -710,7 +797,12 @@ impl ThreatIntelMatches {
         };
         if let Some(noted) = noted.filter(|_| !unwritten.is_empty()) {
             if !noted.is_given_up(unwritten.is_refused()) {
-                return Err(unwritten.as_failure());
+                self.advance_feed_cursor(feed.id, next_cursor, result.matched_indicators)
+                    .await?;
+                return Ok(CheckOutcome::Kept {
+                    result,
+                    error: unwritten.as_failure(),
+                });
             }
             given_up = Some(unwritten.as_given_up(Judge::Feed, noted.tries));
         }
@@ -731,7 +823,7 @@ impl ThreatIntelMatches {
             too_late.map(|when| stored_too_late_notice("This check did not compare", when));
         let notices = [said, too_late].into_iter().flatten();
         let said = notices.reduce(|said, too_late| format!("{said} {too_late}"));
-        let until = date_text(window.1);
+        let until = date_text(next_cursor);
         let mut data = Map::from_iter([
             ("lastEvaluatedAt".to_string(), json!(&until)),
             ("lastMatchError".to_string(), json!(said)),
@@ -753,7 +845,7 @@ impl ThreatIntelMatches {
         if noted.is_some() {
             forget(pool, feed.id).await;
         }
-        Ok(result)
+        Ok(CheckOutcome::Done(result))
     }
 
     /// Records what a check matched as its feed asks, each part of it whatever became of the

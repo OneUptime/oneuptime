@@ -747,6 +747,45 @@ fn slug_and_error_translator_parity() {
         None,
     );
     assert_eq!(other_22p02.http_status(), 500);
+    assert!(other_22p02.is_refusal());
+
+    for (code, message) in [
+        (
+            "22021",
+            r#"invalid byte sequence for encoding "UTF8": 0x00"#,
+        ),
+        ("22P05", "unsupported Unicode escape sequence"),
+        (
+            "54000",
+            "index row size 3000 exceeds btree version 4 maximum",
+        ),
+    ] {
+        let err = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some(code.into()),
+                message: message.into(),
+                ..PgDriverErrorInfo::default()
+            },
+            None,
+        );
+        assert_eq!(err.http_status(), 500, "{code}");
+        assert!(err.is_refusal(), "{code}");
+        assert!(
+            matches!(err, DbError::DatabaseRefusal(_)),
+            "{code}: {err:?}"
+        );
+    }
+
+    let transient_53300 = PostgresErrorTranslator::translate(
+        &PgDriverErrorInfo {
+            code: Some("53300".into()),
+            message: "too many connections".into(),
+            ..PgDriverErrorInfo::default()
+        },
+        None,
+    );
+    assert_eq!(transient_53300.http_status(), 500);
+    assert!(!transient_53300.is_refusal());
 
     let timeout = PostgresErrorTranslator::translate(
         &PgDriverErrorInfo {

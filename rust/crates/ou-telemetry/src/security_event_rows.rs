@@ -7,7 +7,9 @@ use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
 use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
 use ou_security::normalized_event::NormalizedEvent;
+use ou_wire::storable_text;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use uuid::Uuid;
 
 /// A source time older than this is not kept: the row is stamped with when it was stored
@@ -52,27 +54,36 @@ pub fn retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
     format_clickhouse_datetime(now + Duration::days(retention_days.max(1)))
 }
 
+fn storable_strings(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| storable_text(item).into_owned())
+        .collect()
+}
+
 fn telemetry_id(value: Option<&String>) -> String {
     let id = value.map(|v| v.trim()).unwrap_or("");
-    if id.chars().count() > MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH {
+    let cleaned = storable_text(id);
+    if cleaned.chars().count() > MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH {
         String::new()
     } else {
-        id.to_string()
+        cleaned.into_owned()
     }
 }
 
 fn attribute_text(value: &Value) -> String {
     match value {
-        Value::String(s) => s.clone(),
+        Value::String(s) => storable_text(s).into_owned(),
         Value::Null => String::new(),
-        other => other.to_string(),
+        other => storable_text(&other.to_string()).into_owned(),
     }
 }
 
 /// A normalized security event as its `SecurityEventItemV1` row, stored `now` under `service`
 /// (`buildSecurityEventDbRow`): a time older than a year or an hour ahead is replaced by when it
 /// was stored, the original kept in `oneuptime.original_time`; the cloud resource attribute and
-/// the observables' Azure resource IDs by their keys; ids of the trace, span and session trimmed.
+/// the observables' Azure resource IDs by their keys; ids of the trace, span and session trimmed;
+/// U+0000 replaced with U+FFFD so downstream PostgreSQL writes never fail on embedded null bytes.
 pub fn build_security_event_row(
     event: &NormalizedEvent,
     project_id: Uuid,
@@ -81,7 +92,12 @@ pub fn build_security_event_row(
 ) -> Value {
     let mut attributes: Map<String, Value> = Map::new();
     for (key, value) in &event.attributes {
-        attributes.insert(key.clone(), Value::String(attribute_text(value)));
+        let key_clean = storable_text(key);
+        let gives_way =
+            matches!(key_clean, Cow::Owned(_)) && event.attributes.contains_key(&*key_clean);
+        if !gives_way && !attributes.contains_key(&*key_clean) {
+            attributes.insert(key_clean.into_owned(), Value::String(attribute_text(value)));
+        }
     }
     let mut time = event.time;
     if !is_security_event_time_kept(time, now) {
@@ -98,6 +114,7 @@ pub fn build_security_event_row(
             Value::String(key),
         );
     }
+    let clean_observables = storable_strings(&event.observables);
     let mut row = Map::new();
     row.insert("_id".into(), json!(time_ordered_id()));
     row.insert("createdAt".into(), json!(format_clickhouse_datetime(now)));
@@ -108,46 +125,103 @@ pub fn build_security_event_row(
     );
     row.insert("primaryEntityType".into(), json!(service.entity_type));
     row.insert("time".into(), json!(format_clickhouse_datetime64(time)));
-    row.insert("eventUid".into(), json!(event.event_uid));
+    row.insert("eventUid".into(), json!(storable_text(&event.event_uid)));
     row.insert("categoryUid".into(), json!(event.category_uid));
-    row.insert("categoryName".into(), json!(event.category_name));
+    row.insert(
+        "categoryName".into(),
+        json!(storable_text(&event.category_name)),
+    );
     row.insert("classUid".into(), json!(event.class_uid));
-    row.insert("className".into(), json!(event.class_name));
-    row.insert("activityName".into(), json!(event.activity_name));
+    row.insert("className".into(), json!(storable_text(&event.class_name)));
+    row.insert(
+        "activityName".into(),
+        json!(storable_text(&event.activity_name)),
+    );
     row.insert("severityId".into(), json!(event.severity_id));
-    row.insert("severityName".into(), json!(event.severity_name));
-    row.insert("statusName".into(), json!(event.status_name));
-    row.insert("message".into(), json!(event.message));
-    row.insert("vendorName".into(), json!(event.vendor_name));
-    row.insert("productName".into(), json!(event.product_name));
-    row.insert("ruleId".into(), json!(event.rule_id));
-    row.insert("ruleName".into(), json!(event.rule_name));
-    row.insert("mitreTactics".into(), json!(event.mitre_tactics));
-    row.insert("mitreTechniques".into(), json!(event.mitre_techniques));
-    row.insert("principalUser".into(), json!(event.principal_user));
-    row.insert("principalHost".into(), json!(event.principal_host));
-    row.insert("principalIp".into(), json!(event.principal_ip));
-    row.insert("principalProcess".into(), json!(event.principal_process));
-    row.insert("processName".into(), json!(event.process_name));
-    row.insert("processPath".into(), json!(event.process_path));
+    row.insert(
+        "severityName".into(),
+        json!(storable_text(&event.severity_name)),
+    );
+    row.insert(
+        "statusName".into(),
+        json!(storable_text(&event.status_name)),
+    );
+    row.insert("message".into(), json!(storable_text(&event.message)));
+    row.insert(
+        "vendorName".into(),
+        json!(storable_text(&event.vendor_name)),
+    );
+    row.insert(
+        "productName".into(),
+        json!(storable_text(&event.product_name)),
+    );
+    row.insert("ruleId".into(), json!(storable_text(&event.rule_id)));
+    row.insert("ruleName".into(), json!(storable_text(&event.rule_name)));
+    row.insert(
+        "mitreTactics".into(),
+        json!(storable_strings(&event.mitre_tactics)),
+    );
+    row.insert(
+        "mitreTechniques".into(),
+        json!(storable_strings(&event.mitre_techniques)),
+    );
+    row.insert(
+        "principalUser".into(),
+        json!(storable_text(&event.principal_user)),
+    );
+    row.insert(
+        "principalHost".into(),
+        json!(storable_text(&event.principal_host)),
+    );
+    row.insert(
+        "principalIp".into(),
+        json!(storable_text(&event.principal_ip)),
+    );
+    row.insert(
+        "principalProcess".into(),
+        json!(storable_text(&event.principal_process)),
+    );
+    row.insert(
+        "processName".into(),
+        json!(storable_text(&event.process_name)),
+    );
+    row.insert(
+        "processPath".into(),
+        json!(storable_text(&event.process_path)),
+    );
     row.insert(
         "processCommandLine".into(),
-        json!(event.process_command_line),
+        json!(storable_text(&event.process_command_line)),
     );
-    row.insert("parentProcessName".into(), json!(event.parent_process_name));
-    row.insert("parentProcessPath".into(), json!(event.parent_process_path));
+    row.insert(
+        "parentProcessName".into(),
+        json!(storable_text(&event.parent_process_name)),
+    );
+    row.insert(
+        "parentProcessPath".into(),
+        json!(storable_text(&event.parent_process_path)),
+    );
     row.insert(
         "parentProcessCommandLine".into(),
-        json!(event.parent_process_command_line),
+        json!(storable_text(&event.parent_process_command_line)),
     );
-    row.insert("targetUser".into(), json!(event.target_user));
-    row.insert("targetHost".into(), json!(event.target_host));
-    row.insert("targetIp".into(), json!(event.target_ip));
+    row.insert(
+        "targetUser".into(),
+        json!(storable_text(&event.target_user)),
+    );
+    row.insert(
+        "targetHost".into(),
+        json!(storable_text(&event.target_host)),
+    );
+    row.insert("targetIp".into(), json!(storable_text(&event.target_ip)));
     row.insert("targetPort".into(), json!(event.target_port));
-    row.insert("targetResource".into(), json!(event.target_resource));
+    row.insert(
+        "targetResource".into(),
+        json!(storable_text(&event.target_resource)),
+    );
     row.insert(
         "observables".into(),
-        json!(fold_resource_id_observables(&event.observables)),
+        json!(fold_resource_id_observables(&clean_observables)),
     );
     row.insert(
         "traceId".into(),
@@ -160,7 +234,11 @@ pub fn build_security_event_row(
     );
     row.insert(
         "requestOutcome".into(),
-        json!(event.request_outcome.clone().unwrap_or_default()),
+        json!(event
+            .request_outcome
+            .as_deref()
+            .map(|value| storable_text(value).into_owned())
+            .unwrap_or_default()),
     );
     row.insert("attributes".into(), Value::Object(attributes));
     row.insert(
@@ -183,5 +261,33 @@ mod tests {
             now + Duration::minutes(90),
             now
         ));
+    }
+
+    #[test]
+    fn null_bytes_in_event_fields_and_attributes_are_replaced() {
+        let now = Utc::now();
+        let mut attrs = Map::new();
+        attrs.insert("user\0key".to_string(), json!("bad\0val"));
+        let event = NormalizedEvent {
+            time: now,
+            principal_user: "ro\0ot".to_string(),
+            message: "sign-in\0failed".to_string(),
+            observables: vec!["ro\0ot".to_string()],
+            attributes: attrs,
+            ..NormalizedEvent::default()
+        };
+        let service = TelemetryServiceMetadata {
+            service_id: Uuid::nil(),
+            entity_type: "Service",
+            retention_days: 30,
+        };
+        let row = build_security_event_row(&event, Uuid::nil(), &service, now);
+        assert_eq!(row["principalUser"], json!("ro\u{FFFD}ot"));
+        assert_eq!(row["message"], json!("sign-in\u{FFFD}failed"));
+        assert_eq!(row["observables"], json!(["ro\u{FFFD}ot"]));
+        assert_eq!(
+            row["attributes"]["user\u{FFFD}key"],
+            json!("bad\u{FFFD}val")
+        );
     }
 }

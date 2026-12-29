@@ -868,6 +868,12 @@ pub enum DbError {
     /// developer's: a route's answer does not have them, and its log does.
     #[error("{0}")]
     Database(String),
+    /// PostgreSQL refused the data itself (SQLSTATE class `22` data exception, or `54000`
+    /// program limit exceeded such as an overlong index key). Stays HTTP `500` so raw driver text
+    /// is never sent to callers, while [`Self::is_refusal`] returns `true` so retry loops do not
+    /// replay an unwriteable row.
+    #[error("{0}")]
+    DatabaseRefusal(String),
     /// A failure of the server's own in words meant for the person (`500`), as Node's
     /// `ServerException` and `APIException` have them.
     #[error("{0}")]
@@ -912,7 +918,9 @@ impl DbError {
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::TooManyRequestsWithRetryAfter { .. } => ExceptionCode::TooManyRequestsException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
-            Self::Database(_) | Self::Failed(_) => ExceptionCode::ServerException,
+            Self::Database(_) | Self::DatabaseRefusal(_) | Self::Failed(_) => {
+                ExceptionCode::ServerException
+            }
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
             Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }

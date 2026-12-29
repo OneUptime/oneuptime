@@ -187,9 +187,10 @@ pub(crate) fn header_map(headers: &[(String, String)]) -> Option<HeaderMap> {
 /// the database's has none, as Node told an error that was not the API's.
 fn caller_failure(error: DbError) -> McpToolFailure {
     match error {
-        DbError::Database(_) | DbError::ServiceUnavailable(_) | DbError::QueryTimeout(_) => {
-            McpToolFailure::from(error.to_string())
-        }
+        DbError::Database(_)
+        | DbError::DatabaseRefusal(_)
+        | DbError::ServiceUnavailable(_)
+        | DbError::QueryTimeout(_) => McpToolFailure::from(error.to_string()),
         refused => refusal(status_of(&refused), refused.to_string()),
     }
 }

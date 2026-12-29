@@ -33,6 +33,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_runtime::job_failures::one_failed;
+use ou_wire::{storable_json, storable_text};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -55,6 +56,19 @@ pub const ENTITY_RISK_DETECTION_NAME: &str = "Risk threshold";
 const MARKDOWN_SOURCE_LIMIT: usize = 10;
 /// The lock a project's risk is written under.
 const LOCK_NAMESPACE: &str = "SecurityEntityRisk";
+/// `SecurityEntityRisk.entityValue` is `character varying(500)`.
+const MAX_ENTITY_VALUE_LENGTH: usize = 500;
+
+fn cut_entity_value(value: &str) -> String {
+    if value.chars().count() <= MAX_ENTITY_VALUE_LENGTH {
+        return value.to_string();
+    }
+    let kept: String = value
+        .chars()
+        .take(MAX_ENTITY_VALUE_LENGTH.saturating_sub(1))
+        .collect();
+    format!("{kept}…")
+}
 
 /// What a detection source found about entities (`SecurityRiskFinding`).
 #[derive(Debug, Clone, Default)]
@@ -831,7 +845,10 @@ impl EntityRisk {
         let last_risk_at = summary
             .last_risk_at
             .or_else(|| row.and_then(|row| row.last_risk_at));
-        let contributors = json!(summary.contributors);
+        let contributors = storable_json(&json!(summary.contributors)).into_owned();
+        let mitre_tactics = storable_json(&json!(summary.mitre_tactics)).into_owned();
+        let mitre_techniques = storable_json(&json!(summary.mitre_techniques)).into_owned();
+        let history = storable_json(&history).into_owned();
         match row {
             Some(row) => {
                 sqlx::query(
@@ -843,11 +860,15 @@ impl EntityRisk {
                 )
                 .bind(row.id)
                 .bind(i32::try_from(summary.score).unwrap_or(i32::MAX))
-                .bind(criticality.as_deref())
+                .bind(
+                    criticality
+                        .as_deref()
+                        .map(|value| storable_text(value).into_owned()),
+                )
                 .bind(i32::try_from(summary.contributors.len()).unwrap_or(i32::MAX))
                 .bind(&contributors)
-                .bind(json!(summary.mitre_tactics))
-                .bind(json!(summary.mitre_techniques))
+                .bind(&mitre_tactics)
+                .bind(&mitre_techniques)
                 .bind(summary.first_risk_at)
                 .bind(last_risk_at)
                 .bind(refresh_at)
@@ -860,10 +881,11 @@ impl EntityRisk {
                 })?;
             }
             None => {
+                let stored_entity_value = cut_entity_value(&storable_text(entity_value));
                 let mut data = serde_json::Map::from_iter([
                     ("projectId".to_string(), json!(project_id.to_string())),
                     ("entityType".to_string(), json!(entity_type)),
-                    ("entityValue".to_string(), json!(entity_value)),
+                    ("entityValue".to_string(), json!(stored_entity_value)),
                     ("entityKey".to_string(), json!(entity_key)),
                     ("riskScore".to_string(), json!(summary.score)),
                     (
@@ -871,11 +893,8 @@ impl EntityRisk {
                         json!(summary.contributors.len()),
                     ),
                     ("contributions".to_string(), contributors),
-                    ("mitreTactics".to_string(), json!(summary.mitre_tactics)),
-                    (
-                        "mitreTechniques".to_string(),
-                        json!(summary.mitre_techniques),
-                    ),
+                    ("mitreTactics".to_string(), mitre_tactics),
+                    ("mitreTechniques".to_string(), mitre_techniques),
                     ("riskHistory".to_string(), history),
                 ]);
                 if let Some(criticality) = &criticality {

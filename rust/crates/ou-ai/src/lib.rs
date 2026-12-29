@@ -497,7 +497,9 @@ impl From<ou_db_pg::DbError> for AiError {
                 retry_after_seconds: retry_after_secs,
             },
             ou_db_pg::DbError::TooManyRequests(m) => Self::TooManyRequests(m),
-            ou_db_pg::DbError::Database(m) => Self::Internal(m),
+            ou_db_pg::DbError::Database(m) | ou_db_pg::DbError::DatabaseRefusal(m) => {
+                Self::Internal(m)
+            }
             ou_db_pg::DbError::Failed(m) => Self::Failed(m),
             ou_db_pg::DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
             ou_db_pg::DbError::QueryTimeout(m) => Self::QueryTimeout(m),

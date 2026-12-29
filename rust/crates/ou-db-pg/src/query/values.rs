@@ -570,3 +570,36 @@ pub(super) fn bind_column_array(
     };
     Ok(format!("{p}::text[]{as_the_columns}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::find_table;
+    use serde_json::json;
+
+    #[test]
+    fn bind_column_value_replaces_null_bytes_in_text_and_jsonb() -> Result<(), DbError> {
+        let alert = find_table("Alert").ok_or_else(|| DbError::Database("no Alert".into()))?;
+        let title_col = alert
+            .find_column("title")
+            .ok_or_else(|| DbError::Database("no title".into()))?;
+        let labels_col = alert
+            .find_column("seriesLabels")
+            .ok_or_else(|| DbError::Database("no seriesLabels".into()))?;
+
+        let mut binder = ParamBinder::new();
+        bind_column_value(title_col, &json!("ro\0ot"), &mut binder)?;
+        bind_column_value(
+            labels_col,
+            &json!({ "user\0": "ro\0ot", "nested": ["a\0b"] }),
+            &mut binder,
+        )?;
+        let params = binder.into_params();
+        assert_eq!(params[0], SqlParam::Text("ro\u{FFFD}ot".to_string()));
+        assert_eq!(
+            params[1],
+            SqlParam::Json(json!({ "user\u{FFFD}": "ro\u{FFFD}ot", "nested": ["a\u{FFFD}b"] }))
+        );
+        Ok(())
+    }
+}
