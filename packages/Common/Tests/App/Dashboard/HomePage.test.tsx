@@ -26,9 +26,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
  * The whole Home page (Pages/Home/Home.tsx), every card it mounts, against an
- * in-memory project: the command bar, the health card with its strip,
- * Getting Started, Needs attention, Your project, Upcoming maintenance and
- * Explore OneUptime.
+ * in-memory project: the command bar, the status strip, Getting Started,
+ * Needs attention, Your project, Upcoming maintenance and Explore OneUptime.
  *
  * What only the page as a whole can show: the cards are in the order the
  * page promises, the headline, strip and attention list agree because they
@@ -863,7 +862,7 @@ describe("the page", () => {
     await renderHome();
 
     expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
-      "1 active incident",
+      "Your users are affected",
     );
     expect(screen.getByTestId("home-stat-active-incidents")).toHaveTextContent(
       "1",
@@ -1245,7 +1244,7 @@ describe("Refresh", () => {
     });
 
     expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
-      "1 active incident",
+      "Your users are affected",
     );
     expect(screen.queryByTestId("home-health-loading")).toBeNull();
     expect(screen.getByTestId("home-health-refresh")).toBeDisabled();
@@ -1377,7 +1376,7 @@ describe("a brand-new project's quickstart", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
-        "1 active incident",
+        "Your users are affected",
       );
     });
     expect(
@@ -1641,7 +1640,7 @@ describe("while Home decides", () => {
     expect(homeMode()).toBe(HomeMode.Deciding);
     const deciding: HTMLElement = screen.getByTestId("home-deciding");
     expect(deciding).toBeInTheDocument();
-    // Shape-matched skeleton: command bar + health card + 4-tile stats strip, using Skeleton shimmer (no bare animate-pulse).
+    // Shape-matched skeleton: the command bar and the status strip with four numbers, using Skeleton shimmer (no bare animate-pulse).
     expect(screen.getByTestId("home-deciding-command-bar")).toBeInTheDocument();
     expect(screen.getByTestId("home-deciding-health-card")).toBeInTheDocument();
     expect(
@@ -2104,7 +2103,10 @@ describe("product-aware Home for non-monitor projects (#11668)", () => {
       "needs-attention",
     );
     expect(screen.getByTestId("home-health-headline")).toHaveTextContent(
-      "1 issue needs attention",
+      "Something needs attention",
+    );
+    expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
+      "1 open",
     );
     expect(
       screen.getByTestId("home-attention-group-exceptions"),

@@ -34,6 +34,8 @@
  *                 overview-once  only the FIRST such read fails
  *                 resources  every Status Page count fails
  *                 upcoming   the upcoming maintenance list fails
+ *   ?hold=      overview: Home's one request is never answered, so its
+ *               skeletons stay
  *   ?lang=      de reads the German locale file, fa the Persian one (the
  *               page then reads right to left, as the Dashboard's does)
  *   ?theme=     dark adds html.dark (handled by server.js)
@@ -140,6 +142,7 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
+import OwnedBy, { OwnedByMatch } from "Common/Types/BaseDatabase/OwnedBy";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color from "Common/Types/Color";
@@ -227,6 +230,7 @@ const scenario = SCENARIOS.includes(params.get("scenario"))
   : "busy";
 const roleMode = params.get("role") === "viewer" ? "viewer" : "owner";
 const failures = listParam("fail");
+const held = listParam("hold");
 const language = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
@@ -457,9 +461,58 @@ function matchesCondition(actual, condition) {
   return String(comparable(actual)) === String(comparable(condition));
 }
 
+/*
+ * Whose the open records are, for Home's Owner chip (#12701): Maya's, who is
+ * signed in, or the Platform team's. A record not named here is nobody's.
+ */
+const MAYA = ID.user(1);
+const PLATFORM_TEAM = uuid("81000000", 1);
+const OWNERS = {
+  [ID.incident(1042)]: { userIds: [MAYA], teamIds: [] },
+  [ID.incident(1041)]: { userIds: [], teamIds: [PLATFORM_TEAM] },
+  [ID.alert(311)]: { userIds: [], teamIds: [PLATFORM_TEAM] },
+  [ID.alert(310)]: { userIds: [MAYA], teamIds: [PLATFORM_TEAM] },
+  [ID.monitor(1)]: { userIds: [MAYA], teamIds: [] },
+};
+
+// The Owner chip's filter, answered as the server answers it (OwnedBy).
+function matchesOwners(record, owners) {
+  const filter = owners instanceof OwnedBy ? owners : OwnedBy.fromJSON(owners);
+  const { userIds, teamIds } = OWNERS[record._id] || {
+    userIds: [],
+    teamIds: [],
+  };
+  const hasOwners = userIds.length + teamIds.length > 0;
+  const isOwnedByOneNamed =
+    (filter.me && userIds.includes(MAYA)) ||
+    userIds.some((id) => {
+      return filter.userIds.includes(id);
+    }) ||
+    teamIds.some((id) => {
+      return filter.teamIds.includes(id);
+    });
+
+  switch (filter.match) {
+    case OwnedByMatch.AnyOf:
+      return isOwnedByOneNamed;
+    case OwnedByMatch.NoneOf:
+      return !isOwnedByOneNamed;
+    case OwnedByMatch.AnyOwner:
+      return hasOwners;
+    default:
+      return !hasOwners;
+  }
+}
+
 function matches(record, query) {
   for (const [key, condition] of Object.entries(query || {})) {
     if (condition === undefined || key === "projectId") {
+      continue;
+    }
+    if (key === "owners") {
+      if (!matchesOwners(record, condition)) {
+        return false;
+      }
       continue;
     }
     if (!matchesCondition(record[key], condition)) {
@@ -1821,7 +1874,7 @@ function rowsMatching(modelType, query) {
 }
 
 // A part's first rows and how many match, as the server's readPage answers.
-function readHomeOverviewPart(part) {
+function readHomeOverviewPart(part, owners) {
   const read = HOME_OVERVIEW_PART_READS[part]();
 
   if (!read) {
@@ -1838,7 +1891,13 @@ function readHomeOverviewPart(part) {
     }
   }
 
-  const rows = sortRecords(rowsMatching(read.modelType, read.query), read.sort);
+  const rows = sortRecords(
+    rowsMatching(
+      read.modelType,
+      owners ? { ...read.query, owners } : read.query,
+    ),
+    read.sort,
+  );
 
   return {
     items: BaseModel.toJSONArray(
@@ -1877,12 +1936,9 @@ function answerHomeOverview(options) {
   }
 
   /*
-   * The owner filter (#12729) and the products' signals (#12726) are not
-   * modelled: no scenario has owners or uses those products.
+   * The products' signals (#12726) are not modelled: no scenario uses those
+   * products. The owner filter (#12729) narrows the parts, never the totals.
    */
-  if (read.request.owners) {
-    fixture.unhandled.push({ kind: "home-overview-owners" });
-  }
   for (const signal of read.request.signals) {
     fixture.unhandled.push({ kind: "home-overview-signal", signal });
   }
@@ -1891,7 +1947,7 @@ function answerHomeOverview(options) {
 
   try {
     for (const part of read.request.parts) {
-      answer[part] = readHomeOverviewPart(part);
+      answer[part] = readHomeOverviewPart(part, read.request.owners);
     }
   } catch (err) {
     // A part that fails fails the request, as the server's does.
@@ -1914,7 +1970,10 @@ async function handleApi(method, options) {
   fixture.apiRequests.push({ method, url });
 
   if (method === "POST" && url.endsWith(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
-    return answerHomeOverview(options);
+    // Held, it is never answered: Home stays as it is while it loads.
+    return held.has("overview")
+      ? new Promise(() => {})
+      : answerHomeOverview(options);
   }
 
   const welcomeResponse = handleWelcome(method, url, options);
