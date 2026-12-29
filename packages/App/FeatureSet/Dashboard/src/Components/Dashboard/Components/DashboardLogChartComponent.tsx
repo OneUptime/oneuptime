@@ -60,6 +60,23 @@ import DashboardWidgetTimeRangeZoom, {
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import useDashboardHistogramZoom from "../Utils/UseDashboardHistogramZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
+import {
+  NARROW_VALUE_AXIS_WIDTH_IN_PX,
+  SHORT_TIME_AXIS_HEIGHT_IN_PX,
+  TIME_AXIS_HEIGHT_IN_PX,
+} from "Common/UI/Components/Charts/ChartGroup/ChartRoom";
+import {
+  getChartRowValues,
+  getYAxisWidthForValuesInPx,
+} from "Common/UI/Components/Charts/Utils/YAxisWidth";
+import DashboardChartTitle from "./DashboardChartTitle";
+import DashboardChartLegend, {
+  DashboardChartLegendEntry,
+} from "./DashboardChartLegend";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardLogChartComponent;
@@ -68,6 +85,7 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const [buckets, setBuckets] = useState<Array<LogHistogramBucket>>([]);
   const [chartTimeRange, setChartTimeRange] =
     useState<LogChartTimeRange | null>(null);
@@ -202,6 +220,19 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
     props.component.arguments.chartType,
   );
 
+  // In a narrow widget the axis is as wide as its figures, no wider.
+  const yAxisWidth: number = useMemo(() => {
+    return isNarrow
+      ? getYAxisWidthForValuesInPx({
+          values: getChartRowValues(pivotedData, severities, {
+            isStacked: true,
+          }),
+          formatter: formatLogCount,
+          minWidthInPx: NARROW_VALUE_AXIS_WIDTH_IN_PX,
+        })
+      : 56;
+  }, [isNarrow, pivotedData, severities]);
+
   const sharedChartElements: ReactElement = (
     <>
       <CartesianGrid
@@ -220,12 +251,13 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
         minTickGap={40}
         interval="preserveStartEnd"
         dy={4}
+        height={isShort ? SHORT_TIME_AXIS_HEIGHT_IN_PX : TIME_AXIS_HEIGHT_IN_PX}
       />
       <YAxis
         tick={{ fontSize: 10, fill: "var(--ou-chart-tick, #94a3b8)" }}
         axisLine={false}
         tickLine={false}
-        width={56}
+        width={yAxisWidth}
         allowDecimals={false}
         tickFormatter={formatLogCount}
       />
@@ -373,35 +405,27 @@ const DashboardLogChartComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <div className="group/zoomhint relative flex h-full w-full flex-col">
       {props.component.arguments.title && (
-        <div className="mb-1 flex items-baseline gap-2 px-1">
-          <div className="min-w-0 text-sm font-medium text-gray-700">
-            {props.component.arguments.title}
-          </div>
-          <DashboardWidgetZoomHint
-            zoom={timeRangeZoom}
-            isChartShown={isChartShown}
-            className="ml-auto"
-          />
-        </div>
+        <DashboardChartTitle
+          title={props.component.arguments.title}
+          zoom={timeRangeZoom}
+          isChartShown={isChartShown}
+        />
       )}
 
       {severities.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-1 pb-1">
-          {severities.map((severity: string) => {
-            const color: SeverityColor = getSeverityColor(severity);
-            return (
-              <div key={severity} className="flex items-center gap-1">
-                <span
-                  className="inline-block h-2 w-2 rounded-[2px]"
-                  style={{ backgroundColor: color.fill }}
-                />
-                <span className="text-xs text-gray-500">
-                  {color.label || severity}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        <DashboardChartLegend
+          entries={severities.map(
+            (severity: string): DashboardChartLegendEntry => {
+              const color: SeverityColor = getSeverityColor(severity);
+
+              return {
+                key: severity,
+                label: color.label || severity,
+                color: color.fill,
+              };
+            },
+          )}
+        />
       )}
 
       {/*

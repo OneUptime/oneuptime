@@ -22,10 +22,10 @@ use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::heap_future::boxed;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelToSkip,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
-    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, LessDescription, PlaybookApproval, WorkspaceChannelNameSource,
+    WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_markdown::MarkdownText;
@@ -97,6 +97,12 @@ pub(crate) fn feed_of(record: WorkspaceEventType) -> Option<FeedTable> {
     kind_of(record).map(|kind| kind.feed)
 }
 
+/// A record's page in the Dashboard.
+pub(crate) fn page_of(dashboard: &DashboardUrl, record: &WorkspaceRecord) -> String {
+    let page = kind_of(record.event_type).map_or("", |kind| kind.page);
+    dashboard.add_route(&format!("/{}/{page}/{}", record.project_id, record.id))
+}
+
 /// A record as an entry names it: "Incident INC-7", and its page in the Dashboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordName {
@@ -146,6 +152,8 @@ struct Post {
     /// What a phone or a desktop shows of the message, when that is not its first words
     /// (`notificationText`).
     notification_text: Option<String>,
+    /// What it says where the rules ask for less of the record's description, if it says that.
+    less_description: Option<LessDescription>,
 }
 
 /// An entry of a record's feed.
@@ -306,6 +314,14 @@ impl RecordEntry {
             Some(text).filter(|text| !text.is_empty());
         self
     }
+
+    /// Posted with less of the record's description where the rules ask for it; none for an entry
+    /// that does not say the description.
+    #[must_use]
+    pub(crate) fn with_less_description(mut self, less: Option<LessDescription>) -> Self {
+        self.post.get_or_insert_default().less_description = less;
+        self
+    }
 }
 
 /// Whether an entry changes what its record's Created card shows: who owns it, who holds its
@@ -437,9 +453,7 @@ impl RecordFeeds {
 
     /// A record's page in the Dashboard.
     pub fn link(&self, record: &WorkspaceRecord) -> String {
-        let page = kind_of(record.event_type).map_or("", |kind| kind.page);
-        self.dashboard_url
-            .add_route(&format!("/{}/{page}/{}", record.project_id, record.id))
+        page_of(&self.dashboard_url, record)
     }
 
     /// A record as its entries name it; by its kind alone when it is gone.
@@ -652,6 +666,7 @@ impl RecordFeeds {
             message.except_channel = post.except_channel;
             message.blocks = post.blocks;
             message.notification_text = post.notification_text;
+            message.less_description = post.less_description;
             if wait_for_post {
                 posted = self.workspace_messaging.post_message(&message).await;
             } else {

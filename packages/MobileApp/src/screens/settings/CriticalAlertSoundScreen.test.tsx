@@ -12,6 +12,13 @@ import {
   CRITICAL_ALERT_SOUND_OPTIONS,
   type CriticalAlertSoundOption,
 } from "../../notifications/criticalAlertSounds";
+import {
+  ANDROID_ALARM_MAY_NOT_OVERRIDE,
+  ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+  ANDROID_HELD_BACK_NOTICES,
+  type CriticalAlertsPhoneNotice,
+} from "../../notifications/criticalAlerts";
+import { PageHeldBackBy } from "../../notifications/pageAlarm";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -67,11 +74,11 @@ function stateWith(
     isLoaded: true,
     isSaving: false,
     error: "",
-    channelWarning: "",
+    phoneNotice: null,
     previewingSound: null,
-    openDoNotDisturbAccess: jest.fn(async () => {
+    openPhoneSettings: jest.fn(async () => {
       return undefined;
-    }) as unknown as CriticalAlertSoundState["openDoNotDisturbAccess"],
+    }) as unknown as CriticalAlertSoundState["openPhoneSettings"],
     setSound: jest.fn(async () => {
       return undefined;
     }) as unknown as CriticalAlertSoundState["setSound"],
@@ -355,47 +362,68 @@ describe("what the screen tells the responder", () => {
     ).toBeTruthy();
   });
 
-  test("a sound Android will not let through Do Not Disturb is called out", async () => {
+  test("a sound that would not ring is called out, with what is in the way and what to do", async () => {
     setPlatform("android");
     await renderScreen({
       isVolumeAdjustable: false,
-      channelWarning: "Allow it in Settings.",
+      phoneNotice: ANDROID_ALARM_MAY_NOT_OVERRIDE,
     });
 
     expect(
-      screen.getByTestId("critical-alert-sound-channel-warning"),
+      screen.getByTestId("critical-alert-sound-phone-notice"),
     ).toBeTruthy();
+    expect(screen.getByText(ANDROID_ALARM_MAY_NOT_OVERRIDE.title)).toBeTruthy();
     expect(
-      screen.getByText("This sound cannot ring through Do Not Disturb"),
+      screen.getByText(ANDROID_ALARM_MAY_NOT_OVERRIDE.message),
     ).toBeTruthy();
-    expect(screen.getByText("Allow it in Settings.")).toBeTruthy();
   });
 
-  test("the warning opens Do Not Disturb access, where the alarm is let through", async () => {
-    setPlatform("android");
-    const openDoNotDisturbAccess: jest.Mock = jest.fn(async () => {
-      return undefined;
-    });
-    await renderScreen({
-      isVolumeAdjustable: false,
-      channelWarning: "Allow it in Settings.",
-      openDoNotDisturbAccess:
-        openDoNotDisturbAccess as unknown as CriticalAlertSoundState["openDoNotDisturbAccess"],
-    });
+  test.each([
+    [
+      "Open Notification Settings",
+      "the alarm's own channel",
+      ANDROID_ALARM_MAY_NOT_OVERRIDE,
+    ],
+    [
+      "Open Do Not Disturb access",
+      "the access",
+      ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+    ],
+    [
+      "Open Sound Settings",
+      "the sound mode",
+      ANDROID_HELD_BACK_NOTICES[PageHeldBackBy.SamsungMute],
+    ],
+  ])(
+    "its button says where it goes: %s, for %s",
+    async (
+      label: string,
+      _what: string,
+      phoneNotice: CriticalAlertsPhoneNotice,
+    ) => {
+      setPlatform("android");
+      const openPhoneSettings: jest.Mock = jest.fn(async () => {
+        return undefined;
+      });
+      await renderScreen({
+        isVolumeAdjustable: false,
+        phoneNotice,
+        openPhoneSettings:
+          openPhoneSettings as unknown as CriticalAlertSoundState["openPhoneSettings"],
+      });
 
-    fireEvent.press(
-      screen.getByRole("button", { name: "Open Do Not Disturb access" }),
-    );
+      fireEvent.press(screen.getByRole("button", { name: label }));
 
-    expect(openDoNotDisturbAccess).toHaveBeenCalledTimes(1);
-  });
+      expect(openPhoneSettings).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test("with nothing wrong, there is neither banner", async () => {
     await renderScreen();
 
     expect(screen.queryByTestId("critical-alert-sound-error")).toBeNull();
     expect(
-      screen.queryByTestId("critical-alert-sound-channel-warning"),
+      screen.queryByTestId("critical-alert-sound-phone-notice"),
     ).toBeNull();
   });
 
@@ -413,7 +441,9 @@ describe("what the screen tells the responder", () => {
     await renderScreen({ isVolumeAdjustable: false });
 
     expect(
-      screen.getByText(/Previews play exactly as a page does/),
+      screen.getByText(
+        "Previews play exactly as a page does, at your phone's alarm volume.",
+      ),
     ).toBeTruthy();
   });
 });

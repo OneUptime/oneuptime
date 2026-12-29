@@ -13,6 +13,11 @@ import {
 } from "../../Utils/ValueAxisTicks";
 import { getYAxisWidthForLabelsInPx } from "../../Utils/YAxisWidth";
 import {
+  ChartRoom,
+  getChartAxesRoom,
+  useChartRoom,
+} from "../../ChartGroup/ChartRoom";
+import {
   ChartOwnScale,
   ChartSecondYAxis,
   SECOND_Y_AXIS_ID,
@@ -55,13 +60,39 @@ const NOT_STEPPED: ValueAxisTicks = {
   labels: [],
 };
 
-function getAxisWidth(axisTicks: ValueAxisTicks, measured: number): number {
-  return axisTicks.precision
-    ? getYAxisWidthForLabelsInPx({
+/*
+ * A percent sign is wider than the characters a tick is measured by, which
+ * shows only on an axis with no room to spare.
+ */
+const NARROW_AXIS_ALLOWANCE_IN_PX: number = 4;
+
+function getAxisWidth(
+  axisTicks: ValueAxisTicks,
+  measured: number,
+  room: ChartRoom,
+): number {
+  if (!axisTicks.precision) {
+    return measured;
+  }
+
+  /*
+   * In a narrow chart (ChartRoom) the axis is as wide as the ticks it draws,
+   * now that they are known: what its host measured has room for any that its
+   * values could have had.
+   */
+  if (room.isNarrow) {
+    return (
+      getYAxisWidthForLabelsInPx({
         labels: axisTicks.labels,
-        minWidthInPx: measured,
-      })
-    : measured;
+        minWidthInPx: getChartAxesRoom(room).minValueAxisWidthInPx,
+      }) + NARROW_AXIS_ALLOWANCE_IN_PX
+    );
+  }
+
+  return getYAxisWidthForLabelsInPx({
+    labels: axisTicks.labels,
+    minWidthInPx: measured,
+  });
 }
 
 // The ticks an axis was handed before, while they are the same numbers.
@@ -125,6 +156,7 @@ export function useValueAxesTicks(input: {
    */
   ownScales?: ReadonlyArray<ChartOwnScale> | undefined;
 }): ChartValueAxesPlan {
+  const room: ChartRoom = useChartRoom();
   const secondCategories: ReadonlyArray<string> =
     input.secondYAxis?.categories || [];
 
@@ -277,14 +309,14 @@ export function useValueAxesTicks(input: {
   return {
     first: {
       ticks: { ...axesTicks.first, ticks: firstTickValues },
-      width: getAxisWidth(axesTicks.first, input.yAxisWidth),
+      width: getAxisWidth(axesTicks.first, input.yAxisWidth, room),
       tickFormatter: firstTickFormatter,
     },
     second:
       secondYAxis && axesTicks.second
         ? {
             ticks: { ...axesTicks.second, ticks: secondTickValues },
-            width: getAxisWidth(axesTicks.second, secondYAxis.width),
+            width: getAxisWidth(axesTicks.second, secondYAxis.width, room),
             tickFormatter: secondTickFormatter,
           }
         : undefined,

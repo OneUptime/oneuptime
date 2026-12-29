@@ -229,7 +229,7 @@ pub(super) async fn pyroscope_ingest(
         &state,
         &policy,
         &headers,
-        &otlp_profiles,
+        otlp_profiles,
         raw_profile_len,
         OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
     )
@@ -358,7 +358,7 @@ pub(super) async fn pyroscope_push_ingest(
             &state,
             &policy,
             &headers,
-            &otlp_req,
+            otlp_req,
             raw_len,
             OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
         )
@@ -522,7 +522,8 @@ pub(super) async fn change_events_ingest(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?
+    let val = read_json_http(&decoded)
+        .await?
         .ok_or_else(|| json_refusal(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
 
     let candidates = match val {
@@ -693,7 +694,8 @@ pub(super) async fn openlineage_ingest(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?
+    let val = read_json_http(&decoded)
+        .await?
         .ok_or_else(|| json_refusal(StatusCode::BAD_REQUEST, "Invalid OpenLineage JSON."))?;
 
     let list: Vec<Value> = match val {
@@ -774,7 +776,8 @@ pub(super) async fn dbt_artifacts_ingest(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?
+    let val = read_json_http(&decoded)
+        .await?
         .ok_or_else(|| json_refusal(StatusCode::BAD_REQUEST, "Invalid dbt artifacts JSON."))?;
     let Some(obj) = val.as_object() else {
         return Err(json_refusal(
@@ -957,7 +960,7 @@ pub(super) async fn kubernetes_cost_ingest(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?.ok_or_else(|| {
+    let val = read_json_http(&decoded).await?.ok_or_else(|| {
         json_refusal(
             StatusCode::BAD_REQUEST,
             "Request body must be a JSON object.",
@@ -1081,7 +1084,7 @@ pub(super) async fn fivetran_webhook_ingest(
     // Only now is it known which project it is one of.
     wait_for_room(body.len()).await.map_err(too_large_http)?;
 
-    let payload = read_json_http(&body)?.unwrap_or_else(|| json!({}));
+    let payload = read_json_http(&body).await?.unwrap_or_else(|| json!({}));
     if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
             .record_fivetran_webhook(&policy.project_id, &payload)
@@ -1124,7 +1127,7 @@ pub(super) async fn airbyte_webhook_ingest(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let payload = read_json_http(&decoded)?.unwrap_or_else(|| json!({}));
+    let payload = read_json_http(&decoded).await?.unwrap_or_else(|| json!({}));
     if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
             .record_airbyte_webhook(&policy.project_id, &payload)
@@ -1309,7 +1312,10 @@ pub(super) async fn dsyms_upload(
             DsymUpload::Parts { app_name, parts }
         }
     } else {
-        dsym::read_json_upload(ct, &decoded).map_err(IntoResponse::into_response)?
+        let read = || dsym::read_json_upload(ct, &decoded);
+        out_of_the_way(decoded.len(), read)
+            .await
+            .map_err(IntoResponse::into_response)?
     };
     let store_ref: &dyn DsymStoreBackend = match state.dsym_store.as_deref() {
         Some(backend) => backend,
@@ -1336,7 +1342,7 @@ pub(super) async fn android_agent_log_sessions(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?;
+    let val = read_json_http(&decoded).await?;
     let Some((val, request)) = val.and_then(|val| {
         let request = DeviceLogSessions::parse(&val)?;
         Some((val, request))

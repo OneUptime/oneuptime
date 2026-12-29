@@ -8,6 +8,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   GaugeArcGeometry,
+  areGaugeBoundsClearOfStatus,
   computeGaugeArcGeometry,
   computeGaugePercentage,
   computeGaugeSize,
@@ -30,6 +31,10 @@ import DashboardWidgetError, {
   DashboardWidgetErrorLine,
   DashboardWidgetState,
 } from "./DashboardWidgetError";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 
 // The row of the arc's bounds under it: the minimum, then the maximum.
 export const GAUGE_BOUNDS_TEST_ID: string = "gauge-bounds";
@@ -84,6 +89,8 @@ export interface GaugeWidgetViewProps {
   // Tile geometry.
   widthInPx: number;
   heightInPx: number;
+  // While the board is edited, the drag bar takes its share of the tile.
+  isEditMode: boolean;
   /** Namespaces the SVG gradient so several gauges can coexist. */
   componentId: string;
 
@@ -137,6 +144,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
   props: GaugeWidgetViewProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort }: DashboardWidgetRoom = useDashboardWidgetRoom();
 
   /*
    * The states' words come from the hosts in English (each wraps them in
@@ -152,6 +160,11 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     props.setupTitle;
   const setupMessage: string =
     translator.translateText(props.setupMessage) || props.setupMessage;
+
+  // A long name leaves a short gauge the room to say what it has nothing of.
+  const stateNameClassName: string = `${DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}${
+    isShort ? " line-clamp-2" : ""
+  }`;
 
   if (props.isLoading && !props.hasEverLoaded) {
     // Skeleton loading for gauge - only on initial load
@@ -181,7 +194,9 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     return (
       <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
         <GaugeStateIcon tone="emerald" />
-        <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>{setupTitle}</p>
+        <p className={stateNameClassName} title={setupTitle}>
+          {setupTitle}
+        </p>
         <p
           className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
           data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
@@ -219,7 +234,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     return (
       <DashboardWidgetState icon={<GaugeStateIcon tone="gray" />}>
         {props.title ? (
-          <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>
+          <p className={stateNameClassName} title={props.title}>
             {props.title}
           </p>
         ) : (
@@ -319,6 +334,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
   const gaugeSize: number = computeGaugeSize({
     widthInPx: props.widthInPx,
     heightInPx: props.heightInPx,
+    isEditMode: props.isEditMode,
     hasTitle: Boolean(props.title),
   });
   const strokeWidth: number = computeGaugeStrokeWidth(gaugeSize);
@@ -453,6 +469,19 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
     formatterOptions,
   );
 
+  const statusText: string =
+    translator.translateText(statusLabel) || statusLabel;
+  const areBoundsDrawn: boolean = areGaugeBoundsClearOfStatus({
+    gaugeSize,
+    widthInPx: props.widthInPx,
+    heightInPx: props.heightInPx,
+    isEditMode: props.isEditMode,
+    hasTitle: Boolean(props.title),
+    minLabel: formattedMin,
+    maxLabel: formattedMax,
+    statusLabel: statusText,
+  });
+
   const gaugeViewboxHeight: number = gaugeSize / 2 + strokeWidth + 12;
 
   return (
@@ -583,7 +612,7 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
               }}
             />
             <span className="font-medium tracking-wide uppercase">
-              {translator.translateText(statusLabel) || statusLabel}
+              {statusText}
             </span>
           </div>
         </div>
@@ -593,12 +622,16 @@ const GaugeWidgetView: FunctionComponent<GaugeWidgetViewProps> = (
        * Min/Max footer, under the arc's two ends. The arc fills from the
        * left in every language, as a chart's time runs, so its bounds are
        * laid out left to right too: mirrored on an Arabic board, "100" sat
-       * under the end the fill starts from.
+       * under the end the fill starts from. Where a small tile has no room
+       * for them beside the status, their line stays, empty, so the arc is
+       * where it would be with them.
        */}
       <div
         dir="ltr"
         data-testid={GAUGE_BOUNDS_TEST_ID}
-        className={`flex justify-between w-full text-xs text-gray-500 ${getNumberSpacingClassName(formattedMin + formattedMax)}`}
+        className={`flex justify-between w-full text-xs text-gray-500 ${getNumberSpacingClassName(formattedMin + formattedMax)}${
+          areBoundsDrawn ? "" : " invisible"
+        }`}
         style={{ maxWidth: `${gaugeSize}px` }}
       >
         <span>{formattedMin}</span>

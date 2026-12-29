@@ -101,6 +101,17 @@ Hver handling er én dialog og én gemning for hele markeringen, og hver lokatio
 
 **Netværk → Kort** viser dine lokationer på et kort, beskåret til der, hvor de ligger; klik på en lokation for at gå ned i den. En lokation med lokationer under sig viser dem, på kortet og som en graf over forbindelserne mellem dem. En lokation uden lokationer under sig, men med egne enheder, eller en lokation, hvis type er på enhedsniveau, åbner disse enheders live topologi.
 
+En markørs farve siger, hvordan det står til med lokationerne bag den:
+
+| Farve | Én lokation, eller flere tæt på hinanden | En gruppe, for eksempel en region |
+| --- | --- | --- |
+| Grøn | Alle lokationer, der har en status, er i drift. | Alle units, der har en status, er i drift. |
+| Ravgul | Mindst én er forringet, ingen er offline. | Nogle units er offline eller forringede, men færre end halvdelen er offline. |
+| Rød | Mindst én er offline. | Mindst halvdelen af de units, der har en status, er offline. |
+| Grå | Ingen har en status endnu. | Ingen unit har en status endnu. |
+
+En lokation eller unit uden status er ikke blevet tjekket endnu, og det er ikke tegn på problemer: den ændrer aldrig farven på en markør, der også står for andre, og markørens værktøjstip siger, hvor mange der er. [Widgetten Netværkskort](/docs/dashboards/widgets#network-map) på et dashboard farver sine markører på samme måde, og hver af dem står for de lokationer, der ligger tæt på hinanden.
+
 Et projekt uden lokationer endnu har stadig et kort: Map viser i stedet dets enheders topologi, og at gruppere enheder i lokationer sætter dem på kortet efter placering.
 
 ## Overvågningsstandarder
@@ -261,6 +272,7 @@ Intet på lokationen rapporterer en status: dens enheder har pollingen slået fr
 
 :::cards
 - [Netværksenheds-monitor](/docs/monitor/network-device-monitor): Tilføj, poll og advar om de enheder, der knyttes til disse lokationer.
+- [Enheder i grafer efter lokation](/docs/monitor/network-device-monitor#enheder-i-grafer-efter-lokation): Sammenlign svartid, pakketab eller porttrafik på tværs af dine lokationer.
 - [Netværkstrafik](/docs/monitor/network-traffic): Se en lokations trafik ud fra dens enheders flowposter.
 - [Inventar](/docs/inventory/overview): Netværksenheder ved siden af alle dine andre aktiver.
 :::

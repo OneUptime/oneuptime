@@ -148,6 +148,7 @@ impl PgPlatformStore {
             is_subscribed_to_all_resources: row.try_get("isSubscribedToAllResources")?,
             is_subscribed_to_all_event_types: row.try_get("isSubscribedToAllEventTypes")?,
             status_page_event_types,
+            is_subscribed_to_reports: row.try_get("isSubscribedToReports")?,
         })
     }
 
@@ -170,6 +171,7 @@ impl PgPlatformStore {
                       s."language", s."createdAt", s."unsubscribedAt",
                       s."createdByUserId", s."isSubscribedToAllResources",
                       s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      s."isSubscribedToReports",
                       COALESCE(ARRAY(
                           SELECT r."statusPageResourceId"::text
                           FROM "StatusPageSubscriberStatusPageResource" r
@@ -211,6 +213,7 @@ impl PgPlatformStore {
                       s."language", s."createdAt", s."unsubscribedAt",
                       s."createdByUserId", s."isSubscribedToAllResources",
                       s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      s."isSubscribedToReports",
                       COALESCE(ARRAY(
                           SELECT r."statusPageResourceId"::text
                           FROM "StatusPageSubscriberStatusPageResource" r
@@ -293,7 +296,7 @@ impl PgPlatformStore {
                  "language", "createdByUserId",
                  "isSubscribedToAllResources", "isSubscribedToAllEventTypes",
                  "statusPageEventTypes", "version", "createdByActorType",
-                 "createdAt", "updatedAt"
+                 "createdAt", "updatedAt", "isSubscribedToReports"
                ) VALUES (
                  $1, $2, $3,
                  $4, $5,
@@ -306,7 +309,7 @@ impl PgPlatformStore {
                  $18, $19,
                  $20, $21,
                  $22::jsonb, 1, $23,
-                 $24, NOW()
+                 $24, NOW(), $25
                )
                ON CONFLICT ("_id") DO UPDATE SET
                  "subscriberEmail" = EXCLUDED."subscriberEmail",
@@ -333,6 +336,7 @@ impl PgPlatformStore {
                  "isSubscribedToAllResources" = EXCLUDED."isSubscribedToAllResources",
                  "isSubscribedToAllEventTypes" = EXCLUDED."isSubscribedToAllEventTypes",
                  "statusPageEventTypes" = EXCLUDED."statusPageEventTypes",
+                 "isSubscribedToReports" = EXCLUDED."isSubscribedToReports",
                  "updatedAt" = NOW()
                WHERE "StatusPageSubscriber"."deletedAt" IS NULL"#,
         )
@@ -360,6 +364,7 @@ impl PgPlatformStore {
         .bind(event_types)
         .bind(SYSTEM_ACTOR)
         .bind(created_at)
+        .bind(sub.is_subscribed_to_reports)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
@@ -408,6 +413,9 @@ impl PgPlatformStore {
                  ),
                  "statusPageEventTypes" = COALESCE(
                    $2::jsonb->'statusPageEventTypes', "statusPageEventTypes"
+                 ),
+                 "isSubscribedToReports" = COALESCE(
+                   ($2::jsonb->>'isSubscribedToReports')::boolean, "isSubscribedToReports"
                  ),
                  "language" = CASE
                    WHEN $2::jsonb ? 'language' THEN $2::jsonb->>'language'
@@ -582,6 +590,7 @@ impl PgPlatformStore {
                       COALESCE(sp."enableMicrosoftTeamsSubscribers", false) AS "enableMicrosoftTeamsSubscribers",
                       COALESCE(sp."enableWebhookSubscribers", false) AS "enableWebhookSubscribers",
                       COALESCE(sp."limitSubscribersToPrivateUsers", false) AS "limitSubscribersToPrivateUsers",
+                      sp."sendReportsToNewSubscribers",
                       sp."allowedSubscriberEmailDomains",
                       p."planName",
                       p."paymentProviderSubscriptionStatus",
@@ -681,6 +690,9 @@ impl PgPlatformStore {
                 .try_get("enableMicrosoftTeamsSubscribers")
                 .map_err(failed)?,
             enable_webhook_subscribers: row.try_get("enableWebhookSubscribers").map_err(failed)?,
+            send_reports_to_new_subscribers: row
+                .try_get("sendReportsToNewSubscribers")
+                .map_err(failed)?,
             limit_subscribers_to_private_users: row
                 .try_get("limitSubscribersToPrivateUsers")
                 .map_err(failed)?,

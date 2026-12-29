@@ -587,6 +587,102 @@ describe("a real change reads once", () => {
     expect(sparklineReads()).toBe(1);
     expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
   });
+
+  // What the metric list answers of a project with that many metrics.
+  function answerMetrics(args: ListArgs, metricsInProject: number): unknown {
+    const rows: number = Math.max(
+      Math.min(args.limit, metricsInProject - args.skip),
+      0,
+    );
+
+    return {
+      data: Array.from(
+        { length: rows },
+        (_: unknown, index: number): MetricType => {
+          const metricType: MetricType = new MetricType();
+          metricType.name = `metric.${args.skip + index}`;
+          return metricType;
+        },
+      ),
+      count: metricsInProject,
+    };
+  }
+
+  // An old link, or a number typed too high (#22017).
+  test("a page past the end: the last page with metrics, in one step", async () => {
+    getListMock.mockImplementation(async (args: unknown) => {
+      return (args as ListArgs).modelType === MetricType
+        ? answerMetrics(args as ListArgs, 120)
+        : { data: [], count: 0 };
+    });
+
+    await openAt("?page=4000");
+
+    const pageSize: number = listReads()[0]!.limit;
+    const lastPage: number = Math.ceil(120 / pageSize);
+
+    expect(
+      listReads().map((read: ListArgs): number => {
+        return read.skip;
+      }),
+    ).toEqual([3999 * pageSize, (lastPage - 1) * pageSize]);
+    expect(viewerProps.page).toBe(lastPage);
+    expect(viewerProps.items.length).toBeGreaterThan(0);
+    expect(viewerProps.isLoading).toBe(false);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe(
+      String(lastPage),
+    );
+  });
+
+  /*
+   * A page far into the list takes the server longer than the page the reader
+   * went back to meanwhile: its rows used to land over the newer ones.
+   */
+  test("REGRESSION: a page the reader has left never paints the list", async () => {
+    const farPage: Deferred = defer();
+    getListMock.mockImplementation(async (args: unknown) => {
+      const listArgs: ListArgs = args as ListArgs;
+
+      if (listArgs.modelType !== MetricType) {
+        return { data: [], count: 0 };
+      }
+
+      if (listArgs.skip === listArgs.limit * 8) {
+        await farPage.promise;
+      }
+
+      return answerMetrics(listArgs, 10 * listArgs.limit);
+    });
+
+    await openAt("");
+    await act(async () => {
+      viewerProps.onPageChange(9);
+    });
+    await settle();
+    expect(viewerProps.isLoading).toBe(true);
+
+    await act(async () => {
+      viewerProps.onPageChange(2);
+    });
+    await settle();
+
+    const namesOnScreen: () => Array<string> = (): Array<string> => {
+      return viewerProps.items.map((item: { name: string }): string => {
+        return item.name;
+      });
+    };
+    const pageSize: number = listReads()[0]!.limit;
+    expect(viewerProps.isLoading).toBe(false);
+    expect(namesOnScreen()[0]).toBe(`metric.${pageSize}`);
+
+    await act(async () => {
+      farPage.resolve();
+    });
+    await settle();
+
+    expect(viewerProps.page).toBe(2);
+    expect(namesOnScreen()[0]).toBe(`metric.${pageSize}`);
+  });
 });
 
 describe("resolveMetricsServiceToken", () => {

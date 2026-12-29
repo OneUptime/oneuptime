@@ -281,7 +281,7 @@
       "Bei einem Ausfall",
       "Kommt keine Antwort oder eine Fehlerantwort, eröffnet OneUptime einen Vorfall (Kritischer Vorfall). Für eine Statusänderung müssen beide verbundenen Sonden übereinstimmen.",
       "Wer informiert wird",
-      "Die Bereitschaftsrichtlinie „Standard-Bereitschaftsrichtlinie“ alarmiert Ada Lovelace bei jedem neuen Vorfall und jeder neuen Warnung. Sie sind Eigentümer dieses Monitors und erhalten daher eine E-Mail, wenn sich sein Status ändert.",
+      "Die Bereitschaftsrichtlinie „Standard-Bereitschaftsrichtlinie“ alarmiert Ada Lovelace bei jedem neuen Vorfall und jeder neuen Warnung. Dieser Monitor gehört Ihnen, aber Überwachungsstatus geändert ist in Ihren Benachrichtigungseinstellungen ausgeschaltet, daher erhalten Sie bei Statusänderungen keine E-Mail.",
       "Getestet",
       "Ada Lovelace hat sie nach 14 Sekunden per E-Mail bestätigt.",
       "Nächste Schritte",
@@ -302,7 +302,7 @@
       "link: Zurück zur Einrichtung"
     ],
     "width": 784,
-    "height": 674
+    "height": 694
   },
   "paging-reach-you": {
     "text": [

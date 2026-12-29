@@ -213,6 +213,16 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Elk verzoek is een POST van de OneUptime-versie, en verder niets. Bovenaan **OneUptime-gezondheid** in het Admin Dashboard staat wanneer het laatste is verstuurd en wat de URL antwoordde.
 
+Als het project van de monitor [bij elk verzoek een geheim vereist](/docs/monitor/incoming-request-monitor#bij-elke-aanvraag-een-geheim-vereisen), of een andere dienst om een bearer-token vraagt, stel dan ook dat geheim in. Elk verzoek draagt het dan, als `Authorization: Bearer`, en geen ander adres krijgt het:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+Of bewaar het onder de sleutel `heartbeatSecret` in een eigen Secret, en noem die Secret in `selfMonitoring.existingSecret.name`. Zonder geheim, of met een verkeerd geheim, antwoordt zo'n project met `401`, en **OneUptime-gezondheid** meldt dat.
+
 Richt daarnaast een HTTP-monitor op `https://<host>/status/health`. Die antwoordt `200` zolang niets op **OneUptime-gezondheid** moet worden opgelost, en `503` zolang er wel iets is, of zolang OneUptime het niet kan zeggen. Hij vraagt niet om aanmelden, dus zegt hij niet meer dan `ok`, `degraded` of `unknown`. `/status/database`, `/status/global-cache` en `/status/analytics-database` antwoorden `200` zolang PostgreSQL, Valkey en ClickHouse dat doen.
 
 ## Problemen oplossen

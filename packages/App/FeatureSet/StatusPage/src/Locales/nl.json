@@ -287,6 +287,9 @@
       "select": "Selecteer gebeurtenistypen om op te abonneren",
       "selectDescription": "Selecteer alstublieft de gebeurtenistypen waarop u zich wilt abonneren."
     },
+    "report": {
+      "title": "Abonneren op het beschikbaarheidsrapport"
+    },
     "update": {
       "title": "Abonnement bijwerken",
       "description": "U kunt hier uw abonnementsvoorkeuren bijwerken of zich afmelden.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Voltooid in de afgelopen dag",
   "None is planned, and none took place in the last {{count}} days.": "Er is niets gepland, en er vond niets plaats in de afgelopen {{count}} dagen.",
   "None is planned, and none took place in the last {{count}} days._one": "Er is niets gepland, en er vond niets plaats in de afgelopen dag.",
+  "A summary of uptime and incidents, every hour.": "Een overzicht van beschikbaarheid en incidenten, elk uur.",
+  "A summary of uptime and incidents, every {{count}} hours.": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} uur.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} uur.",
+  "A summary of uptime and incidents, every day.": "Een overzicht van beschikbaarheid en incidenten, elke dag.",
+  "A summary of uptime and incidents, every {{count}} days.": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} dagen.",
+  "A summary of uptime and incidents, every {{count}} days._one": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} dagen.",
+  "A summary of uptime and incidents, every week.": "Een overzicht van beschikbaarheid en incidenten, elke week.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} weken.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} weken.",
+  "A summary of uptime and incidents, every month.": "Een overzicht van beschikbaarheid en incidenten, elke maand.",
+  "A summary of uptime and incidents, every {{count}} months.": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} maanden.",
+  "A summary of uptime and incidents, every {{count}} months._one": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} maanden.",
+  "A summary of uptime and incidents, every year.": "Een overzicht van beschikbaarheid en incidenten, elk jaar.",
+  "A summary of uptime and incidents, every {{count}} years.": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} jaar.",
+  "A summary of uptime and incidents, every {{count}} years._one": "Een overzicht van beschikbaarheid en incidenten, elke {{count}} jaar.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "Het volgende rapport wordt op {{date}} verstuurd en gaat over {{startDate}} tot en met {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "Het volgende rapport wordt op {{date}} verstuurd en gaat over {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "Je hebt geen toegang tot deze statuspagina. Meld je aan om hem te bekijken.",
     "sessionExpired": "Sessie verlopen. Meld je opnieuw aan.",

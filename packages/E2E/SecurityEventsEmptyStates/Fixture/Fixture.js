@@ -58,6 +58,14 @@
  *   ?cloudaudit= off (default) | on | found | check-failed: Your OneUptime
  *            data's Cloud audit logs (CLOUD_AUDIT_*): on and not read yet,
  *            read with security events found, or its last read failed.
+ *   ?aws=    key (default) | server | no-identity: what an AWS Security Hub
+ *            connection may sign in with (#14913), which its form asks (GET
+ *            /security-event-connection/aws-role-setup). key: an access key
+ *            alone, as on OneUptime Cloud. server: the server's own AWS
+ *            identity too, which the server's operator allowed. no-identity:
+ *            that, on a server that has no AWS identity. Its test of a role
+ *            (POST /security-event-connection/test) says that the role's
+ *            trust policy let OneUptime in to nothing.
  *
  * Your logs' Open cases from and the Cloud audit logs switch save through
  * ModelAPI.updateById (and create, for a kind turned on the first time):
@@ -136,6 +144,10 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import {
+  AWS_SECURITY_HUB_ROLE_SETUP_ROUTE,
+  EXAMPLE_AWS_ACCOUNT,
+} from "Common/Types/SecurityEvent/Connectors/AwsSecurityHubRoleSetup";
+import {
   AUTOMATIC_TRUSTED_PROXIES_PATH,
   automaticTrustedProxiesToJSON,
   NO_AUTOMATIC_TRUSTED_PROXIES,
@@ -157,6 +169,7 @@ import UserUtil from "Common/UI/Utils/User";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import { createConnectionsFixture } from "../../SecurityOperations/Fixture/ConnectionsFixture.js";
 import { createTelemetryMentionsFixture } from "../../SecurityOperations/Fixture/TelemetryMentionsFixture.js";
+import { SECURITY_EVENT_CONNECTION_TEST_ROUTE } from "../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionDiagnosticsUtil";
 import {
   ingestionBudgetStatus,
   isIngestionBudgetRead,
@@ -234,6 +247,22 @@ const cloudAudit = ["on", "found", "check-failed"].includes(
 )
   ? params.get("cloudaudit")
   : "off";
+/*
+ * ?aws=server: connections may sign in to AWS as this server, which runs as
+ * a role of account 210987654321; no-identity: they may, and it is no one in
+ * AWS. The external id is the project's own either way.
+ */
+const aws = ["server", "no-identity"].includes(params.get("aws"))
+  ? params.get("aws")
+  : "key";
+const AWS_EXTERNAL_ID = "oneuptime-4f1c8e2ab7d94c06a35e9d1f7b60c284";
+const AWS_ROLE_SETUP = {
+  isServerIdentityAllowed: aws !== "key",
+  externalId: AWS_EXTERNAL_ID,
+  ...(aws === "server"
+    ? { trustedPrincipalArn: "arn:aws:iam::210987654321:root" }
+    : {}),
+};
 // ?save=fail: the server refuses every update, with its reason.
 const isSaveRefused = params.get("save") === "fail";
 const SAVE_REFUSED_MESSAGE =
@@ -567,6 +596,7 @@ const fixture = {
   logs,
   cloud,
   cloudAudit,
+  aws,
   listRequests: [],
   countRequests: [],
   itemRequests: [],
@@ -1041,6 +1071,71 @@ AnalyticsModelAPI.aggregate = async (options) => {
   return { data: [] };
 };
 
+/*
+ * A test of an AWS connection whose role does not let it in, in the server's
+ * words (rust/crates/ou-domain-platform/src/security_connections/aws_sign_in.rs):
+ * the step that failed, and what to change there.
+ */
+function awsRoleRefusedReport(config) {
+  const isTheServer = config.authMethod === "server-identity";
+  const refused = isTheServer
+    ? "AWS did not let OneUptime sign in to the role."
+    : `AWS did not let the access key sign in to the role: User: arn:aws:iam::${EXAMPLE_AWS_ACCOUNT}:user/oneuptime is not authorized to perform: sts:AssumeRole on resource: ${config.roleArn}`;
+  const remediation = isTheServer
+    ? `Check that the role exists and that its trust policy trusts this OneUptime with your project's external ID, ${AWS_EXTERNAL_ID}: the connection's form shows the policy to copy. The AWS identity this server runs as also has to be allowed sts:AssumeRole on the role.`
+    : `Check that the role exists and that its trust policy trusts the AWS account of the access key. If the policy asks for an external ID, it has to be ${AWS_EXTERNAL_ID}. The access key's own user also has to be allowed sts:AssumeRole on the role.`;
+  return {
+    provider: "aws-security-hub",
+    status: "fail",
+    startedAt: NOW.toISOString(),
+    completedAt: NOW.toISOString(),
+    durationMs: 412,
+    summary:
+      "1 check failed: Sign in to the IAM role. Follow the remediation under each failed check.",
+    checks: [
+      {
+        key: "configuration",
+        name: "Configuration",
+        status: "pass",
+        durationMs: 0,
+        message:
+          "The AWS Security Hub configuration and credentials are present and well formed.",
+      },
+      {
+        key: "authentication",
+        name: "Authenticate with AWS",
+        status: "pass",
+        durationMs: 188,
+        message: isTheServer
+          ? "AWS accepted this server's own AWS identity."
+          : "AWS accepted the access key.",
+      },
+      {
+        key: "role-sign-in",
+        name: "Sign in to the IAM role",
+        status: "fail",
+        durationMs: 224,
+        message: refused,
+        remediation,
+      },
+      {
+        key: "read-permission",
+        name: "Read findings",
+        status: "skip",
+        durationMs: 0,
+        message: "Skipped because the role was not signed in to.",
+      },
+      {
+        key: "detections-available",
+        name: "Findings available to import",
+        status: "skip",
+        durationMs: 0,
+        message: "Skipped because the role was not signed in to.",
+      },
+    ],
+  };
+}
+
 async function handleApi(method, options) {
   const url = options.url.toString();
   fixture.apiRequests.push({ method, url, body: serialize(options.data) });
@@ -1103,6 +1198,24 @@ async function handleApi(method, options) {
     return answer.status === 200
       ? new HTTPResponse(200, answer.body, {})
       : new HTTPErrorResponse(answer.status, answer.body, {});
+  }
+
+  // What an AWS Security Hub connection may sign in with (#14913, ?aws=).
+  if (
+    method === "GET" &&
+    parsed.pathname.endsWith(AWS_SECURITY_HUB_ROLE_SETUP_ROUTE)
+  ) {
+    return new HTTPResponse(200, AWS_ROLE_SETUP, {});
+  }
+
+  // The form's test of an AWS connection's settings with a role.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith(SECURITY_EVENT_CONNECTION_TEST_ROUTE) &&
+    options.data?.provider === "aws-security-hub" &&
+    options.data?.config?.roleArn
+  ) {
+    return new HTTPResponse(200, awsRoleRefusedReport(options.data.config), {});
   }
 
   /*

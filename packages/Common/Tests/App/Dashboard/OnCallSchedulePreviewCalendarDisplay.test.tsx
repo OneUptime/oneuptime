@@ -106,7 +106,9 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
           {(props.events || []).map((event: any, index: number) => {
             return (
               <li key={index} data-testid="calendar-event">
-                {event.title}
+                {props.renderEventContent
+                  ? props.renderEventContent(event)
+                  : event.title}
               </li>
             );
           })}
@@ -1028,8 +1030,7 @@ describe("The grid is given the real start and end of the shifts at the week's e
     );
     const overrideEvent: CalendarEvent = events[overrideIndex]!;
 
-    expect(overrideEvent.title).toContain(USER_NAMES[USER_C_ID]);
-    expect(overrideEvent.title).toContain(`covering ${USER_NAMES[USER_A_ID]}`);
+    expect(overrideEvent.title).toBe(USER_NAMES[USER_C_ID]);
     expect(onGridMinute(overrideEvent.start)).toBe("2026-09-22 12:00");
     expect(onGridMinute(overrideEvent.end)).toBe("2026-09-22 17:02");
 
@@ -1052,11 +1053,9 @@ describe("The grid is given the real start and end of the shifts at the week's e
       .map((node: HTMLElement): string => {
         return node.textContent || "";
       });
-    expect(
-      titles.some((title: string): boolean => {
-        return title.includes(`covering ${USER_NAMES[USER_A_ID]}`);
-      }),
-    ).toBe(true);
+    expect(titles).toContain(
+      `⇄ ${USER_NAMES[USER_C_ID]} for ${USER_NAMES[USER_A_ID]}`,
+    );
   });
 });
 

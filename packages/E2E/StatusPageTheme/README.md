@@ -20,7 +20,10 @@ own, `none` for a failed lookup), `private=1` (a page only signed-in readers see
 three), `notMonitored=1` (resources nothing checks, drawn as Not monitored: a group of
 their own, "Legacy", and the grid's API cell in Asia Pacific), `logo=none` (a page with
 no logo, named in its header), `allOperational=1` (every resource operational and no
-incident, maintenance event or announcement under way: the page most visitors see) and
+incident, maintenance event or announcement under way: the page most visitors see),
+`reports=1` (a page that emails an uptime report every month; `reports=off`, one that
+starts new subscribers without it), `choices=1` (its subscribers pick their resources
+and event types) and
 `lang` (the page's default language: its HTML is sent
 in it, with the `<html lang dir>` the page servers write, and the app shows it to a
 visitor who never chose another - `lang=ar` is an Arabic page, right to left). The server's `/hold` and `/release` hold Tailwind and the
@@ -73,11 +76,31 @@ its card and each row's value stays whole at the start of the line, on a solid g
 ruled off on its cells' side, left to right and right to left. The dark theme draws it
 with nothing white. Its screenshots are `grid-*.png`.
 
+`StatusPageDayBars.spec.ts` reads the 90-day strips off the painted page, pixel by pixel,
+in a Chromium started at the screen's own scale (90% to 300%; Playwright's
+`deviceScaleFactor` rounds to CSS pixels, as no real screen does) while its window goes
+from 1280 pixels wide to 390: every bar and every gap is the same whole number of the
+screen's pixels, with none blurred, the names over the bars and the dates under them
+start and end with them, and what is left over is shared by both ends (#14992). The
+strip is laid out once, from its first frame, and again when the page is zoomed; each
+bar still answers the pointer, a tap and the arrow keys; it runs left to right on a
+Persian page; and a browser without CSS `round()` draws a row that fills its card.
+
 `StatusPageName.spec.ts` opens the page with `logo=none`, as a page made by Create
 Status Page or the guided setup is: its header names it where the logo would be, a
 link to its Overview beside the header's links, at 390 and 1280 pixels, light and
 dark, in English and Arabic, and the browser tab is named after the page on every page
 of it, never OneUptime (#7467). Its screenshots are `name-*.png`.
+
+`StatusPageReportChoice.spec.ts` opens Subscribe by Email, and Update Subscription as a
+subscriber's emails link to it, on a page that emails a report every month (`reports=1`),
+in English, German and Persian, light and dark, at 390 and 1280 pixels: the report is a
+checkbox in sight, not in the folded Preferences, whose description says how often one is
+sent, when the next one is and what it covers. A new subscriber who leaves it out still
+subscribes to everything else; on a page that starts new subscribers without it
+(`reports=off`) it is off until they turn it on, here from the keyboard; a subscriber
+stops the report alone; and a page that sends none offers none (#12474). Its screenshots
+are `report-*.png`.
 
 This checks real browser rendering and the app's theme handling; the API, the
 database and the deployed app's routing are outside this fixture.

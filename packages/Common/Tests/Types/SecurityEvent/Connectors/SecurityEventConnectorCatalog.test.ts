@@ -1,13 +1,24 @@
 import IconProp from "../../../../Types/Icon/IconProp";
 import {
+  AWS_REGION_KEY,
+  AWS_ROLE_ARN_KEY,
+  AWS_SIGN_IN_AS_SERVER,
+  AWS_SIGN_IN_METHOD_KEY,
+  AWS_SIGN_IN_WITH_ACCESS_KEY,
   ConnectorField,
+  ConnectorFieldOption,
+  ConnectorSettingChoice,
   ENTRA_BACKGROUND_SIGN_INS_KEY,
   MICROSOFT_365_AUDIT_KEY,
   SecurityEventConnectorCatalog,
   SecurityEventConnectorCategories,
   SecurityEventConnectorDefinition,
+  SecurityEventConnectorField,
+  getAskedConnectorSecrets,
   getSecurityEventConnectorDefinition,
   getSecurityEventConnectorTitle,
+  isConnectorFieldAsked,
+  isConnectorSettingChosen,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import { VideoCallProviderCatalog } from "../../../../Types/VideoCall/VideoCallProviderCatalog";
 import SecurityEventConnectorProvider, {
@@ -351,6 +362,56 @@ describe.each(DEFINITION_CASES)(
       }
     });
 
+    /*
+     * A setting kept to a choice of another one (showWhen), or folded with
+     * it (isAdvancedWhen), names the other by its key and its choices by
+     * their values: a typo would hide the setting from everybody, and the
+     * server would go on asking for it.
+     */
+    test("a setting that goes with a choice names one that is there and has a default", () => {
+      for (const field of [
+        ...definition.configFields,
+        ...definition.secretFields,
+      ]) {
+        for (const choice of [field.showWhen, field.isAdvancedWhen]) {
+          if (!choice) {
+            continue;
+          }
+
+          const chosen: ConnectorField | undefined =
+            definition.configFields.find(
+              (candidate: ConnectorField): boolean => {
+                return candidate.key === choice.key;
+              },
+            );
+          const values: Array<string> = (chosen?.options || []).map(
+            (option: ConnectorFieldOption): string => {
+              return option.value;
+            },
+          );
+
+          expect(choice.key).not.toBe(field.key);
+          expect(choice.values.length).toBeGreaterThan(0);
+          // Every choice of all of them would be no choice.
+          expect(choice.values.length).toBeLessThan(values.length);
+          expect(values).toEqual(expect.arrayContaining(choice.values));
+          expect(values).toContain(chosen?.defaultValue);
+        }
+      }
+    });
+
+    test("a list says what each of its choices means, or what none does", () => {
+      for (const field of allFields(definition)) {
+        const described: Array<ConnectorFieldOption> = (
+          field.options || []
+        ).filter((option: ConnectorFieldOption): boolean => {
+          return Boolean(option.description?.trim());
+        });
+
+        expect([0, field.options?.length || 0]).toContain(described.length);
+      }
+    });
+
     test("default values match their field type", () => {
       for (const field of allFields(definition)) {
         if (field.defaultValue === undefined) {
@@ -389,6 +450,138 @@ describe.each(DEFINITION_CASES)(
     });
   },
 );
+
+/*
+ * How a connection to AWS signs in (#14913): with an access key, as every one
+ * did before there was the choice, or as the server OneUptime runs on. The
+ * server holds the same entry (ou-security-connectors' catalog.rs, whose test
+ * reads this file).
+ */
+describe("AWS Security Hub's ways to sign in", () => {
+  const aws: SecurityEventConnectorDefinition =
+    getSecurityEventConnectorDefinition(
+      SecurityEventConnectorProvider.AwsSecurityHub,
+    )!;
+
+  function keysAsked(
+    fields: Array<SecurityEventConnectorField>,
+    config: Record<string, unknown> | null | undefined,
+  ): Array<string> {
+    return fields
+      .filter((field: SecurityEventConnectorField): boolean => {
+        return isConnectorFieldAsked({ definition: aws, field, config });
+      })
+      .map((field: SecurityEventConnectorField): string => {
+        return field.key;
+      });
+  }
+
+  test("the names the form reads them by are the catalog's own", () => {
+    const method: ConnectorField | undefined = aws.configFields.find(
+      (field: ConnectorField): boolean => {
+        return field.key === AWS_SIGN_IN_METHOD_KEY;
+      },
+    );
+
+    expect(
+      method?.options?.map((option: ConnectorFieldOption): string => {
+        return option.value;
+      }),
+    ).toEqual([AWS_SIGN_IN_WITH_ACCESS_KEY, AWS_SIGN_IN_AS_SERVER]);
+    expect(method?.defaultValue).toBe(AWS_SIGN_IN_WITH_ACCESS_KEY);
+    // Terraform's and the API's connections from before it do not say.
+    expect(method?.required).toBe(false);
+    expect(
+      aws.configFields.map((field: ConnectorField): string => {
+        return field.key;
+      }),
+    ).toEqual([
+      AWS_REGION_KEY,
+      AWS_SIGN_IN_METHOD_KEY,
+      "accessKeyId",
+      AWS_ROLE_ARN_KEY,
+    ]);
+  });
+
+  test("a connection that does not say signs in with an access key", () => {
+    for (const config of [
+      undefined,
+      null,
+      {},
+      { region: "us-east-1", accessKeyId: "AKIASYNTHETIC0000002" },
+      { authMethod: null },
+      { authMethod: " " },
+      { authMethod: "access-key" },
+    ]) {
+      expect(keysAsked(aws.configFields, config)).toEqual([
+        "region",
+        "authMethod",
+        "accessKeyId",
+        "roleArn",
+      ]);
+      expect(keysAsked(aws.secretFields, config)).toEqual([
+        "secretAccessKey",
+        "sessionToken",
+      ]);
+      expect(
+        getAskedConnectorSecrets({ definition: aws, config }),
+      ).toHaveLength(2);
+    }
+  });
+
+  test("one that signs in as the server has no key, and can have a role", () => {
+    const config: Record<string, unknown> = {
+      region: "us-east-1",
+      authMethod: "server-identity",
+    };
+
+    expect(keysAsked(aws.configFields, config)).toEqual([
+      "region",
+      "authMethod",
+      "roleArn",
+    ]);
+    expect(getAskedConnectorSecrets({ definition: aws, config })).toEqual([]);
+  });
+
+  test("a choice is made by what the settings say, else by its default", () => {
+    const withAKey: ConnectorSettingChoice = {
+      key: "authMethod",
+      values: ["access-key"],
+    };
+    const isChosen: (
+      choice: ConnectorSettingChoice,
+      config: Record<string, unknown> | undefined,
+    ) => boolean = (
+      choice: ConnectorSettingChoice,
+      config: Record<string, unknown> | undefined,
+    ): boolean => {
+      return isConnectorSettingChosen({ definition: aws, choice, config });
+    };
+
+    expect(isChosen(withAKey, undefined)).toBe(true);
+    expect(isChosen(withAKey, { authMethod: "server-identity" })).toBe(false);
+    // Of a setting without a default, nothing is chosen until it is said.
+    const inARegion: ConnectorSettingChoice = {
+      key: "region",
+      values: ["us-east-1"],
+    };
+    expect(isChosen(inARegion, {})).toBe(false);
+    expect(isChosen(inARegion, { region: "us-east-1" })).toBe(true);
+    expect(isChosen({ key: "nowhere", values: ["x"] }, {})).toBe(false);
+  });
+
+  test("every other product's settings are asked whatever is chosen", () => {
+    for (const definition of SecurityEventConnectorCatalog) {
+      if (definition === aws) {
+        continue;
+      }
+
+      expect(
+        getAskedConnectorSecrets({ definition, config: undefined }),
+      ).toEqual(definition.secretFields);
+    }
+  });
+});
 
 describe("getSecurityEventConnectorDefinition", () => {
   test("finds a definition by provider value", () => {

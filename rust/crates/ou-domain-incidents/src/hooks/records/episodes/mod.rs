@@ -128,6 +128,7 @@ impl EpisodeNames {
             state_table: self.state_table,
             kind: self.kind,
             updates_resolved_at: true,
+            says_who_acknowledged: true,
         }
     }
 }

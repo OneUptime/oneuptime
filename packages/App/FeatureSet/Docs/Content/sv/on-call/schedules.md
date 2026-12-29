@@ -102,7 +102,7 @@ Medan personen är borta:
 - Vart och ett av personens pass går till nästa person i lagret som inte är borta, i varje schema som hen ingår i. Ingen annans pass flyttas, och personens pass är hens igen så snart hen är tillbaka.
 - Om alla i ett lager är borta har lagret ingen i jour, och lagren under tar över. Lagret visar **Alla i det här lagret är borta just nu**.
 - Eskaleringsregler som larmar personen direkt eller via ett team hoppar över hen. Policyns körning visar att hen är borta, och till när.
-- Personens rad i lagret visar när hen är tillbaka, och det slutliga schemat och **Tidslinje för jourscheman** visar vem som har vart och ett av hens pass.
+- Personens rad i lagret visar när hen är tillbaka, och det slutliga schemat och **Tidslinje för jourscheman** visar vem som har vart och ett av hens pass. I det slutliga schemats kalender är vart och ett av de passen märkt **⇄** och nämner båda personerna: vem som har jour och vems pass det är.
 
 Väljer du i stället någon under **Vem täcker upp?** får den personen alla hens larm, från varje schema och varje policy, i stället för att rotationen tar hens pass.
 

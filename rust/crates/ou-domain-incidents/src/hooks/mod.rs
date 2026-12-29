@@ -20,6 +20,7 @@ mod incident_templates;
 mod incidents;
 mod lifecycle;
 mod monitor_holds;
+mod moved_by;
 mod moved_together;
 mod oncall;
 mod paged_records;
@@ -67,6 +68,7 @@ pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 #[cfg(test)]
 pub(crate) use lifecycle::TimelineStateLock;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
+pub(crate) use moved_by::MovedBy;
 pub(crate) use oncall::open_policy_time_log_if_needed;
 pub(crate) use oncall::waiting_message;
 pub use oncall::{

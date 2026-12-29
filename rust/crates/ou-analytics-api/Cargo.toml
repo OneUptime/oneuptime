@@ -20,7 +20,7 @@ futures.workspace = true
 hex.workspace = true
 http.workspace = true
 md-5.workspace = true
-ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-ai = { version = "19.0.0", path = "../ou-ai" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
@@ -29,7 +29,7 @@ ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
-ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true

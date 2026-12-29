@@ -65,7 +65,7 @@ Abra **Alertas** no menu **Produtos** da barra superior. A lista de alertas fica
 
 **Alertas** e **Episódios** ficam abertas; **IA**, **Espaço de trabalho**, **Regras**, **Configurações** e **Desenvolvedores** começam recolhidas, e uma seção se abre sozinha quando você está em uma de suas páginas. A configuração dos alertas fica aqui, não em **Configurações do projeto**.
 
-A lista mostra **Número do alerta**, **Título**, **Estado**, **Gravidade**, **Recursos afetados** (infraestrutura ou serviços vinculados, ou o monitor do alerta se nenhum estiver vinculado), **Criado**, **Resolvido** (quando foi resolvido; a coluna fica oculta até você ativá-la em **Colunas**, no menu **⋯** da lista), **Duração**, **Episódio**, **Rótulos** e **Proprietários**. Selecione alertas para agir em vários de uma vez: **Confirmar**, **Resolver**, **Alterar estado**, **Alterar gravidade**, **Atribuir a mim**, **Adicionar proprietário**, **Remover proprietário**, **Adicionar rótulos**, **Remover rótulos**, **Vincular a incidente**, **Declarar incidente** ou excluí-los.
+A lista mostra **Número do alerta**, **Título**, **Estado**, **Gravidade**, **Confirmado por** (quem confirmou, com o horário ao passar o ponteiro), **Recursos afetados** (infraestrutura ou serviços vinculados, ou o monitor do alerta se nenhum estiver vinculado), **Criado**, **Resolvido** (quando foi resolvido; a coluna fica oculta até você ativá-la em **Colunas**, no menu **⋯** da lista), **Duração**, **Episódio**, **Rótulos** e **Proprietários**. Selecione alertas para agir em vários de uma vez: **Confirmar**, **Resolver**, **Alterar estado**, **Alterar gravidade**, **Atribuir a mim**, **Adicionar proprietário**, **Remover proprietário**, **Adicionar rótulos**, **Remover rótulos**, **Vincular a incidente**, **Declarar incidente** ou excluí-los.
 
 O menu **⋯** no fim da linha de cada alerta faz o mesmo só para esse alerta: **Confirmar** e **Resolver** enquanto o alerta puder dar esse passo, **Alterar estado**, **Alterar gravidade**, **Atribuir a mim** até você ser o proprietário e **Adicionar proprietário** para passá-lo a outra pessoa.
 
@@ -125,7 +125,7 @@ Abra o alerta. O cabeçalho mostra seu estado, sua gravidade, quanto tempo já d
 
 - **Confirmar** indica que alguém está cuidando dele. Impede que as políticas de plantão do alerta acionem o próximo nível.
 - **Resolver** o encerra. O alerta sai de **Alertas ativos** e seus lembretes param.
-- **Alterar estado para**, no menu **⋯** ao lado, leva-o a um estado seu, como "Investigando".
+- **Marcar como {{state}}** leva-o a um estado seu, como "Investigando". É o botão principal quando esse estado é o próximo da sua ordem; a seta do botão principal lista os outros estados.
 - **Declarar incidente** abre um novo incidente pré-preenchido a partir do alerta, quando o problema se revela algo que afeta os usuários. Veja [Alertas vinculados](/docs/incidents/linked-alerts).
 
 Mudar para outro estado pede uma confirmação, com uma nota privada opcional recolhida em **Adicionar uma nota privada**. Resolvê-lo pelo cabeçalho também recolhe **Adicionar a causa raiz**: por que aconteceu, que passa a ser a causa raiz do alerta e aquilo com que a investigação da OneUptime AI é comparada. O que cada estado faz está em [Estados e severidades de alertas](/docs/alerts/states-and-severities).

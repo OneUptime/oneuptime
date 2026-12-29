@@ -41,10 +41,20 @@ export interface ItemRange {
   isEmpty: boolean;
 }
 
-export interface ItemRangeInput {
+/**
+ * The page a list is on, and what the list says of its length.
+ */
+export interface ListPage {
   currentPageNumber: number;
   itemsOnPage: number;
+  /*
+   * The rows the list has. A count that stopped at a cap (`isCountCapped`,
+   * ListCount.ts) and one that comes with `hasMore` are lower bounds.
+   */
   totalItemsCount: number;
+  // Only whether more rows follow the page: nobody counted them.
+  hasMore?: boolean | undefined;
+  isCountCapped?: boolean | undefined;
   /*
    * Rows this page actually rendered, when the caller knows. Analytics list
    * endpoints over-fetch one probe row to derive `hasMore` and count it in
@@ -70,6 +80,82 @@ export default class PaginationUtil {
     );
 
     return Math.max(Math.ceil(safeTotalItemsCount / safeItemsOnPage), 1);
+  }
+
+  /**
+   * How many pages a list has, or undefined while nobody has counted that
+   * far. A list that only says whether more rows follow ends on the page none
+   * follow. A later page with no rows says nothing: it may lie anywhere past
+   * the end, or not have been read yet.
+   */
+  public static getPageCount(list: ListPage): number | undefined {
+    if (list.isCountCapped || list.hasMore) {
+      return undefined;
+    }
+
+    const isCounted: boolean = list.hasMore === undefined;
+    const saysNothing: boolean =
+      list.currentPageNumber > 1 &&
+      (isCounted
+        ? list.totalItemsCount <= 0
+        : PaginationUtil.getItemRange(list).isEmpty);
+
+    if (saysNothing) {
+      return undefined;
+    }
+
+    return isCounted
+      ? PaginationUtil.getTotalPageCount(list.totalItemsCount, list.itemsOnPage)
+      : list.currentPageNumber;
+  }
+
+  /**
+   * How many whole pages a capped count holds: the list has more than that.
+   */
+  public static getCountedPageCount(list: {
+    totalItemsCount: number;
+    itemsOnPage: number;
+  }): number {
+    return Math.floor(
+      Math.max(Math.floor(list.totalItemsCount) || 0, 0) /
+        Math.max(Math.floor(list.itemsOnPage) || 0, 1),
+    );
+  }
+
+  /**
+   * The highest page number worth asking a list of unknown length for: past
+   * it, the rows to skip are no longer a whole number a request can carry.
+   */
+  public static getMaxPageNumber(itemsOnPage: number): number {
+    return Math.floor(
+      Number.MAX_SAFE_INTEGER / Math.max(Math.floor(itemsOnPage) || 0, 1),
+    );
+  }
+
+  /**
+   * The page to read in place of an empty one, or undefined when there is
+   * none: the first page is where an empty list is read. A page past the end
+   * comes back empty and with the list's count, which says where it ends. The
+   * step is always back, whatever the count says, so it cannot repeat.
+   */
+  public static getPageBeforeEmptyPage(input: {
+    currentPageNumber: number;
+    itemsOnPage: number;
+    // The rows the page came back with, and the rows the list has.
+    itemsOnCurrentPage: number;
+    totalItemsCount: number;
+  }): number | undefined {
+    if (input.itemsOnCurrentPage > 0 || input.currentPageNumber <= 1) {
+      return undefined;
+    }
+
+    return Math.min(
+      PaginationUtil.getTotalPageCount(
+        input.totalItemsCount,
+        input.itemsOnPage,
+      ),
+      input.currentPageNumber - 1,
+    );
   }
 
   /**
@@ -187,11 +273,45 @@ export default class PaginationUtil {
   }
 
   /**
+   * The page numbers of a list whose end nobody has counted: those a counted
+   * list draws, less its last number, which would claim an end. Only pages
+   * known to exist are drawn; the gap after them stands for the rest, while
+   * there is one.
+   */
+  public static getOpenEndedPageWindow(
+    list: ListPage,
+    maxVisiblePages: number = DefaultMaxVisiblePages,
+  ): Array<PageWindowItem> {
+    /*
+     * The next page, while more rows follow this one. A capped list has more
+     * rows than it counted, so the page its next row is on exists too.
+     */
+    const lastKnownPageNumber: number = Math.max(
+      list.currentPageNumber + (list.hasMore ? 1 : 0),
+      list.isCountCapped ? PaginationUtil.getCountedPageCount(list) + 1 : 1,
+    );
+
+    return PaginationUtil.getPageWindow(
+      list.currentPageNumber,
+      Number.MAX_SAFE_INTEGER,
+      maxVisiblePages,
+    )
+      .slice(0, -1)
+      .filter((item: PageWindowItem): boolean => {
+        if (item === "ellipsis-end") {
+          return Boolean(list.hasMore || list.isCountCapped);
+        }
+
+        return typeof item !== "number" || item <= lastKnownPageNumber;
+      });
+  }
+
+  /**
    * The "Showing 21-30 of 240" range. `itemsOnCurrentPage`, when given, caps
    * the range at rows the page really rendered, which is what keeps a short
    * final page (and the analytics probe row) from being over-reported.
    */
-  public static getItemRange(input: ItemRangeInput): ItemRange {
+  public static getItemRange(input: ListPage): ItemRange {
     const itemsOnPage: number = Math.max(Math.floor(input.itemsOnPage) || 0, 1);
     const totalItemsCount: number = Math.max(
       Math.floor(input.totalItemsCount) || 0,
@@ -205,11 +325,19 @@ export default class PaginationUtil {
     const alreadySeenCount: number = itemsOnPage * (currentPageNumber - 1);
     const firstItemNumber: number = alreadySeenCount + 1;
 
-    // What the count proves is left after the pages already paged past.
-    const provenOnPage: number = Math.max(
-      totalItemsCount - alreadySeenCount,
-      0,
-    );
+    /*
+     * What the count proves is left after the pages already paged past. The
+     * bound that comes with `hasMore` proves nothing the page's own rows do
+     * not, and while the page a reader jumped to loads, it is still that of
+     * the page they left.
+     */
+    const isProvenByRows: boolean =
+      input.hasMore !== undefined &&
+      !input.isCountCapped &&
+      input.itemsOnCurrentPage !== undefined;
+    const provenOnPage: number = isProvenByRows
+      ? Number.POSITIVE_INFINITY
+      : Math.max(totalItemsCount - alreadySeenCount, 0);
 
     /*
      * A page can hold no more than its page size, no more than the count

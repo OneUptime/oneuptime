@@ -3003,6 +3003,45 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
     assert_eq!(sm["heartbeat"]["lastAnswered"], false);
     assert!(!sm.to_string().contains("very-secret-token"));
 
+    // Whoever watches requires a secret (#16330): what to set, by its name only.
+    cache
+        .set(
+            ou_admin::health_findings::SELF_HEARTBEAT_CACHE_KEY,
+            r#"{"at":"2026-12-04T12:00:30Z","statusCode":401,"error":null}"#.to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+    let (_, _, refused) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let refused = refused["findings"]
+        .as_array()
+        .and_then(|found| found.iter().find(|f| f["id"] == "self-heartbeat-not-taken"))
+        .ok_or("no finding of a heartbeat refused with 401")?;
+    let sentence = refused["sentence"].as_str().unwrap_or_default();
+    assert!(
+        sentence.starts_with("The heartbeat URL refused the heartbeat with 401 at"),
+        "{sentence}"
+    );
+    let fix = refused["fixSentence"].as_str().unwrap_or_default();
+    assert!(fix.contains("SELF_HEARTBEAT_SECRET"), "{fix}");
+    // Monitor This OneUptime shows what it was answered.
+    let (_, _, sm) = send(
+        &router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(sm["heartbeat"]["lastAnswered"], false);
+    assert_eq!(sm["heartbeat"]["lastStatusCode"], 401);
+
     // 4. Record successful 200 attempt -> lastAnswered flips true and warning clears.
     cache
         .set(

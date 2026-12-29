@@ -8,8 +8,12 @@
 //! Another has a line that does not end where the next one starts (#20582): the start of that one
 //! was corrected, or a line between the two deleted, before the end went with it. The time it was
 //! in each state is wrong then, and the job looks for these, too.
+//!
+//! And an incident, an alert or an episode may not say who acknowledged it (#21627), as none did
+//! before the release that keeps it on the record. The job runs as a server starts, so they all
+//! have it soon after the upgrade.
 
-use super::records::{put_ends_right, TimelineSpec, TIMELINES};
+use super::records::{put_acknowledgements_right, put_ends_right, TimelineSpec, TIMELINES};
 use super::state_on_update::StateWrittenByUpdate;
 use super::{millis_text, table};
 use chrono::{DateTime, Utc};
@@ -96,6 +100,7 @@ impl Repairs {
 /// Puts each of these records in the state its timeline says, or writes the line that is missing,
 /// and has each line of its timeline end where the next one starts, with all that follows on it.
 /// Answers how many it put right. One that fails is logged, the rest go on, and the run fails.
+/// Beside that, each record says from then on who acknowledged it.
 pub(crate) async fn put_states_right(
     service: &PgService,
     pool: &PgPool,
@@ -106,11 +111,12 @@ pub(crate) async fn put_states_right(
         let record_table = timeline.parent_table;
         let mut after = None;
         while !deadline.has_passed() {
-            let records = next_records(pool, record_table, after).await?;
-            let Some(last) = records.last().copied() else {
+            let of_projects = next_records(pool, record_table, after).await?;
+            let Some((last, _)) = of_projects.last().copied() else {
                 break;
             };
             after = Some(last);
+            let records: Vec<Uuid> = of_projects.iter().map(|(record, _)| *record).collect();
             for apart in apart_among(pool, record_table, state, &records).await? {
                 let record_id = apart.record_id;
                 let came = put_one_right(service, state, apart).await;
@@ -123,6 +129,15 @@ pub(crate) async fn put_states_right(
                 let came = put_ends_right(service, timeline, record_id).await;
                 repairs.count(record_table, record_id, "when a state ended", came);
             }
+            let written = put_acknowledgements_right(pool, timeline, &of_projects).await;
+            let written = written.map_err(failed)?;
+            if written > 0 {
+                tracing::info!(
+                    table = record_table,
+                    records = written,
+                    "wrote on records who acknowledged them, as their timelines say"
+                );
+            }
         }
     }
     let Repairs { put_right, left } = repairs;
@@ -134,13 +149,14 @@ pub(crate) async fn put_states_right(
     Ok(put_right)
 }
 
+/// The next records of a table, each with its project.
 async fn next_records(
     pool: &PgPool,
     record_table: &str,
     after: Option<Uuid>,
-) -> Result<Vec<Uuid>, HandlerError> {
-    sqlx::query_scalar(AssertSqlSafe(format!(
-        r#"SELECT "_id" FROM "{record_table}"
+) -> Result<Vec<(Uuid, Uuid)>, HandlerError> {
+    sqlx::query_as(AssertSqlSafe(format!(
+        r#"SELECT "_id", "projectId" FROM "{record_table}"
            WHERE "deletedAt" IS NULL AND ($1::uuid IS NULL OR "_id" > $1)
            ORDER BY "_id"
            LIMIT $2"#

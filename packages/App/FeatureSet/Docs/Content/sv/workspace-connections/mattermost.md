@@ -110,6 +110,8 @@ En kanal som en regel skapar får namn efter sin post: incident INC-42 får `inc
 
 En kanal som en regel skapar för en incident, ett larm, en episod eller en underhållshändelse säger i sin kanalrubrik hur posten ligger till, så som en Slack-kanal säger det i sitt ämne: se [Kanalämnen](/docs/workspace-connections/slack#kanalämnen). Mattermost noterar varje ändring av kanalrubriken i kanalen. Om du vill lämna kanalrubriken åt människor slår du av **Håll kanalrubriken uppdaterad** under **Fler fält** i regelns steg **Mål**.
 
+Meddelandet som annonserar en post har med hela dess beskrivning. För att hålla långa beskrivningar utanför en kanal väljer du **De första raderna** eller **Ingen beskrivning** under **Beskrivning i meddelanden** i regeln: se [Beskrivningar i meddelanden](/docs/workspace-connections/slack#beskrivningar-i-meddelanden).
+
 För att publicera i en befintlig kanal anger du dess namn så som det står i kanalens adress, till exempel `incidents` för `chat.example.com/team/channels/incidents`, eller dess visningsnamn. OneUptime går själv med i en offentlig kanal första gången den publicerar där. Lägg till boten i en privat kanal i Mattermost innan en regel publicerar i den. När boten är med i mer än ett team väljer en regel också det team som dess kanaler finns i: se [Mer än ett team](#mer-än-ett-team).
 
 Personer går med i en regels kanal via det Mattermost-konto de har anslutit, eller annars via det Mattermost-konto som har deras e-postadress, när din server visar e-postadresser för boten (**System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address**). OneUptime nämner alla som den inte kunde lägga till i ett enda meddelande i kanalen, med en länk för att ansluta sitt konto.

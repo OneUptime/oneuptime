@@ -421,7 +421,7 @@ describe("the shared chip group", () => {
   });
 
   test("carries the count and the status dot on every chip", () => {
-    expect(CHIP_GROUP).toContain("{option.count}");
+    expect(CHIP_GROUP).toContain("translator.formatNumber(option.count)");
     expect(CHIP_GROUP).toContain("backgroundColor: option.color");
   });
 

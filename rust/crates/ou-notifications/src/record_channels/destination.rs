@@ -7,16 +7,17 @@
 //!
 //! A message that says which updates it is goes only where a rule wants one of them: a record's
 //! channel when a rule it was opened for does, an existing channel or chat when a matching rule
-//! that names it does.
+//! that names it does. Of the record's description it says there as much as the one of these rules
+//! asks for that asks for the most.
 
 use std::collections::HashSet;
 
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceMessage, WorkspaceRecordChannel, WorkspaceType,
+    DescriptionToPost, WorkspaceEventType, WorkspaceMessage, WorkspaceRecordChannel, WorkspaceType,
     WorkspaceUpdateKind,
 };
 
-use super::rule::{is_broadcast_worthy, is_channel_of_rule, is_posted_everywhere, ChannelRule};
+use super::rule::{is_broadcast_worthy, is_channel_of_rule, ChannelRule};
 
 /// The place itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,6 +45,8 @@ pub(crate) struct Destination {
     pub(crate) in_thread: bool,
     /// Whether a key update posted in the thread is also shown in the channel.
     pub(crate) broadcasts: bool,
+    /// How much of the record's description a message says there.
+    pub(crate) description: DescriptionToPost,
 }
 
 /// A place as one value: two destinations with the same key are the same channel or chat
@@ -95,18 +98,16 @@ enum Among {
 }
 
 impl Routing<'_> {
-    /// Whether a message of `kinds` is posted in `channel`, one OneUptime opened for the record
-    /// (`isWantedInChannel`). A channel kept before its rules were, or whose rules were all
-    /// deleted since, gets every message, but none only a rule's own test lets through.
-    fn wants(
+    /// How much of the record's description a message of `kinds` says in `channel`, one OneUptime
+    /// opened for the record; `None` where it is not posted (`isWantedInChannel`). A channel kept
+    /// before its rules were, or whose rules were all deleted since, gets every message in full,
+    /// but none only a rule's own test lets through.
+    fn wanted_in(
         &self,
         channel: &WorkspaceRecordChannel,
         kinds: Option<&[WorkspaceUpdateKind]>,
         test: Option<RuleTest>,
-    ) -> bool {
-        if test.is_none() && is_posted_everywhere(kinds) {
-            return true;
-        }
+    ) -> Option<DescriptionToPost> {
         let mut of_channel = self
             .rules
             .iter()
@@ -116,9 +117,12 @@ impl Routing<'_> {
             })
             .peekable();
         if of_channel.peek().is_none() {
-            return test.is_none();
+            return test.is_none().then_some(DescriptionToPost::Full);
         }
-        of_channel.any(|rule| rule.wants_update(kinds) && test.is_none_or(|test| test(rule)))
+        of_channel
+            .filter(|rule| rule.wants_update(kinds) && test.is_none_or(|test| test(rule)))
+            .map(ChannelRule::description)
+            .max()
     }
 
     /// Every place a message of `kinds` goes.
@@ -130,6 +134,9 @@ impl Routing<'_> {
     ) -> Vec<Destination> {
         let mut places: Vec<Destination> = Vec::new();
         for channel in self.channels {
+            let Some(description) = self.wanted_in(channel, kinds, test) else {
+                continue;
+            };
             let place = Destination {
                 workspace_type: channel.workspace_type,
                 team_id: channel.team_id.clone(),
@@ -137,11 +144,11 @@ impl Routing<'_> {
                 rule_ids: Vec::new(),
                 in_thread: false,
                 broadcasts: false,
+                description,
             };
-            if self.wants(channel, kinds, test)
-                && !places.iter().any(|known| known.key() == place.key())
-            {
-                places.push(place);
+            match places.iter_mut().find(|known| known.key() == place.key()) {
+                Some(known) => known.description = known.description.max(description),
+                None => places.push(place),
             }
         }
         if among == Among::RecordChannels {
@@ -173,6 +180,7 @@ impl Routing<'_> {
                             // One rule that asks for separate messages keeps the channel so.
                             known.in_thread &= threads;
                             known.broadcasts |= rule.broadcasts_key_updates();
+                            known.description = known.description.max(rule.description());
                             if !known.rule_ids.contains(&rule.id) {
                                 known.rule_ids.push(rule.id.clone());
                             }
@@ -184,6 +192,7 @@ impl Routing<'_> {
                             rule_ids: vec![rule.id.clone()],
                             in_thread: threads,
                             broadcasts: rule.broadcasts_key_updates(),
+                            description: rule.description(),
                         }),
                     }
                 }
@@ -196,10 +205,12 @@ impl Routing<'_> {
                     .iter_mut()
                     .find(|known| known.place == place)
                 {
-                    Some(known) if !known.rule_ids.contains(&rule.id) => {
-                        known.rule_ids.push(rule.id.clone());
+                    Some(known) => {
+                        known.description = known.description.max(rule.description());
+                        if !known.rule_ids.contains(&rule.id) {
+                            known.rule_ids.push(rule.id.clone());
+                        }
                     }
-                    Some(_) => {}
                     None => places.push(Destination {
                         workspace_type: rule.workspace_type,
                         team_id: None,
@@ -207,6 +218,7 @@ impl Routing<'_> {
                         rule_ids: vec![rule.id.clone()],
                         in_thread: false,
                         broadcasts: false,
+                        description: rule.description(),
                     }),
                 }
             }
@@ -435,6 +447,87 @@ mod tests {
             heard(&[Update::Created]),
             ["C1", "C2", "#exec", "#both", "#ops"]
         );
+    }
+
+    #[test]
+    fn a_channel_reads_as_much_of_a_description_as_one_of_its_rules_asks_for() {
+        use DescriptionToPost::{FirstLines, Full, None as Nothing};
+        let short = json!({ "descriptionToPost": "FirstLines" });
+        let without = json!({ "descriptionToPost": "None", "updatesToPost": [] });
+        let on_slack = |id: &str, json: Value| rule(id, WorkspaceType::Slack, json);
+        let in_chat = |id: &str, chosen: &str| {
+            let json = json!({
+                "shouldPostToExistingChat": true,
+                "existingChatIds": [id, "both"],
+                "descriptionToPost": chosen,
+            });
+            rule(id, WorkspaceType::MicrosoftTeams, json)
+        };
+        let rules = [
+            on_slack("without", existing("quiet, most, any", &without)),
+            on_slack("short", existing("short, most, any", &short)),
+            on_slack("full", existing("full, any", &json!({}))),
+            // What is no choice asks for what a rule without one does.
+            on_slack(
+                "broken",
+                existing("broken", &json!({ "descriptionToPost": 7 })),
+            ),
+            in_chat("a", "None"),
+            in_chat("b", "FirstLines"),
+        ];
+        let channel = |id: &str, of: &[&str]| {
+            let mut channel = WorkspaceRecordChannel::new(WorkspaceType::Slack, id, id);
+            channel.notification_rule_ids = of.iter().map(ToString::to_string).collect();
+            channel
+        };
+        let channels = [
+            channel("C1", &["without"]),
+            channel("C2", &["without", "short"]),
+            channel("C3", &["deleted"]),
+            // One that is kept twice is one channel.
+            channel("C1", &["short"]),
+        ];
+        let read = |kind: Update| {
+            let places = route(&rules, &channels, &message(&[kind]));
+            let descriptions = places.iter().map(|place| place.description);
+            said_in(&places)
+                .into_iter()
+                .zip(descriptions)
+                .collect::<Vec<_>>()
+        };
+        let named = |places: &[(&str, DescriptionToPost)]| {
+            places
+                .iter()
+                .map(|(name, description)| ((*name).to_string(), *description))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(Update::Created),
+            named(&[
+                ("C1", FirstLines),
+                ("C2", FirstLines),
+                ("C3", Full),
+                ("#quiet", Nothing),
+                ("#most", FirstLines),
+                ("#any", Full),
+                ("#short", FirstLines),
+                ("#full", Full),
+                ("#broken", Full),
+                ("chat a", Nothing),
+                ("chat both", FirstLines),
+                ("chat b", FirstLines),
+            ])
+        );
+        // A rule that does not want an update has no say in how it reads.
+        let rules_that_edit = [
+            on_slack("full", existing("ops", &json!({ "updatesToPost": [] }))),
+            on_slack("short", existing("ops", &short)),
+        ];
+        let channels_of_both = [channel("C1", &["full", "short"])];
+        let edit = message(&[Update::Edits]);
+        for place in route(&rules_that_edit, &channels_of_both, &edit) {
+            assert_eq!(place.description, FirstLines, "{place:?}");
+        }
     }
 
     #[test]

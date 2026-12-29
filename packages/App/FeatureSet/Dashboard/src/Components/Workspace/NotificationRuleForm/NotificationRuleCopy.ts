@@ -1,4 +1,8 @@
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
+import {
+  canChooseDescription,
+  getDescriptionToPost,
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleDescription";
 import NotificationRuleInvites, {
   NotificationRuleInvitee,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleInvites";
@@ -26,6 +30,7 @@ import {
   canRuleCreateChannel,
   ChannelRecordEventType,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
+import { DESCRIPTION_TO_POST_COPY } from "./NotificationRuleDescriptionCopy";
 
 /*
  * WHAT A WORKSPACE NOTIFICATION RULE SAYS, IN PLAIN WORDS.
@@ -1405,7 +1410,8 @@ export function getExistingChannelNames(value: unknown): Array<string> {
 /*
  * The sentences that say what a rule does, in the reader's language, in
  * the order the rule acts: its own channel and who joins it, then the
- * channels and chats it posts in. A rule that only posts (a security
+ * channels and chats it posts in, then how much of a description it shows
+ * there, when that is not all of it. A rule that only posts (a security
  * case's) never creates a channel, whatever it holds, so it says none.
  */
 export function getNotificationRuleSummary(
@@ -1613,6 +1619,15 @@ export function getNotificationRuleSummary(
               return formatNameList(input.chatNames, "and", sentence);
             }),
           }),
+    );
+  }
+
+  // A rule that posts nowhere yet has nothing to leave out.
+  if (sentences.length > 0 && canChooseDescription(input.eventType)) {
+    sentences.push(
+      translator.translateText(
+        DESCRIPTION_TO_POST_COPY[getDescriptionToPost(rule)].sentence,
+      ) || "",
     );
   }
 

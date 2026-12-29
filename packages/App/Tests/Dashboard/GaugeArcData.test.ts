@@ -1,12 +1,14 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   GAUGE_CARD_CHROME_HEIGHT_IN_PX,
+  GAUGE_EDITED_CARD_CHROME_HEIGHT_IN_PX,
   GAUGE_END_ANGLE,
   GAUGE_MIN_SIZE_IN_PX,
   GAUGE_START_ANGLE,
   GAUGE_VIEW_PADDING_HEIGHT_IN_PX,
   GaugeArcGeometry,
   GaugeArcPoint,
+  areGaugeBoundsClearOfStatus,
   buildGaugeArcPath,
   computeGaugeArcGeometry,
   computeGaugeContentHeightInPx,
@@ -298,32 +300,40 @@ describe("computeGaugeSize", () => {
     );
   };
 
+  // A tile while the board is viewed, which is what all but one test is of.
+  const viewedSize: (
+    widthInPx: number,
+    heightInPx: number,
+    hasTitle: boolean,
+  ) => number = (
+    widthInPx: number,
+    heightInPx: number,
+    hasTitle: boolean,
+  ): number => {
+    return computeGaugeSize({
+      widthInPx,
+      heightInPx,
+      hasTitle,
+      isEditMode: false,
+    });
+  };
+
   test("a square tile keeps the size it always had", () => {
     for (const side of [230, 310, 390, 470]) {
       for (const hasTitle of [true, false]) {
-        expect(
-          computeGaugeSize({ widthInPx: side, heightInPx: side, hasTitle }),
-        ).toBe(oldSize(side, side));
+        expect(viewedSize(side, side, hasTitle)).toBe(oldSize(side, side));
       }
     }
   });
 
   test("a tall, narrow tile is held by its width, as before", () => {
-    expect(
-      computeGaugeSize({ widthInPx: 230, heightInPx: 470, hasTitle: true }),
-    ).toBe(206);
-    expect(
-      computeGaugeSize({ widthInPx: 150, heightInPx: 390, hasTitle: false }),
-    ).toBe(126);
+    expect(viewedSize(230, 470, true)).toBe(206);
+    expect(viewedSize(150, 390, false)).toBe(126);
   });
 
   test("a phone's stacked gauge - the board's width, 230px tall - fits its height, status included", () => {
     for (const width of [300, 358, 374, 480]) {
-      const gaugeSize: number = computeGaugeSize({
-        widthInPx: width,
-        heightInPx: 230,
-        hasTitle: true,
-      });
+      const gaugeSize: number = viewedSize(width, 230, true);
 
       expect(
         computeGaugeContentHeightInPx({ gaugeSize, hasTitle: true }),
@@ -346,11 +356,7 @@ describe("computeGaugeSize", () => {
       [900, 310, true],
       [150, 150, true],
     ] as Array<[number, number, boolean]>) {
-      const gaugeSize: number = computeGaugeSize({
-        widthInPx: width,
-        heightInPx: height,
-        hasTitle,
-      });
+      const gaugeSize: number = viewedSize(width, height, hasTitle);
 
       if (gaugeSize === width - 24 || gaugeSize === GAUGE_MIN_SIZE_IN_PX) {
         continue;
@@ -366,27 +372,77 @@ describe("computeGaugeSize", () => {
   });
 
   test("a gauge without a title has the title's line for itself", () => {
-    expect(
-      computeGaugeSize({ widthInPx: 374, heightInPx: 230, hasTitle: false }),
-    ).toBeGreaterThan(
-      computeGaugeSize({ widthInPx: 374, heightInPx: 230, hasTitle: true }),
+    expect(viewedSize(374, 230, false)).toBeGreaterThan(
+      viewedSize(374, 230, true),
     );
   });
 
-  test("never under 96px, whatever the tile", () => {
+  /*
+   * The smallest a gauge can be made: two columns by two rows, which is 129
+   * by 150px beside the side menu on a laptop, 150 by 150px on a public
+   * page. The floor was 96px, and a gauge of that size was 8px too tall for
+   * the smaller of them while its board is edited (issue #22008).
+   */
+  test("two columns by two rows on a laptop hold the title, the arc and the status, viewed and edited", () => {
+    for (const width of [129, 150]) {
+      for (const hasTitle of [true, false]) {
+        for (const isEditMode of [false, true]) {
+          const gaugeSize: number = computeGaugeSize({
+            widthInPx: width,
+            heightInPx: 150,
+            hasTitle,
+            isEditMode,
+          });
+
+          expect(
+            computeGaugeContentHeightInPx({ gaugeSize, hasTitle }),
+          ).toBeLessThanOrEqual(
+            150 -
+              (isEditMode
+                ? GAUGE_EDITED_CARD_CHROME_HEIGHT_IN_PX
+                : GAUGE_CARD_CHROME_HEIGHT_IN_PX) -
+              GAUGE_VIEW_PADDING_HEIGHT_IN_PX,
+          );
+          expect(gaugeSize).toBeGreaterThan(GAUGE_MIN_SIZE_IN_PX);
+        }
+      }
+    }
+  });
+
+  test("while the board is edited the drag bar takes its height off the gauge, not off the title", () => {
+    expect(GAUGE_EDITED_CARD_CHROME_HEIGHT_IN_PX).toBeGreaterThan(
+      GAUGE_CARD_CHROME_HEIGHT_IN_PX,
+    );
+    expect(
+      computeGaugeSize({
+        widthInPx: 358,
+        heightInPx: 230,
+        hasTitle: true,
+        isEditMode: true,
+      }),
+    ).toBeLessThan(viewedSize(358, 230, true));
+
+    // Where the width decides, the bar changes nothing.
+    expect(
+      computeGaugeSize({
+        widthInPx: 230,
+        heightInPx: 470,
+        hasTitle: true,
+        isEditMode: true,
+      }),
+    ).toBe(viewedSize(230, 470, true));
+  });
+
+  test("never under 80px, whatever the tile", () => {
+    expect(GAUGE_MIN_SIZE_IN_PX).toBe(80);
+
     for (const [width, height] of [
       [50, 50],
       [400, 60],
       [0, 0],
       [Number.NaN, 230],
     ] as Array<[number, number]>) {
-      expect(
-        computeGaugeSize({
-          widthInPx: width,
-          heightInPx: height,
-          hasTitle: true,
-        }),
-      ).toBe(GAUGE_MIN_SIZE_IN_PX);
+      expect(viewedSize(width, height, true)).toBe(GAUGE_MIN_SIZE_IN_PX);
     }
   });
 
@@ -394,7 +450,11 @@ describe("computeGaugeSize", () => {
     for (const hasTitle of [true, false]) {
       let previous: number = 0;
 
-      for (let gaugeSize: number = 96; gaugeSize <= 600; gaugeSize++) {
+      for (
+        let gaugeSize: number = GAUGE_MIN_SIZE_IN_PX;
+        gaugeSize <= 600;
+        gaugeSize++
+      ) {
         const need: number = computeGaugeContentHeightInPx({
           gaugeSize,
           hasTitle,
@@ -411,5 +471,112 @@ describe("computeGaugeSize", () => {
     expect(computeGaugeValueFontPx(200)).toBeCloseTo(44, 10);
     expect(computeGaugeStrokeWidth(40)).toBe(7);
     expect(computeGaugeStrokeWidth(200)).toBeCloseTo(12, 10);
+  });
+});
+
+/*
+ * The min and max labels under the arc's two ends, and the status under the
+ * value between them. In a tile with height to spare the labels are a line
+ * of their own; in a small one the two share a line, and "0.00%", "HEALTHY"
+ * and "100.00%" were written over each other (issue #22008).
+ */
+describe("areGaugeBoundsClearOfStatus", () => {
+  const PERCENT: { minLabel: string; maxLabel: string; statusLabel: string } = {
+    minLabel: "0.00%",
+    maxLabel: "100.00%",
+    statusLabel: "HEALTHY",
+  };
+
+  const areClear: (data: {
+    widthInPx: number;
+    heightInPx: number;
+    isEditMode?: boolean | undefined;
+    labels?: typeof PERCENT | undefined;
+  }) => boolean = (data: {
+    widthInPx: number;
+    heightInPx: number;
+    isEditMode?: boolean | undefined;
+    labels?: typeof PERCENT | undefined;
+  }): boolean => {
+    const isEditMode: boolean = Boolean(data.isEditMode);
+
+    return areGaugeBoundsClearOfStatus({
+      gaugeSize: computeGaugeSize({
+        widthInPx: data.widthInPx,
+        heightInPx: data.heightInPx,
+        hasTitle: true,
+        isEditMode,
+      }),
+      widthInPx: data.widthInPx,
+      heightInPx: data.heightInPx,
+      hasTitle: true,
+      isEditMode,
+      ...(data.labels ?? PERCENT),
+    });
+  };
+
+  test("a tile two columns wide and two rows tall has no room for long labels beside the status", () => {
+    expect(areClear({ widthInPx: 129, heightInPx: 150 })).toBe(false);
+    expect(
+      areClear({ widthInPx: 129, heightInPx: 150, isEditMode: true }),
+    ).toBe(false);
+  });
+
+  test("short ones fit there, so they are kept", () => {
+    expect(
+      areClear({
+        widthInPx: 129,
+        heightInPx: 150,
+        labels: { minLabel: "0", maxLabel: "9", statusLabel: "OK" },
+      }),
+    ).toBe(true);
+  });
+
+  test("a status as long as a language makes it is what decides", () => {
+    const labels: { minLabel: string; maxLabel: string } = {
+      minLabel: "0%",
+      maxLabel: "100%",
+    };
+
+    expect(
+      areClear({
+        widthInPx: 199,
+        heightInPx: 150,
+        labels: { ...labels, statusLabel: "OK" },
+      }),
+    ).toBe(true);
+    expect(
+      areClear({
+        widthInPx: 199,
+        heightInPx: 150,
+        labels: { ...labels, statusLabel: "FUNCIONANDO" },
+      }),
+    ).toBe(false);
+  });
+
+  test("with height to spare they are a line of their own, whatever the status says", () => {
+    for (const [widthInPx, heightInPx] of [
+      [230, 230],
+      [308, 201],
+      [358, 230],
+      [470, 470],
+    ] as Array<[number, number]>) {
+      expect([widthInPx, areClear({ widthInPx, heightInPx })]).toEqual([
+        widthInPx,
+        true,
+      ]);
+    }
+  });
+
+  test("on a line of their own they still need room beside each other", () => {
+    // Two of a laptop's columns: "0.00%100.00%", and past the tile's edge.
+    expect(areClear({ widthInPx: 129, heightInPx: 310 })).toBe(false);
+    expect(
+      areClear({
+        widthInPx: 129,
+        heightInPx: 310,
+        labels: { minLabel: "0%", maxLabel: "100%", statusLabel: "HEALTHY" },
+      }),
+    ).toBe(true);
   });
 });

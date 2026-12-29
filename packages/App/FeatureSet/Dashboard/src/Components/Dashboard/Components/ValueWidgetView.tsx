@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { DashboardValueTrendDirection } from "Common/Types/Dashboard/DashboardComponents/DashboardValueComponent";
 import Icon from "Common/UI/Components/Icon/Icon";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import DashboardWidgetLine, {
   getWidgetPageLanguage,
@@ -945,6 +946,9 @@ const STATE_ICON_ROOM_IN_PX: number = 46;
 const STATE_TITLE_ROOM_IN_PX: number = 22;
 const STATE_MESSAGE_LINE_HEIGHT_IN_PX: number = 16;
 
+// "No data" on a line of its own.
+const NARROWEST_STATE_MESSAGE_IN_PX: number = 56;
+
 // Written out whole, so the stylesheet keeps each one.
 const STATE_MESSAGE_CLAMP_CLASS_NAMES: ReadonlyArray<string> = [
   "line-clamp-1",
@@ -1022,6 +1026,55 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
   const showStateTitle: boolean = contentBox.heightInPx >= 60;
 
   /*
+   * One column of a laptop's board is narrower than the first word or two of
+   * a sentence: "No d..." said nothing. A sign stands for it there - a dash
+   * for a number there is none of, else the widget's icon - with the tile's
+   * title and the sentence under the pointer.
+   */
+  const isStateSaidInWords: boolean =
+    contentBox.widthInPx >= NARROWEST_STATE_MESSAGE_IN_PX;
+
+  const getWordlessState: (data: {
+    state: ValueWidgetState;
+    message: string;
+  }) => ReactElement = (data: {
+    state: ValueWidgetState;
+    message: string;
+  }): ReactElement => {
+    const isNoData: boolean = data.state === ValueWidgetState.NoData;
+
+    return (
+      <div
+        data-testid={VALUE_WIDGET_TEST_ID}
+        data-state={data.state}
+        className={`flex h-full w-full items-center justify-center overflow-hidden ${
+          isNoData && props.onTimeRangeReset ? "select-none" : ""
+        }`}
+        title={[props.title, data.message].filter(Boolean).join("\n")}
+        onDoubleClick={isNoData ? props.onTimeRangeReset : undefined}
+      >
+        {isNoData ? (
+          <span className="text-lg font-semibold leading-none">
+            <EmptyFigure screenReaderText={data.message} />
+          </span>
+        ) : (
+          <>
+            <Icon
+              icon={IconProp.ChartBar}
+              className={`h-5 w-5 ${
+                data.state === ValueWidgetState.Setup
+                  ? "text-indigo-300"
+                  : "text-gray-400"
+              }`}
+            />
+            <span className="sr-only">{data.message}</span>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  /*
    * A state's message wraps to a second line only where two lines fit; in a
    * shorter box the second line was cut through the middle. Where the tile
    * holds more under its icon and name it takes up to four: two units tall,
@@ -1092,6 +1145,13 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * one the missing query stops from running.
    */
   if (!props.isConfigured) {
+    if (!isStateSaidInWords) {
+      return getWordlessState({
+        state: ValueWidgetState.Setup,
+        message: setupMessage,
+      });
+    }
+
     return (
       <div
         data-testid={VALUE_WIDGET_TEST_ID}
@@ -1150,6 +1210,13 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
       translator: translator,
     });
 
+    if (!isStateSaidInWords) {
+      return getWordlessState({
+        state: ValueWidgetState.Error,
+        message: errorText,
+      });
+    }
+
     return (
       <div
         data-testid={VALUE_WIDGET_TEST_ID}
@@ -1188,6 +1255,13 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    * query that is still empty.
    */
   if (props.value === null) {
+    if (!isStateSaidInWords) {
+      return getWordlessState({
+        state: ValueWidgetState.NoData,
+        message: noDataMessage,
+      });
+    }
+
     /*
      * A zoom into a quiet stretch lands here with no sparkline left to
      * double-click, so the empty state takes the double-click instead (it is

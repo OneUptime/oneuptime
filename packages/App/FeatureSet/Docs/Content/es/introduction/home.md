@@ -236,6 +236,17 @@ Pulsa `g` y luego una letra para ir directamente a un producto. Pulsa la letra e
 
 Los atajos no te estorban. `?`, `/` y `g` no hacen nada mientras escribes en un campo, y nada te saca de la página mientras hay un cuadro de diálogo abierto, así que una tecla pulsada sin querer no puede hacerte perder un formulario a medio rellenar. Cualquier otro producto está a una búsqueda de distancia con `Mod` + `K`.
 
+### En un incidente, una alerta o un episodio
+
+Estas teclas funcionan en la página de un incidente, de una alerta o de uno de sus episodios. Hacen lo mismo que los botones de su cabecera y preguntan antes de cambiar nada.
+
+| Teclas | Qué hacen |
+| --- | --- |
+| `a` | Reconocerlo. |
+| `n` | Pasarlo al siguiente estado. |
+| `r` | Resolverlo. |
+| `u` | Publicar una actualización. |
+
 ## Próximos pasos
 
 :::cards

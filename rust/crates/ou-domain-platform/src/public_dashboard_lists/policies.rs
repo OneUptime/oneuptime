@@ -1257,7 +1257,8 @@ pub(super) fn select_for_component(
             "_id": true, "name": true, "networkSiteType": { "name": true },
             "latitude": true, "longitude": true,
             "currentMonitorStatus": {
-                "name": true, "color": true, "priority": true, "isOperationalState": true,
+                "name": true, "color": true, "isOperationalState": true,
+                "isOfflineState": true, "priority": true,
             },
         }),
         "HostList" => json!({

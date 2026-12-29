@@ -356,7 +356,7 @@ const STATES_WITH_REVIEWING: Array<StateSpec> = [
 
 /*
  * An event sitting in a custom state before Scheduled, so Scheduled is a
- * forward move offered under More actions.
+ * forward move: the header's main button.
  */
 const STATES_WITH_DRAFT: Array<StateSpec> = [
   DRAFT_SPEC,
@@ -560,11 +560,17 @@ const clickMarkAsEnded: OpenModalFunction = (): void => {
   fireEvent.click(document.getElementById("sm-mark-complete-btn")!);
 };
 
-const chooseFromMoreActions: (stateName: string) => OpenModalFunction = (
+// The next state in the project's own order, the header's main button.
+const clickNextState: OpenModalFunction = (): void => {
+  fireEvent.click(document.getElementById("sm-next-state-btn")!);
+};
+
+// Every other state, in the menu the main button's chevron opens.
+const chooseFromStateMenu: (stateName: string) => OpenModalFunction = (
   stateName: string,
 ): OpenModalFunction => {
   return (): void => {
-    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change State" }));
 
     const choice: HTMLElement | undefined = Array.from(
       screen
@@ -579,7 +585,7 @@ const chooseFromMoreActions: (stateName: string) => OpenModalFunction = (
       });
 
     if (!choice) {
-      throw new Error(`${stateName} is not offered under More actions`);
+      throw new Error(`${stateName} is not in the main button's menu`);
     }
 
     fireEvent.click(choice);
@@ -613,8 +619,8 @@ const MARK_AS_ENDED: OpenCase = {
 };
 
 const CUSTOM_STATE_FROM_MENU: OpenCase = {
-  label: "a custom state from More actions",
-  open: chooseFromMoreActions("Verifying"),
+  label: "a custom state from the main button's menu",
+  open: chooseFromStateMenu("Verifying"),
   expectedTitle: "Mark Scheduled Maintenance as Verifying",
   expectedSubmitButtonText: "Mark as Verifying",
   expectedStateId: VERIFYING_STATE_ID,
@@ -625,8 +631,8 @@ const CUSTOM_STATE_FROM_MENU: OpenCase = {
  * in progress: no start, so the change has no setting of its own.
  */
 const CUSTOM_STATE_FROM_ONGOING: OpenCase = {
-  label: "a custom state from More actions while ongoing",
-  open: chooseFromMoreActions("Verifying"),
+  label: "a custom state while ongoing, as the main button",
+  open: clickNextState,
   expectedTitle: "Mark Scheduled Maintenance as Verifying",
   expectedSubmitButtonText: "Mark as Verifying",
   expectedStateId: VERIFYING_STATE_ID,
@@ -636,7 +642,7 @@ const CUSTOM_STATE_FROM_ONGOING: OpenCase = {
 // Reviewing (after Ended) picked while the event is in Verifying: its end.
 const STATE_AFTER_ENDED_FROM_VERIFYING: OpenCase = {
   label: "a custom state after Ended, from Verifying",
-  open: chooseFromMoreActions("Reviewing"),
+  open: chooseFromStateMenu("Reviewing"),
   expectedTitle: "Mark Scheduled Maintenance as Reviewing",
   expectedSubmitButtonText: "Mark as Reviewing",
   expectedStateId: REVIEWING_STATE_ID,
@@ -649,7 +655,7 @@ const STATE_AFTER_ENDED_FROM_VERIFYING: OpenCase = {
 // Reviewing picked once the event has ended: it is over already.
 const STATE_AFTER_ENDED_FROM_ENDED: OpenCase = {
   label: "a custom state after Ended, from Ended",
-  open: chooseFromMoreActions("Reviewing"),
+  open: clickNextState,
   expectedTitle: "Mark Scheduled Maintenance as Reviewing",
   expectedSubmitButtonText: "Mark as Reviewing",
   expectedStateId: REVIEWING_STATE_ID,
@@ -660,8 +666,8 @@ const STATE_AFTER_ENDED_FROM_ENDED: OpenCase = {
 };
 
 const RESOLVED_STATE_FROM_MENU: OpenCase = {
-  label: "the resolved state from More actions",
-  open: chooseFromMoreActions("Completed"),
+  label: "the resolved state from the main button's menu",
+  open: chooseFromStateMenu("Completed"),
   expectedTitle: "Mark Scheduled Maintenance as Completed",
   expectedSubmitButtonText: "Mark as Completed",
   expectedStateId: COMPLETED_STATE_ID,
@@ -676,9 +682,9 @@ const RESOLVED_STATE_BUTTON: OpenCase = {
   apiOptions: { states: STATES_WITHOUT_ENDED },
 };
 
-const SCHEDULED_STATE_FROM_MENU: OpenCase = {
-  label: "the scheduled state from More actions",
-  open: chooseFromMoreActions("Scheduled"),
+const SCHEDULED_STATE_BUTTON: OpenCase = {
+  label: "the scheduled state, as the main button",
+  open: clickNextState,
   expectedTitle: "Mark Scheduled Maintenance as Scheduled",
   expectedSubmitButtonText: "Mark as Scheduled",
   expectedStateId: SCHEDULED_STATE_ID,
@@ -1012,13 +1018,13 @@ describe("ChangeScheduledMaintenanceState: the default follows the state the eve
       expected: false,
     },
     {
-      name: "quiet event set to announce ending: the resolved state from More actions starts ticked",
+      name: "quiet event set to announce ending: the resolved state from the main button's menu starts ticked",
       settings: QUIET_ANNOUNCES_ENDED,
       target: RESOLVED_STATE_FROM_MENU,
       expected: true,
     },
     {
-      name: "quiet event set to announce only going ongoing: the resolved state from More actions starts unticked",
+      name: "quiet event set to announce only going ongoing: the resolved state from the main button's menu starts unticked",
       settings: QUIET_ANNOUNCES_ONGOING,
       target: RESOLVED_STATE_FROM_MENU,
       expected: false,
@@ -1088,7 +1094,7 @@ describe("ChangeScheduledMaintenanceState: the default follows the state the eve
     {
       name: "quiet event set to announce both: the scheduled state starts unticked",
       settings: QUIET_ANNOUNCES_BOTH,
-      target: SCHEDULED_STATE_FROM_MENU,
+      target: SCHEDULED_STATE_BUTTON,
       expected: false,
     },
     // Announced when created: every change starts ticked, as before.
@@ -1119,7 +1125,7 @@ describe("ChangeScheduledMaintenanceState: the default follows the state the eve
     {
       name: "notified event set to announce neither: the scheduled state still starts ticked",
       settings: NOTIFIED_ANNOUNCES_NOTHING,
-      target: SCHEDULED_STATE_FROM_MENU,
+      target: SCHEDULED_STATE_BUTTON,
       expected: true,
     },
     // An unknown created setting keeps the long-standing default.
@@ -1151,7 +1157,7 @@ describe("ChangeScheduledMaintenanceState: the default follows the state the eve
     {
       name: "no settings passed: the scheduled state starts ticked",
       settings: undefined,
-      target: SCHEDULED_STATE_FROM_MENU,
+      target: SCHEDULED_STATE_BUTTON,
       expected: true,
     },
   ];

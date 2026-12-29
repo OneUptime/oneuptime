@@ -65,7 +65,7 @@ fn resolved(member: Kind) -> (String, String) {
 }
 
 /// The job that settles the episodes, as it runs every minute.
-async fn settle_episodes(w: &OnCallWorld, member: Kind) -> TestResult {
+pub(crate) async fn settle_episodes(w: &OnCallWorld, member: Kind) -> TestResult {
     let deps = ExecutorDeps::new(
         w.pool.clone(),
         Arc::clone(&w.service),

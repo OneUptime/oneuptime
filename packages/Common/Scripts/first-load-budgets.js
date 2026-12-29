@@ -32,6 +32,12 @@
  * only a package of the frontend's own install brings in is listed, and
  * does not fail it.
  *
+ * And it reads each frontend's scripts for the words "PRIVATE KEY", which
+ * the build escapes (Common/UI/esbuild-private-key-text.js): a script that
+ * spells them fails the run, naming it. A company's security gateway takes
+ * them for a key and cuts them out with the code beside them, as one did to
+ * the Hosts and Networks pages (#21995).
+ *
  * The Compile workflow's compile-frontends job runs it once the
  * frontends' dependencies are installed (issue #5608). It measures bytes,
  * which a build gives the same every time, where a Lighthouse performance
@@ -61,6 +67,10 @@ const {
   readRequestedEdition,
 } = require("../UI/esbuild-enterprise.js");
 const { ENCODINGS } = require("../UI/esbuild-precompress.js");
+const {
+  PRIVATE_KEY_TEXT,
+  scriptsWithPrivateKeyText,
+} = require("../UI/esbuild-private-key-text.js");
 const { packagesFromSeveralInstalls } = require("../UI/esbuild-single-copy.js");
 const { STYLESHEET_FILE_PATTERN } = require("../UI/esbuild-tailwind.js");
 
@@ -986,16 +996,34 @@ function describeSingleCopies(result) {
 }
 
 /*
+ * What the run prints for a frontend's scripts that spell a private key's
+ * words (scriptsWithPrivateKeyText): that none does, or a failure naming
+ * those that do and saying what to do.
+ */
+function describePrivateKeyText({ frontend, scripts }) {
+  if (scripts.length === 0) {
+    return `No script of ${frontend} holds what a security gateway takes for a private key.`;
+  }
+
+  return [
+    `${frontend}'s build spells "${PRIVATE_KEY_TEXT}" in ${scripts.length === 1 ? "a script" : `${scripts.length} scripts`}: ${scripts.join(", ")}.`,
+    "  A security gateway between OneUptime and a browser takes the words for a private key and cuts them out with the code beside them, and the page stops (#21995). Every production build escapes them: keep createPrivateKeyTextPlugin among the plugins of packages/Common/UI/esbuild-config.js.",
+  ].join("\n");
+}
+
+/*
  * What the run prints for the pages it measured, and whether it fails: a
  * line for each page, and a warning for each that is close to its ceiling;
  * then a line for each frontend's languages (measureLanguageCores), with
  * the same warning; then, for each frontend checked for its copies
- * (singleCopies), what describeSingleCopies says of it. A page or a
- * language over its ceiling fails the run, as do a page that loads a module
- * it leaves out (leavesOut, #12645) and a package a frontend's code imports
- * from two installs.
+ * (singleCopies), what describeSingleCopies says of it, and for each whose
+ * scripts were read for a private key's words, what describePrivateKeyText
+ * does. A page or a language over its ceiling fails the run, as do a page
+ * that loads a module it leaves out (leavesOut, #12645), a package a
+ * frontend's code imports from two installs and a script that spells those
+ * words (#21995).
  */
-function report(results, copies = [], cores = []) {
+function report(results, copies = [], cores = [], privateKeyText = []) {
   return {
     lines: [
       ...results.map(describe),
@@ -1011,6 +1039,7 @@ function report(results, copies = [], cores = []) {
         })
         .map(warnLanguageCoresNearCeiling),
       ...copies.flatMap(describeSingleCopies),
+      ...privateKeyText.map(describePrivateKeyText),
     ],
     failed:
       results.some((result) => {
@@ -1021,6 +1050,9 @@ function report(results, copies = [], cores = []) {
       }) ||
       copies.some((result) => {
         return result.twice.length > 0;
+      }) ||
+      privateKeyText.some((result) => {
+        return result.scripts.length > 0;
       }),
   };
 }
@@ -1135,6 +1167,7 @@ function main() {
   const results = [];
   const copies = [];
   const cores = [];
+  const privateKeyText = [];
 
   // One frontend at a time: the Dashboard's metafile alone is some 28 MB.
   for (const frontend of frontendsToBuild(readRequestedEdition())) {
@@ -1177,9 +1210,13 @@ function main() {
         return installedVersion(folder, install, name);
       }),
     );
+    privateKeyText.push({
+      frontend,
+      scripts: scriptsWithPrivateKeyText(path.join(folder, DIST)),
+    });
   }
 
-  const { lines, failed } = report(results, copies, cores);
+  const { lines, failed } = report(results, copies, cores, privateKeyText);
 
   for (const line of lines) {
     console.log(line);
@@ -1207,6 +1244,7 @@ module.exports = {
   asEnterpriseEdition,
   describe,
   describeLanguageCores,
+  describePrivateKeyText,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,

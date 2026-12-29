@@ -12,12 +12,12 @@
  * that failure, even when every job it needs succeeded.
  *
  * release.yml's finalize-github-release publishes the release whether or
- * not the Android agent's APK, the two apps and the SBOM scan succeeded. The
- * jobs after it - the MCP Registry, the coding agent plugin, the
- * infrastructure agent's apt and yum, Homebrew and winget packages, and the
- * Android agent on Google Play - had plain `if`s, and android-agent-build
- * fails while the APK's signing key is not set: 17.1.0 (run 44800183941)
- * and 17.2.0 (run 45424081923) published none of them.
+ * not the Android agent's APK and the two apps succeeded. The jobs after it -
+ * the MCP Registry, the coding agent plugin, the infrastructure agent's apt
+ * and yum, Homebrew and winget packages, and the Android agent on Google Play
+ * - had plain `if`s, and android-agent-build fails while the APK's signing
+ * key is not set: 17.1.0 (run 44800183941) and 17.2.0 (run 45424081923)
+ * published none of them.
  *
  * This reads every workflow in .github/workflows and, for each job that
  * may fail, fails on each job with a plain `if` that the failure would skip
@@ -59,7 +59,6 @@ const RUN_PAST_BY_THE_PUBLISH = [
   "android-agent-build",
   "mobile-app-android-build",
   "mobile-app-ios-build",
-  "scan-sbom-vulnerabilities",
 ];
 
 function readWorkflow(file) {

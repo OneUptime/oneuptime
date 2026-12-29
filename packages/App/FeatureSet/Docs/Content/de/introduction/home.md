@@ -236,6 +236,17 @@ Drücken Sie `g` und dann einen Buchstaben, um direkt zu einem Produkt zu spring
 
 Die Tastenkürzel stehen Ihnen nicht im Weg. `?`, `/` und `g` tun nichts, während Sie in einem Feld tippen, und solange ein Dialog offen ist, navigiert nichts weg, sodass eine versehentliche Taste kein halb ausgefülltes Formular verliert. Jedes andere Produkt ist mit `Mod` + `K` eine Suche entfernt.
 
+### Auf einem Vorfall, einer Warnung oder einer Episode
+
+Diese Tasten funktionieren auf der Seite eines Vorfalls, einer Warnung oder einer ihrer Episoden. Sie tun dasselbe wie die Schaltflächen in der Kopfzeile und fragen nach, bevor sie etwas ändern.
+
+| Tasten | Was sie tun |
+| --- | --- |
+| `a` | Bestätigen. |
+| `n` | In den nächsten Status setzen. |
+| `r` | Beheben. |
+| `u` | Ein Update veröffentlichen. |
+
 ## Nächste Schritte
 
 :::cards

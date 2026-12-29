@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | GitHub के API से नई रिलीज़ और सुरक्षा सलाहों की दैनिक जाँच रोकती है। [अपडेट और सुरक्षा जाँच](/docs/self-hosted/update-checks) देखें। |
 | `instanceCheckIn.disabled` | `oneuptime.com` के साथ दैनिक चेक-इन रोकती है, और साइन-अप फ़ॉर्म में उससे रिलीज़ ईमेल पाने का प्रस्ताव भी। |
 | `dnsConfig.nameservers` | उन सार्वजनिक रिज़ॉल्वर को हटा देती है जिन पर प्रोब फ़ॉलबैक करते हैं, ताकि हर लुकअप आपके अपने DNS पर ही रहे। |
+| `probes.one.internetAccessCheckEnabled` | प्रोब को `google.com` जैसी जानी-मानी साइटों से यह पूछने से रोकती है कि वह अब भी इंटरनेट तक पहुँचता है या नहीं: वह हर विफल जाँच को जैसी है वैसी ही रिपोर्ट करता है। एयर-गैप्ड नेटवर्क के भीतर के [कस्टम प्रोब](/docs/probe/custom-probe) पर `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` सेट करें। |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | मॉनिटर और वेबहुक को निजी पतों तक पहुँचने देती हैं, और एयर-गैप्ड नेटवर्क के भीतर का हर पता निजी ही है। [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें। |
 
 Enterprise Edition के लिए, `image` के नीचे `type: enterprise-edition` जोड़ें। फिर बंडल के चार्ट से इंस्टॉल करें:
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
