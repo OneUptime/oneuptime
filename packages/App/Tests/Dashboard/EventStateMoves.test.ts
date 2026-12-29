@@ -19,14 +19,17 @@ import {
   ROW_CHANGE_STATE_DESCRIPTION,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateKinds";
 import {
+  EventStateButton,
   EventStateLike,
   getMoveRefusal,
   getQuickMoveTarget,
   getRowStateId,
+  getStateButtons,
   getStateId,
   getStatesToOffer,
   isQuickMoveOffered,
 } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateMoves";
+import { getEventStateMenuStates } from "../../FeatureSet/Dashboard/src/Components/EventView/EventStateMenu";
 import { BulkStateChangeNoteType } from "../../FeatureSet/Dashboard/src/Utils/BulkStateChange";
 import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
@@ -451,6 +454,447 @@ describe("the states a row's Change State offers", () => {
         currentStateId: undefined,
       }).map(getStateId),
     ).not.toContain(RETIRED);
+  });
+});
+
+/*
+ * The header of a record's own page (#16340): the main button is the next
+ * state in the project's own order, what the track under it shows as next;
+ * Resolve, or the next named move, keeps a button beside it; every other
+ * state is in the main button's menu.
+ */
+describe("the state buttons of a record's own header", () => {
+  type BuiltInFlag =
+    | "isCreatedState"
+    | "isAcknowledgedState"
+    | "isResolvedState"
+    | "isScheduledState"
+    | "isOngoingState"
+    | "isEndedState";
+
+  // "*" marks the built-in states in a list written as people read it.
+  const BUILT_IN: Record<string, BuiltInFlag> = {
+    "*Created": "isCreatedState",
+    "*Acknowledged": "isAcknowledgedState",
+    "*Resolved": "isResolvedState",
+    "*Scheduled": "isScheduledState",
+    "*Ongoing": "isOngoingState",
+    "*Ended": "isEndedState",
+    "*Completed": "isResolvedState",
+  };
+
+  const listOf: (names: Array<string>) => Array<EventStateLike> = (
+    names: Array<string>,
+  ): Array<EventStateLike> => {
+    return names.map((name: string, index: number): EventStateLike => {
+      const flag: BuiltInFlag | undefined = BUILT_IN[name];
+
+      return {
+        _id: `c0000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        name: name.replace("*", ""),
+        order: index + 1,
+        ...(flag ? { [flag]: true } : {}),
+      };
+    });
+  };
+
+  /*
+   * What the header shows for a record in `current`: the main button in
+   * [ ], or ( ) when it is a quiet one, the button beside it, and what the
+   * main button's menu holds.
+   */
+  const headerOf: (data: {
+    kind: EventStateKind;
+    names: Array<string>;
+    current: string | undefined;
+  }) => string = (data: {
+    kind: EventStateKind;
+    names: Array<string>;
+    current: string | undefined;
+  }): string => {
+    const definition: EventStateKindDefinition = EVENT_STATE_KINDS[data.kind];
+    const states: Array<EventStateLike> = listOf(data.names);
+    const currentStateId: string | undefined = data.current
+      ? getStateId(
+          states.find((state: EventStateLike): boolean => {
+            return state.name === data.current;
+          }) || { _id: "c0000000-9999-4999-8999-999999999999" },
+        )
+      : undefined;
+    const buttons: Array<EventStateButton<EventStateLike>> = getStateButtons({
+      definition: definition,
+      states: states,
+      currentStateId: currentStateId,
+    });
+    const menu: Array<string> = getEventStateMenuStates({
+      list: definition.stateList,
+      states: states.map((state: EventStateLike) => {
+        return {
+          id: getStateId(state),
+          name: state.name || "",
+          order: state.order || undefined,
+        };
+      }),
+      currentStateId: currentStateId,
+      buttonStateIds: buttons.map(
+        (button: EventStateButton<EventStateLike>): string => {
+          return getStateId(button.state);
+        },
+      ),
+    }).map((state: { name: string }): string => {
+      return state.name;
+    });
+
+    return [
+      ...buttons.map((button: EventStateButton<EventStateLike>): string => {
+        const words: string =
+          button.move === EventStateQuickMove.Acknowledge ||
+          button.move === EventStateQuickMove.Resolve
+            ? button.move
+            : `Mark as ${button.state.name}`;
+
+        return button.isPrimary ? `[${words}]` : `(${words})`;
+      }),
+      ...(menu.length > 0 ? [`v ${menu.join(", ")}`] : []),
+    ].join(" ");
+  };
+
+  const DEFAULT_STATES: Array<string> = [
+    "*Created",
+    "*Acknowledged",
+    "*Resolved",
+  ];
+
+  const RESPONSE_KINDS: Array<EventStateKind> = [
+    EventStateKind.Incident,
+    EventStateKind.Alert,
+    EventStateKind.IncidentEpisode,
+    EventStateKind.AlertEpisode,
+  ];
+
+  describe.each(RESPONSE_KINDS)("%s", (kind: EventStateKind) => {
+    const header: (names: Array<string>, current: string) => string = (
+      names: Array<string>,
+      current: string,
+    ): string => {
+      return headerOf({ kind, names, current });
+    };
+
+    test("a project without states of its own sees the buttons it always saw", () => {
+      expect(header(DEFAULT_STATES, "Created")).toBe("[Acknowledge] (Resolve)");
+      expect(header(DEFAULT_STATES, "Acknowledged")).toBe("[Resolve]");
+      expect(header(DEFAULT_STATES, "Resolved")).toBe("");
+    });
+
+    test("a state between Acknowledged and Resolved is the main button, with Resolve beside it", () => {
+      // The reporter's own project (#16340).
+      const names: Array<string> = [
+        "*Created",
+        "*Acknowledged",
+        "Stable",
+        "*Resolved",
+      ];
+
+      expect(header(names, "Created")).toBe("[Acknowledge] (Resolve) v Stable");
+      expect(header(names, "Acknowledged")).toBe("[Mark as Stable] (Resolve)");
+      expect(header(names, "Stable")).toBe("[Resolve]");
+      expect(header(names, "Resolved")).toBe("");
+    });
+
+    test("each later state waits in the main button's menu, in the project's order", () => {
+      const names: Array<string> = [
+        "*Created",
+        "*Acknowledged",
+        "Identified",
+        "Stable",
+        "Monitoring",
+        "*Resolved",
+      ];
+
+      expect(header(names, "Acknowledged")).toBe(
+        "[Mark as Identified] (Resolve) v Stable, Monitoring",
+      );
+      expect(header(names, "Identified")).toBe(
+        "[Mark as Stable] (Resolve) v Monitoring",
+      );
+      expect(header(names, "Stable")).toBe("[Mark as Monitoring] (Resolve)");
+      expect(header(names, "Monitoring")).toBe("[Resolve]");
+    });
+
+    test("Acknowledge comes first until somebody has acknowledged, past a state before it", () => {
+      const names: Array<string> = [
+        "*Created",
+        "Triaged",
+        "*Acknowledged",
+        "Stable",
+        "*Resolved",
+      ];
+
+      expect(header(names, "Created")).toBe(
+        "[Acknowledge] (Resolve) v Triaged, Stable",
+      );
+      expect(header(names, "Triaged")).toBe("[Acknowledge] (Resolve) v Stable");
+      expect(header(names, "Acknowledged")).toBe("[Mark as Stable] (Resolve)");
+    });
+
+    test("a resolved record moves on to the states after Resolved with a quiet button", () => {
+      const names: Array<string> = [...DEFAULT_STATES, "Reviewed", "Closed"];
+
+      expect(header(names, "Acknowledged")).toBe(
+        "[Resolve] v Reviewed, Closed",
+      );
+      expect(header(names, "Resolved")).toBe("(Mark as Reviewed) v Closed");
+      expect(header(names, "Reviewed")).toBe("(Mark as Closed)");
+      expect(header(names, "Closed")).toBe("");
+    });
+
+    test("a record in a state the project no longer has can still be moved on", () => {
+      expect(header([...DEFAULT_STATES, "Closed"], "Deleted since")).toBe(
+        "[Acknowledge] (Resolve) v Created, Closed",
+      );
+    });
+  });
+
+  describe("a scheduled maintenance event", () => {
+    const header: (names: Array<string>, current: string) => string = (
+      names: Array<string>,
+      current: string,
+    ): string => {
+      return headerOf({
+        kind: EventStateKind.ScheduledMaintenance,
+        names,
+        current,
+      });
+    };
+
+    test("starts, ends, then completes", () => {
+      const names: Array<string> = [
+        "*Scheduled",
+        "*Ongoing",
+        "*Ended",
+        "*Completed",
+      ];
+
+      expect(header(names, "Scheduled")).toBe(
+        "[Mark as Ongoing] (Mark as Ended) v Completed",
+      );
+      expect(header(names, "Ongoing")).toBe("[Mark as Ended] v Completed");
+      expect(header(names, "Ended")).toBe("(Mark as Completed)");
+      expect(header(names, "Completed")).toBe("");
+    });
+
+    test("goes through the project's own states, the next named move beside each", () => {
+      const names: Array<string> = [
+        "*Scheduled",
+        "Preparing",
+        "*Ongoing",
+        "Verifying",
+        "*Ended",
+        "*Completed",
+      ];
+
+      expect(header(names, "Scheduled")).toBe(
+        "[Mark as Preparing] (Mark as Ongoing) v Verifying, Ended, Completed",
+      );
+      expect(header(names, "Preparing")).toBe(
+        "[Mark as Ongoing] (Mark as Ended) v Verifying, Completed",
+      );
+      expect(header(names, "Ongoing")).toBe(
+        "[Mark as Verifying] (Mark as Ended) v Completed",
+      );
+      expect(header(names, "Verifying")).toBe("[Mark as Ended] v Completed");
+    });
+
+    test("without an ended state, ends in the completed one", () => {
+      const names: Array<string> = ["*Scheduled", "*Ongoing", "*Completed"];
+
+      expect(header(names, "Scheduled")).toBe(
+        "[Mark as Ongoing] (Mark as Completed)",
+      );
+      expect(header(names, "Ongoing")).toBe("[Mark as Completed]");
+      expect(header(names, "Completed")).toBe("");
+    });
+
+    test("in a state the list does not hold, is not told to start or end: nobody knows whether it has", () => {
+      const names: Array<string> = [
+        "*Scheduled",
+        "*Ongoing",
+        "*Ended",
+        "*Completed",
+      ];
+
+      expect(header(names, "Deleted since")).toBe(
+        "(Mark as Scheduled) v Ongoing, Ended, Completed",
+      );
+    });
+  });
+
+  test("the states' places decide, not the order the list arrives in", () => {
+    for (const kind of Object.values(EventStateKind)) {
+      const states: Array<EventStateLike> = listOf(
+        kind === EventStateKind.ScheduledMaintenance
+          ? ["*Scheduled", "Preparing", "*Ongoing", "Verifying", "*Ended"]
+          : ["*Created", "Triaged", "*Acknowledged", "Stable", "*Resolved"],
+      );
+      const buttonsOf: (
+        arrived: Array<EventStateLike>,
+        current: EventStateLike | null,
+      ) => Array<string> = (
+        arrived: Array<EventStateLike>,
+        current: EventStateLike | null,
+      ): Array<string> => {
+        return getStateButtons({
+          definition: EVENT_STATE_KINDS[kind],
+          states: arrived,
+          currentStateId: getStateId(current),
+        }).map((button: EventStateButton<EventStateLike>): string => {
+          return `${button.state.name} ${button.isPrimary}`;
+        });
+      };
+
+      for (const current of [null, ...states]) {
+        const inOrder: Array<string> = buttonsOf(states, current);
+
+        expect(buttonsOf([...states].reverse(), current)).toEqual(inOrder);
+        expect(
+          buttonsOf([...states.slice(3), ...states.slice(0, 3)], current),
+        ).toEqual(inOrder);
+      }
+    }
+  });
+
+  test("an archived state is never a button, only a place in the order", () => {
+    const states: Array<EventStateLike> = listOf([
+      "*Created",
+      "*Acknowledged",
+      "Stable",
+      "Monitoring",
+      "*Resolved",
+    ]).map((state: EventStateLike): EventStateLike => {
+      return state.name === "Stable" ? { ...state, isArchived: true } : state;
+    });
+    const buttonNamesFrom: (index: number) => Array<string> = (
+      index: number,
+    ): Array<string> => {
+      return getStateButtons({
+        definition: INCIDENT,
+        states: states,
+        currentStateId: getStateId(states[index]),
+      }).map((button: EventStateButton<EventStateLike>): string => {
+        return button.state.name || "";
+      });
+    };
+
+    expect(buttonNamesFrom(1)).toEqual(["Monitoring", "Resolved"]);
+    // A record still in the archived state goes on from its place.
+    expect(buttonNamesFrom(2)).toEqual(["Monitoring", "Resolved"]);
+  });
+
+  test("a state without its place takes the place the list gives it", () => {
+    const states: Array<EventStateLike> = listOf([
+      "*Created",
+      "*Acknowledged",
+      "Stable",
+      "*Resolved",
+    ]).map((state: EventStateLike): EventStateLike => {
+      return { ...state, order: undefined };
+    });
+
+    expect(
+      states.map((current: EventStateLike): Array<string> => {
+        return getStateButtons({
+          definition: INCIDENT,
+          states: states,
+          currentStateId: getStateId(current),
+        }).map((button: EventStateButton<EventStateLike>): string => {
+          return button.state.name || "";
+        });
+      }),
+    ).toEqual([
+      ["Acknowledged", "Resolved"],
+      ["Stable", "Resolved"],
+      // Never back to Acknowledged.
+      ["Resolved"],
+      [],
+    ]);
+  });
+
+  test("a button or a menu entry never offers a move the server refuses, and none is left out", () => {
+    for (const kind of Object.values(EventStateKind)) {
+      const isMaintenance: boolean =
+        kind === EventStateKind.ScheduledMaintenance;
+      const names: Array<string> = isMaintenance
+        ? [
+            "Draft",
+            "*Scheduled",
+            "Preparing",
+            "*Ongoing",
+            "Verifying",
+            "*Ended",
+            "Reviewing",
+            "*Completed",
+            "Filed",
+          ]
+        : [
+            "*Created",
+            "Triaged",
+            "*Acknowledged",
+            "Identified",
+            "Stable",
+            "*Resolved",
+            "Closed",
+          ];
+      const definition: EventStateKindDefinition = EVENT_STATE_KINDS[kind];
+      const states: Array<EventStateLike> = listOf(names);
+
+      states.forEach((current: EventStateLike, index: number): void => {
+        const shown: string = headerOf({
+          kind,
+          names,
+          current: current.name || "",
+        });
+        const later: Array<string> = states
+          .slice(index + 1)
+          .map((state: EventStateLike): string => {
+            return state.name || "";
+          });
+        const buttons: Array<EventStateButton<EventStateLike>> =
+          getStateButtons({
+            definition: definition,
+            states: states,
+            currentStateId: getStateId(current),
+          });
+
+        // Every later state is somewhere in the header, and nothing else is.
+        for (const state of states) {
+          const isNamed: boolean =
+            shown.includes(state.name || "") ||
+            buttons.some(
+              (button: EventStateButton<EventStateLike>): boolean => {
+                return button.state === state;
+              },
+            );
+
+          expect({ kind, from: current.name, to: state.name, isNamed }).toEqual(
+            {
+              kind,
+              from: current.name,
+              to: state.name,
+              isNamed: later.includes(state.name || ""),
+            },
+          );
+        }
+
+        // A main button wherever there is a state left, for the menu to open from.
+        expect(buttons.length > 0).toBe(later.length > 0);
+        // And never more than one in the primary colour, always the first.
+        expect(
+          buttons.slice(1).some((button: EventStateButton<EventStateLike>) => {
+            return button.isPrimary;
+          }),
+        ).toBe(false);
+      });
+    }
   });
 });
 
