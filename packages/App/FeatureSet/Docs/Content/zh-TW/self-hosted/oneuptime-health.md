@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 全域探測器曾連上網際網路，之後失去連線。它在啟動時以及每十分鐘，會透過自己的代理設定以 HTTPS 詢問知名網站，而從發現所示的時間起，它一個也沒連上。在它再次連上之前，它會保留對公開位址的失敗檢查結果，讓這些監測器維持原本的狀態，而不是各自開啟一個事件，同時它仍會回報對私人位址的檢查。**測試監測器** 的執行永遠不會被保留。請恢復探測器通往網際網路的途徑：它的防火牆規則、代理（`HTTP_PROXY`、`HTTPS_PROXY`）、DNS 解析器和 NAT 閘道。自啟動以來從未連上這些網站的探測器，會被視為處於隔離網路中，並像以前一樣回報失敗的檢查。你自己執行的探測器在設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 時會全部回報。
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+如果希望在全域探測器離線期間回報對公開位址的每一次失敗檢查，而不是保留其結果，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`probe-2` 則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Kubernetes 上於 Helm 值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。在刻意與網際網路隔離的網路中，請在同樣的位置用 `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 或 `probes.<name>.internetAccessCheckEnabled: false` 關閉這項檢查本身：探測器隨後不會詢問其中任何網站，也不會為它顯示此發現。
 
 探測器的日誌會說明它何時失去存取、原因，以及它何時再次連上網際網路：
 

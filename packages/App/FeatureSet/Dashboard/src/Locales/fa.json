@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "یک نشانگر برای هر سایت در این سطح",
   "Show every site at this level.": "نمایش همه سایت‌های این سطح.",
   "{{count}} sites on the map": "{{count}} سایت روی نقشه",
-  "{{count}} sites on the map_one": "{{count}} سایت روی نقشه"
+  "{{count}} sites on the map_one": "{{count}} سایت روی نقشه",
+  "(lasts {{duration}})": "(به مدت {{duration}})",
+  "Check Turned Off": "بررسی خاموش است",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "این پراب از هیچ سایتی در اینترنت نمی‌پرسد که آنلاین است یا نه (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، پس هر بررسی ناموفق را همان‌طور که هست گزارش می‌دهد."
 }

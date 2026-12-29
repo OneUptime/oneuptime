@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "Один маркер на площадку на этом уровне",
   "Show every site at this level.": "Показать все площадки этого уровня.",
   "{{count}} sites on the map": "Площадок на карте: {{count}}",
-  "{{count}} sites on the map_one": "{{count}} площадка на карте"
+  "{{count}} sites on the map_one": "{{count}} площадка на карте",
+  "(lasts {{duration}})": "(продлится {{duration}})",
+  "Check Turned Off": "Проверка выключена",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Этот зонд не спрашивает ни у одного сайта в интернете, есть ли у него связь (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), поэтому он сообщает о каждой неудачной проверке как есть."
 }

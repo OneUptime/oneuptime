@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "この階層のサイトごとに 1 つのマーカー",
   "Show every site at this level.": "この階層のすべてのサイトを表示します。",
   "{{count}} sites on the map": "地図上のサイト {{count}} か所",
-  "{{count}} sites on the map_one": "地図上のサイト {{count}} か所"
+  "{{count}} sites on the map_one": "地図上のサイト {{count}} か所",
+  "(lasts {{duration}})": "（期間 {{duration}}）",
+  "Check Turned Off": "確認はオフ",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "このプローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせないため（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false）、失敗したチェックをすべてそのまま報告します。"
 }

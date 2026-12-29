@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "Eén markering per locatie op dit niveau",
   "Show every site at this level.": "Alle locaties op dit niveau tonen.",
   "{{count}} sites on the map": "{{count}} locaties op de kaart",
-  "{{count}} sites on the map_one": "{{count}} locatie op de kaart"
+  "{{count}} sites on the map_one": "{{count}} locatie op de kaart",
+  "(lasts {{duration}})": "(duurt {{duration}})",
+  "Check Turned Off": "Controle uitgeschakeld",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Deze sonde vraagt geen enkele site op het internet of ze online is (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), dus meldt ze elke mislukte controle zoals die is."
 }

@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "One marker per site at this level",
   "Show every site at this level.": "Show every site at this level.",
   "{{count}} sites on the map": "{{count}} sites on the map",
-  "{{count}} sites on the map_one": "{{count}} site on the map"
+  "{{count}} sites on the map_one": "{{count}} site on the map",
+  "(lasts {{duration}})": "(lasts {{duration}})",
+  "Check Turned Off": "Check Turned Off",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is."
 }

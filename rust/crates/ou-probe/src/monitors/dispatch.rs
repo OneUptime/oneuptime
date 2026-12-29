@@ -119,9 +119,12 @@ impl MonitorExecutor {
     }
 
     /// What a check of `port` asks when the server does not answer: a probe that cannot ping may
-    /// be at a provider that blocks port 25.
+    /// be at a provider that blocks port 25. Finding out asks mail servers on the internet, so a
+    /// probe told to ask nothing there (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`) does not.
     pub(super) fn smtp_egress_of(&self, port: u16) -> Option<&SmtpEgress> {
-        (port == SMTP_PORT && self.icmp.is_fallback_active()).then_some(&self.smtp_egress)
+        let is_asked =
+            port == SMTP_PORT && self.online_check.is_enabled() && self.icmp.is_fallback_active();
+        is_asked.then_some(&self.smtp_egress)
     }
 
     pub(super) async fn execute_port_step(

@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "Én markør per lokasjon på dette nivået",
   "Show every site at this level.": "Vis alle lokasjoner på dette nivået.",
   "{{count}} sites on the map": "{{count}} lokasjoner på kartet",
-  "{{count}} sites on the map_one": "{{count}} lokasjon på kartet"
+  "{{count}} sites on the map_one": "{{count}} lokasjon på kartet",
+  "(lasts {{duration}})": "(varer {{duration}})",
+  "Check Turned Off": "Sjekken er slått av",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Denne sonden spør ingen nettsteder på internett om den er tilkoblet (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), så den rapporterer hver mislykket sjekk som den er."
 }

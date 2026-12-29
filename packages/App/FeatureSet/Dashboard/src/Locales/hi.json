@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "इस स्तर पर हर साइट के लिए एक मार्कर",
   "Show every site at this level.": "इस स्तर की हर साइट दिखाएँ।",
   "{{count}} sites on the map": "मानचित्र पर {{count}} साइटें",
-  "{{count}} sites on the map_one": "मानचित्र पर {{count}} साइट"
+  "{{count}} sites on the map_one": "मानचित्र पर {{count}} साइट",
+  "(lasts {{duration}})": "(अवधि {{duration}})",
+  "Check Turned Off": "जाँच बंद है",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "यह प्रोब इंटरनेट की किसी भी साइट से नहीं पूछता कि वह ऑनलाइन है या नहीं (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), इसलिए यह हर विफल जाँच को जैसी है वैसी ही रिपोर्ट करता है।"
 }

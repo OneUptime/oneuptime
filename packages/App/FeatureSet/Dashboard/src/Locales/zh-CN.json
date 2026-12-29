@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "此级别的每个站点一个标记",
   "Show every site at this level.": "显示此级别的所有站点。",
   "{{count}} sites on the map": "地图上的 {{count}} 个站点",
-  "{{count}} sites on the map_one": "地图上的 {{count}} 个站点"
+  "{{count}} sites on the map_one": "地图上的 {{count}} 个站点",
+  "(lasts {{duration}})": "（持续 {{duration}}）",
+  "Check Turned Off": "检查已关闭",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "此探测器不会向互联网上的任何站点询问自己是否在线（PROBE_INTERNET_ACCESS_CHECK_ENABLED=false），因此它会如实报告每次失败的检查。"
 }

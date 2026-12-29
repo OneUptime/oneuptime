@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "이 수준의 사이트마다 마커 하나",
   "Show every site at this level.": "이 수준의 모든 사이트를 표시합니다.",
   "{{count}} sites on the map": "지도의 사이트 {{count}}곳",
-  "{{count}} sites on the map_one": "지도의 사이트 {{count}}곳"
+  "{{count}} sites on the map_one": "지도의 사이트 {{count}}곳",
+  "(lasts {{duration}})": "({{duration}} 동안)",
+  "Check Turned Off": "확인 꺼짐",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "이 프로브는 자신이 온라인인지 인터넷의 어떤 사이트에도 묻지 않으므로(PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), 실패한 검사를 모두 그대로 보고합니다."
 }

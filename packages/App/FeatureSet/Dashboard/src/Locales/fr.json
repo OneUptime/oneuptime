@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "Un marqueur par site à ce niveau",
   "Show every site at this level.": "Afficher tous les sites de ce niveau.",
   "{{count}} sites on the map": "{{count}} sites sur la carte",
-  "{{count}} sites on the map_one": "{{count}} site sur la carte"
+  "{{count}} sites on the map_one": "{{count}} site sur la carte",
+  "(lasts {{duration}})": "(dure {{duration}})",
+  "Check Turned Off": "Vérification désactivée",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "Cette sonde ne demande à aucun site sur Internet si elle est en ligne (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false) : elle signale donc chaque vérification échouée telle quelle."
 }

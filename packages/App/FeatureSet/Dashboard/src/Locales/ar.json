@@ -70592,5 +70592,8 @@
   "One marker per site at this level": "علامة واحدة لكل موقع في هذا المستوى",
   "Show every site at this level.": "إظهار كل المواقع في هذا المستوى.",
   "{{count}} sites on the map": "المواقع على الخريطة: {{count}}",
-  "{{count}} sites on the map_one": "{{count}} موقع على الخريطة"
+  "{{count}} sites on the map_one": "{{count}} موقع على الخريطة",
+  "(lasts {{duration}})": "(لمدة {{duration}})",
+  "Check Turned Off": "الفحص متوقف",
+  "This probe asks no site on the internet whether it is online (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false), so it reports every failed check as it is.": "لا يسأل هذا المسبار أي موقع على الإنترنت عمّا إذا كان متصلًا (PROBE_INTERNET_ACCESS_CHECK_ENABLED=false)، لذا يُبلغ عن كل فحص فاشل كما هو."
 }

@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | GitHub の API に対する、新しいリリースとセキュリティアドバイザリの毎日の確認を止めます。[アップデートとセキュリティの確認](/docs/self-hosted/update-checks) を参照してください。 |
 | `instanceCheckIn.disabled` | `oneuptime.com` への毎日のチェックインを止め、サインアップフォームにそこからのリリースメールの案内を表示しなくなります。 |
 | `dnsConfig.nameservers` | プローブがフォールバックする公開リゾルバーを外し、すべての名前解決を自分の DNS にとどめます。 |
+| `probes.one.internetAccessCheckEnabled` | プローブが、まだインターネットに接続できるかを `google.com` などのよく知られたサイトに問い合わせるのを止めます。失敗したチェックはすべてそのまま報告されます。エアギャップ内の[カスタムプローブ](/docs/probe/custom-probe)では、`PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` を設定してください。 |
 | `probes.one.allowPrivateNetworkMonitors`、`webhooks.allowPrivateNetwork` | モニターと Webhook がプライベートアドレスに到達できるようにします。エアギャップ内のアドレスはすべてプライベートアドレスです。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 |
 
 Enterprise Edition の場合は、`image` の下に `type: enterprise-edition` を追加します。その後、バンドル内のチャートからインストールします:
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```

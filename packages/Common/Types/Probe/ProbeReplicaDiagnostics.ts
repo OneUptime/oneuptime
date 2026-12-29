@@ -135,10 +135,17 @@ export interface ProbeReplicaDiagnostics {
   devShmFreeBytes: number | null;
   /*
    * Whether it reaches the internet, and since when it has not (#12957,
-   * ProbeEgress). Left out by a replica that has not asked yet, and by a
-   * probe from before it was reported.
+   * ProbeEgress). Left out by a replica that has not asked yet, by one that
+   * never asks (internetAccessCheckEnabled), and by a probe from before it
+   * was reported.
    */
   egress?: ProbeEgress | undefined;
+  /*
+   * False when it does not check its internet access at all, as
+   * PROBE_INTERNET_ACCESS_CHECK_ENABLED=false tells it: it asks no site on
+   * the internet, and reports every failed check. Left out otherwise.
+   */
+  internetAccessCheckEnabled?: boolean | undefined;
 }
 
 export enum ProbeReplicaIssueKind {
@@ -414,6 +421,9 @@ export function parseProbeReplicaDiagnostics(
     playwrightError,
     devShmFreeBytes: readNullableNonNegativeInteger(record["devShmFreeBytes"]),
     ...(egress ? { egress: egress } : {}),
+    ...(record["internetAccessCheckEnabled"] === false
+      ? { internetAccessCheckEnabled: false }
+      : {}),
   };
 }
 

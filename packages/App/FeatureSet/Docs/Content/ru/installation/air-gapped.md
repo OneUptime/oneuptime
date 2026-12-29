@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Отключает ежедневную проверку новых выпусков и бюллетеней безопасности через API GitHub. См. [Проверки обновлений и безопасности](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Отключает ежедневное обращение к `oneuptime.com` и предложение в форме регистрации получать оттуда письма о выпусках. |
 | `dnsConfig.nameservers` | Убирает публичные резолверы, к которым зонды обращаются как к запасным, чтобы каждый DNS-запрос оставался в вашем собственном DNS. |
+| `probes.one.internetAccessCheckEnabled` | Зонд больше не спрашивает у известных сайтов, таких как `google.com`, есть ли у него ещё доступ в интернет: он сообщает о каждой неудачной проверке как есть. На [пользовательском зонде](/docs/probe/custom-probe) внутри изолированной сети задайте `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Разрешает мониторам и вебхукам обращаться к частным адресам, а внутри изолированной сети частный каждый адрес. См. [Доступ к частной сети](/docs/self-hosted/private-network-access). |
 
 Для Enterprise Edition добавьте `type: enterprise-edition` в раздел `image`. Затем установите OneUptime из чарта в пакете:
@@ -149,6 +151,7 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
