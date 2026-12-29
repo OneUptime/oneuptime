@@ -124,7 +124,7 @@ function entry(overrides = {}) {
 // ─── Reports ───────────────────────────────────────────────────────────────
 
 describe("which reports are of what", () => {
-  test("names a release image and its platform, the agent's binaries, and the gate's SBOMs", () => {
+  test("names a release image and its platform, the agent's binaries and archives, and the gate's SBOMs", () => {
     expect(V.reportTarget("nginx-16.0.0-linux-arm64.grype.json")).toEqual({
       image: "nginx",
       platform: "linux/arm64",
@@ -135,13 +135,23 @@ describe("which reports are of what", () => {
     expect(
       V.reportTarget("oneuptime-infrastructure-agent_windows_arm64.grype.json"),
     ).toEqual({ image: V.INFRASTRUCTURE_AGENT, platform: "windows/arm64" });
+    expect(
+      V.reportTarget(
+        "oneuptime-infrastructure-agent_linux_amd64.tar.gz.grype.json",
+      ),
+    ).toEqual({ image: V.INFRASTRUCTURE_AGENT, platform: "linux/amd64" });
+    expect(
+      V.reportTarget(
+        "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
+      ),
+    ).toEqual({ image: V.INFRASTRUCTURE_AGENT, platform: "windows/arm64" });
     expect(V.reportTarget("kubernetes-ai-agent.grype.json")).toEqual({
       image: "kubernetes-ai-agent",
       platform: "",
     });
   });
 
-  test("the nightly run downloads the product images' SBOMs and the agent binary's, nothing else", () => {
+  test("the nightly run downloads the product images' SBOMs and one agent SBOM per platform", () => {
     const assets = [
       "app-16.0.0-linux-amd64.cdx.json",
       "app-16.0.0-linux-amd64.grype.json",
@@ -164,6 +174,51 @@ describe("which reports are of what", () => {
       "app-enterprise-16.0.0-linux-arm64.cdx.json",
       "nginx-16.0.0-linux-amd64.cdx.json",
       "oneuptime-infrastructure-agent_linux_amd64.cdx.json",
+      "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
+    ]);
+  });
+
+  test("picks every Rust agent archive SBOM from PackageRustAgentRelease.sh and skips MSI duplicates", () => {
+    const rustReleaseAssets = [
+      "app-19.0.0-linux-amd64.cdx.json",
+      "oneuptime-infrastructure-agent_darwin_amd64.tar.gz",
+      "oneuptime-infrastructure-agent_darwin_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_darwin_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_freebsd_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_linux_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_linux_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_windows_amd64.zip.cdx.json",
+      "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
+      "oneuptime-infrastructure-agent-amd64.msi.cdx.json",
+      "oneuptime-infrastructure-agent-arm64.msi.cdx.json",
+    ];
+
+    expect(V.releaseSboms(rustReleaseAssets, "19.0.0")).toEqual([
+      "app-19.0.0-linux-amd64.cdx.json",
+      "oneuptime-infrastructure-agent_darwin_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_darwin_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_freebsd_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_linux_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_linux_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_windows_amd64.zip.cdx.json",
+      "oneuptime-infrastructure-agent_windows_arm64.zip.cdx.json",
+    ]);
+  });
+
+  test("never duplicate-scans an agent platform when both legacy and archive SBOMs exist", () => {
+    const bothFormats = [
+      "oneuptime-infrastructure-agent_linux_amd64.cdx.json",
+      "oneuptime-infrastructure-agent_linux_amd64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_windows_amd64.cdx.json",
+      "oneuptime-infrastructure-agent_windows_amd64.zip.cdx.json",
+      "oneuptime-infrastructure-agent_linux_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_linux_arm64.zip.cdx.json",
+    ];
+
+    expect(V.releaseSboms(bothFormats, "18.7.6")).toEqual([
+      "oneuptime-infrastructure-agent_linux_amd64.cdx.json",
+      "oneuptime-infrastructure-agent_linux_arm64.tar.gz.cdx.json",
+      "oneuptime-infrastructure-agent_windows_amd64.cdx.json",
     ]);
   });
 });
@@ -723,6 +778,93 @@ describe("the issue", () => {
       "   node Scripts/Security/AddBundledOpenSsl.js probe probe.cdx.json\n   grype sbom:probe.cdx.json --only-fixed --fail-on high",
     );
     expect(body).not.toContain("IronBank");
+  });
+
+  test("for a Rust crate in product images, points at Cargo.lock and links RUSTSEC advisories", () => {
+    const [crateGroup] = V.groupsOf(
+      V.actionableFindings([
+        report("app-19.0.0-linux-amd64.grype.json", [
+          match({
+            id: "RUSTSEC-2026-0001",
+            name: "tokio",
+            version: "1.0.0",
+            type: "rust-crate",
+            location: "rust/Cargo.lock",
+            versions: ["1.99.0"],
+          }),
+        ]),
+        report("app-enterprise-19.0.0-linux-amd64.grype.json", [
+          match({
+            id: "RUSTSEC-2026-0001",
+            name: "tokio",
+            version: "1.0.0",
+            type: "rust-crate",
+            location: "ee/Rust/Cargo.lock",
+            versions: ["1.99.0"],
+          }),
+        ]),
+      ]),
+    );
+    const { title, body } = V.renderIssue(crateGroup, {
+      release: "19.0.0",
+      today: TODAY,
+    });
+
+    expect(crateGroup.key).toBe("rust-crate:tokio");
+    expect(title).toBe(
+      "Security: upgrade tokio in the app and app-enterprise images",
+    );
+    expect(body).toContain(
+      "[RUSTSEC-2026-0001](https://rustsec.org/advisories/RUSTSEC-2026-0001)",
+    );
+    expect(body).toContain("blob/main/rust/Cargo.lock#L");
+    expect(body).toContain("blob/main/ee/Rust/Cargo.lock#L");
+    expect(body).toContain("`cargo update -p tokio` in `rust/`");
+    expect(body).toContain(
+      "   node Scripts/Security/AddRustCrates.js app app.cdx.json\n   grype sbom:app.cdx.json --only-fixed --fail-on high",
+    );
+  });
+
+  test("for the Rust infrastructure agent archives, groups across platforms and says how to update cargo", () => {
+    const [agentGroup] = V.groupsOf(
+      V.actionableFindings([
+        report("oneuptime-infrastructure-agent_linux_amd64.tar.gz.grype.json", [
+          match({
+            id: "RUSTSEC-2026-0002",
+            name: "tokio",
+            version: "1.0.0",
+            type: "rust-crate",
+            location: "rust/Cargo.lock",
+            versions: ["1.99.0"],
+          }),
+        ]),
+        report("oneuptime-infrastructure-agent_windows_arm64.zip.grype.json", [
+          match({
+            id: "RUSTSEC-2026-0002",
+            name: "tokio",
+            version: "1.0.0",
+            type: "rust-crate",
+            location: "rust/Cargo.lock",
+            versions: ["1.99.0"],
+          }),
+        ]),
+      ]),
+    );
+    const { title, body } = V.renderIssue(agentGroup, {
+      release: "19.0.0",
+      today: TODAY,
+    });
+
+    expect(agentGroup.key).toBe("agent:infrastructure-agent");
+    expect(agentGroup.platforms).toEqual({
+      "infrastructure-agent": ["linux/amd64", "windows/arm64"],
+    });
+    expect(title).toBe(
+      "Security: upgrade the infrastructure agent's Rust dependencies",
+    );
+    expect(body).toContain("the infrastructure agent's Rust dependencies");
+    expect(body).toContain("blob/main/rust/Cargo.lock#L");
+    expect(body).toContain("cargo deny --locked check advisories");
   });
 
   test("links the advisories and never quotes them", () => {

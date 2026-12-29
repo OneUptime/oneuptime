@@ -1819,6 +1819,19 @@ adds it to the SBOMs of the Vulnerability gate and of a release. The suite holds
 it to the version `rust/Cargo.lock` has, and to every image that has a program
 of `rust/`.
 
+### `RustCrateSboms.test.js`
+
+Stripped Rust binaries built without `cargo-auditable` hide their crate graph
+from syft, so `Scripts/Security/AddRustCrates.js` walks `rust/Cargo.lock` (and
+`ee/Rust/Cargo.lock` for `app-enterprise`) from each image's built workspace
+package(s) and appends every reachable external crate as a CycloneDX `pkg:cargo`
+component. The suite holds `AddRustCrates.js` to every product image whose
+Dockerfile runs `cargo build`, verifies `.github/actions/image-sbom/action.yml`
+and `.github/workflows/release.yml` (`generate-sboms`) wire and check out the
+files it needs, and verifies `.github/workflows/dependency-audit.yml` and
+`.github/workflows/rust.yml` run `cargo deny --locked check advisories` for both
+`rust/` and `ee/Rust/` on lockfile changes and daily on `main`.
+
 ### `KubernetesAgentOpenShiftAdmission.test.js`
 
 KinD has no SCCs, and `helm install` on OpenShift succeeds whatever the chart
@@ -2671,7 +2684,7 @@ JS/TS shards), is never cancelled on its nightly run by
 nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
 GitHub refuses an advanced setup's results while default setup is on.
 
-Those languages are actions, go, javascript-typescript and python. When the
+Those languages are actions, go, javascript-typescript, python and rust. When the
 repository gains a language, default setup starts scanning it by itself and
 this setup does not, so the suite reads git's index for the files CodeQL reads
 as code, by the extensions its documentation lists: default setup keeps a

@@ -77,6 +77,11 @@ const os = require("os");
 const path = require("path");
 const { LOCKFILE, bundledOpenSsl } = require("./AddBundledOpenSsl");
 const {
+  IMAGES: RUST_CRATE_IMAGES,
+  RUST_LOCKFILE,
+  findCrateInLock,
+} = require("./AddRustCrates");
+const {
   comparePath,
   isBehind,
   findReleaseHeads,
@@ -342,6 +347,9 @@ function advisoryUrl(id) {
   if (/^GO-\d{4}-\d{4,}$/.test(id)) {
     return `https://pkg.go.dev/vuln/${id}`;
   }
+  if (/^RUSTSEC-\d{4}-\d{4,}$/.test(id)) {
+    return `https://rustsec.org/advisories/${id}`;
+  }
   return null;
 }
 
@@ -352,11 +360,20 @@ function vulnerabilityLink(id) {
 
 // ─── Reports ───────────────────────────────────────────────────────────────
 
+const AGENT_BINARY_SBOM =
+  /^oneuptime-infrastructure-agent_([a-z0-9]+)_([a-z0-9]+)\.cdx\.json$/;
+const AGENT_ARCHIVE_SBOM =
+  /^oneuptime-infrastructure-agent_([a-z0-9]+)_([a-z0-9]+)\.(?:tar\.gz|zip)\.cdx\.json$/;
+const AGENT_REPORT_BASE =
+  /^oneuptime-infrastructure-agent_([a-z0-9]+)_([a-z0-9]+)(?:\.(?:tar\.gz|zip))?$/;
+
 /*
  * The image (or the infrastructure agent) and platform a report or SBOM is
  * of, from its file name: <image>-<version>-linux-<arch> for a release's
- * images, oneuptime-infrastructure-agent_<os>_<arch> for the agent's binaries,
- * and <image> for the SBOMs the gate's build jobs write.
+ * images, oneuptime-infrastructure-agent_<os>_<arch> (or
+ * oneuptime-infrastructure-agent_<os>_<arch>.tar.gz / .zip for the Rust agent
+ * archives) for the agent, and <image> for the SBOMs the gate's build jobs
+ * write.
  */
 function reportTarget(fileName) {
   const base = path.basename(fileName).replace(/\.(grype|cdx)\.json$/, "");
@@ -364,9 +381,7 @@ function reportTarget(fileName) {
   if (release) {
     return { image: release[1], platform: `linux/${release[2]}` };
   }
-  const agent = /^oneuptime-infrastructure-agent_([a-z0-9]+)_([a-z0-9]+)$/.exec(
-    base,
-  );
+  const agent = AGENT_REPORT_BASE.exec(base);
   if (agent) {
     return { image: INFRASTRUCTURE_AGENT, platform: `${agent[1]}/${agent[2]}` };
   }
@@ -375,25 +390,53 @@ function reportTarget(fileName) {
 
 /*
  * The SBOMs of a release that the nightly run scans: every product image's,
- * for both architectures, and the infrastructure agent binary's for every
- * platform. Not the test images', and not the agent's archives, packages or
- * MSIs, which hold the same binary.
+ * for both architectures, and one infrastructure agent SBOM per platform.
+ * Older GoReleaser releases attached bare `<name>_<os>_<arch>.cdx.json` files
+ * beside archive SBOMs; Rust releases (PackageRustAgentRelease.sh) attach
+ * `<name>_<os>_<arch>.(tar.gz|zip).cdx.json`. When both exist for the same
+ * platform, the bare SBOM wins so a platform is never scanned twice. Test
+ * images and MSI SBOMs (which duplicate the Windows archives) are skipped.
  */
 function releaseSboms(assetNames, version) {
   const imageSbom = new RegExp(
     `^(.+)-${escapeRegExp(version)}-linux-(amd64|arm64)\\.cdx\\.json$`,
   );
-  return unique(
-    assetNames.filter((name) => {
-      const image = imageSbom.exec(name);
-      if (image) {
-        return hasOwn(PRODUCT_IMAGES, image[1]);
+  const selected = [];
+  const coveredAgentPlatforms = new Set();
+  const archiveAgentSboms = [];
+
+  for (const name of unique(assetNames).sort(compareText)) {
+    const image = imageSbom.exec(name);
+    if (image) {
+      if (hasOwn(PRODUCT_IMAGES, image[1])) {
+        selected.push(name);
       }
-      return /^oneuptime-infrastructure-agent_[a-z0-9]+_[a-z0-9]+\.cdx\.json$/.test(
+      continue;
+    }
+    const binaryAgent = AGENT_BINARY_SBOM.exec(name);
+    if (binaryAgent) {
+      coveredAgentPlatforms.add(`${binaryAgent[1]}/${binaryAgent[2]}`);
+      selected.push(name);
+      continue;
+    }
+    const archiveAgent = AGENT_ARCHIVE_SBOM.exec(name);
+    if (archiveAgent) {
+      archiveAgentSboms.push({
         name,
-      );
-    }),
-  ).sort(compareText);
+        platform: `${archiveAgent[1]}/${archiveAgent[2]}`,
+      });
+    }
+  }
+
+  for (const candidate of archiveAgentSboms) {
+    if (coveredAgentPlatforms.has(candidate.platform)) {
+      continue;
+    }
+    coveredAgentPlatforms.add(candidate.platform);
+    selected.push(candidate.name);
+  }
+
+  return selected.sort(compareText);
 }
 
 /*
@@ -916,6 +959,15 @@ function severityPhrase(severityCounts) {
   );
 }
 
+function isRustAgent(group) {
+  return (
+    group.kind === "agent" &&
+    group.findings.some((finding) => {
+      return finding.type === "rust-crate";
+    })
+  );
+}
+
 /*
  * An issue's title is plain text, so a name from an SBOM is cut to the
  * characters a package or binary name is made of: nothing in it can mention
@@ -923,7 +975,9 @@ function severityPhrase(severityCounts) {
  */
 function groupTitle(group) {
   if (group.kind === "agent") {
-    return "Security: upgrade the infrastructure agent's Go dependencies";
+    return isRustAgent(group)
+      ? "Security: upgrade the infrastructure agent's Rust dependencies"
+      : "Security: upgrade the infrastructure agent's Go dependencies";
   }
   if (group.key === BUNDLED_OPENSSL) {
     return "Security: upgrade the OpenSSL compiled into OneUptime's own programs";
@@ -934,7 +988,9 @@ function groupTitle(group) {
 
 function groupHeading(group) {
   if (group.kind === "agent") {
-    return `the infrastructure agent's Go dependencies (${code(SOURCES[INFRASTRUCTURE_AGENT])})`;
+    return isRustAgent(group)
+      ? `the infrastructure agent's Rust dependencies (${code(SOURCES[INFRASTRUCTURE_AGENT])})`
+      : `the infrastructure agent's Go dependencies (${code(SOURCES[INFRASTRUCTURE_AGENT])})`;
   }
   if (group.key === BUNDLED_OPENSSL) {
     return `the OpenSSL compiled into OneUptime's own programs, in ${listOf(group.images)}`;
@@ -1078,12 +1134,67 @@ function hintLines(text, group) {
   return { named: strongest.map(strip), bases: bases.slice(0, 4).map(strip) };
 }
 
+function rustLockHints(group, root) {
+  const lockfiles = isRustAgent(group)
+    ? [RUST_LOCKFILE]
+    : unique(
+        group.images
+          .map((image) => {
+            return (
+              RUST_CRATE_IMAGES[image] && RUST_CRATE_IMAGES[image].lockfile
+            );
+          })
+          .filter(Boolean),
+      );
+  const files = lockfiles.length > 0 ? lockfiles : [RUST_LOCKFILE];
+  const versionsByCrate = new Map();
+
+  for (const finding of group.findings) {
+    if (finding.type !== "rust-crate" || !finding.package) {
+      continue;
+    }
+    if (!versionsByCrate.has(finding.package)) {
+      versionsByCrate.set(finding.package, []);
+    }
+    if (finding.version) {
+      versionsByCrate.get(finding.package).push(finding.version);
+    }
+  }
+
+  return files.map((file) => {
+    let lock;
+    try {
+      lock = fs.readFileSync(path.join(root, file), "utf8");
+    } catch {
+      return { file, named: [], bases: [], missing: true };
+    }
+    const seen = new Set();
+    const named = [];
+    for (const [crateName, versions] of versionsByCrate.entries()) {
+      for (const hit of findCrateInLock(lock, crateName, unique(versions))) {
+        if (seen.has(hit.line)) {
+          continue;
+        }
+        seen.add(hit.line);
+        named.push({ line: hit.line, text: hit.text });
+      }
+    }
+    named.sort((left, right) => {
+      return left.line - right.line;
+    });
+    return { file, named: named.slice(0, 6), bases: [], missing: false };
+  });
+}
+
 function sourceHints(group, { root = REPO_ROOT } = {}) {
   if (group.key === BUNDLED_OPENSSL) {
     const lock = fs.readFileSync(path.join(root, LOCKFILE), "utf8");
     const { line } = bundledOpenSsl(lock);
     const text = `openssl-src, ${lock.split(/\r?\n/)[line - 1]}`;
     return [{ file: LOCKFILE, named: [{ line, text }], bases: [] }];
+  }
+  if (group.kind === "rust-crate" || isRustAgent(group)) {
+    return rustLockHints(group, root);
   }
   return unique(
     group.images
@@ -1160,6 +1271,13 @@ function vulnerabilityTable(group) {
 function checkCommands(group) {
   const image = group.images[0];
   if (image === INFRASTRUCTURE_AGENT) {
+    if (isRustAgent(group)) {
+      return [
+        "cd rust",
+        "cargo update -p <crate>   # then sync ee/Rust/Cargo.lock (Scripts/GHA/check_ee_rust_lock.sh)",
+        "cargo deny --locked check advisories",
+      ];
+    }
     return [
       "cd agents/InfrastructureAgent",
       "go get <module>@<fixed version> && go mod tidy   # or the go line, for stdlib",
@@ -1180,7 +1298,13 @@ function checkCommands(group) {
           `node Scripts/Security/AddBundledOpenSsl.js ${image} ${image}.cdx.json`,
           `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
         ]
-      : [`grype oneuptime-check:${image} --only-fixed --fail-on high`]),
+      : group.kind === "rust-crate"
+        ? [
+            `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+            `node Scripts/Security/AddRustCrates.js ${image} ${image}.cdx.json`,
+            `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
+          ]
+        : [`grype oneuptime-check:${image} --only-fixed --fail-on high`]),
   ];
 }
 
@@ -1221,6 +1345,9 @@ function exceptionTemplate(group, { issueUrl, expires }) {
 const UPDATE_OPENSSL =
   "`cargo update -p openssl-src` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
 
+const UPDATE_RUST_CRATE =
+  "`cargo update -p <crate>` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
+
 function fixSteps(group) {
   const images = group.images.filter((image) => {
     return image !== INFRASTRUCTURE_AGENT;
@@ -1238,16 +1365,29 @@ function fixSteps(group) {
             : ""
         } fixes them.`
       : "";
-  const upgrade =
-    group.key === BUNDLED_OPENSSL
-      ? [
-          `1. Take an \`openssl-src\` with a fixed version of the table, which is the number after its \`+\`: ${UPDATE_OPENSSL}.`,
-          "2. Raise the lowest version that the test in `rust/crates/ou-tls/src/level.rs` takes, and run `cargo test -p ou-tls`: it connects to servers of every kind.",
-        ]
-      : [
-          `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
-          "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
-        ];
+  let upgrade;
+  if (group.key === BUNDLED_OPENSSL) {
+    upgrade = [
+      `1. Take an \`openssl-src\` with a fixed version of the table, which is the number after its \`+\`: ${UPDATE_OPENSSL}.`,
+      "2. Raise the lowest version that the test in `rust/crates/ou-tls/src/level.rs` takes, and run `cargo test -p ou-tls`: it connects to servers of every kind.",
+    ];
+  } else if (group.kind === "rust-crate") {
+    const safeCrate = group.name.replace(/[^A-Za-z0-9._-]/g, "");
+    upgrade = [
+      `1. Upgrade ${code(group.name)} to a fixed version of the table: \`cargo update -p ${safeCrate || "<crate>"}\` in \`rust/\`, then the same version in \`ee/Rust/Cargo.lock\` (\`Scripts/GHA/check_ee_rust_lock.sh\` says how).`,
+      "2. Run `cargo deny --locked check advisories` in `rust/` and `ee/Rust/`.",
+    ];
+  } else if (isRustAgent(group)) {
+    upgrade = [
+      `1. Upgrade the crates in the table: ${UPDATE_RUST_CRATE}.`,
+      "2. Run `cargo deny --locked check advisories` in `rust/` and `ee/Rust/`.",
+    ];
+  } else {
+    upgrade = [
+      `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
+      "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
+    ];
+  }
   return [
     ...upgrade,
     `3. Check it on your machine${images.length > 1 ? ` (here for ${images[0]}; the same for ${listOf(images.slice(1))})` : ""}:`,
@@ -1403,7 +1543,7 @@ function renderGate(result, options) {
       "",
       "Fix it in the release branch like any red check (RELEASING.md, step 5):",
       "",
-      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}.`,
+      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}. For a Rust crate: ${UPDATE_RUST_CRATE}.`,
       `2. Or, when no release of it has the fix yet, accept it until a date at most ${MAX_EXCEPTION_DAYS} days ahead in ${code(EXCEPTIONS_FILE)}, with the reason and, if there is one, the issue that tracks it. That file's header (Scripts/Security/ImageVulnerabilities.js) says how.`,
       "",
     );

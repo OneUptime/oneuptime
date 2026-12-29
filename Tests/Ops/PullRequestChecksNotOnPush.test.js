@@ -206,7 +206,7 @@ const SUPERSEDED_ON_MAIN = {
   "docs-screens.yml":
     "a newer run of main replaces an older one (DocsScreensStaleIssue.test.js): its issue lists what is stale on main's newest commit",
   "dependency-audit.yml":
-    "an audit takes two minutes, and the newest main is the one to audit: the weekly run shares main's group with the push runs",
+    "an audit takes two minutes, and the newest main is the one to audit: the daily run shares main's group with the push runs",
 };
 
 function runsOnPushToMain(workflow) {

@@ -126,6 +126,10 @@ jobs:
             build-mode: none
             config-file: ./.github/codeql/codeql-config.yml
             category: /language:python
+          - language: rust
+            build-mode: none
+            config-file: ./.github/codeql/codeql-config.yml
+            category: /language:rust
     steps:
       - uses: actions/checkout@v4
       - name: Initialize CodeQL
