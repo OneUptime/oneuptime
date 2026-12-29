@@ -4,13 +4,13 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
-use ou_db_pg::{AuditEvent, AuditUpdate, PlanType, UserPermission};
+use ou_db_pg::{find_table, AuditEvent, AuditUpdate, PlanType, UserPermission};
 use ou_domain_core::monitors_probes::{
     project_gone_message, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE,
     DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE, MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
     MONITOR_TEMPLATE_UNREACHABLE_MESSAGE, MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
     NO_PLAN_YET_MESSAGE, PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
-    PLAN_ID_INVALID_MESSAGE, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
+    PLAN_ID_INVALID_MESSAGE, PROBE_READ_PERMISSIONS, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
@@ -2815,15 +2815,10 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
         StatusCode::UNPROCESSABLE_ENTITY,
         "What a probe needs to keep up takes a role that can read network devices.",
     );
-    grant(
-        &fx.resolver,
-        MEMBER,
-        PROJECT,
-        &["ReadProjectProbe", "NetworkViewer"],
-    );
-    fx.get(&uri).by_member().send().await?.assert_ok();
-    grant(&fx.resolver, MEMBER, PROJECT, &["ReadNetworkDevice"]);
-    fx.get(&uri).by_member().send().await?.assert_ok();
+    for permission in ["NetworkViewer", "ReadNetworkDevice"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
+        fx.get(&uri).by_member().send().await?.assert_ok();
+    }
     assert_a_project_probes_page(&fx, "device-poll-capacity").await
 }
 
@@ -2859,13 +2854,27 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
         StatusCode::UNPROCESSABLE_ENTITY,
         "Why a probe was refused takes a role that can read probes.",
     );
-    for permission in ["MonitorViewer", "ReadMonitorProbe", "ReadVMwareVCenter"] {
+    for permission in [
+        "MonitorViewer",
+        "NetworkViewer",
+        "ReadMonitorProbe",
+        "ReadVMwareVCenter",
+    ] {
         grant(&fx.resolver, MEMBER, PROJECT, &[permission]);
         fx.get(&self_checks).by_member().send().await?.assert_ok();
         fx.get(&key_refusal).by_member().send().await?.assert_ok();
     }
     assert_a_project_probes_page(&fx, "self-checks").await?;
     assert_a_project_probes_page(&fx, "key-refusal").await
+}
+
+/// What a probe's page asks beside its record is for whoever may read the record: a role added to
+/// the one list is added to the other.
+#[test]
+fn a_probes_page_and_its_record_have_the_same_readers() -> TestResult {
+    let probe = find_table("Probe").ok_or("no table of probes")?;
+    assert_eq!(PROBE_READ_PERMISSIONS, probe.read_permissions());
+    Ok(())
 }
 
 /// A probe's recent problems - its log lines can name what its monitors

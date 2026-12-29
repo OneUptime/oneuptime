@@ -163,7 +163,8 @@ pub const PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE: &str = "You do not have permi
 /// `PROBE_PICKER_READERS` (`Models/DatabaseModels/Probe.ts`) - its readers,
 /// and whoever may pick a probe for a monitor, a network device, a
 /// discovery scan, a site or a vCenter. Probes are a table of no product,
-/// so no product level is added to it.
+/// so no product level is added to it but Network's, whose devices a probe
+/// polls (#22103).
 pub const PROBE_READ_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
@@ -194,6 +195,9 @@ pub const PROBE_READ_PERMISSIONS: &[&str] = &[
     "CreateNetworkSite",
     "EditNetworkSite",
     "ReadNetworkSite",
+    "NetworkAdmin",
+    "NetworkMember",
+    "NetworkViewer",
     "CreateVMwareVCenter",
     "EditVMwareVCenter",
     "ReadVMwareVCenter",
