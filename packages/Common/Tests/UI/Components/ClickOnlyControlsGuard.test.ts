@@ -171,7 +171,7 @@ const DELIBERATE: Record<string, { elements: Array<string>; reason: string }> =
         reason:
           "A row shows its spans on a click anywhere; its operation name is a real button that does the same, which Tab reaches and Enter presses.",
       },
-    "packages/App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentsPanel.tsx":
+    "packages/App/FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentThreadItem.tsx":
       {
         elements: ["li"],
         reason:

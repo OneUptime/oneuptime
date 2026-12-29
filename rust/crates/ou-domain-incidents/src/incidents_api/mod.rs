@@ -4,6 +4,7 @@
 //! `IncidentPostmortemActionItemAPI`, `IncidentVideoCallAPI`, `AffectedResourceSearchAPI`,
 //! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
 
+mod active_records;
 mod affected_resources;
 mod ai_activity;
 mod episodes_alerts;
@@ -15,6 +16,7 @@ mod who_is_told_pg;
 mod who_is_told_serialize;
 pub(crate) mod who_was_told;
 
+use active_records::{caller_pg_service, mount_active_record_routes};
 use affected_resources::search_affected_resources;
 use ai_activity::*;
 pub use ai_activity::{read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest};
@@ -180,8 +182,6 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
             "/incident/public-note-reach",
             post(get_incident_public_note_reach),
         )
-        .route("/incident/active/get-list", post(list_active_incidents))
-        .route("/incident/active/count", post(count_active_incidents))
         // IncidentEpisodeAPI & IncidentEpisodeMemberAPI
         .route(
             "/incident-episode/generate-postmortem-from-ai/{episodeId}",
@@ -317,6 +317,7 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
             get(move |state, headers, path| get_record_access(state, headers, path, kind)),
         );
     }
+    r = mount_active_record_routes(r);
     // OwnerRulePreviewRoute, under each event's API: it only reads.
     for event in OwnerRulePreviewEvent::ALL {
         r = r.route(
@@ -789,6 +790,12 @@ pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
     DatabaseRequestType::Read,
 );
 
+/// `AlertEpisode` read permissions.
+pub(crate) const ALERT_EPISODE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ALERT_EPISODE,
+    DatabaseRequestType::Read,
+);
+
 /// `IncidentEpisode` update permissions.
 const INCIDENT_EPISODE_UPDATE: TableAccess = TableAccess::from_ir(
     ir_table_permissions::INCIDENT_EPISODE,
@@ -816,7 +823,7 @@ pub(crate) fn pg_service_for_request(state: &IncidentsDomainState) -> Option<Arc
     state
         .incidents_store
         .pg_pool()
-        .map(|pool| Arc::new(active_incidents_pg_service(pool, state)))
+        .map(|pool| Arc::new(caller_pg_service(pool, state)))
 }
 
 /// Enforces per-record `Read` RBAC (label allow/block, `PermissionScope::Owned`, and

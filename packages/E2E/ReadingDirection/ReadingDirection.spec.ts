@@ -1172,14 +1172,14 @@ test.describe("values cut short to their column", () => {
  * the page, cut at its own end, and starts where the page's lines do.
  */
 test.describe("a narrow month's events", () => {
-  const eventContent: (page: Page, text: string) => Locator = (
+  const eventTitle: (page: Page, text: string) => Locator = (
     page: Page,
     text: string,
   ): Locator => {
     return page
       .getByTestId("section-calendar")
       .locator(".rbc-event", { hasText: text })
-      .locator(".rbc-event-content");
+      .locator(".oneuptime-calendar-event-title");
   };
 
   const isCutShort: (locator: Locator) => Promise<boolean> = async (
@@ -1197,7 +1197,7 @@ test.describe("a narrow month's events", () => {
   }) => {
     await open(page, "lang=fa");
 
-    const english: Locator = eventContent(page, "Database upgrade");
+    const english: Locator = eventTitle(page, "Database upgrade");
 
     await expect(english).toBeVisible();
     expect(await styleOf(english, "direction")).toBe("ltr");
@@ -1222,7 +1222,7 @@ test.describe("a narrow month's events", () => {
       ["به‌روزرسانی سرور", "به‌روزرسانی"],
       ["ارتقا", "ارتقا"],
     ]) {
-      const persian: Locator = eventContent(page, title!);
+      const persian: Locator = eventTitle(page, title!);
 
       await expect(persian).toBeVisible();
       expect(await styleOf(persian, "direction")).toBe("rtl");
@@ -1238,7 +1238,7 @@ test.describe("a narrow month's events", () => {
       }).toEqual({ title, startsAtTheRight: true });
     }
 
-    expect(await isCutShort(eventContent(page, "به‌روزرسانی سرور"))).toBe(true);
+    expect(await isCutShort(eventTitle(page, "به‌روزرسانی سرور"))).toBe(true);
   });
 
   test("en: an English title starts at its block's left as before; a Persian one is cut at its own end", async ({
@@ -1248,7 +1248,7 @@ test.describe("a narrow month's events", () => {
   }) => {
     await open(page, "lang=en");
 
-    const english: Locator = eventContent(page, "Database upgrade");
+    const english: Locator = eventTitle(page, "Database upgrade");
 
     await expect(english).toBeVisible();
     expect(await styleOf(english, "direction")).toBe("ltr");
@@ -1260,7 +1260,7 @@ test.describe("a narrow month's events", () => {
 
     expect(Math.abs(englishStart.left - englishBox.left)).toBeLessThan(1.5);
 
-    const persian: Locator = eventContent(page, "به‌روزرسانی سرور");
+    const persian: Locator = eventTitle(page, "به‌روزرسانی سرور");
 
     expect(await styleOf(persian, "direction")).toBe("rtl");
     expect(await isCutShort(persian)).toBe(true);

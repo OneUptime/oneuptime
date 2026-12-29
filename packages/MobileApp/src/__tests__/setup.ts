@@ -114,7 +114,10 @@ jest.mock("expo-constants", () => {
   return {
     __esModule: true,
     default: {
-      expoConfig: { extra: { eas: { projectId: "test-project" } } },
+      expoConfig: {
+        android: { package: "com.oneuptime.test" },
+        extra: { eas: { projectId: "test-project" } },
+      },
       easConfig: { projectId: "test-project" },
     },
   };
