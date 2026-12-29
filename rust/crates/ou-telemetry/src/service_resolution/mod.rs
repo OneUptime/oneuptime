@@ -392,6 +392,10 @@ pub struct ResolvedPrimaryEntity {
     /// What the resource says of the database it is the telemetry of, found in a row or not
     /// (`DatabaseServerResourceResolution`): it names the rows, and its endpoint keys them.
     pub database: Option<Box<DatabaseReport>>,
+    /// Whether `entity_name` for a `Service` came from a fallback/external source
+    /// (`pinned_service_name`, `x-oneuptime-service-name` header, or Docker/Podman container name)
+    /// rather than from a resource `service.name` attribute.
+    pub(crate) service_name_from_fallback: bool,
 }
 
 impl ResolvedPrimaryEntity {

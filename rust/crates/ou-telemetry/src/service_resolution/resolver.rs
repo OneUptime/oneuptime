@@ -482,6 +482,7 @@ impl TelemetryServiceResolver {
             telemetry_retention_config: None,
             infra_ids: BTreeMap::new(),
             database: None,
+            service_name_from_fallback: false,
         };
 
         // 1. RUM clients (browser/mobile keys or RUM resource attributes) belong to
@@ -511,6 +512,7 @@ impl TelemetryServiceResolver {
                     telemetry_retention_config: resolution.telemetry_retention_config,
                     infra_ids: BTreeMap::new(),
                     database: None,
+                    service_name_from_fallback: false,
                 }));
         }
 
@@ -532,21 +534,21 @@ impl TelemetryServiceResolver {
         // owns the batch; else the first resource that can, as for a service that can be neither
         // found nor created: neither its telemetry nor the rest of the request is lost.
         let named = match self.service_name(project_id, attributes, filing).await {
-            Some(service_name) => {
+            Some((service_name, from_fallback)) => {
                 let service_name = service_name_as_kept(&service_name);
                 let facts = discovery::service_facts(attributes);
                 let resolved = self
                     .resolve_and_keep_service(project_id, &service_name, &facts, &labels)
                     .await;
                 match resolved {
-                    Ok(resolution) => Some((service_name, resolution)),
+                    Ok(resolution) => Some((service_name, from_fallback, resolution)),
                     Err(ServiceResolutionError::NotFound(_)) => None,
                     Err(err) => return Err(err),
                 }
             }
             None => None,
         };
-        if let Some((service_name, resolution)) = named {
+        if let Some((service_name, service_name_from_fallback, resolution)) = named {
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -557,6 +559,7 @@ impl TelemetryServiceResolver {
                 telemetry_retention_config: resolution.telemetry_retention_config,
                 infra_ids,
                 database,
+                service_name_from_fallback,
             });
         }
         let owner = kept.into_iter().find(|(resource, _)| resource.owns_batch);
@@ -577,6 +580,7 @@ impl TelemetryServiceResolver {
                 telemetry_retention_config: resolution.telemetry_retention_config,
                 infra_ids,
                 database,
+                service_name_from_fallback: false,
             },
             None => ResolvedPrimaryEntity {
                 infra_ids,
@@ -990,13 +994,14 @@ impl TelemetryServiceResolver {
     /// The service a resource is from, as Node's `getServiceNameFromAttributes` reads it once
     /// the key's pin is applied: none for a RUM client's; else its `service.name`; else the
     /// `x-oneuptime-service-name` header; else the name of the Docker or Podman container it
-    /// is from.
+    /// is from. The flag is `true` when the name came from a fallback/external source rather
+    /// than from a resource `service.name` attribute.
     pub(super) async fn service_name(
         &self,
         project_id: &str,
         attributes: &[KeyValue],
         filing: &RequestFiling<'_>,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         if filing.rum_client(attributes).is_some() {
             return None;
         }
@@ -1005,7 +1010,7 @@ impl TelemetryServiceResolver {
             .map(js_trim)
             .filter(|pinned| !pinned.is_empty())
         {
-            return Some(pinned.to_string());
+            return Some((pinned.to_string(), true));
         }
         let is_a_name = |name: &str| !service_name_as_kept(name).is_empty();
         let named = attributes.iter().find_map(|kv| match &kv.value {
@@ -1014,19 +1019,19 @@ impl TelemetryServiceResolver {
             }
             _ => None,
         });
-        if named.is_some() {
-            return named;
+        if let Some(name) = named {
+            return Some((name, false));
         }
         if let Some(header) = filing.service_name_header.filter(|h| is_a_name(h)) {
-            return Some(header.to_string());
+            return Some((header.to_string(), true));
         }
         for runtime in [ContainerRuntime::Docker, ContainerRuntime::Podman] {
             if runtime.runs(attributes) {
-                let name = self
+                if let Some(name) = self
                     .container_service_name(project_id, attributes, runtime)
-                    .await;
-                if name.is_some() {
-                    return name;
+                    .await
+                {
+                    return Some((name, true));
                 }
             }
         }

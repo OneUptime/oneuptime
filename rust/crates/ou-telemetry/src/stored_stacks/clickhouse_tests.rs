@@ -432,16 +432,26 @@ async fn samples_keep_their_frames_while_clickhouse_refuses_their_stack() -> Tes
     clickhouse
         .execute("RENAME TABLE ProfileStackV1 TO ProfileStackAway")
         .await?;
-    for (id, refused) in [("1", 1), ("2", 2)] {
-        server.store(&clickhouse, SHOP, id, both).await?;
+    for id in ["1", "2"] {
+        server.receive(SHOP, id, both).await?;
+        // Missing table (`Code: 60 UNKNOWN_TABLE`) is held in the WAL for retry rather than
+        // dead-lettered (#21749), while `ProfileSampleItemV3` still drains with frames intact.
+        let drained = server.drain(&clickhouse).await;
+        assert!(
+            drained.is_err(),
+            "profile {id} must report held stack table"
+        );
         clock.advance(forgotten);
         let stats = server.ingest.wal_writer.stats();
-        assert_eq!(stats.dead_letter_records, refused, "profile {id}");
+        assert_eq!(stats.dead_letter_records, 0, "profile {id}");
+        assert!(stats.wal_disk_bytes > 0, "profile {id}");
     }
+    assert_eq!(with_frames(&clickhouse, SHOP).await?, "1,2,2\n2,2,2\n");
     clickhouse
         .execute("RENAME TABLE ProfileStackAway TO ProfileStackV1")
         .await?;
     server.store(&clickhouse, SHOP, "3", both).await?;
+    assert_eq!(server.ingest.wal_writer.stats().wal_disk_bytes, 0);
     clock.advance(SETTLED_AFTER);
     server.store(&clickhouse, SHOP, "4", both).await?;
 

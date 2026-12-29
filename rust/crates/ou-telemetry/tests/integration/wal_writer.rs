@@ -564,8 +564,9 @@ async fn background_flusher_logs_drain_errors_and_durable_commit_survives_crash(
     let _ = stop_tx.send(true);
     let _ = handle.await;
 
+    let drain_errors = logged.with("WAL drain held failing ClickHouse tables for retry");
     assert!(
-        !logged.with("WAL drain to ClickHouse failed").is_empty(),
+        !drain_errors.is_empty() && drain_errors.iter().any(|line| line.contains("LogItemV3")),
         "expected background flusher to log ClickHouse drain failure, got: {:?}",
         logged.lines()
     );

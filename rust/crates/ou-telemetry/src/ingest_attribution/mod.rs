@@ -611,6 +611,7 @@ mod tests {
                 telemetry_retention_config: None,
                 infra_ids: std::collections::BTreeMap::new(),
                 database: None,
+                service_name_from_fallback: false,
             })
         };
         assert_eq!(named("OpenTelemetry", Some("checkout")), "checkout");

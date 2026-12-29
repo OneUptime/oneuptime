@@ -126,11 +126,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "patterns the file writes from parts of its own",
     ),
     (
-        "rust/crates/ou-domain-platform/src/data_observability/bi/tables.rs",
-        1,
-        "the file's own patterns",
-    ),
-    (
         "rust/crates/ou-domain-platform/src/data_security/ai/group_names.rs",
         1,
         "a data store's name, escaped",
