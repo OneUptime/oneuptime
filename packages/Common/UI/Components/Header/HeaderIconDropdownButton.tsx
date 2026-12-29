@@ -281,11 +281,11 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * The keycaps are hidden below the sm breakpoint, so the tighter right
+   * The keycaps are hidden below the xl breakpoint, so the tighter right
    * padding they need comes in at the same breakpoint they do.
    */
   const sizeClassName: string = hasLabel
-    ? `h-9 gap-1.5 ps-2.5 ${hasShortcut ? "pe-3 sm:pe-1.5" : "pe-3"}`
+    ? `h-9 gap-1.5 ps-2.5 ${hasShortcut ? "pe-3 xl:pe-1.5" : "pe-3"}`
     : "h-9 w-9 justify-center";
 
   /*

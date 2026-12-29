@@ -766,6 +766,15 @@ describe("Shared components under a foreign .hidden rule", () => {
       expect(elementsLostToForeignRule(document.body)).toEqual([]);
     });
 
+    // Below that the words end the button, with the room other buttons have.
+    test("the button's end is tighter only from the width its keycaps are drawn at", () => {
+      const keycaps: HTMLElement = renderButton();
+
+      expect(keycaps).toHaveClass("max-xl:hidden");
+      expect(keycaps.closest("button")).toHaveClass("pe-3", "xl:pe-1.5");
+      expect(keycaps.closest("button")).not.toHaveClass("pe-1.5");
+    });
+
     test("control: the pre-fix keycap class is gone under the rule", () => {
       expectPreFixMarkupLostToForeignRule(
         renderButton(),
