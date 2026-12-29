@@ -36,7 +36,6 @@ import {
 import {
   translatePlural,
   translateTemplate,
-  translateText,
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -510,7 +509,7 @@ export const describeMapMarkers: (input: {
   markers: ReadonlyArray<{ isContainer: boolean }>;
 }): string => {
   if (input.mode === "all") {
-    return translateText(
+    return translateTemplate(
       "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
     );
   }
@@ -526,10 +525,10 @@ export const describeMapMarkers: (input: {
     },
   );
   return hasGroup
-    ? translateText(
+    ? translateTemplate(
         "Each marker is one site or a group of sites — click to open it.",
       )
-    : translateText("Each marker is one site — click to open it.");
+    : translateTemplate("Each marker is one site — click to open it.");
 };
 
 /**
