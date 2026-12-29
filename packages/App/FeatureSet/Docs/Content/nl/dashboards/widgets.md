@@ -80,6 +80,24 @@ Drempels lezen het getal dat de tabel toont, dus een gebruiksmetric die als frac
 
 Gebruik hem voor een uitsplitsing in plaats van een trend: de luidruchtigste hosts, de fouten per service, de verzoeken per endpoint.
 
+### Waardetoewijzingen
+
+Een getal kan zeggen wat het betekent. Geef onder **Waardetoewijzingen**, in de instellingen van een waarde of van de kolom van een tabel, aan hoe sommige waarden worden getoond: `DOWN` in rood bij 101, groen van 0 tot 80, of `UNKNOWN` in grijs als er niets binnenkomt. Elke toewijzing geldt voor een van deze drie:
+
+- **Waarde**: één getal of één tekst, zoals 101 of `failed`.
+- **Bereik**: elk getal van het ene tot en met het andere. Laat een kant leeg als er aan die kant geen grens is.
+- **Geen gegevens**: er is helemaal geen waarde.
+
+Geef er een tekst, een kleur of allebei aan. Met alleen een kleur blijft het getal staan, in die kleur. Een tekst komt in de plaats van het getal, tenzij je **Waarde naast de tekst tonen** aanzet. Net als drempels lezen toewijzingen het getal dat de widget toont, en de kleur van een toewijzing gaat voor die van een drempel.
+
+Passen er twee bij dezelfde waarde, dan geldt de eerste in de lijst; sleep ze in de gewenste volgorde. Bij bereiken van 0 tot 80 en van 80 tot 95 valt een meting van 80 in het eerste.
+
+### Een monitor volgen
+
+Een getal kan er goed uitzien terwijl wat het meet eruit ligt. Kies een monitor onder **Monitorstatus**, in de instellingen van een waarde of een grafiek, en de widget zegt het zolang die monitor niet operationeel is. Een waarde toont de status van de monitor, zoals “Offline”, in de kleur van de status, met het getal ernaast. Een grafiek toont de status naast de titel en houdt zijn lijnen. Zodra de monitor is hersteld, gaat de widget bij de volgende verversing vanzelf terug.
+
+Wie de monitor niet mag zien, ziet de widget zonder de status.
+
 ## Tekst, klok en HTML
 
 Deze widgets hebben geen gegevensbron nodig.
@@ -234,7 +252,7 @@ De cijfers staan in de valuta waarin Kosten ze toont: die waarin de meeste van u
 
 ## Externe gegevensbronnen
 
-De groep Externe gegevensbronnen tekent een **Grafiek**, een **Waarde**, een **Meter** of een **Tabel** uit een systeem dat niet van OneUptime is: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch of elke REST-API. Je koppelt het systeem één keer, en schrijft daarna de query van elke widget in de eigen taal van dat systeem. [Externe gegevensbronnen](/docs/dashboards/data-sources) laat zien hoe.
+De groep Externe gegevensbronnen tekent een **Grafiek**, een **Waarde**, een **Meter** of een **Tabel** uit een systeem dat niet van OneUptime is: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch of elke REST-API. Je koppelt het systeem één keer, en schrijft daarna de query van elke widget in de eigen taal van dat systeem. [Externe gegevensbronnen](/docs/dashboards/data-sources) laat zien hoe. Een waarde en een tabel kunnen ook [waardetoewijzingen](#waardetoewijzingen) hebben, en een waarde en een grafiek kunnen [een monitor volgen](#een-monitor-volgen).
 
 ## Lijsten en tabellen sorteren
 
@@ -269,6 +287,8 @@ Een [openbaar dashboard](/docs/dashboards/sharing) tekent de meeste widgets voor
 
 - **Logboekgrafiek**, **Tracegrafiek**, **Tracetabel**, **Beveiligingsgebeurtenissen**, **Stroom van beveiligingsgebeurtenissen**, **Trechter**, **Gebruikersretentie** en **Cloudkosten** melden op hun plek dat ze niet beschikbaar zijn op openbare dashboards.
 - De widgets van Externe gegevensbronnen tonen hun gegevens wanneer ze **Metrieken van dit project (PromQL)** lezen, nooit hun query's. Een widget met een externe gegevensbron wordt helemaal weggelaten uit een openbaar dashboard.
+- Een widget die [een monitor volgt](#een-monitor-volgen) toont bezoekers de naam en de kleur van de status zolang de monitor niet operationeel is, en verder niets over de monitor.
+- Een kolom die verborgen is in een tabel van de groep Externe gegevensbronnen wordt nooit naar bezoekers gestuurd, ook niet als de tabel erop is gesorteerd.
 
 ## Als een widget niet kan worden weergegeven
 

@@ -32,7 +32,7 @@ use crate::policy_runs::chat_text::{
 };
 use crate::schedule_math::{
     move_restriction_times_json_to_timezone, parse_timezone, LayerConfig, LayerInput,
-    RestrictionTimes, RotationInterval, RotationUnit, ScheduleResolution,
+    OverrideContext, RestrictionTimes, RotationInterval, RotationUnit, ScheduleResolution,
 };
 use crate::setup_health::SetupHealthSettings;
 use crate::state::{
@@ -256,7 +256,13 @@ fn wave11_schedule_math_timezone_rewrite_fire_drill_live_ai_and_transcript_schem
         users: vec!["u1".to_string(), "u2".to_string()],
         holidays: Vec::new(),
     };
-    let snap = ScheduleResolution::roster_snapshot(&[future_layer], &[], None, true, now);
+    let snap = ScheduleResolution::roster_snapshot(
+        &[future_layer],
+        &[],
+        OverrideContext::default(),
+        true,
+        now,
+    );
     assert!(snap.roster_off_hours_until.is_some());
 
     // 3. fire_drill: monitor.default_severity_id fallback when incident omits incidentSeverityId

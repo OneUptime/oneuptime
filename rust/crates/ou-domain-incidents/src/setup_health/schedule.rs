@@ -10,8 +10,8 @@
 
 use super::model::{iso, ScheduleReason, SCHEDULE_GAP_LOOKAHEAD_IN_DAYS};
 use crate::schedule_math::{
-    off_hours_among, on_call_hours_around, step_rotation, LayerInput, ScheduleEvent,
-    ScheduleResolution, SimulationCaps, UserOverrideRecord, UtcInterval,
+    off_hours_among, on_call_hours_around, step_rotation, LayerInput, OverrideContext,
+    ScheduleEvent, ScheduleResolution, SimulationCaps, UserOverrideRecord, UtcInterval,
 };
 use chrono::{DateTime, Duration, Utc};
 
@@ -292,6 +292,8 @@ pub fn schedule_reason(
 /// the people in them.
 #[derive(Debug, Clone)]
 pub struct ScheduleInputs {
+    /// The schedule.
+    pub schedule_id: String,
     /// Its layers.
     pub layers: Vec<LayerInput>,
     /// How many layers it has.
@@ -304,6 +306,13 @@ pub struct ScheduleInputs {
     pub covers_only_active_hours: bool,
     /// The one policy it is attached to, when it is attached to exactly one.
     pub base_policy_id: Option<String>,
+}
+
+impl ScheduleInputs {
+    /// What its turns are asked about for: itself, and the one policy it is attached to.
+    fn context(&self) -> OverrideContext<'_> {
+        OverrideContext::in_schedule(&self.schedule_id).for_policy(self.base_policy_id.as_deref())
+    }
 }
 
 /// The engine's expansion of `[window_start, window_end]`: a day, or two rotation periods,
@@ -345,8 +354,8 @@ pub(crate) fn expansion_window(
     (start, end)
 }
 
-/// The overrides that bear on the schedule over the expansion: of its people, overlapping it,
-/// global or of its one policy (`selectOverridesForSchedule`).
+/// The overrides that bear on the schedule over the expansion: of its people, overlapping it, and
+/// the schedule's own, global or of its one policy (`selectOverridesForSchedule`).
 fn overrides_for_schedule(
     overrides: &[UserOverrideRecord],
     inputs: &ScheduleInputs,
@@ -364,13 +373,7 @@ fn overrides_for_schedule(
                 .iter()
                 .any(|user| user.eq_ignore_ascii_case(&item.override_user_id))
         })
-        .filter(|item| match item.on_call_duty_policy_id.as_deref() {
-            None | Some("") => true,
-            Some(policy) => inputs
-                .base_policy_id
-                .as_deref()
-                .is_some_and(|base| base.eq_ignore_ascii_case(policy)),
-        })
+        .filter(|item| item.applies_in(inputs.context()))
         .cloned()
         .collect()
 }
@@ -393,7 +396,7 @@ pub fn schedule_reason_over_week(
         let resolved = ScheduleResolution::resolve(
             &inputs.layers,
             &overrides,
-            inputs.base_policy_id.as_deref(),
+            inputs.context(),
             expansion_start,
             expansion_end,
             SimulationCaps::default(),
@@ -574,6 +577,7 @@ mod tests {
             holidays: Vec::new(),
         };
         let inputs = ScheduleInputs {
+            schedule_id: "primary".to_string(),
             layers: vec![layer],
             layer_count: 1,
             assigned_user_count: 1,
@@ -581,10 +585,11 @@ mod tests {
             covers_only_active_hours: true,
             base_policy_id: None,
         };
-        let away = [UserOverrideRecord {
+        let mut away = [UserOverrideRecord {
             override_user_id: "ana".to_string(),
             route_alerts_to_user_id: None,
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             starts_at: at(9, 0),
             ends_at: at(9, 0) + Duration::days(2),
         }];
@@ -603,6 +608,19 @@ mod tests {
             schedule_reason_over_week(&inputs, &[], at(20, 0)),
             (None, None)
         );
+
+        // Away from this schedule alone, there is nobody here; from another one, she is here.
+        for (schedule, reason) in [
+            ("primary", Some(ScheduleReason::NobodyNow)),
+            ("secondary", None),
+        ] {
+            away[0].on_call_duty_policy_schedule_id = Some(schedule.to_string());
+            assert_eq!(
+                schedule_reason_over_week(&inputs, &away, at(10, 0)),
+                (reason, None),
+                "{schedule}"
+            );
+        }
     }
 
     #[test]

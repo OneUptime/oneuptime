@@ -26,16 +26,23 @@
  *   - a checked box ("- [x]") or a Status column that says done is an item
  *     already done.
  *
+ * An item's owner, priority and due date are read from its table's row, or
+ * behind the action itself: "(Owner: Ana, Priority: High, due 2026-11-20)".
+ *
  * What does not: a heading that only says prevention ("## Prevention" in
  * the detailed template holds what went well and what went wrong), a
  * template's placeholder left as it was ("[Action item 1]"), an empty or
  * "none" item, and anything in a code block.
  *
- * Pure, no I/O and no React: the Dashboard reads the note it shows with
- * it, the server could read a stored one the same way, and the tests pin
- * it on the templates' own text.
+ * Pure, no I/O and no React: the Dashboard reads the note it shows with it,
+ * to offer what is not tracked yet. The server tracks them, and reads every
+ * title the same way (ou-domain-incidents' postmortem_note_action_items):
+ * change both together. The tests pin it on the templates' own text.
  */
 
+import PostmortemActionItemPriority, {
+  ALL_POSTMORTEM_ACTION_ITEM_PRIORITIES,
+} from "../../Types/Incident/PostmortemActionItemPriority";
 import moment from "moment-timezone";
 
 // One action item as a note lists it.
@@ -46,6 +53,8 @@ export interface PostmortemNoteActionItem {
   isDone: boolean;
   // Who the note says owns it (an Owner column, or "Owner: Ana"), as written.
   ownerText?: string | undefined;
+  // High, Medium or Low (a Priority column, or "Priority: High"), when the note says one of them.
+  priority?: PostmortemActionItemPriority | undefined;
   /*
    * The day the note says it is due, when written as a date: "2026-11-20".
    * A day, not a time: whoever tracks the item places it in the reader's
@@ -206,6 +215,7 @@ const OWNER_COLUMN_WORDS: ReadonlyArray<string> = [
   "who",
   "responsible",
 ];
+const PRIORITY_COLUMN_WORDS: ReadonlyArray<string> = ["priority"];
 const DUE_COLUMN_WORDS: ReadonlyArray<string> = [
   "due",
   "due date",
@@ -270,6 +280,13 @@ const INLINE_OWNER_REGEX: RegExp =
   /[([,;\s-]+(?:owner|assignee|assigned to)[ \t]*[:=][ \t]*([^,;)\]]+)[)\]]?/i;
 const INLINE_DUE_REGEX: RegExp =
   /[([,;\s-]+(?:due(?: date)?|deadline|by)[ \t]*[:=]?[ \t]*([\d٠-٩۰-۹]{4}-[\d٠-٩۰-۹]{2}-[\d٠-٩۰-۹]{2})[)\]]?/i;
+/*
+ * A priority behind the action: "(Priority: High)", "- high priority". Only
+ * behind a bracket, a comma or a dash, and with nothing but the next of them
+ * after it: "a high priority alert" is what an item is about.
+ */
+const INLINE_PRIORITY_REGEX: RegExp =
+  /[ \t]*[([,;–—-][ \t]*(?:priority[ \t]*[:=]?[ \t]*(high|medium|low)|(high|medium|low)[ \t]+priority)[ \t]*(?:[)\]]|(?=[,;])|$)/i;
 // A template's placeholder left as it was: the whole item in square brackets.
 const PLACEHOLDER_REGEX: RegExp = /^\[[^\]]*\]$/;
 
@@ -421,9 +438,15 @@ export default class PostmortemNoteActionItems {
     return untracked;
   }
 
-  // A title as it is compared: lowercased, its punctuation and extra spaces dropped.
+  /*
+   * A title as it is compared: lowercased, its punctuation and extra spaces
+   * dropped, and a priority too - releases before action items had one
+   * tracked them with it in their titles.
+   */
   public static toComparableTitle(title: string): string {
-    return PostmortemNoteActionItems.toWords(title);
+    return PostmortemNoteActionItems.toWords(
+      title.replace(INLINE_PRIORITY_REGEX, ""),
+    );
   }
 
   // Whether a heading's words name a postmortem's action items.
@@ -497,6 +520,7 @@ export default class PostmortemNoteActionItems {
 
     const actionColumn: number = Math.max(columnOf(ACTION_COLUMN_WORDS), 0);
     const ownerColumn: number = columnOf(OWNER_COLUMN_WORDS);
+    const priorityColumn: number = columnOf(PRIORITY_COLUMN_WORDS);
     const dueColumn: number = columnOf(DUE_COLUMN_WORDS);
     const statusColumn: number = columnOf(STATUS_COLUMN_WORDS);
 
@@ -516,6 +540,7 @@ export default class PostmortemNoteActionItems {
           text: cells[actionColumn] || "",
           isChecked: DONE_STATUS_WORDS.includes(status),
           ownerText: ownerColumn >= 0 ? cells[ownerColumn] : undefined,
+          priorityText: priorityColumn >= 0 ? cells[priorityColumn] : undefined,
           dueText: dueColumn >= 0 ? cells[dueColumn] : undefined,
         });
 
@@ -547,15 +572,22 @@ export default class PostmortemNoteActionItems {
     text: string;
     isChecked: boolean;
     ownerText?: string | undefined;
+    priorityText?: string | undefined;
     dueText?: string | undefined;
   }): PostmortemNoteActionItem | null {
     let title: string = PostmortemNoteActionItems.toPlainText(data.text);
     let ownerText: string = PostmortemNoteActionItems.toPlainText(
       data.ownerText || "",
     );
+    let priorityText: string = PostmortemNoteActionItems.toWords(
+      data.priorityText || "",
+    );
     let dueText: string = data.dueText || "";
 
-    // "Increase the pool (Owner: Ana, due 2026-11-20)": the owner and date go to their own fields.
+    /*
+     * "Increase the pool (Owner: Ana, Priority: High, due 2026-11-20)": the
+     * owner, the priority and the date go to their own fields.
+     */
     const inlineOwner: RegExpMatchArray | null =
       title.match(INLINE_OWNER_REGEX);
 
@@ -569,6 +601,15 @@ export default class PostmortemNoteActionItems {
     if (inlineDue && !dueText) {
       dueText = inlineDue[1]!;
       title = title.replace(inlineDue[0], "").trim();
+    }
+
+    const inlinePriority: RegExpMatchArray | null = title.match(
+      INLINE_PRIORITY_REGEX,
+    );
+
+    if (inlinePriority && !data.priorityText) {
+      priorityText = (inlinePriority[1] || inlinePriority[2])!.toLowerCase();
+      title = title.replace(inlinePriority[0], "").trim();
     }
 
     title = title
@@ -595,6 +636,17 @@ export default class PostmortemNoteActionItems {
 
     if (ownerText && !PLACEHOLDER_REGEX.test(ownerText)) {
       item.ownerText = ownerText;
+    }
+
+    const priority: PostmortemActionItemPriority | undefined =
+      ALL_POSTMORTEM_ACTION_ITEM_PRIORITIES.find(
+        (known: PostmortemActionItemPriority): boolean => {
+          return known.toLowerCase() === priorityText;
+        },
+      );
+
+    if (priority) {
+      item.priority = priority;
     }
 
     const dueDay: string | null = PostmortemNoteActionItems.toDay(dueText);

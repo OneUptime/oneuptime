@@ -30,8 +30,10 @@ export interface IncidentPostmortemActionItem {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
+  link?: string | null;
   monitorId?: string | null;
   ownerUserId?: string | null;
+  priority?: string | null;
   projectId?: string;
   status?: string;
   title?: string;
@@ -64,8 +66,10 @@ export type IncidentPostmortemActionItemColumn =
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
   | "lastModifiedByUserId"
+  | "link"
   | "monitorId"
   | "ownerUserId"
+  | "priority"
   | "projectId"
   | "status"
   | "title"
@@ -131,8 +135,10 @@ export const IncidentPostmortemActionItemDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
+    link: { type: "URL", sqlType: "text", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     monitorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     ownerUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    priority: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     title: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

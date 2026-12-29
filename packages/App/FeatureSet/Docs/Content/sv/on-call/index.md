@@ -109,7 +109,7 @@ Medan du har jour för en policy, i vilket som helst av dina projekt, står det 
 :::
 
 :::details En person på semester larmas fortfarande
-Lägg till en användaråsidosättning med personen under **Vem är borta?**. En under **Jour → Scheman → Användaråsidosättningar** gäller för varje policy; en på en policys egen sida **Användaråsidosättningar** gäller bara för den policyn. Se [Användaråsidosättningar](/docs/on-call/user-overrides).
+Lägg till en användaråsidosättning med personen under **Vem är borta?**. En på ett schemas sida **Åsidosättningar** gäller bara för det schemat; en under **Jour → Scheman → Användaråsidosättningar** gäller för varje policy; en på en policys egen sida **Användaråsidosättningar** gäller bara för den policyn. Se [Användaråsidosättningar](/docs/on-call/user-overrides).
 :::
 
 ## Nästa steg

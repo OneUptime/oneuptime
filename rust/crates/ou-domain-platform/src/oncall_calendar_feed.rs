@@ -266,12 +266,11 @@ pub fn schedule_url(dashboard_url: &str, project_id: &str, schedule_id: &str) ->
     )
 }
 
-/// The project's overrides in the dashboard (`getUserOverridesUrl`).
-pub fn user_overrides_url(dashboard_url: &str, project_id: &str) -> String {
-    format!(
-        "{}/{project_id}/on-call-duty/user-overrides",
-        trim_trailing_slash(dashboard_url)
-    )
+/// The schedule's overrides in the dashboard (`getScheduleOverridesUrl`): where a shift on it is
+/// covered, whichever policies page through it.
+pub fn schedule_overrides_url(dashboard_url: &str, project_id: &str, schedule_id: &str) -> String {
+    let schedule = schedule_url(dashboard_url, project_id, schedule_id);
+    format!("{schedule}/overrides")
 }
 
 /// The project's On-Call Time Log report (`getTimeLogUrl`).
@@ -735,11 +734,12 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
     }
 
     if let Some(cover) = &shift.override_of {
-        let scope = match cover.on_call_duty_policy_id.as_deref() {
-            Some(policy) if !policy.is_empty() => {
-                format!("scoped to {}", policy_name_of(&distinct, policy))
-            }
-            _ => "global override".to_string(),
+        let named = |id: &Option<String>| id.clone().filter(|id| !id.is_empty());
+        let on_schedule = named(&cover.on_call_duty_policy_schedule_id);
+        let scope = match (on_schedule, named(&cover.on_call_duty_policy_id)) {
+            (Some(_), _) => "scoped to this schedule".to_string(),
+            (None, Some(policy)) => format!("scoped to {}", policy_name_of(&distinct, &policy)),
+            (None, None) => "global override".to_string(),
         };
         let from = context.in_zone(cover.override_starts_at, zone);
         let until = context.in_zone(cover.override_ends_at, zone);
@@ -774,9 +774,10 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
             time_log_url(context.dashboard_url, &project_id)
         ));
     }
+    let schedule_id = shift.schedule_id.to_string();
     lines.push(format!(
         "Need cover? {}",
-        user_overrides_url(context.dashboard_url, &project_id)
+        schedule_overrides_url(context.dashboard_url, &project_id, &schedule_id)
     ));
     lines.push(REFRESH_LINE.to_string());
     lines.join("\n")
@@ -1612,6 +1613,7 @@ mod tests {
             override_starts_at: start,
             override_ends_at: end,
             on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
             is_skip: false,
         });
         let (from, until) = (start + Duration::hours(1), start + Duration::hours(3));
@@ -1861,6 +1863,7 @@ mod tests {
             override_starts_at: now - Duration::hours(2),
             override_ends_at: now + Duration::hours(6),
             on_call_duty_policy_id: Some(pol_a.to_string()),
+            on_call_duty_policy_schedule_id: None,
             is_skip: true,
         });
 
@@ -1885,6 +1888,7 @@ mod tests {
             override_starts_at: now + Duration::hours(1),
             override_ends_at: now + Duration::hours(4),
             on_call_duty_policy_id: Some(pol_missing.to_string()),
+            on_call_duty_policy_schedule_id: None,
             is_skip: false,
         });
 

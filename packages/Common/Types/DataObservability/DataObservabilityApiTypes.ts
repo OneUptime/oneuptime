@@ -21,6 +21,8 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   overview: string;
   attentionCount: string;
   issues: string;
+  issuesDismiss: string;
+  issuesRestore: string;
   stores: string;
   connectStore: string;
   collectNow: (dataStoreId: string) => string;
@@ -74,6 +76,10 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   attentionCount: "/data-observability/attention/count",
   // A page of what needs someone, worst first, filtered: the Issues page.
   issues: "/data-observability/issues",
+  // Hides issues for everyone in the project, each while the same problem goes on.
+  issuesDismiss: "/data-observability/issues/dismiss",
+  // Shows dismissed issues again.
+  issuesRestore: "/data-observability/issues/restore",
   // Why a data alert most likely happened, and what depends on it.
   alertExplanation: (alertId: string): string => {
     return `/data-observability/alerts/${alertId}/explanation`;
@@ -456,6 +462,8 @@ export interface DataObservabilityOverview {
    */
   attention: Array<DataAttentionItem>;
   attentionCount: number;
+  // How many more would, had nobody dismissed them.
+  dismissedAttentionCount: number;
   // Checks whose alert is open, that the reader may see.
   failingCheckCount: number;
   // How far the project has set Data Observability up: the Overview's first steps.
@@ -487,6 +495,8 @@ export interface DataObservabilityIssuesRequest {
    */
   owner?: string | undefined;
   alert?: DataObservabilityIssueAlertFilter | undefined;
+  // The ones somebody dismissed, instead of the ones that need someone.
+  isDismissed?: boolean | undefined;
   skip?: number | undefined;
   limit?: number | undefined;
 }
@@ -505,8 +515,10 @@ export interface DataObservabilityIssuesResponse {
   items: Array<DataAttentionItem>;
   // How many match the filters.
   count: number;
-  // How many need someone in all, whatever the filters.
+  // How many need someone in all, whatever the filters - or were dismissed, when asked for those.
   totalCount: number;
+  // How many were dismissed in all, whatever was asked for.
+  dismissedCount: number;
   skip: number;
   limit: number;
   // The databases: the database filter's choices, and whether each one's alerts are on.
@@ -515,9 +527,34 @@ export interface DataObservabilityIssuesResponse {
   owners: Array<DataObservabilityIssueOwner>;
 }
 
-// The most items one page of Issues holds, and how many it holds when not asked.
-export const MAX_DATA_OBSERVABILITY_ISSUES_PAGE: number = 100;
+/*
+ * The most items one read of Issues answers with - "Select all" reads them
+ * this many at a time, and one dismissal names as many - and how many a page
+ * holds when not asked.
+ */
+export const MAX_DATA_OBSERVABILITY_ISSUES_PAGE: number = 1000;
 export const DEFAULT_DATA_OBSERVABILITY_ISSUES_PAGE: number = 25;
+
+// What dismissing or restoring did to one issue it named.
+export enum DataIssueOutcome {
+  Changed = "Changed",
+  // It was dismissed, or was not, already.
+  Unchanged = "Unchanged",
+  // It needs nobody any more.
+  Over = "Over",
+  // The caller's role does not reach what it is about.
+  NotPermitted = "Not Permitted",
+}
+
+export interface DataObservabilityIssuesChangeRequest {
+  // The issues, by id (DataAttentionItem), at most MAX_DATA_OBSERVABILITY_ISSUES_PAGE.
+  issueIds: Array<string>;
+}
+
+export interface DataObservabilityIssuesChangeResponse {
+  // By issue id.
+  outcomes: { [issueId: string]: DataIssueOutcome };
+}
 
 export interface DataObservabilityCheckHealthRequest {
   // The checks to answer for: the page of a list, at most MAX_CHECK_HEALTH_IDS.

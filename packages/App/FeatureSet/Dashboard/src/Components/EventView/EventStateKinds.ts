@@ -205,7 +205,8 @@ export const MARK_AS_STATE: string = translationKey("Mark as {{state}}");
 
 /*
  * Why a selected record was left alone: it is there already, or past it -
- * a record never moves back up its list (StateMove).
+ * a record never moves back up its list (StateMove) - or the state is for
+ * other labels than its own (Common/Utils/StateLabels).
  */
 export const ALREADY_ACKNOWLEDGED: string = translationKey(
   "Already acknowledged.",
@@ -213,6 +214,9 @@ export const ALREADY_ACKNOWLEDGED: string = translationKey(
 export const ALREADY_RESOLVED: string = translationKey("Already resolved.");
 export const ALREADY_AT_OR_PAST_STATE: string = translationKey(
   "Already at {{state}} or past it.",
+);
+export const STATE_IS_FOR_OTHER_LABELS: string = translationKey(
+  "{{state}} is only for certain labels, and this one has none of them.",
 );
 
 export const QUICK_MOVE_RESULT_LABELS: Partial<

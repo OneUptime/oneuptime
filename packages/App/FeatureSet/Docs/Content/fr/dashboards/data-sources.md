@@ -79,7 +79,7 @@ Modifiez un tableau de bord, cliquez sur **Ajouter un widget** et choisissez un 
 - Choisissez la **Source de données** et écrivez la **Requête**. L'éditeur nomme le langage de requête et montre un exemple pour le type.
 - Dans un graphique, **Ajouter une requête** superpose d'autres requêtes sur les mêmes axes, et **Légende (facultative)** nomme chaque série d'après ses étiquettes : `{{instance}} — errors` écrit l'étiquette `instance` de la série en tête.
 - Pour une valeur ou une jauge, **Réduire** ramène les points à un nombre : la dernière valeur (par défaut), la première, la moyenne, la somme, le minimum ou le maximum. **Unité** ajoute un suffixe, et met à l'échelle les unités connues : `Bytes` s'affiche 1.5 MB, `ms` 2.4 s.
-- Dans un tableau, toute requête en lecture seule fonctionne, et ses lignes s'affichent telles qu'elles reviennent.
+- Dans un tableau, toute requête en lecture seule fonctionne, et ses lignes s'affichent telles qu'elles reviennent. Sous **Colonnes**, décochez une colonne pour la masquer, faites glisser les colonnes dans l'ordre voulu, et ouvrez-en une pour la nommer, pour fixer les décimales et l'unité de ses nombres, ou pour la colorer selon des seuils ou des [mappages de valeurs](/docs/dashboards/widgets#mappages-de-valeurs). Une colonne masquée trie toujours les lignes. Un nouveau tableau masque la colonne `timestamp` d'une requête PromQL, qui est la même sur chaque ligne.
 
 ## Écrire une requête
 

@@ -1,9 +1,9 @@
 # Jira
 
-Halten Sie [Jira](https://www.atlassian.com/software/jira)-Issues mit Ihren OneUptime-Vorfällen und -Warnungen im Gleichschritt, in beide Richtungen. Fertige Workflow-Vorlagen legen für jeden Vorfall und jede Warnung ein Issue an, bewegen es mit dem Datensatz und kopieren Notizen als Kommentare hinein. Andere melden Vorfälle aus neuen Issues und bringen Statusänderungen, Kommentare und Bearbeitungen zurück. Es gibt kein Plugin: Die Workflows rufen die REST-API von Jira auf, und Jira ruft ihre Webhook-URLs auf.
+Halten Sie [Jira](https://www.atlassian.com/software/jira)-Issues mit Ihren OneUptime-Vorfällen und -Warnungen im Gleichschritt, in beide Richtungen. Fertige Workflow-Vorlagen legen für jeden Vorfall und jede Warnung ein Issue an, bewegen es mit dem Datensatz und kopieren Notizen als Kommentare hinein. Andere melden Vorfälle aus neuen Issues und bringen Statusänderungen, Kommentare und Bearbeitungen zurück. Zwei weitere legen für jede Maßnahme Ihrer Postmortems ein Issue an und schließen die Maßnahme, wenn ihr Issue erledigt ist. Es gibt kein Plugin: Die Workflows rufen die REST-API von Jira auf, und Jira ruft ihre Webhook-URLs auf.
 
 :::cards
-- [Mit einer Vorlage beginnen](#mit-einer-vorlage-beginnen): Die 17 Vorlagen, was sie abfragen und wie Sie sie einrichten.
+- [Mit einer Vorlage beginnen](#mit-einer-vorlage-beginnen): Die 19 Vorlagen, was sie abfragen und wie Sie sie einrichten.
 - [So arbeiten die Vorlagen](#so-arbeiten-die-vorlagen): Wie Issues und Datensätze verknüpft bleiben, ohne Schleifen.
 - [Selbst bauen](#selbst-bauen): Jede Richtung von Hand, wenn eine Vorlage nicht passt.
 - [Fehlerbehebung](#fehlerbehebung): Was die Antworten von Jira bedeuten.
@@ -36,7 +36,7 @@ Alles auf dieser Seite ist für **Jira Cloud** geschrieben. [Jira Data Center](#
 
 ## Mit einer Vorlage beginnen
 
-Der Dialog **Arbeitsablauf erstellen** hat 17 Jira-Vorlagen, unter **Jira** in seiner Kategorienliste: neun für Vorfälle, dann acht für Warnungen, jede Gruppe unter ihrer eigenen Überschrift. Sie teilen eine Konvention, Labels am Jira-Issue, sodass jede Kombination zusammenarbeitet.
+Der Dialog **Arbeitsablauf erstellen** hat 19 Jira-Vorlagen, unter **Jira** in seiner Kategorienliste: neun für Vorfälle, acht für Warnungen und zwei für Maßnahmen, jede Gruppe unter ihrer eigenen Überschrift. Sie teilen eine Konvention, Labels am Jira-Issue, sodass jede Kombination zusammenarbeitet.
 
 ### Vorlagen für Vorfälle
 
@@ -71,7 +71,20 @@ Die Vorlagen für Warnungen erledigen dieselben Aufgaben für Warnungen. Es ist 
 | Add Jira comments to the alert as private notes | Kopiert jeden Kommentar an einem verknüpften Issue als private Notiz in die Warnung. | Site URL, API URL, API token und ein Jira-Webhook für **Comment created** |
 | Add Jira issue changes to the alert as private notes | Notiert jede Bearbeitung eines verknüpften Issues, etwa Priorität, Bearbeiter oder Zusammenfassung, als private Notiz an der Warnung. Statusänderungen überlässt sie der Vorlage darüber. | Site URL und ein Jira-Webhook für **Issue updated** |
 
-Keine der Vorlagen von OneUptime zu Jira sendet einen als [**Privater Vorfall**](/docs/incidents/declaring-incidents#schritt-1-vorfalldetails) markierten Vorfall oder eine als **Private Warnung** markierte Warnung an Jira: weder den Datensatz noch seinen Status, seine Notizen oder seine Bearbeitungen. Siehe [Einschränkungen](#einschränkungen).
+### Vorlagen für Maßnahmen
+
+Diese beiden sind für die [Maßnahmen eines Postmortems](/docs/incidents/postmortems#maßnahmen-verfolgen). Sie finden einander über den **Link** der Maßnahme, in dem die Adresse des Issues steht; geben Sie deshalb beiden dieselbe **Jira Site URL**.
+
+| Vorlage | Was sie tut | Was sie abfragt |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Legt für jede neue Maßnahme ein Issue an, mit Eigentümer, Priorität und Fälligkeitsdatum in der Beschreibung, und trägt die Adresse des Issues als **Link** der Maßnahme ein. Eine Maßnahme, die schon einen Link hat, wird übersprungen. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Wechselt das Issue in einen Done-Status, werden die offenen Maßnahmen, die darauf verlinken, als erledigt markiert. Wurde das Issue abgelehnt oder abgebrochen, werden sie stattdessen als **Wird nicht erledigt** markiert. | Site URL und ein Jira-Webhook für **Issue updated** |
+
+Jira sagt, wann die Arbeit erledigt ist: Schließen Sie die Maßnahme in OneUptime, bleibt ihr Issue, wie es ist.
+
+Keine der Vorlagen von OneUptime zu Jira sendet einen als [**Privater Vorfall**](/docs/incidents/declaring-incidents#schritt-1-vorfalldetails) markierten Vorfall oder eine als **Private Warnung** markierte Warnung an Jira: weder den Datensatz noch seinen Status, seine Notizen, seine Bearbeitungen oder seine Maßnahmen. Siehe [Einschränkungen](#einschränkungen).
 
 ### Was bei Warnungen anders ist
 
@@ -94,14 +107,14 @@ Eine Warnung, die die Seite **Nein** nimmt, beendet die Ausführung dort, und f�
 
 ### Was die Vorlagen abfragen
 
-Der Schritt **Konfigurieren** des Anlegeassistenten fragt bis zu fünf Werte ab. Die Tabellen oben zeigen, welche jede Vorlage braucht.
+Der Schritt **Konfigurieren** des Anlegeassistenten fragt bis zu sechs Werte ab. Die Tabellen oben zeigen, welche jede Vorlage braucht.
 
 - **Jira Site URL** — die Adresse, unter der Sie Jira öffnen, etwa `https://your-domain.atlassian.net`. Bei Jira Data Center seine Basis-URL, etwa `https://jira.example.com:8443` oder `https://example.com/jira`. Die Vorlagen, die Jira nach OneUptime bringen, verlinken das Issue in der Beschreibung oder Notiz, die sie schreiben, und dieser Link geht immer auf diese Site, was auch immer das Ereignis sagt. Das Feld nimmt also die Adresse einer Site und sonst nichts: ein Schema, einen Host, einen Port, wenn es einen gibt, und bei Data Center den Pfad, unter dem Jira läuft. Es lehnt die Adresse einer Seite in der Site, eine Abfrage oder einen Benutzernamen ab und sagt, was Sie stattdessen eingeben sollen. Ein Schrägstrich am Ende ist in Ordnung. Wird die Variable später geleert, wird das Issue ohne Link genannt.
 - **Jira API URL** — wohin der Workflow seine Jira-Anfragen sendet: Ihre Site, etwa `https://your-domain.atlassian.net`, ohne abschließenden Schrägstrich. Mit einem API-Token mit Geltungsbereichen, wozu jedes Token eines Dienstkontos gehört, verwenden Sie stattdessen `https://api.atlassian.com/ex/jira/<cloudId>`. Ihre `cloudId` steht im JSON unter `https://your-domain.atlassian.net/_edge/tenant_info`. Mit einem klassischen Token ist dies dieselbe Adresse wie die **Jira Site URL**, deshalb füllt der Assistent sie in den Vorlagen, die nach beiden fragen, aus der **Jira Site URL** aus, bis Sie etwas hineintippen.
 - **Jira API Token (base64 of email:token)** — nicht das Token allein, sondern E-Mail und Token des Kontos gemeinsam kodiert, so wie Jira Cloud Basic-Auth annimmt. [Das API-Token erstellen](#das-api-token-erstellen) zeigt, wie. Tokens laufen ab, standardmäßig ein Jahr nach ihrer Erstellung, notieren Sie sich das Datum also irgendwo.
 - **Jira Project Key** — das Projekt (der Space), in dem neue Issues angelegt werden: das `OPS` in `OPS-123`.
 - **Jira Issue Type** — die Art des anzulegenden Issues, genau so geschrieben wie in diesem Projekt, etwa `Task`, `Bug` oder `Incident`.
-- **OneUptime URL** — die Adresse, unter der Sie OneUptime öffnen: `https://oneuptime.com` oder Ihr eigener Host. Die Beschreibung des Issues verlinkt damit zurück auf den Vorfall oder die Warnung.
+- **OneUptime URL** — die Adresse, unter der Sie OneUptime öffnen: `https://oneuptime.com` oder Ihr eigener Host. Die Beschreibung des Issues verlinkt damit zurück auf den Vorfall, die Warnung oder das Postmortem.
 
 ### Das API-Token erstellen
 
@@ -135,7 +148,7 @@ Jeder Workflow behält seine eigene Kopie dieser Werte. Wenn Sie das Token erset
 
 ### Die Webhook-Vorlagen verbinden
 
-Die Vorlagen von Jira zu OneUptime, vier für Vorfälle und vier für Warnungen, starten bei einem [Webhook-Trigger](/docs/workflows/triggers#webhook), also muss Jira gesagt werden, wohin es seine Ereignisse senden soll. Gehen Sie in dieser Reihenfolge vor:
+Die Vorlagen von Jira zu OneUptime, vier für Vorfälle, vier für Warnungen und eine für Maßnahmen, starten bei einem [Webhook-Trigger](/docs/workflows/triggers#webhook), also muss Jira gesagt werden, wohin es seine Ereignisse senden soll. Gehen Sie in dieser Reihenfolge vor:
 
 1. Legen Sie den Workflow an und **schalten Sie ihn zuerst ein**. Ein ausgeschalteter Workflow antwortet Jira mit `400`, und Jira wiederholt keine Zustellung, die mit einem solchen `4xx` abgelehnt wurde. Ereignisse, die vor dem Einschalten gesendet werden, gehen verloren und werden nicht eingereiht.
 2. Öffnen Sie den **Editor** des Workflows, klicken Sie auf den **Webhook**-Trigger-Baustein (`webhook-1`) und klicken Sie oben in seinen Einstellungen auf **URL kopieren**. Die URL sieht so aus:
@@ -158,6 +171,8 @@ Die Vorlagen von Jira zu OneUptime, vier für Vorfälle und vier für Warnungen,
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Maßnahmen** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Ersetzen Sie `OPS` durch Ihren Projektschlüssel. Der Filter der beiden Vorlagen, die einen Datensatz anlegen, hält die von OneUptime eröffneten Issues ganz von ihnen fern: Sie würden sie ohnehin überspringen, aber ein Ereignis, das nie ankommt, kostet keine Ausführung. `labels != oneuptime` allein würde auch jedes Issue ohne Labels ausschließen, deshalb steht `labels is EMPTY` dabei. Die anderen Vorlagen handeln nur bei verknüpften Issues, für sie ist `project = OPS AND labels = oneuptime` also ein engerer Filter.
 
@@ -199,6 +214,8 @@ Jira hält die Verknüpfung. Ein Issue, das zu einem Vorfall oder einer Warnung 
 - `oneuptime-incident-<incident id>` für einen Vorfall oder `oneuptime-alert-<alert id>` für eine Warnung, das den Datensatz benennt. Die ID ist der letzte Teil der Adresse des Datensatzes im Dashboard: `/dashboard/<project id>/incidents/<incident id>`.
 
 Die beiden Vorlagen, die Issues anlegen, fügen beim Anlegen des Issues beide Labels hinzu, und die beiden Vorlagen, die aus einem Jira-Issue einen Datensatz anlegen, fügen beide hinzu, sobald der Datensatz existiert. Jede andere Vorlage findet über sie die andere Seite: Die von OneUptime zu Jira suchen in Jira nach dem Label des Datensatzes, und die von Jira zu OneUptime lesen die ID des Datensatzes aus den Labels des Issues. Benennen Sie sie also nicht um und entfernen Sie sie nicht. Um ein von Hand angelegtes Issue zu verknüpfen, fügen Sie die beiden Labels selbst hinzu, aber nur, wenn der Datensatz noch kein Issue hat.
+
+Eine Maßnahme hält ihre Verknüpfung selbst: Ihr **Link** ist die Adresse des Issues, etwa `https://your-domain.atlassian.net/browse/OPS-17`, und das Issue trägt nur `oneuptime`. Um ein von Hand angelegtes Issue zu verknüpfen, fügen Sie seine Adresse dort ein.
 
 **Ein Issue ist mit einem Vorfall oder mit einer Warnung verknüpft, nie mit beidem.** Die Vorlagen, die einen Datensatz anlegen, überspringen jedes Issue, das `oneuptime` trägt oder ein Label, das mit `oneuptime-incident-` oder `oneuptime-alert-` beginnt, und die Vorlagen einer Art ignorieren Issues, die mit der anderen verknüpft sind. Wenn Sie ein Issue von Hand verknüpfen, geben Sie ihm ein Label für einen Datensatz, nicht eines von jeder Art.
 

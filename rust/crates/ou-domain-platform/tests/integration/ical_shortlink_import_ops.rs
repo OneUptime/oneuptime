@@ -2412,7 +2412,7 @@ async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> T
     );
     assert!(
         words.contains(&format!(
-            "Need cover? https://oneuptime.com/dashboard/{project}/on-call-duty/user-overrides"
+            "Need cover? https://oneuptime.com/dashboard/{project}/on-call-duty/schedules/{primary}/overrides"
         )),
         "{words}"
     );
@@ -2453,6 +2453,79 @@ async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> T
         assert!(
             description_of(&vic_day)?.starts_with("Who: Vic Standby\nSchedule: Primary (UTC)\n")
         );
+    }
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
+/// Cover for somebody's turn on one schedule is in the feeds of that schedule: the one who covers
+/// has it in theirs, for it alone, and the one away keeps their turn on their other schedule. On
+/// PostgreSQL.
+#[tokio::test]
+async fn a_cover_on_one_schedule_is_in_the_feeds_of_that_schedule_alone() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", None).await?;
+    let vic = oncall_member(&pool, project, "Vic Standby", None).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let since = now - Duration::days(30);
+    let (primary, _) = schedule_with_layer(&pool, project, "Primary", since, &[ola]).await?;
+    let (secondary, _) = schedule_with_layer(&pool, project, "Secondary", since, &[ola]).await?;
+    let tomorrow = now + Duration::days(1);
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId",
+               "routeAlertsToUserId", "onCallDutyPolicyScheduleId", "startsAt", "endsAt", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'User', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(ola)
+    .bind(vic)
+    .bind(secondary)
+    .bind(tomorrow)
+    .bind(tomorrow + Duration::days(1))
+    .execute(&pool)
+    .await?;
+    let router = common::router(feeds_on(&pool, now));
+    let tenant = project.to_string();
+
+    for (person, on_primary, on_secondary) in [
+        (ola, Some("SUMMARY:On-call · Primary\r\n"), None),
+        (
+            vic,
+            None,
+            Some("SUMMARY:On-call · Secondary (covering for Ola Oncall)\r\n"),
+        ),
+    ] {
+        let id = person.to_string();
+        let auth = user_headers(&id, &tenant);
+        let made = "/api/on-call-calendar/feed/rotate";
+        let answer = send_json(&router, Method::POST, made, &auth, &json!({})).await?;
+        let feed = send(&router, Method::GET, &feed_path(&answer)?, &[], None).await?;
+        assert_eq!(feed.status, StatusCode::OK);
+        let feed = ics_unfold(&feed.text()?);
+        for (schedule, shown) in [(primary, on_primary), (secondary, on_secondary)] {
+            let Some(summary) = shown else {
+                assert!(!feed.contains(&shift_uid(schedule, tomorrow)), "{feed}");
+                continue;
+            };
+            let event = event_of(&feed, &shift_uid(schedule, tomorrow))?;
+            assert!(event.contains(summary), "{event}");
+        }
+        if person == vic {
+            let words = description_of(&event_of(&feed, &shift_uid(secondary, tomorrow))?)?;
+            for line in [
+                "Who: Vic Standby, covering for Ola Oncall\nSchedule: Secondary (UTC)\n".to_string(),
+                "Override: Ola Oncall → Vic Standby from Mar 11, 2026, 12:00 UTC to Mar 12, 2026, 12:00 UTC (scoped to this schedule)\n".to_string(),
+                format!("Need cover? https://oneuptime.com/dashboard/{project}/on-call-duty/schedules/{secondary}/overrides\n"),
+            ] {
+                assert!(words.contains(&line), "{line}\n{words}");
+            }
+        }
     }
 
     pool.close().await;

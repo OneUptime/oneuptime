@@ -79,6 +79,7 @@ const renderPanel: (currentStateId: string) => void = (
         }),
         currentStateId: currentStateId,
         translator: createTranslator(undefined, "en"),
+        labels: null,
       })}
       onActionClick={(): void => {}}
       onStateSelect={(): void => {}}

@@ -1,7 +1,7 @@
-//! What the schedule timeline shows of the overrides that hold for one policy only: the shifts
-//! are worked out where the calendar feeds work them out, so both say the same.
+//! What the schedule timeline shows of the overrides that hold for one policy or one schedule
+//! only: the shifts are worked out where the calendar feeds work them out, so both say the same.
 
-use super::schedule_reach::{owned, OUR_TEAM, THEIR_TEAM};
+use super::schedule_reach::{owned, LABEL, OUR_TEAM, THEIR_TEAM};
 use super::*;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
 
@@ -64,18 +64,43 @@ impl World {
         (from, to): (i64, i64),
         policy: Option<&str>,
     ) -> TestResult {
-        let id = Uuid::new_v4().to_string();
-        let record = UserOverrideRecord {
+        self.add(UserOverrideRecord {
             override_user_id: person.to_string(),
             route_alerts_to_user_id: by.map(str::to_string),
             on_call_duty_policy_id: policy.map(str::to_string),
+            on_call_duty_policy_schedule_id: None,
             starts_at: first() + Duration::hours(from),
             ends_at: first() + Duration::hours(to),
-        };
+        })
+        .await
+    }
+
+    /// As [`Self::away`], on `schedule` alone.
+    async fn away_on(
+        &self,
+        schedule: &str,
+        person: &str,
+        by: Option<&str>,
+        (from, to): (i64, i64),
+    ) -> TestResult {
+        self.add(UserOverrideRecord {
+            override_user_id: person.to_string(),
+            route_alerts_to_user_id: by.map(str::to_string),
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: Some(schedule.to_string()),
+            starts_at: first() + Duration::hours(from),
+            ends_at: first() + Duration::hours(to),
+        })
+        .await
+    }
+
+    async fn add(&self, record: UserOverrideRecord) -> TestResult {
+        let id = Uuid::new_v4().to_string();
+        let project_id = PROJ.to_string();
         self.store
             .upsert_override(StoredUserOverride {
                 id,
-                project_id: PROJ.to_string(),
+                project_id,
                 record,
             })
             .await?;
@@ -98,19 +123,25 @@ impl World {
 }
 
 /// Who is on call in each of `shifts`, from when to when, for whom, and by whose override: a
-/// policy's, or `null` for one that holds for all.
+/// policy's, `null` for one that holds for all, or, with a word before it, a schedule's.
 fn turns(shifts: &Value) -> Value {
     let shifts = shifts.as_array().map(Vec::as_slice).unwrap_or_default();
     let turns = shifts.iter().map(|shift| {
         let cover = &shift["override"];
-        let cover = if cover.is_null() {
-            Value::Null
-        } else {
-            json!([
-                cover["originalUserId"],
-                cover["isSkip"] == true,
-                cover["onCallDutyPolicyId"]
-            ])
+        let is_skip = cover["isSkip"] == true;
+        let cover = match (cover, &cover["onCallDutyPolicyScheduleId"]) {
+            (Value::Null, _) => Value::Null,
+            (_, Value::Null) => {
+                json!([
+                    cover["originalUserId"],
+                    is_skip,
+                    cover["onCallDutyPolicyId"]
+                ])
+            }
+            (_, schedule) => {
+                assert_eq!(cover["onCallDutyPolicyId"], Value::Null, "{cover}");
+                json!([cover["originalUserId"], is_skip, "on", schedule])
+            }
         };
         json!([shift["userId"], shift["start"], shift["end"], cover])
     });
@@ -281,6 +312,126 @@ async fn whom_a_policy_s_own_override_covers_is_told_to_who_may_read_that_policy
     Ok(())
 }
 
+/// An override on the schedule itself is on the schedule's row, and what every policy that uses it
+/// pages: where it overlaps one of a policy, or one that holds for all, it is the one followed. One
+/// on another schedule changes nothing here.
+async fn the_schedule_s_own_overrides_are_what_every_policy_pages() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[ADMIN, MEMBER]).await?;
+    w.pages_the_schedule(SEARCH, "Search").await?;
+    w.pages_the_schedule(PAYMENTS, "Payments").await?;
+    w.away(ADMIN, Some(VIEWER), (10, 13), None).await?;
+    w.away_on(SCHEDULE, ADMIN, Some(THIRD), (12, 14)).await?;
+    w.away(ADMIN, Some(VIEWER), (13, 16), Some(SEARCH)).await?;
+    w.away_on(SCHEDULE, MEMBER, None, (34, 36)).await?;
+    let elsewhere = "d1000003-0000-4000-8000-0000000000ee";
+    w.away_on(elsewhere, ADMIN, Some(VIEWER), (18, 20)).await?;
+
+    let shown = w.row((0, 48), Who::Third).await?;
+    assert_eq!(
+        turns(&shown["shifts"]),
+        json!([
+            [ADMIN, at(0), at(10), null],
+            [VIEWER, at(10), at(12), [ADMIN, false, null]],
+            [THIRD, at(12), at(14), [ADMIN, false, "on", SCHEDULE]],
+            [ADMIN, at(14), at(24), null],
+            [MEMBER, at(24), at(34), null],
+            [ADMIN, at(34), at(36), [MEMBER, true, "on", SCHEDULE]],
+            [MEMBER, at(36), at(48), null],
+        ]),
+        "{shown}"
+    );
+    // One of the policies pages somebody else only where the schedule's own does not hold.
+    let beside = shown["policyShifts"].as_array().ok_or("none beside it")?;
+    assert_eq!(beside.len(), 1, "{shown}");
+    assert_eq!(beside[0]["policyId"], json!(SEARCH), "{shown}");
+    assert_eq!(
+        turns(&beside[0]["shifts"]),
+        json!([[VIEWER, at(14), at(16), [ADMIN, false, SEARCH]]]),
+        "{shown}"
+    );
+    Ok(())
+}
+
+/// Whom an override on a schedule covers is told to whoever may read that schedule's overrides, on
+/// the schedule's row and beside it. Who is on call they see either way.
+async fn whom_an_override_on_a_schedule_covers_is_told_to_who_may_read_it() -> TestResult {
+    let w = world().await?;
+    let mut schedule = w.schedule(&[ADMIN]).await?;
+    let mut second_line = schedule.layers[0].clone();
+    second_line.id = Uuid::new_v4().to_string();
+    second_line.order = 2;
+    for person in &mut second_line.layer_users {
+        person.id = Uuid::new_v4().to_string();
+        person.user_id = MEMBER.to_string();
+    }
+    schedule.layers.push(second_line);
+    schedule.label_ids = vec![LABEL.to_string()];
+    w.store.upsert_schedule(schedule).await?;
+    w.pages_the_schedule(SEARCH, "Search").await?;
+    w.pages_the_schedule(PAYMENTS, "Payments").await?;
+    w.away_on(SCHEDULE, ADMIN, Some(THIRD), (2, 4)).await?;
+    // Skipped by Payments, the admin leaves its pages to the second layer, where the schedule's own
+    // override covers for the member.
+    w.away(ADMIN, None, (12, 14), Some(PAYMENTS)).await?;
+    w.away_on(SCHEDULE, MEMBER, Some(VIEWER), (12, 14)).await?;
+
+    let reads = [
+        "ReadProjectOnCallDutyPolicySchedule",
+        "ReadOnCallDutyPolicyScheduleLayer",
+        "ReadProjectOnCallDutyPolicy",
+        "ReadOnCallDutyPolicyUserOverride",
+    ];
+    let reads = reads.map(UserPermission::allow).to_vec();
+    let mut not_of_the_label = reads.clone();
+    not_of_the_label.push(
+        UserPermission::block("ReadOnCallDutyPolicyUserOverride")
+            .with_labels([LABEL])
+            .with_team(OUR_TEAM, Some("Ours")),
+    );
+    for (permissions, is_told) in [(reads, true), (not_of_the_label, false)] {
+        w.member_holds(&permissions);
+        let covers = |person: &str| {
+            if is_told {
+                json!([person, false, "on", SCHEDULE])
+            } else {
+                Value::Null
+            }
+        };
+        let shown = w.row((0, 24), Who::Member).await?;
+        assert_eq!(
+            turns(&shown["shifts"]),
+            json!([
+                [ADMIN, at(0), at(2), null],
+                [THIRD, at(2), at(4), covers(ADMIN)],
+                [ADMIN, at(4), at(24), null],
+            ]),
+            "told: {is_told}: {shown}"
+        );
+        let beside = shown["policyShifts"].as_array().ok_or("none beside it")?;
+        assert_eq!(beside.len(), 1, "{shown}");
+        assert_eq!(beside[0]["policyId"], json!(PAYMENTS), "{shown}");
+        assert_eq!(
+            turns(&beside[0]["shifts"]),
+            json!([[VIEWER, at(12), at(14), covers(MEMBER)]]),
+            "told: {is_told}: {shown}"
+        );
+    }
+
+    // Whose access is limited to what their team owns reads every schedule, and the overrides on it.
+    let mut schedule = w.store.get_schedule(SCHEDULE).await?.ok_or("gone")?;
+    schedule.owner_team_ids = vec![THEIR_TEAM.to_string()];
+    w.store.upsert_schedule(schedule).await?;
+    w.member_holds(&[owned("OnCallMember")]);
+    let shown = w.row((0, 24), Who::Member).await?;
+    assert_eq!(
+        turns(&shown["shifts"])[1],
+        json!([THIRD, at(2), at(4), [ADMIN, false, "on", SCHEDULE]]),
+        "{shown}"
+    );
+    Ok(())
+}
+
 /// A turn that began before the days asked for, or ends after them, is shown with the times it
 /// has, as the calendar feeds give them.
 async fn a_turn_is_shown_with_the_times_it_has() -> TestResult {
@@ -305,5 +456,7 @@ ou_domain_incidents::twin_tests!(
     the_only_policy_s_own_overrides_are_on_the_schedule_s_row,
     a_shift_that_only_one_of_two_policies_pages_is_beside_the_schedule_s_row,
     whom_a_policy_s_own_override_covers_is_told_to_who_may_read_that_policy,
+    the_schedule_s_own_overrides_are_what_every_policy_pages,
+    whom_an_override_on_a_schedule_covers_is_told_to_who_may_read_it,
     a_turn_is_shown_with_the_times_it_has,
 );

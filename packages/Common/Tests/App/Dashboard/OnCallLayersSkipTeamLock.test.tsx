@@ -44,7 +44,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *     failed, or a team too big for one read - nothing is locked for it;
  *   - a reader whose permission reaches everyone, and a master admin, see
  *     no change, and the page does not read the teams' members for them;
- *   - the global lock (#5617) still locks every row, with its own words;
+ *   - where the server lets them add one on neither the schedule nor a
+ *     policy that uses it (#5617, #16273), every row is locked, saying that;
  *   - added on the policies offered (#5617's shortcut), the rule is the
  *     same, the policy's grants counting.
  *
@@ -235,6 +236,7 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 });
 
 import Layers from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers";
+import { SCHEDULE_OVERRIDE_ADD_REFUSAL } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/GlobalUserOverrideLock";
 import { getUserOverrideTeamAwayLock } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideTeamLimit";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
@@ -254,7 +256,6 @@ import Recurring from "../../../Types/Events/Recurring";
 import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
-import { GLOBAL_USER_OVERRIDE_ADD_REFUSAL } from "../../../Types/OnCallDutyPolicy/GlobalUserOverrideAccess";
 import RestrictionTimes, {
   RestrictionType,
 } from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
@@ -910,8 +911,8 @@ describe("Skip until… as before, for everyone the team rule does not narrow", 
   });
 });
 
-describe("beside the global lock and the policies offered (#5617)", () => {
-  test("where the server allows none of the schedule's policies, every row keeps the global lock and its words", async () => {
+describe("beside the lock of a narrower permission and the policies offered (#5617)", () => {
+  test("where the server allows neither the schedule nor its policies, every row is locked, saying that", async () => {
     holding([
       READS,
       row(USER_OVERRIDE_TEAM_PERMISSION, {
@@ -929,7 +930,7 @@ describe("beside the global lock and the policies offered (#5617)", () => {
     for (const id of ROTATION) {
       expect({ id, reason: reasonOf(skipButtonOf(id)) }).toEqual({
         id,
-        reason: GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
+        reason: SCHEDULE_OVERRIDE_ADD_REFUSAL,
       });
     }
   });

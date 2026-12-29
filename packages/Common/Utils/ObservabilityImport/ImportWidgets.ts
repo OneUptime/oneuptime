@@ -10,6 +10,7 @@ import DashboardHtmlComponent from "../../Types/Dashboard/DashboardComponents/Da
 import DashboardLogChartComponent from "../../Types/Dashboard/DashboardComponents/DashboardLogChartComponent";
 import DashboardLogStreamComponent from "../../Types/Dashboard/DashboardComponents/DashboardLogStreamComponent";
 import DashboardTextComponent from "../../Types/Dashboard/DashboardComponents/DashboardTextComponent";
+import { DashboardValueMapping } from "../../Types/Dashboard/DashboardValueMapping";
 import DataSourceQueryConfig from "../../Types/DataSource/DataSourceQueryConfig";
 import LogSeverity from "../../Types/Log/LogSeverity";
 import { PROJECT_METRICS_DATA_SOURCE_ID } from "../../Types/DataSource/ProjectMetricsDataSource";
@@ -97,9 +98,14 @@ export interface ValueWidgetData {
 }
 
 export const buildValueWidget: (
-  data: ValueWidgetData,
+  data: ValueWidgetData & {
+    // The words and colors some of its values show as (issue #22006).
+    valueMappings?: Array<DashboardValueMapping> | undefined;
+  },
 ) => DashboardBaseComponent = (
-  data: ValueWidgetData,
+  data: ValueWidgetData & {
+    valueMappings?: Array<DashboardValueMapping> | undefined;
+  },
 ): DashboardBaseComponent => {
   const component: DashboardDataSourceValueComponent =
     DashboardDataSourceValueComponentUtil.getDefaultComponent();
@@ -114,6 +120,9 @@ export const buildValueWidget: (
       : {}),
     ...(data.criticalThreshold !== undefined
       ? { criticalThreshold: data.criticalThreshold }
+      : {}),
+    ...(data.valueMappings && data.valueMappings.length > 0
+      ? { valueMappings: { mappings: data.valueMappings } }
       : {}),
   };
 
@@ -169,6 +178,7 @@ export const buildTableWidget: (data: {
     DashboardDataSourceTableComponentUtil.getDefaultComponent();
 
   component.arguments = {
+    ...component.arguments,
     query: toQueryConfig(data.query),
     ...(data.title
       ? { tableTitle: cutText(data.title, TITLE_MAX_LENGTH) }

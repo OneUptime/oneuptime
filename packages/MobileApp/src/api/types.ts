@@ -136,29 +136,40 @@ export interface AlertItem
   projectId?: string;
 }
 
+/*
+ * What says which records a state is offered on (utils/offeredStates). A
+ * server older than the columns answers without them.
+ */
+interface OfferedStateFields {
+  isArchived?: boolean | null;
+  onlyForLabels?: Array<{ _id: string }> | null;
+}
+
 export interface IncidentState
   extends RequiredModelFields<
-    IncidentStateModel,
-    | "_id"
-    | "name"
-    | "isResolvedState"
-    | "isAcknowledgedState"
-    | "isCreatedState"
-    | "order"
-  > {
+      IncidentStateModel,
+      | "_id"
+      | "name"
+      | "isResolvedState"
+      | "isAcknowledgedState"
+      | "isCreatedState"
+      | "order"
+    >,
+    OfferedStateFields {
   color: ColorField;
 }
 
 export interface AlertState
   extends RequiredModelFields<
-    AlertStateModel,
-    | "_id"
-    | "name"
-    | "isResolvedState"
-    | "isAcknowledgedState"
-    | "isCreatedState"
-    | "order"
-  > {
+      AlertStateModel,
+      | "_id"
+      | "name"
+      | "isResolvedState"
+      | "isAcknowledgedState"
+      | "isCreatedState"
+      | "order"
+    >,
+    OfferedStateFields {
   color: ColorField;
 }
 
@@ -443,6 +454,12 @@ export interface OnCallOverrideItem {
    * policy's name could be read: an edit and a conflict are of one scope.
    */
   onCallDutyPolicyId?: string | null;
+  /*
+   * The one schedule it is for (#16273), by name and by id as its policy is.
+   * An override has a policy, a schedule, or - a global one - neither.
+   */
+  onCallDutyPolicySchedule?: { _id?: string; name?: string } | null;
+  onCallDutyPolicyScheduleId?: string | null;
   startsAt: string | null;
   endsAt: string | null;
   createdAt: string;

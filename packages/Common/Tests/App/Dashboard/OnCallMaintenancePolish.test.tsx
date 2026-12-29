@@ -88,6 +88,9 @@ jest.mock(
             data-testid="mock-layers-override-modal"
             data-away-user-id={props["initialAwayUserId"] || ""}
             data-policy-id={props["onCallDutyPolicyId"]?.toString() || ""}
+            data-schedule-id={
+              props["onCallDutyPolicyScheduleId"]?.toString() || ""
+            }
             data-starts-at={
               props["initialTimes"]?.startsAt?.toISOString() || ""
             }
@@ -278,7 +281,9 @@ describe("LayersPreview actionable calendar shift popovers (issue #11994)", () =
       "mock-layers-override-modal",
     );
     expect(modal).toHaveAttribute("data-away-user-id", targetUserId);
-    expect(modal).toHaveAttribute("data-policy-id", POLICY_ID);
+    // Cover of a shift is for its own schedule, not for the policy that pages it (issue #16273).
+    expect(modal).toHaveAttribute("data-schedule-id", SCHEDULE_ID.toString());
+    expect(modal).toHaveAttribute("data-policy-id", "");
     expect(modal.getAttribute("data-starts-at")).toBeTruthy();
     expect(modal.getAttribute("data-ends-at")).toBeTruthy();
     expect(lastOverrideModalProps?.["initialAwayUserId"]).toBe(targetUserId);

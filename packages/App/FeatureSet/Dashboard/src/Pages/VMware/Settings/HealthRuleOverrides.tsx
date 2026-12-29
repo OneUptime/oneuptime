@@ -54,7 +54,7 @@ const SCOPE_WITH_NAME: Readonly<Record<VMwareHealthRuleScope, string>> = {
 export const VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID: string =
   "vmware-health-rule-overrides";
 
-const CARD_TITLE: string = translationKey("Overrides");
+const CARD_TITLE: string = translationKey("Overrides (health rules)");
 const CARD_DESCRIPTION: string = translationKey(
   "Rules of their own for a vCenter, cluster, ESXi host or VM, such as a lab vCenter or a cluster meant to run hot. The most specific one wins.",
 );
@@ -121,11 +121,11 @@ const VMwareHealthRuleOverridesCard: FunctionComponent<ComponentProps> = (
         userPreferencesKey={VMWARE_HEALTH_RULE_OVERRIDES_TABLE_ID}
         name="VMware Health Rule Overrides"
         /*
-         * Its own key: the bare "Override" is an on-call cover ("Vertretung"),
-         * which a delete dialog here would name it.
+         * Keys of their own: the bare "Override" is an on-call cover
+         * ("Vertretung"), which a delete dialog here would name it.
          */
         singularName="Override (health rule)"
-        pluralName="Overrides"
+        pluralName={CARD_TITLE}
         isDeleteable={true}
         isEditable={false}
         isCreateable={true}

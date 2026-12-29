@@ -533,7 +533,8 @@ const ColorPicker: FunctionComponent<ComponentProps> = (
               value ? (isCustom ? "font-mono" : "") : "text-gray-500"
             }`}
           >
-            {valueText}
+            {/* A code reads "#eab308" on an Arabic page too, not "eab308#". */}
+            {isCustom ? <bdi dir="ltr">{valueText}</bdi> : valueText}
           </span>
           <Icon
             icon={IconProp.ChevronDown}
@@ -602,6 +603,7 @@ const ColorPicker: FunctionComponent<ComponentProps> = (
                    */}
                   {isCustom && !isCustomOpen ? (
                     <span
+                      dir="ltr"
                       data-testid="color-picker-custom-code"
                       className="shrink-0 font-mono text-xs text-gray-500"
                     >

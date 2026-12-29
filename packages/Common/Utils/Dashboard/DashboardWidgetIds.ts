@@ -42,14 +42,15 @@ export const DASHBOARD_WIDGET_ID_LIST_SETTINGS: ReadonlyArray<string> = [
 ];
 
 /*
- * The settings that hold one id: of an SLO, of a dashboard variable, or of
- * a saved funnel or retention table (the product analytics widgets, issue
- * #6630).
+ * The settings that hold one id: of an SLO, of a dashboard variable, of the
+ * monitor a Value or a chart widget follows (#16498), or of a saved funnel
+ * or retention table (the product analytics widgets, issue #6630).
  */
 export const DASHBOARD_WIDGET_ID_SETTINGS: ReadonlyArray<string> = [
   "serviceLevelObjectiveId",
   "serviceLevelObjectiveVariableId",
   "labelVariableId",
+  "statusMonitorId",
   "savedViewId",
   // What a Cloud Cost widget is over (#11009).
   "cloudAccountId",

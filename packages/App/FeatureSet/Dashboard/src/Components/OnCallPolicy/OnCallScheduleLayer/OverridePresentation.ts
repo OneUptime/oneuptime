@@ -1,9 +1,10 @@
 import { formatShiftInstant } from "./LayerSummary";
 import Dictionary from "Common/Types/Dictionary";
 import OneUptimeDate from "Common/Types/Date";
-import {
+import UserOverrideUtil, {
   OverrideEventMeta,
   UserOverrideRecord,
+  UserOverrideScope,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import UserOverrideOverlap, {
   UserOverrideOverlapNote,
@@ -88,38 +89,55 @@ export function formatUserLabel(
 }
 
 /*
- * Whether an override applies through every policy or through exactly one.
+ * Whether an override is for the schedule on screen alone, for one policy, or
+ * for every policy.
  *
  * This is the difference the user themselves chose when they created it: from
- * the project's On-Call > Schedules > User Overrides page (global) or
- * from a single policy's own User Overrides page (scoped). A screen that
- * shows the substitution without the scope leaves the reader unable to
- * answer "will this cover the page I actually care about?", which for a
- * policy-scoped override is frequently no.
+ * the schedule (this schedule only, unless they said otherwise), from a
+ * single policy's own User Overrides page, or from the project's On-Call >
+ * Schedules > User Overrides page (global). A screen that shows the
+ * substitution without the scope leaves the reader unable to answer "will
+ * this cover the page I actually care about?", which for a policy-scoped
+ * override is frequently no - or "does this change anything but this
+ * schedule?", which for one on a policy or on every policy is frequently
+ * yes (issue #16273).
  */
-export enum OverrideScopeKind {
-  Global = "Global",
-  Policy = "Policy",
-}
-
 export interface OverrideScopeDescription {
-  kind: OverrideScopeKind;
-  // Short enough for a pill: "Global override", "Only for Database On-Call".
+  kind: UserOverrideScope;
+  // Short enough for a pill: "This schedule", "Only for Database On-Call".
   label: string;
+  // Which other schedules it changes, for a list: "No other schedule".
+  reach: string;
   // A full sentence for tooltips and help text.
   detail: string;
 }
 
 export function describeOverrideScope(data: {
   onCallDutyPolicyId?: string | null | undefined;
+  onCallDutyPolicyScheduleId?: string | null | undefined;
   policyName?: string | undefined;
 }): OverrideScopeDescription {
-  if (!data.onCallDutyPolicyId) {
+  const kind: UserOverrideScope = UserOverrideUtil.getScope(data);
+
+  // The schedule screens show no override of another schedule: it is this one.
+  if (kind === UserOverrideScope.Schedule) {
     return {
-      kind: OverrideScopeKind.Global,
-      label: translateTemplate("Global override"),
+      kind: kind,
+      label: translateTemplate("This schedule"),
+      reach: translateTemplate("No other schedule"),
       detail: translateTemplate(
-        "This is a global override, so it applies to every on-call policy that escalates to this schedule.",
+        "This override is for this schedule only: it applies whichever on-call policy escalates here, and changes nothing else.",
+      ),
+    };
+  }
+
+  if (kind === UserOverrideScope.Global) {
+    return {
+      kind: kind,
+      label: translateTemplate("All policies"),
+      reach: translateTemplate("Every schedule and policy"),
+      detail: translateTemplate(
+        "This is a global override, so it applies to every on-call policy and every schedule.",
       ),
     };
   }
@@ -131,10 +149,13 @@ export function describeOverrideScope(data: {
    * "global" - claiming wider coverage than exists is the one error here that
    * could send somebody to bed expecting a page that never comes.
    */
+  const reach: string = translateTemplate("Every schedule it uses");
+
   if (!data.policyName) {
     return {
-      kind: OverrideScopeKind.Policy,
+      kind: kind,
       label: translateTemplate("Policy override"),
+      reach: reach,
       detail: translateTemplate(
         "This override is scoped to one on-call policy, so it only re-routes alerts escalating through that policy.",
       ),
@@ -142,10 +163,11 @@ export function describeOverrideScope(data: {
   }
 
   return {
-    kind: OverrideScopeKind.Policy,
+    kind: kind,
     label: translateTemplate("Only for {{policy}}", {
       policy: data.policyName,
     }),
+    reach: reach,
     detail: translateTemplate(
       "This override is scoped to the {{policy}} policy, so it only re-routes alerts escalating through {{policy}}.",
       { policy: data.policyName },
@@ -261,8 +283,12 @@ export interface OverrideSummaryRow {
    * without one.
    */
   overrideId: string;
-  // Its policy, or "" for a global override: who may edit it differs.
+  /*
+   * The one policy or the one schedule it is for, each "" when it is not:
+   * both are for a global override, and who may edit it differs.
+   */
   onCallDutyPolicyId: string;
+  onCallDutyPolicyScheduleId: string;
   /*
    * Saved before overlaps were refused (issue #7630): the other override of
    * the same person in its scope that it overlaps, and which of the two is
@@ -315,13 +341,15 @@ export function buildOverrideSummaryRows(data: {
     }
 
     const policyId: string = record.onCallDutyPolicyId || "";
+    const scheduleId: string = record.onCallDutyPolicyScheduleId || "";
     const substituteUserId: string = record.routeAlertsToUserId || "";
     const overrideId: string = (record as UserOverrideTimes).id || "";
 
     rows.push({
-      key: `${record.overrideUserId}-${substituteUserId || "rotation"}-${record.startsAt.getTime()}-${record.endsAt.getTime()}-${policyId}`,
+      key: `${record.overrideUserId}-${substituteUserId || "rotation"}-${record.startsAt.getTime()}-${record.endsAt.getTime()}-${scheduleId || policyId}`,
       overrideId: overrideId,
       onCallDutyPolicyId: policyId,
+      onCallDutyPolicyScheduleId: scheduleId,
       overlapNote: overrideId
         ? overlapNotes.get(overrideId.toLowerCase())
         : undefined,
@@ -338,6 +366,7 @@ export function buildOverrideSummaryRows(data: {
       endsAt: record.endsAt,
       scope: describeOverrideScope({
         onCallDutyPolicyId: record.onCallDutyPolicyId,
+        onCallDutyPolicyScheduleId: record.onCallDutyPolicyScheduleId,
         ...(policyId && data.policyNameById[policyId]
           ? { policyName: data.policyNameById[policyId]! }
           : {}),
@@ -439,6 +468,7 @@ export function describeShiftOverride(data: {
 
   const scope: OverrideScopeDescription = describeOverrideScope({
     onCallDutyPolicyId: data.override.onCallDutyPolicyId,
+    onCallDutyPolicyScheduleId: data.override.onCallDutyPolicyScheduleId,
     ...(policyId && data.policyNameById[policyId]
       ? { policyName: data.policyNameById[policyId]! }
       : {}),

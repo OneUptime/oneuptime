@@ -124,6 +124,7 @@ Dra en rad i grepet for å flytte den. Den nye rekkefølgen lagres når du slipp
 | **Navn**        | Ja      | Minst to tegn. Plassholderen foreslår noe som "Investigating".                                                                                                                                                                                                     |
 | **Beskrivelse** | Nei     | Fri tekst som forklarer når en hendelse står i denne tilstanden.                                                                                                                                                                                                   |
 | **Farge**       | Ja      | Allerede valgt når skjemaet åpner: en farge ingen av tilstandene i listen bruker ennå, slik at en ny tilstand aldri får samme røde farge som den over. Velg en annen fra raden med navngitte farger (Rød, Oransje, Limegrønn, Grønn, Blågrønn, Blå, Indigo, Lilla, Magenta, Rosa), eller bruk **Egendefinert farge** for en nøyaktig merkevarefarge som `#fd625e`. |
+| **Bare for hendelser med disse etikettene** | Nei | Under **Flere felt**, for en tilstand du har lagt til. Med etiketter tilbys tilstanden bare på hendelser som har en av dem; tomt tilbys den på alle hendelser. Se [Begrens en tilstand til noen hendelser](#begrens-en-tilstand-til-noen-hendelser). |
 
 Fargen farger tilstandens merke og prikken foran navnet i hver tilstandsvelger: erklærings- og malskjemaene, massehandlingen **Endre tilstand**, overskriftens tilstandsmeny og betingelsene i regler og filtre. Hver av de velgerne viser tilstandene i rekkefølgen denne siden setter dem i.
 
@@ -138,6 +139,29 @@ Du kan ikke sette de tre flaggene fra dette skjemaet — de hører til de forhå
 
 > [!NOTE]
 > På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre hendelsestilstander og alvorlighetsgrader. Alle planer kan lese dem, bruke dem og slette dem du har lagt til.
+
+## Begrens en tilstand til noen hendelser
+
+Noen trinn hører til én type hendelse: "Tilsynet varslet" betyr noe for et datainnbrudd, og ingenting for en treg side. Gi en slik tilstand en etikett, så tilbys den bare på hendelser som har den etiketten.
+
+:::steps
+### Sett etikett på hendelsene
+
+Den som erklærer hendelsen, kan velge etiketten, eller en regel legger den til: Under **Hendelser → Regler → Etikettregler** kan en regel treffe en hendelse på tittelen, alvorlighetsgraden, monitorene, etikettene deres eller deres **Monitortype**. Se [Etikett- og eierregler](/docs/configuration/label-and-owner-rules).
+
+### Gi tilstanden etiketten
+
+Gå til **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus**, og rediger tilstanden. Velg under **Flere felt** etiketten i **Bare for hendelser med disse etikettene**; er det flere etiketter, trenger en hendelse bare én av dem. Listen viser nå kolonnen **Tilbys på** med etikettene til hver tilstand, eller **Alle hendelser** for en tilstand uten noen.
+:::
+
+En hendelse uten etiketten får ikke lenger tilstanden tilbudt: ikke av knappene og fremdriftslinjen på siden sin, ikke av **Endre tilstand** i listen, ikke på tidslinjen sin og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. En masseendring lar en slik hendelse være som den er, og sier hvorfor. Når du erklærer en hendelse, tilbyr **Innledende tilstand** tilstanden så snart du har valgt etiketten.
+
+- **De innebygde tilstandene gjelder alle hendelser.** Å bekrefte og løse, for hånd eller automatisk, virker fra enhver tilstand.
+- **En hendelse blir i tilstanden den er i**, også når den mister etiketten, og går videre derfra.
+- **Filtre viser fortsatt alle tilstander**, så du kan finne hendelsene i hver av dem.
+- **En episode går etter sine egne etiketter**, som en regel på fanen **Episoderegler** kan legge til. Hendelsene i den flyttes med den, uansett hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinner den også fra tilstanden. En tilstand som står igjen uten etiketter, tilbys på alle hendelser igjen.
+- **Etikettene bestemmer hva som tilbys, ikke hva som er tillatt.** API-et, Terraform og arbeidsflyter kan flytte en hendelse til enhver senere tilstand. I API-et er etikettene tilstandens `onlyForLabels`.
 
 ## Rekkefølgen er en reell begrensning, ikke en visningspreferanse
 

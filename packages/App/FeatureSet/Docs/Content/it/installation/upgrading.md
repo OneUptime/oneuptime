@@ -276,6 +276,10 @@ Tornare alla versione che eseguivate prima di un aggiornamento riporta indietro 
 | Kubernetes con Helm | `helm rollback my-oneuptime` | Il database, come lo ha lasciato il Job di migrazione della versione più recente, e ogni volume persistente. | Quando lo dicono le note di una versione principale: ripristinate lo snapshot del volume o il backup di PostgreSQL fatto prima dell'aggiornamento. |
 | Kubernetes con Helm e CloudNativePG | `helm rollback my-oneuptime` | Il cluster CloudNativePG e i suoi dati: il chart non elimina mai il suo `Cluster`. | Quando lo dicono le note di una versione principale: CloudNativePG ripristina uno snapshot del volume come un nuovo cluster che parte da esso (`bootstrap.recovery`). |
 
+Una versione che non conosce ancora quanto segue lo tratta in modo diverso. Occupatevene prima di tornare indietro:
+
+- **Le sostituzioni su una sola pianificazione di reperibilità** valgono in una versione precedente alla 19.1.0 per tutte le policy e tutte le pianificazioni: chi sostituisce riceve tutti gli avvisi della persona assente, e una persona saltata senza sostituto non viene avvisata affatto finché la sostituzione non termina. Eliminate quelle non ancora terminate in **Sostituzioni** di ogni pianificazione, e aggiungete invece su una policy quelle che vi servono ancora.
+
 #### Tornare indietro su Docker Compose
 
 ```bash

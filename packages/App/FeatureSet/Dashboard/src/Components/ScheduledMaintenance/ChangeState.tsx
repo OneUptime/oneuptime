@@ -649,6 +649,8 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
     kind: EventStateKind.ScheduledMaintenance,
     states: scheduledMaintenanceStates,
     currentStateId: currentScheduledMaintenanceState?.id?.toString(),
+    // A scheduled maintenance state is for every event.
+    labels: null,
     translator: translator,
   });
 

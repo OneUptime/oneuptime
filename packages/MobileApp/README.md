@@ -300,8 +300,9 @@ handset, in this order:
    `OnCallDutyPolicyUserOverride` that starts now and runs for a preset number
    of hours. The same sheet works in reverse ("I'll take over") for picking up
    a teammate's pages. _Get cover_ on an individual shift pre-fills that shift's
-   time window. The form shows the selected project and reads back the routing
-   and duration before confirmation.
+   time window, and covers the schedule the shift is on and no other, unless
+   _Applies to_ says otherwise. The form shows the selected project and reads
+   back the routing and duration before confirmation.
 
 **Coverage** splits arrangements into active, scheduled and ended; cancellation
 requires confirmation. **My pages** highlights unanswered notifications and

@@ -1,9 +1,9 @@
 # Jira
 
-Hold [Jira](https://www.atlassian.com/software/jira)-saker i takt med OneUptime-hendelsene og -varslene dine, begge veier. Ferdige arbeidsflytmaler oppretter en sak for hver hendelse eller hvert varsel, flytter den etter hvert som posten beveger seg, og kopierer notater inn i den som kommentarer. Andre erklærer hendelser fra nye saker og henter statusendringer, kommentarer og redigeringer tilbake. Det finnes ingen plugin: arbeidsflytene kaller Jiras REST API, og Jira kaller webhook-URL-ene deres.
+Hold [Jira](https://www.atlassian.com/software/jira)-saker i takt med OneUptime-hendelsene og -varslene dine, begge veier. Ferdige arbeidsflytmaler oppretter en sak for hver hendelse eller hvert varsel, flytter den etter hvert som posten beveger seg, og kopierer notater inn i den som kommentarer. Andre erklærer hendelser fra nye saker og henter statusendringer, kommentarer og redigeringer tilbake. To andre oppretter en sak for hvert handlingspunkt i etteranalysene dine og lukker handlingspunktet når saken er ferdig. Det finnes ingen plugin: arbeidsflytene kaller Jiras REST API, og Jira kaller webhook-URL-ene deres.
 
 :::cards
-- [Start fra en mal](#start-fra-en-mal): De 17 malene, hva de ber om, og hvordan du setter dem opp.
+- [Start fra en mal](#start-fra-en-mal): De 19 malene, hva de ber om, og hvordan du setter dem opp.
 - [Slik fungerer malene](#slik-fungerer-malene): Hvordan saker og poster forblir koblet, uten løkker.
 - [Bygg det selv](#bygg-det-selv): Hver retning for hånd, for når en mal ikke passer.
 - [Feilsøking](#feilsøking): Hva svarene fra Jira betyr.
@@ -36,7 +36,7 @@ Alt på denne siden er skrevet for **Jira Cloud**. [Jira Data Center](#jira-data
 
 ## Start fra en mal
 
-Dialogboksen **Opprett en arbeidsflyt** har 17 Jira-maler under **Jira** i kategorilisten: ni for hendelser og deretter åtte for varsler, hver gruppe under sin egen overskrift. De deler én konvensjon, etiketter på Jira-saken, så enhver kombinasjon av dem fungerer sammen.
+Dialogboksen **Opprett en arbeidsflyt** har 19 Jira-maler under **Jira** i kategorilisten: ni for hendelser, åtte for varsler og to for handlingspunkter, hver gruppe under sin egen overskrift. De deler én konvensjon, etiketter på Jira-saken, så enhver kombinasjon av dem fungerer sammen.
 
 ### Maler for hendelser
 
@@ -71,7 +71,20 @@ Malene for varsler gjør den samme jobben for varsler. Det er én færre, fordi 
 | Add Jira comments to the alert as private notes | Kopierer hver kommentar fra en koblet sak over på varselet som et privat notat. | Site URL, API URL, API token og en Jira-webhook for **Comment created** |
 | Add Jira issue changes to the alert as private notes | Noterer hver redigering av en koblet sak, f.eks. prioriteten, den ansvarlige eller sammendraget, på varselet som et privat notat. Statusendringer overlates til malen ovenfor. | Site URL og en Jira-webhook for **Issue updated** |
 
-Ingen av malene OneUptime → Jira sender en hendelse merket som [**Privat hendelse**](/docs/incidents/declaring-incidents#trinn-1-hendelsesdetaljer), eller et varsel merket som **Privat varsel**, til Jira: verken posten, tilstanden, notatene eller redigeringene. Se [Begrensninger](#begrensninger).
+### Maler for handlingspunkter
+
+Disse to er for [handlingspunktene i en etteranalyse](/docs/incidents/postmortems#følg-opp-handlingspunkter). De finner hverandre via **Lenke** på handlingspunktet, som inneholder adressen til saken, så gi begge den samme **Jira Site URL**.
+
+| Mal | Hva den gjør | Hva den ber om |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Oppretter en sak for hvert nytt handlingspunkt, med eier, prioritet og frist i beskrivelsen, og setter inn adressen til saken som **Lenke** på handlingspunktet. Et handlingspunkt som allerede har en lenke, hoppes over. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Når saken flyttes til en Done-status, merkes de åpne handlingspunktene som lenker til den, som utført. Ble saken avvist eller avbrutt, merkes de som **Utføres ikke** i stedet. | Site URL og en Jira-webhook for **Issue updated** |
+
+Det er Jira som sier når arbeidet er ferdig: Lukker du handlingspunktet i OneUptime, blir saken som den er.
+
+Ingen av malene OneUptime → Jira sender en hendelse merket som [**Privat hendelse**](/docs/incidents/declaring-incidents#trinn-1-hendelsesdetaljer), eller et varsel merket som **Privat varsel**, til Jira: verken posten, tilstanden, notatene, redigeringene eller handlingspunktene. Se [Begrensninger](#begrensninger).
 
 ### Hva som er annerledes for varsler
 
@@ -94,14 +107,14 @@ Et varsel som tar **Nei**-siden, avslutter kjøringen der, og det opprettes inge
 
 ### Hva malene ber om
 
-Trinnet **Konfigurer** i opprettelsesveiviseren ber om opptil fem verdier. Tabellene ovenfor viser hvilke hver mal trenger.
+Trinnet **Konfigurer** i opprettelsesveiviseren ber om opptil seks verdier. Tabellene ovenfor viser hvilke hver mal trenger.
 
 - **Jira Site URL** — adressen du åpner Jira på, f.eks. `https://your-domain.atlassian.net`. På Jira Data Center basis-URL-en, f.eks. `https://jira.example.com:8443` eller `https://example.com/jira`. Malene som henter Jira inn i OneUptime, lenker til saken i beskrivelsen eller notatet de skriver, og den lenken går alltid til dette nettstedet, uansett hva hendelsen sier. Derfor godtar feltet adressen til et nettsted og ingenting annet: et skjema, en vert, en port hvis det finnes en, og på Data Center stien Jira kjører under. Det avviser adressen til en side på nettstedet, en spørring eller et brukernavn, og sier hva du skal skrive i stedet. En skråstrek på slutten går fint. Hvis variabelen senere tømmes, nevnes saken uten lenke.
 - **Jira API URL** — hvor arbeidsflyten sender Jira-forespørslene sine: nettstedet ditt, f.eks. `https://your-domain.atlassian.net`, uten skråstrek på slutten. Med et API-token med scopes, noe som omfatter alle tokener for tjenestekontoer, bruker du `https://api.atlassian.com/ex/jira/<cloudId>` i stedet. `cloudId` står i JSON-en på `https://your-domain.atlassian.net/_edge/tenant_info`. Med et klassisk token er dette den samme adressen som **Jira Site URL**, så i malene som ber om begge, fyller veiviseren den ut fra **Jira Site URL** til du skriver i den selv.
 - **Jira API Token (base64 of email:token)** — ikke tokenet alene, men kontoens e-postadresse og tokenet kodet sammen, som er slik Jira Cloud godtar Basic-autentisering. [Opprett API-tokenet](#opprett-api-tokenet) viser hvordan. Tokener utløper, som standard ett år etter at de ble opprettet, så noter datoen et sted.
 - **Jira Project Key** — prosjektet (området) nye saker opprettes i: `OPS` i `OPS-123`.
 - **Jira Issue Type** — sakstypen som skal opprettes, stavet nøyaktig som i det prosjektet, f.eks. `Task`, `Bug` eller `Incident`.
-- **OneUptime URL** — adressen du åpner OneUptime på: `https://oneuptime.com`, eller din egen vert. Sakens beskrivelse lenker med den tilbake til hendelsen eller varselet.
+- **OneUptime URL** — adressen du åpner OneUptime på: `https://oneuptime.com`, eller din egen vert. Sakens beskrivelse lenker med den tilbake til hendelsen, varselet eller etteranalysen.
 
 ### Opprett API-tokenet
 
@@ -135,7 +148,7 @@ Hver arbeidsflyt har sin egen kopi av disse verdiene. Når du bytter ut tokenet,
 
 ### Koble til webhook-malene
 
-Malene Jira → OneUptime, fire for hendelser og fire for varsler, starter fra en [Webhook-trigger](/docs/workflows/triggers#webhook), så Jira må få vite hvor hendelsene skal sendes. Gjør det i denne rekkefølgen:
+Malene Jira → OneUptime, fire for hendelser, fire for varsler og én for handlingspunkter, starter fra en [Webhook-trigger](/docs/workflows/triggers#webhook), så Jira må få vite hvor hendelsene skal sendes. Gjør det i denne rekkefølgen:
 
 1. Opprett arbeidsflyten, og **slå den på først**. En arbeidsflyt som er slått av, svarer Jira med `400`, og Jira prøver ikke på nytt en levering som ble avvist med en `4xx`. Hendelser som sendes før du slår den på, går tapt og legges ikke i kø.
 2. Åpne arbeidsflytens **Bygger**, klikk på triggerblokken **Webhook** (`webhook-1`), og klikk på **Kopier URL** øverst i innstillingene. URL-en ser slik ut:
@@ -158,6 +171,8 @@ Malene Jira → OneUptime, fire for hendelser og fire for varsler, starter fra e
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Handlingspunkter** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Erstatt `OPS` med prosjektnøkkelen din. Filteret på de to malene som oppretter en post, holder sakene OneUptime opprettet, helt unna dem: de ville hoppet over dem uansett, men en hendelse som aldri kommer frem, koster ingen kjøring. `labels != oneuptime` alene ville også utelatt alle saker uten etiketter, og det er derfor `labels is EMPTY` er med. De andre malene handler bare på koblede saker, så `project = OPS AND labels = oneuptime` er et strammere filter for dem.
 
@@ -199,6 +214,8 @@ Jira holder koblingen. En sak som hører til en hendelse eller et varsel, har to
 - `oneuptime-incident-<incident id>` for en hendelse, eller `oneuptime-alert-<alert id>` for et varsel, som nevner posten. ID-en er den siste delen av postens adresse i dashbordet: `/dashboard/<project id>/incidents/<incident id>`.
 
 De to malene som oppretter en sak, legger til begge etikettene når de oppretter saken, og de to malene som oppretter en post fra en Jira-sak, legger dem til så snart posten finnes. Alle andre maler krysser over via dem: de fra OneUptime → Jira søker i Jira etter postens etikett, og de fra Jira → OneUptime leser postens ID fra sakens etiketter. Så ikke gi dem nye navn eller fjern dem. For å koble en sak som er opprettet for hånd, legger du til de to etikettene selv, men bare når posten ikke har en sak ennå.
+
+Et handlingspunkt holder selv på koblingen: **Lenke** på handlingspunktet er adressen til saken, for eksempel `https://your-domain.atlassian.net/browse/OPS-17`, og saken har bare etiketten `oneuptime`. For å koble en sak som er opprettet for hånd, limer du inn adressen der.
 
 **En sak er koblet til en hendelse eller et varsel, aldri begge.** Malene som oppretter en post, hopper over enhver sak som har `oneuptime`, eller en etikett som begynner med `oneuptime-incident-` eller `oneuptime-alert-`, og malene av det ene slaget ignorerer saker som er koblet til det andre. Når du kobler en sak for hånd, gir du den én postetikett, ikke én av hver.
 

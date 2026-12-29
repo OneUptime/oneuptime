@@ -409,7 +409,7 @@ pub(super) async fn run_after_save_schedule_layers(
                     let snapshot = ScheduleResolution::roster_snapshot(
                         &layers,
                         &overrides,
-                        None,
+                        OverrideContext::in_schedule(schedule_id),
                         updated.covers_only_active_hours,
                         now,
                     );

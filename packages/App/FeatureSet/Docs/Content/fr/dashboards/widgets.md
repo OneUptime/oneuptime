@@ -80,6 +80,24 @@ Les seuils lisent le nombre que le tableau affiche : une métrique d'utilisation
 
 Utilisez-le pour une ventilation plutôt qu'une tendance : les hôtes les plus bruyants, les erreurs par service, les requêtes par point de terminaison.
 
+### Mappages de valeurs
+
+Un nombre peut dire ce qu'il signifie. Sous **Mappages de valeurs**, dans les paramètres d'une valeur ou de la colonne d'un tableau, indiquez comment certaines de ses valeurs s'affichent : `DOWN` en rouge pour 101, du vert de 0 à 80, ou `UNKNOWN` en gris quand rien n'arrive. Chaque mappage porte sur l'un de ces trois cas :
+
+- **Valeur** : un nombre ou un texte, comme 101 ou `failed`.
+- **Plage** : tous les nombres de l'un à l'autre, les deux compris. Laissez une extrémité vide s'il n'y a pas de limite de ce côté.
+- **Aucune donnée** : il n'y a aucune valeur.
+
+Donnez-lui un texte, une couleur ou les deux. Avec une couleur seule, le nombre reste, dans cette couleur. Un texte prend la place du nombre, sauf si vous activez **Afficher la valeur à côté de son texte**. Comme les seuils, les mappages lisent le nombre que le widget affiche, et la couleur d'un mappage l'emporte sur celle d'un seuil.
+
+Si deux correspondent à la même valeur, le premier de la liste s'applique ; faites-les glisser dans l'ordre voulu. Avec des plages de 0 à 80 et de 80 à 95, une mesure de 80 est dans la première.
+
+### Suivre un moniteur
+
+Un nombre peut sembler normal alors que ce qu'il mesure est en panne. Choisissez un moniteur sous **Statut du moniteur**, dans les paramètres d'une valeur ou d'un graphique, et le widget le dit tant que ce moniteur n'est pas opérationnel. Une valeur affiche le statut du moniteur, comme « Hors ligne », dans la couleur du statut, avec le nombre à côté. Un graphique affiche le statut à côté de son titre et garde ses courbes. Dès que le moniteur est rétabli, le widget revient de lui-même à la normale à son prochain rafraîchissement.
+
+Une personne qui ne peut pas voir le moniteur voit le widget sans le statut.
+
 ## Texte, horloge et HTML
 
 Ces widgets n'ont besoin d'aucune source de données.
@@ -234,7 +252,7 @@ Les chiffres sont dans la devise où Coûts les affiche : celle dans laquelle la
 
 ## Sources de données externes
 
-Le groupe External Data Sources dessine un **Graphique**, une **Valeur**, une **Jauge** ou un **Tableau** à partir d'un système qui n'appartient pas à OneUptime : Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou n'importe quelle API REST. Vous connectez le système une fois, puis vous écrivez la requête de chaque widget dans le langage de ce système. [Sources de données externes](/docs/dashboards/data-sources) explique comment.
+Le groupe External Data Sources dessine un **Graphique**, une **Valeur**, une **Jauge** ou un **Tableau** à partir d'un système qui n'appartient pas à OneUptime : Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou n'importe quelle API REST. Vous connectez le système une fois, puis vous écrivez la requête de chaque widget dans le langage de ce système. [Sources de données externes](/docs/dashboards/data-sources) explique comment. Une valeur et un tableau acceptent aussi des [mappages de valeurs](#mappages-de-valeurs), et une valeur et un graphique peuvent [suivre un moniteur](#suivre-un-moniteur).
 
 ## Trier les listes et les tableaux
 
@@ -269,6 +287,8 @@ Un [tableau de bord public](/docs/dashboards/sharing) dessine la plupart des wid
 
 - **Graphique de journaux**, **Graphique de traces**, **Tableau des traces**, **Événements de sécurité**, **Flux des événements de sécurité**, **Entonnoir**, **Rétention des utilisateurs** et **Coût cloud** indiquent à leur place qu'ils ne sont pas disponibles sur les tableaux de bord publics.
 - Les widgets du groupe External Data Sources montrent leurs données quand ils lisent **Métriques de ce projet (PromQL)**, jamais leurs requêtes. Un widget à source de données externe est entièrement retiré d'un tableau de bord public.
+- Un widget qui [suit un moniteur](#suivre-un-moniteur) montre aux visiteurs le nom et la couleur du statut tant que le moniteur n'est pas opérationnel, et rien d'autre sur le moniteur.
+- Une colonne masquée dans un tableau du groupe External Data Sources n'est jamais envoyée aux visiteurs, même quand le tableau est trié selon elle.
 
 ## Quand un widget ne peut pas être affiché
 

@@ -168,10 +168,18 @@ const ALERT_JIRA_KIND: JiraKind = {
 
 const JIRA_KINDS: Array<JiraKind> = [INCIDENT_JIRA_KIND, ALERT_JIRA_KIND];
 
-/** Every Jira template, in the order the picker shows them: incidents, then alerts. */
+/** The two that keep a postmortem's action items in step with Jira. */
+const ACTION_ITEM_JIRA_PART: string = "Action Items";
+const ACTION_ITEM_JIRA_TEMPLATE_IDS: Array<string> = [
+  "jira-create-issue-for-action-item",
+  "jira-status-to-action-item",
+];
+
+/** Every Jira template, in the order the picker shows them: incidents, alerts, then action items. */
 const JIRA_TEMPLATE_IDS: Array<string> = [
   ...INCIDENT_JIRA_KIND.templateIds,
   ...ALERT_JIRA_KIND.templateIds,
+  ...ACTION_ITEM_JIRA_TEMPLATE_IDS,
 ];
 
 const JIRA_WEBHOOK_ONLY_TEMPLATE_IDS: Array<string> = [
@@ -1835,19 +1843,27 @@ const expectedJiraRow: ExpectedRowFunction = (name: string): WrittenRow => {
 
 describe("CreateWorkflowModal Jira templates", () => {
   /*
-   * Seventeen Jira templates in one run read as a wall. The Jira category
+   * Nineteen Jira templates in one run read as a wall. The Jira category
    * splits them by the record they work on, in the order the Jira guide
    * lists them.
    */
-  test("the Jira category holds the seventeen Jira templates: nine for incidents, then eight for alerts", () => {
+  test("the Jira category holds the nineteen Jira templates: nine for incidents, eight for alerts, then two for action items", () => {
     renderModal();
     showView(WorkflowTemplateCategory.Jira);
 
-    expect(JIRA_TEMPLATE_IDS).toHaveLength(17);
+    expect(JIRA_TEMPLATE_IDS).toHaveLength(19);
     expect(groupNames()).toEqual([
       INCIDENT_JIRA_KIND.part,
       ALERT_JIRA_KIND.part,
+      ACTION_ITEM_JIRA_PART,
     ]);
+    expect(
+      optionIdsIn(
+        within(getListbox()).getByRole("group", {
+          name: ACTION_ITEM_JIRA_PART,
+        }),
+      ),
+    ).toEqual(ACTION_ITEM_JIRA_TEMPLATE_IDS);
 
     for (const kind of JIRA_KINDS) {
       expect(
@@ -1911,10 +1927,10 @@ describe("CreateWorkflowModal Jira templates", () => {
   /*
    * Search reads the name, description, teaches line and category, trimmed
    * and case-insensitively. Every Jira template names Jira, and nothing
-   * outside Jira mentions it, so the results are exactly the seventeen, in
+   * outside Jira mentions it, so the results are exactly the nineteen, in
    * the catalog's order: their names match equally well.
    */
-  test("searching for jira shows exactly the seventeen Jira templates", () => {
+  test("searching for jira shows exactly the nineteen Jira templates", () => {
     renderModal();
 
     for (const query of ["jira", "JIRA", "  Jira  "]) {
@@ -2043,6 +2059,12 @@ describe("CreateWorkflowModal Jira templates", () => {
       "jira-status-to-alert-state": [],
       "jira-comment-to-alert-private-note": Object.keys(JIRA_LINKING_VALUES),
       "jira-issue-changes-to-alert-private-note": ["jiraSiteUrl"],
+      // It links the issue, calls Jira and files into a project of it.
+      "jira-create-issue-for-action-item": [
+        "jiraSiteUrl",
+        ...Object.keys(JIRA_VALUES),
+      ],
+      "jira-status-to-action-item": ["jiraSiteUrl"],
     };
 
     expect(Object.keys(expectedSettings)).toEqual(JIRA_TEMPLATE_IDS);

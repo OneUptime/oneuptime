@@ -223,7 +223,7 @@ describe("Declare Incident in the alert header", () => {
     );
 
     expect(stateActions).toBe(
-      "kind:EventStateKind.Alert,states:alertStates,currentStateId:currentAlertState?.id?.toString(),translator:translator,",
+      "kind:EventStateKind.Alert,states:alertStates,currentStateId:currentAlertState?.id?.toString(),labels:props.labels,translator:translator,",
     );
 
     // Nothing about the alert's state decides whether it is offered.

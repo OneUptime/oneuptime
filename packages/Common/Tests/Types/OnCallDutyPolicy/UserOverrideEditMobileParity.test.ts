@@ -53,6 +53,7 @@ interface MobileScopeTimes extends MobileTimes {
   overrideUserId: string;
   routeAlertsToUserId?: string | null;
   onCallDutyPolicyId?: string | null;
+  onCallDutyPolicyScheduleId?: string | null;
   createdAt?: Date | null;
 }
 
@@ -373,13 +374,27 @@ describe("an overlap, as the server tells it and names it", () => {
   test("the override it names, among generated others, is the one the server names", () => {
     const random: SeededRandom = seededRandom(7897);
     const people: Array<string> = ["jane", "kim"];
-    const policies: Array<string | null> = [null, "payments", "checkout"];
+    // Global, on one of two policies, or on one of two schedules (#16273).
+    const scopes: Array<
+      Pick<
+        UserOverrideTimes,
+        "onCallDutyPolicyId" | "onCallDutyPolicyScheduleId"
+      >
+    > = [
+      { onCallDutyPolicyId: null, onCallDutyPolicyScheduleId: null },
+      { onCallDutyPolicyId: "payments" },
+      { onCallDutyPolicyId: "checkout" },
+      { onCallDutyPolicyScheduleId: "primary" },
+      { onCallDutyPolicyScheduleId: "secondary" },
+    ];
     const covers: Array<string | null> = [null, "bob", "carol"];
     const hour: (value: number) => Date = (value: number): Date => {
       return new Date(Date.UTC(2026, 10, 13, value, 0, 0));
     };
 
-    for (let round: number = 0; round < 400; round++) {
+    let namedOnSchedule: number = 0;
+
+    for (let round: number = 0; round < 800; round++) {
       const others: Array<UserOverrideTimes> = [];
       const count: number = between(random, 0, 6);
 
@@ -390,7 +405,7 @@ describe("an overlap, as the server tells it and names it", () => {
           id: `other-${index}`,
           overrideUserId: pickOne(random, people),
           routeAlertsToUserId: pickOne(random, covers),
-          onCallDutyPolicyId: pickOne(random, policies),
+          ...pickOne(random, scopes),
           startsAt: hour(from),
           endsAt: hour(from + between(random, 1, 4)),
           createdAt: hour(between(random, 0, 3)),
@@ -403,7 +418,7 @@ describe("an overlap, as the server tells it and names it", () => {
           between(random, 0, 3) === 0 && others[0] ? others[0].id : "candidate",
         overrideUserId: "jane",
         routeAlertsToUserId: pickOne(random, covers),
-        onCallDutyPolicyId: pickOne(random, policies),
+        ...pickOne(random, scopes),
         startsAt: hour(from),
         endsAt: hour(from + between(random, 1, 4)),
       };
@@ -419,6 +434,13 @@ describe("an overlap, as the server tells it and names it", () => {
         round: round,
         named: server?.id || null,
       });
+
+      if (server && candidate.onCallDutyPolicyScheduleId) {
+        namedOnSchedule++;
+      }
     }
+
+    // The rounds did reach overlaps on a schedule.
+    expect(namedOnSchedule).toBeGreaterThan(0);
   });
 });

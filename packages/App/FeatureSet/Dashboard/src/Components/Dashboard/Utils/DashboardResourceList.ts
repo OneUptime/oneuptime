@@ -23,6 +23,8 @@ export type DashboardResourceType =
   | "incident"
   | "alert"
   | "monitor"
+  // The one monitor a Value or a chart widget follows.
+  | "monitor-status"
   | "host"
   | "kubernetes-resource"
   | "docker-host"

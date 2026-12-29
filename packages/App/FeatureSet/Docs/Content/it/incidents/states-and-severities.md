@@ -124,6 +124,7 @@ Trascinate una riga per la sua maniglia per spostarla. Il nuovo ordine viene sal
 | **Nome**        | Sì           | Almeno due caratteri. Il testo segnaposto suggerisce qualcosa come «Investigating».                                                                                                                                                                                |
 | **Descrizione** | No           | Testo libero che spiega quando un incidente si trova in questo stato.                                                                                                                                                                                              |
 | **Colore**      | Sì           | Già scelto all'apertura del modulo: un colore che nessuno degli stati dell'elenco usa ancora, così un nuovo stato non esce mai dello stesso rosso di quello sopra. Sceglietene un altro dalla fila di colori con nome (Rosso, Arancione, Verde lime, Verde, Verde acqua, Blu, Indaco, Viola, Magenta, Rosa), oppure usate **Colore personalizzato** per un colore del marchio esatto come `#fd625e`. |
+| **Solo per gli incidenti con queste etichette** | No | Sotto **Altri campi**, per uno stato che avete aggiunto. Con delle etichette, lo stato viene proposto solo sugli incidenti che ne hanno una; vuoto, su tutti gli incidenti. Vedete [Limitare uno stato ad alcuni incidenti](#limitare-uno-stato-ad-alcuni-incidenti). |
 
 Il colore tinge l'etichetta dello stato e il punto prima del suo nome in ogni selettore di stato: i moduli di dichiarazione e di modello, l'azione di massa **Cambia stato**, il menu degli stati nell'intestazione e le condizioni di regole e filtri. Ognuno di quei selettori elenca gli stati nell'ordine in cui li mette questa pagina.
 
@@ -138,6 +139,29 @@ Non potete impostare i tre flag da questo modulo — appartengono alle righe pre
 
 > [!NOTE]
 > Su OneUptime Cloud, aggiungere o modificare stati e gravità degli incidenti richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare quelli che avete aggiunto.
+
+## Limitare uno stato ad alcuni incidenti
+
+Alcuni passaggi appartengono a un solo tipo di incidente: «Autorità informata» significa qualcosa per una violazione dei dati e nulla per una pagina lenta. Date un'etichetta a uno stato del genere e verrà proposto solo sugli incidenti che hanno quell'etichetta.
+
+:::steps
+### Etichettare gli incidenti
+
+Chi dichiara l'incidente può scegliere l'etichetta, oppure la aggiunge una regola: in **Incidenti → Regole → Regole etichette**, una regola può corrispondere a un incidente per il titolo, la gravità, i monitor, le loro etichette o il loro **Tipo di monitor**. Vedete [Regole per etichette e proprietari](/docs/configuration/label-and-owner-rules).
+
+### Dare l'etichetta allo stato
+
+Andate in **Incidenti → Impostazioni → Stati e gravità → Stato incidente** e modificate lo stato. Sotto **Altri campi**, scegliete l'etichetta in **Solo per gli incidenti con queste etichette**; se le etichette sono diverse, a un incidente ne basta una. L'elenco mostra ora la colonna **Proposto su** con le etichette di ogni stato, oppure **Tutti gli incidenti** per uno stato che non ne ha.
+:::
+
+A un incidente senza l'etichetta lo stato non viene più proposto: né dai pulsanti e dalla barra di avanzamento della sua pagina, né da **Cambia stato** nell'elenco, né nella sua cronologia, né in Slack, Microsoft Teams, Mattermost o nell'app mobile. Una modifica in blocco lascia un incidente del genere com'è e dice perché. Quando dichiarate un incidente, **Stato iniziale** propone lo stato non appena avete scelto l'etichetta.
+
+- **Gli stati integrati valgono per tutti gli incidenti.** Riconoscere e risolvere, a mano o automaticamente, funziona da qualsiasi stato.
+- **Un incidente resta nello stato in cui si trova**, anche se perde l'etichetta, e prosegue da lì.
+- **I filtri elencano ancora tutti gli stati**, così trovate gli incidenti in ognuno di essi.
+- **Un episodio segue le proprie etichette**, che una regola della scheda **Regole degli episodi** può aggiungere. I suoi incidenti cambiano stato con lui, qualunque etichetta abbiano.
+- **Se eliminate l'etichetta**, sparisce anche dallo stato. Uno stato rimasto senza etichette viene di nuovo proposto su tutti gli incidenti.
+- **Le etichette decidono che cosa viene proposto, non che cosa è permesso.** L'API, Terraform e i flussi di lavoro possono portare un incidente in qualsiasi stato successivo. Nell'API, le etichette sono il campo `onlyForLabels` dello stato.
 
 ## L'ordine è un vincolo reale, non una preferenza di visualizzazione
 

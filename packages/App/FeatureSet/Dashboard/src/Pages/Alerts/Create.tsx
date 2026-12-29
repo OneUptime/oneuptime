@@ -55,6 +55,11 @@ import ObjectID from "Common/Types/ObjectID";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  IsStateOffered,
+  useStatesForFormLabels,
+} from "../../Components/EventView/useOfferedStates";
+import { StateListType } from "Common/Utils/StateListType";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import FetchOnCallDutyPolicies from "../../Components/OnCallPolicy/FetchOnCallPolicies";
 import FetchMonitors from "../../Components/Monitor/FetchMonitors";
@@ -120,6 +125,11 @@ const AlertCreate: FunctionComponent<PageComponentProps> = (): ReactElement => {
     useMonitorLinkedResourcesPrefillState();
 
   const translator: Translator = useTranslator();
+
+  // Initial State offers what the labels picked beside it allow (#13775).
+  const isStateOffered: IsStateOffered<Alert> = useStatesForFormLabels<Alert>(
+    StateListType.AlertState,
+  );
 
   /*
    * The monitor, host or other resource whose Alerts tab the page was opened
@@ -226,6 +236,7 @@ const AlertCreate: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     sort: {
                       order: SortOrder.Ascending,
                     },
+                    isOptionOffered: isStateOffered,
                   },
                   required: false,
                   placeholder: "Select Initial State",

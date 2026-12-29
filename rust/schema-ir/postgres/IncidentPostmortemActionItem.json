@@ -684,6 +684,61 @@
       "title": "Last Modified by User ID"
     },
     {
+      "name": "link",
+      "sqlType": "text",
+      "columnType": "URL",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentPostmortemActionItem"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentPostmortemActionItem"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentPostmortemActionItem"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Where the work is tracked: the http or https address of its issue or task in any tracker, such as Jira or ServiceNow. Tracking the action items a note lists sets it from the first link each one has.",
+      "title": "Link",
+      "example": "https://tracker.example.com/browse/OPS-1234"
+    },
+    {
       "name": "monitorId",
       "sqlType": "uuid",
       "columnType": "Object ID",
@@ -790,6 +845,66 @@
       "billingAccessControl": null,
       "description": "ID of the person who owns the action item. Empty while nobody does.",
       "title": "Owner ID"
+    },
+    {
+      "name": "priority",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": true,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "CreateIncidentPostmortemActionItem"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "IncidentAdmin",
+          "IncidentMember",
+          "IncidentViewer",
+          "ReadIncidentPostmortemActionItem"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "IncidentAdmin",
+          "IncidentMember",
+          "EditIncidentPostmortemActionItem"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "How much the action item matters: High, Medium or Low. Empty when nobody gave it one.",
+      "title": "Priority",
+      "allowedValues": [
+        "High",
+        "Medium",
+        "Low"
+      ],
+      "example": "High"
     },
     {
       "name": "projectId",
@@ -1301,9 +1416,11 @@
     "title",
     "description",
     "status",
+    "priority",
     "ownerUser",
     "ownerUserId",
     "dueDate",
+    "link",
     "closedAt",
     "closedByUser",
     "closedByUserId",

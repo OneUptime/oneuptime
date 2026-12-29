@@ -15,6 +15,10 @@ import OneUptimeDate from "../Date";
  * team or an escalation rule that names them directly does not page them
  * while they are away (nobody stands in for them there: there is no turn
  * order to take the next person from).
+ *
+ * It is for one on-call schedule, for one on-call policy, or - naming
+ * neither, a global override - for every policy. Never for both: the server
+ * and the database refuse one (#16273).
  */
 export interface UserOverrideRecord {
   // The person who is away.
@@ -26,8 +30,37 @@ export interface UserOverrideRecord {
   routeAlertsToUserId?: string | null | undefined;
   startsAt: Date;
   endsAt: Date;
-  // null/undefined means global override (applies to all on-call duty policies)
+  // The one on-call policy it is for: every page from that policy.
   onCallDutyPolicyId?: string | null | undefined;
+  /*
+   * The one on-call schedule it is for: the person's shifts on it, whichever
+   * policies page it, and nothing else - not their shifts on another
+   * schedule, and not where a team or an escalation rule names them.
+   */
+  onCallDutyPolicyScheduleId?: string | null | undefined;
+}
+
+// Where an override applies, the narrowest first (UserOverrideUtil.getScope).
+export enum UserOverrideScope {
+  // One on-call schedule: the person's shifts on it.
+  Schedule = "Schedule",
+  // One on-call policy: every page from it.
+  Policy = "Policy",
+  // Every on-call policy.
+  Global = "Global",
+}
+
+/*
+ * What a turn is asked about for: the on-call schedule it is in, and the
+ * on-call policy that pages it. An override meant for one of the two counts
+ * only where that one is asked about (isOverrideApplicable), so whoever
+ * resolves a schedule says which one it is.
+ */
+export interface UserOverrideContext {
+  // None when it is asked for no policy in particular.
+  currentOnCallDutyPolicyId?: string | null | undefined;
+  // None for a person whom a policy names itself, or through a team.
+  currentOnCallDutyPolicyScheduleId?: string | null | undefined;
 }
 
 export interface OverrideEventMeta {
@@ -40,16 +73,18 @@ export interface OverrideEventMeta {
   overrideStartsAt: Date;
   overrideEndsAt: Date;
   /*
-   * Which override produced this segment: null/undefined for a GLOBAL override
-   * (one that applies through every on-call policy), the policy's id for a
-   * policy-scoped one. Carried on the segment so a renderer can say WHY the
+   * Which override produced this segment: the policy's id for one on an
+   * on-call policy, the schedule's id for one on an on-call schedule, and
+   * neither for a GLOBAL override (one that applies through every on-call
+   * policy). Carried on the segment so a renderer can say WHY the
    * substitution is in force without having to reverse-map the segment back to
    * the override record that made it - a lookup by (users + window) that cannot
    * distinguish two overrides sharing both. It is the same distinction the user
-   * makes when creating one from the project's overrides page (global) versus a
-   * policy's own overrides tab (scoped).
+   * makes when creating one from the project's overrides page (global), a
+   * policy's own overrides tab, or a schedule's.
    */
   onCallDutyPolicyId?: string | null | undefined;
+  onCallDutyPolicyScheduleId?: string | null | undefined;
   /*
    * Present (true) when the override named nobody to cover, and the turn went
    * to the next person in the layer's rotation who was not away. Absent for
@@ -71,6 +106,13 @@ export const OVERRIDE_META_KEY: string = "_override";
  * pinned equal by a test) so this module does not import the engine.
  */
 const TURN_INDEX_KEY: string = "rotationTurnIndex";
+
+// How narrow each scope is: the lower is used first (UserOverrideUtil.getPrecedence).
+const SCOPE_RANKS: Record<UserOverrideScope, number> = {
+  [UserOverrideScope.Schedule]: 0,
+  [UserOverrideScope.Policy]: 1,
+  [UserOverrideScope.Global]: 2,
+};
 
 // A stretch of time, in epoch milliseconds, [start, end).
 interface TimeRange {
@@ -96,24 +138,32 @@ interface AwayIndex {
 
 export default class UserOverrideUtil {
   /**
-   * Decides whether an override should affect resolution for a given policy
-   * context. Global overrides (no policy id) always apply. Policy-scoped
-   * overrides only apply when their policy matches the caller's policy.
-   * When the caller has no policy context, only global overrides apply.
+   * Decides whether an override should affect resolution in a given context.
+   * A global override (no schedule and no policy) always applies. One on a
+   * schedule or on a policy only applies where that very schedule or policy
+   * is asked about: not in another one, and not when none is given.
    */
   public static isOverrideApplicable(
     override: UserOverrideRecord,
-    currentOnCallDutyPolicyId?: string | null | undefined,
+    context?: UserOverrideContext | undefined,
   ): boolean {
-    if (!override.onCallDutyPolicyId) {
-      return true;
-    }
+    const isFor: (
+      named: string | null | undefined,
+      asked: string | null | undefined,
+    ) => boolean = (
+      named: string | null | undefined,
+      asked: string | null | undefined,
+    ): boolean => {
+      return !named || named === asked;
+    };
 
-    if (!currentOnCallDutyPolicyId) {
-      return false;
-    }
-
-    return override.onCallDutyPolicyId === currentOnCallDutyPolicyId;
+    return (
+      isFor(
+        override.onCallDutyPolicyScheduleId,
+        context?.currentOnCallDutyPolicyScheduleId,
+      ) &&
+      isFor(override.onCallDutyPolicyId, context?.currentOnCallDutyPolicyId)
+    );
   }
 
   /*
@@ -124,43 +174,67 @@ export default class UserOverrideUtil {
     return !override.routeAlertsToUserId;
   }
 
+  // Where an override applies: on its schedule, on its policy, or everywhere.
+  public static getScope(override: {
+    onCallDutyPolicyId?: unknown;
+    onCallDutyPolicyScheduleId?: unknown;
+  }): UserOverrideScope {
+    if (override.onCallDutyPolicyScheduleId) {
+      return UserOverrideScope.Schedule;
+    }
+
+    return override.onCallDutyPolicyId
+      ? UserOverrideScope.Policy
+      : UserOverrideScope.Global;
+  }
+
+  private static getScopeRank(override: UserOverrideRecord): number {
+    return SCOPE_RANKS[UserOverrideUtil.getScope(override)];
+  }
+
   /*
    * Which of two overrides of the same person, in force at the same time,
    * decides who has their turn - lower wins:
    *
-   *   0  a policy's own override that names who covers
-   *   1  a policy's own skip
-   *   2  a global override that names who covers
-   *   3  a global skip
+   *   0  the schedule's own override that names who covers
+   *   1  the schedule's own skip
+   *   2  the policy's own override that names who covers
+   *   3  the policy's own skip
+   *   4  a global override that names who covers
+   *   5  a global skip
    *
-   * A policy's own override beats a global one, as it always has: whoever
-   * set it up for that policy meant it for that policy. Between two of the
-   * same scope, the one that names who covers beats a skip: naming a person
-   * is the more specific instruction - a week skipped for a holiday, with a
-   * colleague named for the two days of it that matter most.
+   * The narrowest scope wins. The schedule's own comes before the policy's:
+   * it is about this very turn, while the policy's is about whatever pages
+   * of the policy would reach the person - so who has the turn is the same
+   * whichever policy pages it. A policy's own override beats a global one,
+   * as it always has: whoever set it up for that policy meant it for that
+   * policy. Between two of the same scope, the one that names who covers
+   * beats a skip: naming a person is the more specific instruction - a week
+   * skipped for a holiday, with a colleague named for the two days of it
+   * that matter most.
    */
   public static getPrecedence(override: UserOverrideRecord): number {
     return (
-      (override.onCallDutyPolicyId ? 0 : 2) +
+      UserOverrideUtil.getScopeRank(override) * 2 +
       (UserOverrideUtil.isSkip(override) ? 1 : 0)
     );
   }
 
   /*
-   * The overrides that apply in a policy context, in the order they are
-   * applied: a policy's own before the global ones (see getPrecedence),
-   * otherwise in the order given.
+   * The overrides that apply in a context, in the order they are applied:
+   * the schedule's own, then the policy's own, then the global ones (see
+   * getPrecedence), otherwise in the order given.
    */
   public static getApplicableOverrides(
     overrides: Array<UserOverrideRecord>,
-    currentOnCallDutyPolicyId?: string | null | undefined,
+    context?: UserOverrideContext | undefined,
   ): Array<UserOverrideRecord> {
     return overrides
       .filter((o: UserOverrideRecord) => {
         return (
           Boolean(o) &&
           Boolean(o.overrideUserId) &&
-          UserOverrideUtil.isOverrideApplicable(o, currentOnCallDutyPolicyId)
+          UserOverrideUtil.isOverrideApplicable(o, context)
         );
       })
       .map((o: UserOverrideRecord, index: number) => {
@@ -171,9 +245,10 @@ export default class UserOverrideUtil {
           a: { o: UserOverrideRecord; index: number },
           b: { o: UserOverrideRecord; index: number },
         ) => {
-          const aPolicyScoped: number = a.o.onCallDutyPolicyId ? 0 : 1;
-          const bPolicyScoped: number = b.o.onCallDutyPolicyId ? 0 : 1;
-          return aPolicyScoped - bPolicyScoped || a.index - b.index;
+          return (
+            UserOverrideUtil.getScopeRank(a.o) -
+              UserOverrideUtil.getScopeRank(b.o) || a.index - b.index
+          );
         },
       )
       .map((entry: { o: UserOverrideRecord; index: number }) => {
@@ -181,29 +256,29 @@ export default class UserOverrideUtil {
       });
   }
 
-  public static applyOverridesToEvents(data: {
-    events: Array<CalendarEvent>;
-    overrides: Array<UserOverrideRecord>;
-    currentOnCallDutyPolicyId?: string | null | undefined;
-  }): Array<CalendarEvent> {
+  public static applyOverridesToEvents(
+    data: {
+      events: Array<CalendarEvent>;
+      overrides: Array<UserOverrideRecord>;
+    } & UserOverrideContext,
+  ): Array<CalendarEvent> {
     /*
      * Overrides that name who covers, only: a skip names nobody, and is
      * applied to each layer's own events before the layers are merged
      * (applySkipsToLayerEvents, run by ScheduleResolution), because the next
      * person in the rotation is a question about one layer.
      *
-     * Policy-specific overrides go before globals so that when both target
-     * the same user/window, the policy-specific substitution wins:
-     * splitEventByOverride only matches on the original user id, so the
-     * first override that consumes a segment claims it.
+     * The narrowest scope goes first, so that when several target the same
+     * user/window, the narrowest substitution wins: splitEventByOverride
+     * only matches on the original user id, so the first override that
+     * consumes a segment claims it.
      */
     const applicable: Array<UserOverrideRecord> =
-      UserOverrideUtil.getApplicableOverrides(
-        data.overrides,
-        data.currentOnCallDutyPolicyId,
-      ).filter((o: UserOverrideRecord) => {
-        return !UserOverrideUtil.isSkip(o);
-      });
+      UserOverrideUtil.getApplicableOverrides(data.overrides, data).filter(
+        (o: UserOverrideRecord) => {
+          return !UserOverrideUtil.isSkip(o);
+        },
+      );
 
     if (applicable.length === 0) {
       return data.events;
@@ -494,6 +569,8 @@ export default class UserOverrideUtil {
         overrideStartsAt: OneUptimeDate.fromString(skip.record.startsAt),
         overrideEndsAt: OneUptimeDate.fromString(skip.record.endsAt),
         onCallDutyPolicyId: skip.record.onCallDutyPolicyId || null,
+        onCallDutyPolicyScheduleId:
+          skip.record.onCallDutyPolicyScheduleId || null,
         isSkip: true,
       };
 
@@ -669,7 +746,7 @@ export default class UserOverrideUtil {
       return "";
     }
 
-    return `${meta.originalUserId}@${meta.overrideStartsAt.getTime()}-${meta.overrideEndsAt.getTime()}|${meta.onCallDutyPolicyId || ""}`;
+    return `${meta.originalUserId}@${meta.overrideStartsAt.getTime()}-${meta.overrideEndsAt.getTime()}|${meta.onCallDutyPolicyId || ""}|${meta.onCallDutyPolicyScheduleId || ""}`;
   }
 
   // A copy of the event without the engine's turn index.
@@ -797,10 +874,11 @@ export default class UserOverrideUtil {
       overrideStartsAt: override.startsAt,
       overrideEndsAt: override.endsAt,
       /*
-       * Normalise the record's absent/null policy to null so a consumer can
-       * test one value for "global" instead of three.
+       * Normalise the record's absent/null policy and schedule to null so a
+       * consumer can test one value for "global" instead of three.
        */
       onCallDutyPolicyId: override.onCallDutyPolicyId || null,
+      onCallDutyPolicyScheduleId: override.onCallDutyPolicyScheduleId || null,
     };
 
     segments.push({

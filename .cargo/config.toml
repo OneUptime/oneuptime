@@ -4,3 +4,9 @@
 # The stack of a test's thread: 8 MiB instead of 2. In a debug build, a check of a monitor that opens an incident and
 # pages somebody needs a little more than 2. The server itself is a release build, which has used a tenth of its 2 so far.
 RUST_MIN_STACK = "8388608"
+# What the server's allocator (`rust/bins/oneuptime/src/memory.rs`) does with its memory. This is built in, so the
+# Dockerfiles that build the server copy this file.
+# - It keeps what nothing is on any longer for a second instead of ten: a burst of telemetry needs a third less.
+# - It asks every host for ordinary pages. Where Linux hands out huge ones unasked, memory that was given back would be
+#   taken again in pieces of 2 MiB, each of which has to be zeroed first.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,thp:never"

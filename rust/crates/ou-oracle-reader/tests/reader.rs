@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use ou_database_agent::rows::Cell;
 use ou_http_kit::Hosts;
 use ou_oracle_reader::{Limits, OracleDatabase, OracleSettings};
+use ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
 use std::time::Duration;
@@ -60,18 +61,21 @@ async fn a_process_that_ends_in_the_middle_of_an_answer_is_an_error() -> TestRes
     Ok(())
 }
 
+/// The limit on its memory counts what its allocator keeps, so it is to keep nothing.
 #[tokio::test]
-async fn the_process_sees_none_of_the_servers_settings() -> TestResult {
+async fn the_process_keeps_no_memory_and_sees_none_of_the_servers_settings() -> TestResult {
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
     let script = r#"
         read -r login; echo '"Done"'
         read -r query; echo "{\"Row\":[[\"a\",{\"Text\":\"${CARGO_MANIFEST_DIR-none}\"}]]}"
+        echo "{\"Row\":[[\"a\",{\"Text\":\"$_RJEM_MALLOC_CONF\"}]]}"
         echo '"Done"'; read -r end
     "#;
     let database = opened(shell(script)).await?;
     let rows = select(&database).await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get("a"), &Cell::Text("none".to_string()));
+    let seen: Vec<_> = rows.iter().map(|row| row.get("a")).collect();
+    let [none, at_once] = ["none", HANDS_MEMORY_BACK_AT_ONCE.1].map(|it| Cell::Text(it.into()));
+    assert_eq!(seen, [&none, &at_once]);
     database.close().await;
     Ok(())
 }

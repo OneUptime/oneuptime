@@ -1489,6 +1489,8 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
     let label = Uuid::new_v4();
     let pol = Uuid::new_v4();
     let pol_unlabelled = Uuid::new_v4();
+    let rota = Uuid::new_v4();
+    let rota_unlabelled = Uuid::new_v4();
 
     seed_project(&pool, project, "Overrides Co").await?;
     seed_user(&pool, owner, "Owner", "owner@acme.test").await?;
@@ -1546,6 +1548,24 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
         r#"INSERT INTO "OnCallDutyPolicyLabel" ("onCallDutyPolicyId", "labelId") VALUES ($1, $2)"#,
     )
     .bind(pol)
+    .bind(label)
+    .execute(&pool)
+    .await?;
+    for (id, name) in [(rota, "Core Rota"), (rota_unlabelled, "Other Rota")] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $1::text, NOW(), NOW(), 1)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(rota)
     .bind(label)
     .execute(&pool)
     .await?;
@@ -1653,17 +1673,52 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
     assert_eq!(st_narrow, StatusCode::OK, "body: {body_narrow}");
     assert_eq!(body_narrow["global"], false);
     assert_eq!(body_narrow["onCallDutyPolicyIds"], json!([pol.to_string()]));
+    assert_eq!(body_narrow["onCallDutyPolicyScheduleIds"], json!([]));
 
-    let (st_bad, _) = http_call(
-        &custom_app,
-        Method::POST,
-        "/api/on-call-duty-policy-user-override/add-access",
-        project,
-        &owner_token,
-        Some(json!({ "onCallDutyPolicyIds": ["not-a-uuid"] })),
-    )
-    .await?;
-    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    // The schedules asked about, each by an add's own checks (#16273): never one there is not.
+    for (token, may) in [
+        (&owner_token, vec![rota, rota_unlabelled]),
+        (&team_narrow_token, vec![rota]),
+        (&no_team_token, vec![rota, rota_unlabelled]),
+    ] {
+        let (status, body) = http_call(
+            &custom_app,
+            Method::POST,
+            "/api/on-call-duty-policy-user-override/add-access",
+            project,
+            token,
+            Some(json!({
+                "onCallDutyPolicyScheduleIds": [
+                    rota.to_string().to_uppercase(), rota_unlabelled, Uuid::new_v4(), rota,
+                ],
+            })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        assert_eq!(body["onCallDutyPolicyScheduleIds"], json!(may), "{body}");
+        assert_eq!(body["onCallDutyPolicyIds"], json!([]), "{body}");
+    }
+
+    for (key, said) in [
+        ("onCallDutyPolicyIds", "on-call policy"),
+        ("onCallDutyPolicyScheduleIds", "on-call schedule"),
+    ] {
+        let (st_bad, body_bad) = http_call(
+            &custom_app,
+            Method::POST,
+            "/api/on-call-duty-policy-user-override/add-access",
+            project,
+            &owner_token,
+            Some(json!({ key: ["not-a-uuid"] })),
+        )
+        .await?;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+        let told = body_bad.to_string();
+        assert!(
+            told.contains(&format!("{key} must be a list of {said} IDs.")),
+            "{told}"
+        );
+    }
 
     // 2. No-team caller refused with USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL
     let s1 = (now + Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);

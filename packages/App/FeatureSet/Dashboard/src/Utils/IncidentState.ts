@@ -5,6 +5,7 @@ import ListResult from "Common/Types/BaseDatabase/ListResult";
 import ModelListCache from "Common/UI/Utils/ModelListCache";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
+import { ONLY_FOR_LABELS_SELECT } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 
 export default class IncidentStateUtil {
@@ -45,10 +46,11 @@ export default class IncidentStateUtil {
   /*
    * The project's incident states as an incident's page draws them (#12443):
    * its header's buttons and state menu, the state timeline, the response
-   * times and the metrics panel - name, colour, place, archived, and every
-   * flag. Through ModelListCache: opening one incident after another reads
-   * them once a minute, not once per incident. The Incident States settings
-   * page drops them when it changes one.
+   * times and the metrics panel - name, colour, place, archived, every flag,
+   * and the labels a state is only for (Common/Utils/StateLabels). Through
+   * ModelListCache: opening one incident after another reads them once a
+   * minute, not once per incident. The Incident States settings page drops
+   * them when it changes one.
    */
   public static async getIncidentStatesToDraw(
     projectId: ObjectID | null,
@@ -71,6 +73,7 @@ export default class IncidentStateUtil {
           isAcknowledgedState: true,
           isResolvedState: true,
           isArchived: true,
+          ...ONLY_FOR_LABELS_SELECT,
         },
         projectId: projectId,
       });

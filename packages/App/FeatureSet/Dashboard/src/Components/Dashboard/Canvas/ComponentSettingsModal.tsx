@@ -18,6 +18,7 @@ import DashboardBoardLayoutUtil, {
   DASHBOARD_STACKED_CHART_MIN_HEIGHT_IN_PX,
 } from "Common/Utils/Dashboard/DashboardBoardLayout";
 import { DashboardWidgetSortColumns } from "Common/Types/Dashboard/DashboardWidgetSort";
+import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -272,8 +273,16 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
   const [previewSortColumns, setPreviewSortColumns] =
     useState<DashboardWidgetSortColumns | null>(null);
 
+  /*
+   * What a Data Source table's query returned, as its preview reports it,
+   * for its Columns setting (issue #22006).
+   */
+  const [previewTableResult, setPreviewTableResult] =
+    useState<DataSourceTableResult | null>(null);
+
   useEffect(() => {
     setPreviewSortColumns(null);
+    setPreviewTableResult(null);
   }, [props.componentId.toString()]);
 
   /*
@@ -519,6 +528,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                       isDashboardTimeRangeZoomed={previewZoom.isZoomed}
                       onWidgetSortChange={setPreviewWidgetSort}
                       onWidgetSortColumnsChange={setPreviewSortColumns}
+                      onWidgetTableResultChange={setPreviewTableResult}
                       dndActiveMode={null}
                       isAnyGestureActive={false}
                       onMovePointerDown={() => {}}
@@ -565,6 +575,7 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                   }}
                   metrics={props.metrics}
                   widgetSortColumns={previewSortColumns}
+                  widgetTableResult={previewTableResult}
                 />
               </ContainedErrorBoundary>
             ) : (

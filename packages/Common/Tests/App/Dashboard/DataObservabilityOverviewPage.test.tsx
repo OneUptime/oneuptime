@@ -292,6 +292,7 @@ function busyOverview(
       }),
     ],
     attentionCount: 6,
+    dismissedAttentionCount: 0,
     failingCheckCount: 1,
     setup: SETUP,
     ...fields,
