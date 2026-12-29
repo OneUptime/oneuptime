@@ -28343,7 +28343,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "下移",
   "Move each workload to a namespace of its own.": "将每个工作负载移到其专用的命名空间中。",
-  "Move episode to": "将片段移至",
   "Move group down": "下移分组",
   "Move group up": "上移分组",
   "Move layer down (lower priority)": "下移层（降低优先级）",
@@ -63554,6 +63553,7 @@
     "then": "然后",
     "title": "键盘快捷键",
     "triageAcknowledge": "确认事件或告警",
+    "triageNextState": "进入下一个状态",
     "triagePostUpdate": "发布更新或添加备注",
     "triageResolve": "解决事件或告警"
   },

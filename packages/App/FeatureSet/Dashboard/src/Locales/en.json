@@ -28343,7 +28343,6 @@
   "Move devices that are already assigned to a site": "Move devices that are already assigned to a site",
   "Move down": "Move down",
   "Move each workload to a namespace of its own.": "Move each workload to a namespace of its own.",
-  "Move episode to": "Move episode to",
   "Move group down": "Move group down",
   "Move group up": "Move group up",
   "Move layer down (lower priority)": "Move layer down (lower priority)",
@@ -63554,6 +63553,7 @@
     "then": "then",
     "title": "Keyboard shortcuts",
     "triageAcknowledge": "Acknowledge incident or alert",
+    "triageNextState": "Move to the next state",
     "triagePostUpdate": "Post update or add note",
     "triageResolve": "Resolve incident or alert"
   },

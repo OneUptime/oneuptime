@@ -17,6 +17,12 @@
  *   ?state=  resolved (default) | ongoing | created
  *            Incident #1042, Alert #311 and both episodes. "ongoing" stops
  *            them at Acknowledged, "created" before it.
+ *   ?states= default | one | many
+ *            The project's own states among the built-in ones (#16340).
+ *            "one": Stable between Acknowledged and Resolved, for incidents
+ *            and alerts, and Verifying between Ongoing and Ended. "many":
+ *            Identified, Stable and "Waiting for customer confirmation"
+ *            there, Closed after Resolved, and Preparing before Ongoing.
  *   ?ai=     report (default) | none | queued | running | failed
  *            | failed-viewer | retrying | pending | legacy | waiting
  *            | waiting-viewer
@@ -655,6 +661,10 @@ const language = LANGUAGES.includes(params.get("lang"))
 const stateMode = ["ongoing", "created"].includes(params.get("state"))
   ? params.get("state")
   : "resolved";
+// ?states=: states of the project's own among the built-in ones (#16340).
+const ownStatesMode = ["one", "many"].includes(params.get("states"))
+  ? params.get("states")
+  : "default";
 const aiMode = params.get("ai") || "report";
 /*
  * ?ai=waiting / waiting-viewer: an investigation rule makes OneUptime AI wait
@@ -1156,6 +1166,7 @@ const fixture = {
   now: NOW.toISOString(),
   scenario: {
     state: stateMode,
+    states: ownStatesMode,
     ai: aiMode,
     tldr: tldrMode,
     title: titleMode,
@@ -1587,30 +1598,74 @@ const statusPages = {
   }),
 };
 
-function eventStates(modelType, prefixId) {
-  return {
-    created: insert(modelType, {
-      _id: prefixId(1),
-      name: "Created",
-      color: new Color("#ef4444"),
-      isCreatedState: true,
-      order: 1,
-    }),
-    acknowledged: insert(modelType, {
-      _id: prefixId(2),
-      name: "Acknowledged",
-      color: new Color("#f59e0b"),
-      isAcknowledgedState: true,
-      order: 2,
-    }),
-    resolved: insert(modelType, {
-      _id: prefixId(3),
-      name: "Resolved",
-      color: new Color("#10b981"),
-      isResolvedState: true,
-      order: 3,
-    }),
+/*
+ * A project's own states (?states=), each after the built-in state it is
+ * placed under in the project's list. Their ids start after the built-in
+ * ones', and every state's order is its place in the list, as the server
+ * keeps it.
+ */
+const OWN_EVENT_STATES = {
+  default: [],
+  one: [{ after: "acknowledged", name: "Stable", color: "#14b8a6" }],
+  many: [
+    { after: "acknowledged", name: "Identified", color: "#f97316" },
+    { after: "acknowledged", name: "Stable", color: "#14b8a6" },
+    {
+      after: "acknowledged",
+      name: "Waiting for customer confirmation",
+      color: "#6366f1",
+    },
+    { after: "resolved", name: "Closed", color: "#4b5563" },
+  ],
+}[ownStatesMode];
+
+const OWN_MAINTENANCE_STATES = {
+  default: [],
+  one: [{ after: "ongoing", name: "Verifying", color: "#14b8a6" }],
+  many: [
+    { after: "scheduled", name: "Preparing", color: "#f97316" },
+    { after: "ongoing", name: "Verifying", color: "#14b8a6" },
+  ],
+}[ownStatesMode];
+
+function insertStates(modelType, prefixId, builtInStates, ownStates) {
+  const states = {};
+  let order = 0;
+  const add = (key, id, fields) => {
+    order += 1;
+    states[key] = insert(modelType, {
+      ...fields,
+      _id: prefixId(id),
+      color: new Color(fields.color),
+      order: order,
+    });
   };
+  Object.entries(builtInStates).forEach(([key, fields], index) => {
+    add(key, index + 1, fields);
+    ownStates.forEach(({ after, ...own }, ownIndex) => {
+      if (after === key) {
+        add(own.name, Object.keys(builtInStates).length + ownIndex + 1, own);
+      }
+    });
+  });
+  return states;
+}
+
+function eventStates(modelType, prefixId) {
+  return insertStates(
+    modelType,
+    prefixId,
+    {
+      created: { name: "Created", color: "#ef4444", isCreatedState: true },
+      acknowledged: {
+        name: "Acknowledged",
+        color: "#f59e0b",
+        isAcknowledgedState: true,
+      },
+      resolved: { name: "Resolved", color: "#10b981", isResolvedState: true },
+    },
+    OWN_EVENT_STATES,
+  );
 }
 
 const incidentStates = eventStates(IncidentState, ID.incidentState);
@@ -3318,36 +3373,17 @@ function whoWasTold(url) {
  * Scheduled maintenance #58
  * ---------------------------------------------------------------------------
  */
-const smStates = {
-  scheduled: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(1),
-    name: "Scheduled",
-    color: new Color("#6366f1"),
-    isScheduledState: true,
-    order: 1,
-  }),
-  ongoing: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(2),
-    name: "Ongoing",
-    color: new Color("#f59e0b"),
-    isOngoingState: true,
-    order: 2,
-  }),
-  ended: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(3),
-    name: "Ended",
-    color: new Color("#4b5563"),
-    isEndedState: true,
-    order: 3,
-  }),
-  completed: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(4),
-    name: "Completed",
-    color: new Color("#10b981"),
-    isResolvedState: true,
-    order: 4,
-  }),
-};
+const smStates = insertStates(
+  ScheduledMaintenanceState,
+  ID.scheduledMaintenanceState,
+  {
+    scheduled: { name: "Scheduled", color: "#6366f1", isScheduledState: true },
+    ongoing: { name: "Ongoing", color: "#f59e0b", isOngoingState: true },
+    ended: { name: "Ended", color: "#4b5563", isEndedState: true },
+    completed: { name: "Completed", color: "#10b981", isResolvedState: true },
+  },
+  OWN_MAINTENANCE_STATES,
+);
 
 const SM_NUMBER = 58;
 const smId = new ObjectID(ID.scheduledMaintenance(SM_NUMBER));

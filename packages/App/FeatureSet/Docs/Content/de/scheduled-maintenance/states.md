@@ -59,14 +59,14 @@ Die vier markierten Status tragen auf der Einstellungsseite das Etikett **Vordef
 | Weg              | Wo                                                                                          | Was es abfragt                                                                                                  |
 | ---------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | **Die Uhr**      | Ein Job, der jede Minute läuft                                                              | Nichts: Zu **Beginnt am** setzt er ein wartendes Ereignis auf **Laufend** und zu **Endet am** ein laufendes auf **Beendet**. |
-| **Die Kopfzeile** | Die **Übersicht** des Ereignisses: die Schaltflächen **Als {{state}} markieren** und **Status ändern in** in ihrem Menü **⋯** | Ein kurzer Dialog, **Geplante Wartung als {{state}} markieren**, mit **Statusseiten-Abonnenten benachrichtigen** und einer optionalen Notiz unter **Öffentliche Notiz hinzufügen**. |
+| **Die Kopfzeile** | Die **Übersicht** des Ereignisses: die Schaltflächen **Als {{state}} markieren**, und **Status ändern in** unter dem Pfeil an der Hauptschaltfläche | Ein kurzer Dialog, **Geplante Wartung als {{state}} markieren**, mit **Statusseiten-Abonnenten benachrichtigen** und einer optionalen Notiz unter **Öffentliche Notiz hinzufügen**. |
 | **Die Zeitachse** | **Zustands-Zeitachse** im Seitenmenü des Ereignisses                                       | Eine Zeile, die Sie von Hand hinzufügen, mit **Status der geplanten Wartung** und **Beginnt am**.               |
 | **Eine Listenzeile** | Das Menü **⋯** in der Zeile eines Ereignisses in der Liste der Ereignisse: die Schritte **Als {{state}} markieren** und **Status ändern** | Der Dialog aus der Kopfzeile, mit dem Namen des Ereignisses. Ein Ereignis, das eine andere Änderung inzwischen weiterbewegt hat, bleibt unverändert, und der Dialog sagt, warum. |
 | **Massenänderung** | **Als {{state}} markieren** oder **Status ändern** für eine Auswahl in der Liste der Ereignisse                            | Den Status und eine öffentliche Notiz, die jedem Ereignis hinzugefügt wird. Ereignisse, die schon in diesem Status oder dahinter sind, werden übersprungen. |
 | **Chat**         | Die Schaltflächen in den Slack- und Microsoft-Teams-Nachrichten des Ereignisses             | Dieselbe Änderung, in Ihrem Namen ausgeführt. Siehe [Slack](/docs/workspace-connections/slack#aus-slack-auf-vorfälle-warnungen-und-ereignisse-reagieren). |
 | **Die API**      | Eine Zeile, erstellt unter `/api/scheduled-maintenance-state-timeline`                      | Den Status und ob die Abonnenten informiert werden.                                                              |
 
-Die Schaltflächen der Kopfzeile sind nach Ihren Status benannt. Solange das Ereignis wartet, bietet sie zwei: eine, die es startet, benannt nach Ihrem laufenden Status, und eine, die es beendet, benannt nach Ihrem beendeten Status. Solange das Ereignis läuft, nur die zweite. Das Menü **⋯** listet jeden anderen Status nach dem aktuellen auf. Wer den Status des Ereignisses mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
+Die Schaltflächen der Kopfzeile sind nach Ihren Status benannt. Die Hauptschaltfläche ist der nächste Status in Ihrer Reihenfolge, daneben steht der nächste, der das Ereignis startet oder beendet. Der Pfeil an der Hauptschaltfläche listet jeden anderen Status nach dem aktuellen auf. Wer den Status des Ereignisses mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
 
 ## Was Starten und Beenden bewirken
 
@@ -126,7 +126,7 @@ Ein Status, den Sie hinzufügen, hat kein Flag, also bestimmt sein Platz, was er
 | Zwischen **Beendet** und **Abgeschlossen** | Ist vorbei, aber noch nicht abgeschlossen: Erinnerungen, die bis zum Abschluss laufen, gehen weiter.          |
 | Unter **Abgeschlossen**                 | Ist abgeschlossen, wie in **Abgeschlossen**.                                                                     |
 
-Halten Sie Ihre Status unterhalb von **Geplant**: Jedes neue Ereignis beginnt dort, und ein Ereignis bewegt sich nie zurück nach oben, also wird ein Status darüber nie erreicht. In einen eigenen Status setzen Sie ein Ereignis über das Menü **⋯** in seiner Kopfzeile, unter **Status ändern in**.
+Halten Sie Ihre Status unterhalb von **Geplant**: Jedes neue Ereignis beginnt dort, und ein Ereignis bewegt sich nie zurück nach oben, also wird ein Status darüber nie erreicht. In einen eigenen Status setzen Sie ein Ereignis über seine Kopfzeile: Er ist die Hauptschaltfläche, wenn er in Ihrer Reihenfolge als Nächstes kommt, und bis dahin steht er unter dem Pfeil an der Hauptschaltfläche, unter **Status ändern in**.
 
 > [!NOTE]
 > In OneUptime Cloud erfordert das Hinzufügen oder Ändern von Wartungsstatus den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und einen von Ihnen hinzugefügten Status löschen.
@@ -160,7 +160,7 @@ Status bewegen sich nur nach unten in der Liste. Löschen Sie auf der Seite **Zu
 :::
 
 :::details Der abgeschlossene Status fehlt bei den Schaltflächen der Kopfzeile
-Die Schaltflächen der Kopfzeile starten und beenden das Ereignis. Das Abschließen liegt im Menü **⋯**, unter **Status ändern in**.
+Die Kopfzeile startet und beendet das Ereignis zuerst. Bis das Ereignis beendet ist, steht der abgeschlossene Status unter dem Pfeil an der Hauptschaltfläche, unter **Status ändern in**. Danach hat er eine eigene Schaltfläche.
 :::
 
 ## Nächste Schritte
