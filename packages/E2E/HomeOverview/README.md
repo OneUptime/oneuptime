@@ -63,7 +63,7 @@ command palette.
 
 - **A busy project**: the red headline and its sentence, "Updated just now", the five numbers
   (archived monitors and disabled or archived SLOs left out), each said once; the open
-  work in urgency order with its "9 open" total, an incident row's number, severity, state and
+  work in urgency order, all ten counted by All, an incident row's number, severity, state and
   age, a monitor row, an SLO with no budget left, a window that ends in 40 minutes, and a row
   opening its incident; Home with no side menu, each number and each View all opening its
   product's own list (the SLOs list with its Status and Enabled chips set to the SLOs at risk)
@@ -75,7 +75,7 @@ command palette.
   Incident and the Create menu's three items, one opening Create Monitor; a viewer gets no
   create actions.
 - **The verdicts**: healthy ("All systems operational", "11 monitors are operational...", and
-  the SLOs' zero opening the whole SLOs list), needs attention (with "4 open" on the list), maintenance in progress, a new project (the
+  the SLOs' zero opening the whole SLOs list), needs attention, maintenance in progress, a new project (the
   checklist under the headline, every resource to set up, no maintenance card) and more open
   incidents than a group shows ("View all 9").
 - **What do you want to do first?** (issue #6803): at 1280px and 390px, a new project's owner

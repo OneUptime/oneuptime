@@ -468,8 +468,10 @@ test.describe("a busy project", () => {
       "slos",
       "maintenance",
     ]);
-    // 2 incidents + 3 alerts + 2 monitors + 2 SLOs; maintenance is planned.
-    await expect(page.getByTestId("home-attention-total")).toHaveText("9 open");
+    // 2 incidents + 3 alerts + 2 monitors + 2 SLOs + 1 maintenance.
+    await expect(page.getByTestId("home-attention-filter-all")).toHaveText(
+      "All10",
+    );
 
     const incident: Locator = page
       .getByTestId("home-attention-row-incidents")
@@ -557,7 +559,7 @@ test.describe("a busy project", () => {
       }).toEqual({ pathname: list.path, state: list.state });
 
       await page.goBack();
-      await expect(page.getByTestId("home-attention-total")).toBeVisible();
+      await expect(page.getByTestId("home-attention-groups")).toBeVisible();
     }
   });
 
@@ -881,7 +883,6 @@ test.describe("the verdicts", () => {
       "Something needs attention",
     );
     expect(await attentionGroups(page)).toEqual(["alerts", "monitors", "slos"]);
-    await expect(page.getByTestId("home-attention-total")).toHaveText("4 open");
   });
 
   test("maintenance in progress, and nothing wrong", async ({
@@ -895,7 +896,6 @@ test.describe("the verdicts", () => {
       "Maintenance is in progress",
     );
     expect(await attentionGroups(page)).toEqual(["maintenance"]);
-    await expect(page.getByTestId("home-attention-total")).toHaveCount(0);
   });
 
   test("a new project: Home is its quickstart, and nothing else", async ({

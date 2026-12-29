@@ -1079,15 +1079,6 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
     0,
   );
 
-  const totalOpen: number = groups.reduce(
-    (total: number, group: AttentionGroup): number => {
-      return group.key === AttentionGroupKey.Maintenance
-        ? total
-        : total + group.count;
-    },
-    0,
-  );
-
   const renderTime: (time: AttentionRowTime) => ReactElement = (
     time: AttentionRowTime,
   ): ReactElement => {
@@ -1582,19 +1573,6 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
           props.isFilteredByOwner
             ? OWNERS_NEEDS_ATTENTION_DESCRIPTION
             : NEEDS_ATTENTION_DESCRIPTION
-        }
-        rightElement={
-          props.data && totalOpen > 0 ? (
-            <span
-              data-testid="home-attention-total"
-              className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold tabular-nums text-red-700 ring-1 ring-inset ring-red-200"
-            >
-              {translator.translatePlural(
-                { one: "{{count}} open", other: "{{count}} open" },
-                totalOpen,
-              )}
-            </span>
-          ) : undefined
         }
         bodyClassName={HOME_ROW_CARD_BODY_CLASS_NAME}
       >
