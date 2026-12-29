@@ -115,6 +115,12 @@ export default interface Column<T extends GenericObject> {
    */
   showTitleWhenFolded?: boolean | ((item: T) => boolean) | undefined;
   /*
+   * Folded under another column's value, this one says what it is in its
+   * own words, as a sentence does ("Created Oct 14 by Ada Lovelace"): its
+   * column's name is neither shown nor heard before it.
+   */
+  isTitleInFoldedValue?: boolean | undefined;
+  /*
    * A phone's card draws this column's value without its name above it.
    * For the one field a card is about, which says what it is by itself -
    * a Kubernetes event's reason and message, its other columns folded

@@ -128,6 +128,11 @@ export default interface Columns<
    */
   showTitleWhenFolded?: boolean | ((item: TEntity) => boolean) | undefined;
   /*
+   * Folded under another column's value, this one says what it is in its
+   * own words (see the Table Column of the same name).
+   */
+  isTitleInFoldedValue?: boolean | undefined;
+  /*
    * Its header has no edge to drag (see the Table Column of the same name).
    * Spread through to the table as is.
    */
