@@ -42,9 +42,9 @@ const PRODUCT_SOURCES: Array<string> = [
   path.join(PACKAGES, "App", "FeatureSet", "PublicDashboard", "src"),
 ];
 
-// The website names logos too: its views and its Rust home catalog.
+// The website names logos too: its Rust Home crate and catalog.
 const WEBSITE_SOURCES: Array<string> = [
-  path.join(PACKAGES, "Home", "Views"),
+  path.join(REPOSITORY, "rust", "crates", "ou-home", "src"),
 ];
 
 const HOME_CATALOG_PATH: string = path.join(
@@ -128,7 +128,7 @@ const MARK_IMPORTERS: ReadonlyArray<string> = [
   ),
 ];
 
-const SOURCE_FILE: RegExp = /\.(ts|tsx|ejs)$/;
+const SOURCE_FILE: RegExp = /\.(ts|tsx|ejs|rs)$/;
 const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
   "node_modules",
   "build",
@@ -411,7 +411,8 @@ describe("the marks the product ships", () => {
   test("the walk reads the product's frontends and the website, so the rules below are not vacuous", () => {
     expect(FRONTEND_SOURCES.size).toBeGreaterThan(1000);
     expect(FRONTEND_SOURCES.has(LOADER)).toBe(true);
-    expect(WEBSITE.size).toBeGreaterThan(50);
+    expect(WEBSITE.size).toBeGreaterThan(10);
+    expect(HOME_CATALOG_TEXT.length).toBeGreaterThan(100000);
   });
 
   test.each(ALL_PROVIDER_LOGOS)(
