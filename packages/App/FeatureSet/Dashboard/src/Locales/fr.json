@@ -3757,7 +3757,6 @@
   "Alert Episode Title": "Titre de l'épisode d'alerte",
   "Alert Episode User Owner": "Utilisateur propriétaire de l'épisode d'alerte",
   "Alert Episode User Owners": "Utilisateurs propriétaires de l'épisode d'alerte",
-  "Alert Episode:": "Épisode d'alerte :",
   "Alert Episodes": "Épisodes d'alerte",
   "Alert Feed": "Fil d'activité de l'alerte",
   "Alert Feed Event": "Événement du fil d'activité de l'alerte",
@@ -22058,7 +22057,6 @@
   "Incident Episode Title": "Titre de l'épisode d'incident",
   "Incident Episode User Owner": "Utilisateur propriétaire de l'épisode d'incident",
   "Incident Episode User Owners": "Utilisateurs propriétaires de l'épisode d'incident",
-  "Incident Episode:": "Épisode d'incident :",
   "Incident Episodes": "Épisodes d'incident",
   "Incident Feed": "Fil d'activité de l'incident",
   "Incident Feed Event": "Événement du fil d'activité de l'incident",
@@ -30528,7 +30526,6 @@
   "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.": "Aucune politique d'astreinte n'est associée à vos règles de taux de consommation — les alertes s'ouvriront sans notifier personne.",
   "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.": "Aucune politique d'astreinte ne l'appelle et elle ne possède rien. Appelez-la depuis la règle d'escalade d'une politique d'astreinte, ou faites-en la propriétaire d'un moniteur.",
   "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.": "Aucune politique d'astreinte ne l'appelle, donc personne de ce planning n'est appelé. Ajoutez-le à la règle d'escalade d'une politique d'astreinte.",
-  "No on-call policy.": "Aucune politique d'astreinte.",
   "No on-call policy: alerts page nobody.": "Aucune politique d'astreinte : les alertes n'alertent personne.",
   "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.": "Aucune règle d'astreinte ne couvre cette gravité, et aucune méthode vérifiée ne peut être utilisée à la place : le test n'envoie rien.",
   "No on-call rule covers this severity, and paging the verified methods instead failed.": "Aucune règle d'astreinte ne couvre cette gravité, et l'appel des méthodes vérifiées à la place a échoué.",
@@ -70571,5 +70568,10 @@
   "Delivery Report Callback URL": "URL de rappel de rapport de remise",
   "Delivery Report Secret": "Secret de rapport de remise",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Saisissez ce point de terminaison HTTPS dans votre abonnement à la rubrique AWS SNS pour les événements d'état de remise des SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Saisissez ce point de terminaison webhook dans votre abonnement Azure Event Grid pour les rapports de remise des SMS.",
+  "Deleted alert": "Alerte supprimée",
+  "Deleted alert episode": "Épisode d'alerte supprimé",
+  "Deleted incident": "Incident supprimé",
+  "Deleted incident episode": "Épisode d'incident supprimé",
+  "Deleted on-call policy": "Politique d'astreinte supprimée"
 }

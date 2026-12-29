@@ -169,11 +169,19 @@ describe("where a test page is offered", () => {
   });
 });
 
-describe("a test run is marked as one wherever runs are listed", () => {
+/*
+ * The pieces a run, and a person's own page of one, are drawn from, in a list
+ * and at the top of its own page alike: what triggered it, how it stands,
+ * and the policy a page was sent by.
+ */
+describe("a test run is marked as one wherever runs are listed, and on its own page", () => {
+  const PIECES: string = "Components/OnCallPolicy/ExecutionLogs";
+
   test.each([
-    ["Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx"],
-    ["Pages/UserSettings/OnCallLogs.tsx"],
-  ])("%s reads each run's event type and marks a test page", (file: string) => {
+    [`${PIECES}/RunTrigger.tsx`],
+    [`${PIECES}/RunStatus.tsx`],
+    [`${PIECES}/OwnPageCells.tsx`],
+  ])("%s reads the event type and marks a test page", (file: string) => {
     const source: string = read(...file.split("/"));
 
     expect(source).toContain("userNotificationEventType: true");
@@ -182,6 +190,22 @@ describe("a test run is marked as one wherever runs are listed", () => {
     );
     expect(source).toMatch(/isOnCallTestPage\(/);
   });
+
+  test.each([
+    [`${PIECES}/ExecutionLogsTable.tsx`, ["RUN_TRIGGER", "RUN_STATUS"]],
+    [`${PIECES}/RunSummary.tsx`, ["RUN_TRIGGER", "RUN_STATUS"]],
+    ["Pages/UserSettings/OnCallLogs.tsx", ["RUN_TRIGGER", "OWN_PAGE"]],
+    [`${PIECES}/OwnPageSummary.tsx`, ["RUN_TRIGGER", "OWN_PAGE"]],
+  ])(
+    "%s asks for what those pieces read",
+    (file: string, reads: Array<string>) => {
+      const source: string = read(...file.split("/"));
+
+      for (const select of reads) {
+        expect(source).toContain(`...${select}_SELECT`);
+      }
+    },
+  );
 });
 
 describe("what the Dashboard and the server agree on", () => {

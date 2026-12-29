@@ -3757,7 +3757,6 @@
   "Alert Episode Title": "अलर्ट एपिसोड शीर्षक",
   "Alert Episode User Owner": "अलर्ट एपिसोड उपयोगकर्ता स्वामी",
   "Alert Episode User Owners": "अलर्ट एपिसोड उपयोगकर्ता स्वामी",
-  "Alert Episode:": "अलर्ट एपिसोड:",
   "Alert Episodes": "अलर्ट एपिसोड",
   "Alert Feed": "अलर्ट फ़ीड",
   "Alert Feed Event": "Alert Feed Event",
@@ -22058,7 +22057,6 @@
   "Incident Episode Title": "घटना एपिसोड शीर्षक",
   "Incident Episode User Owner": "घटना एपिसोड उपयोगकर्ता स्वामी",
   "Incident Episode User Owners": "घटना एपिसोड उपयोगकर्ता स्वामी",
-  "Incident Episode:": "घटना एपिसोड:",
   "Incident Episodes": "घटना एपिसोड",
   "Incident Feed": "घटना फ़ीड",
   "Incident Feed Event": "Incident Feed Event",
@@ -30528,7 +30526,6 @@
   "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.": "आपके बर्न रेट नियमों से कोई ऑन-कॉल नीति जुड़ी नहीं है — किसी को पेज किए बिना अलर्ट खुलेंगे।",
   "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.": "कोई ऑन-कॉल नीति इसे पेज नहीं करती और यह किसी चीज़ की मालिक नहीं है। किसी ऑन-कॉल नीति के एस्केलेशन नियम से इसे पेज करें, या इसे किसी मॉनिटर का मालिक बनाएँ।",
   "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.": "कोई ऑन-कॉल नीति इसे पेज नहीं करती, इसलिए इसमें किसी को पेज नहीं किया जाता। इसे किसी ऑन-कॉल नीति के एस्केलेशन नियम में जोड़ें।",
-  "No on-call policy.": "कोई ऑन-कॉल नीति नहीं।",
   "No on-call policy: alerts page nobody.": "कोई ऑन-कॉल नीति नहीं: अलर्ट किसी को नहीं बुलाते।",
   "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.": "इस गंभीरता के लिए कोई ऑन-कॉल नियम नहीं है, और इसके बजाय कोई सत्यापित विधि इस्तेमाल नहीं की जा सकती: परीक्षण कुछ नहीं भेजता।",
   "No on-call rule covers this severity, and paging the verified methods instead failed.": "इस गंभीरता के लिए कोई ऑन-कॉल नियम नहीं है, और इसके बजाय सत्यापित विधियों पर पेज करना विफल रहा।",
@@ -70571,5 +70568,10 @@
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।",
+  "Deleted alert": "हटाया गया अलर्ट",
+  "Deleted alert episode": "हटाया गया अलर्ट एपिसोड",
+  "Deleted incident": "हटाई गई घटना",
+  "Deleted incident episode": "हटाया गया घटना एपिसोड",
+  "Deleted on-call policy": "हटाई गई ऑन-कॉल नीति"
 }

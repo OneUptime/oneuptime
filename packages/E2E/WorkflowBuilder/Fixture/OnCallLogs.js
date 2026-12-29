@@ -30,11 +30,18 @@
  *                         Escalate dialog: Level 2, Platform leads, got the
  *                         line a level skipped that way gets, and Level 3
  *                         paged Alex
+ * ?page=on-call-run       one run's own page (RunView): what triggered it,
+ *                         which policy ran and how it stands, over its
+ *                         timeline - of an incident with a very long title
+ *                         and a policy with a very long name (#16336)
+ *                         &run=deleted is a run whose incident and policy
+ *                         were deleted since: it keeps their ids alone
  *
  * Nothing of the tables is faked: the columns, the cells' wrapping, the
  * phone layout and the card are the Dashboard's own. Only the API is stood
- * in for (installOnCallLogs): it answers each list with the rows below, and
- * notes what it was asked for in window.__listRequests.
+ * in for (installOnCallLogs): it answers each list with the rows below, a
+ * run's own page with the run, and notes what it was asked for in
+ * window.__listRequests.
  *
  * The page gives the table the width its card has in the Dashboard on a
  * laptop - beside the side menu, inside the page's gutters - because how
@@ -61,7 +68,9 @@ import {
   ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE,
   ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getOnCallPolicyRunRecordHandledMessage } from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import Permission from "Common/Types/Permission";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -77,6 +86,7 @@ import {
 } from "react-router-dom";
 import ExecutionLogsTable from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable";
 import ExecutionLogTimelineTable from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable";
+import RunView from "../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunView";
 
 export const ON_CALL_LOGS_PROJECT_ID = "22222222-2222-4222-8222-222222222222";
 export const PAGING_WORKFLOW_ID = "44444444-4444-4444-8444-444444444444";
@@ -92,6 +102,10 @@ export const LONG_WORKFLOW_NAME =
 // A policy can be named at as much length, and has no label to wrap it.
 export const LONG_POLICY_NAME =
   "Payments platform critical escalation for the EU and US regions (primary on call, then secondary, then engineering managers)";
+
+// And a schedule: its team, its rotation, and which of them it is.
+export const LONG_SCHEDULE_NAME =
+  "TT - System - Infrastructure Team Alpha - Primary";
 
 // A title as long as people write them: it wraps, in a column of its own.
 export const LONG_INCIDENT_TITLE =
@@ -235,6 +249,33 @@ const RUNS = [
   }),
 ];
 
+/*
+ * The run whose own page is drawn: its incident has a number, as a project's
+ * incidents do, and it ended when somebody acknowledged it.
+ */
+function shownRun() {
+  const shown = run({
+    id: "0193c0de-7777-4aaa-8bbb-000000000007",
+    policy: policy(LONG_POLICY_NAME, 2),
+    incident: incident(LONG_INCIDENT_TITLE, 9),
+    status: OnCallDutyPolicyStatus.Completed,
+    statusMessage: getOnCallPolicyRunRecordHandledMessage("incident"),
+    minutesAgo: 4,
+    acknowledgedBy: JANE,
+  });
+
+  shown.triggeredByIncident.incidentNumber = 42;
+  shown.triggeredByIncident.incidentNumberWithPrefix = "INC-42";
+  shown.triggeredByIncidentId = new ObjectID(shown.triggeredByIncident._id);
+
+  if (new URLSearchParams(window.location.search).get("run") === "deleted") {
+    delete shown.triggeredByIncident;
+    delete shown.onCallDutyPolicy;
+  }
+
+  return shown;
+}
+
 function step(data) {
   const model = new OnCallDutyPolicyExecutionLogTimeline();
   model._id = `71e10000-0000-4000-8000-00000000000${data.id}`;
@@ -260,6 +301,11 @@ function step(data) {
     rule.onCallDutyPolicyId = new ObjectID(NEXT_IN_ROTATION_POLICY_ID);
     model.onCallDutyPolicyEscalationRule = rule;
     model.onCallDutyPolicyId = new ObjectID(NEXT_IN_ROTATION_POLICY_ID);
+  }
+
+  // How the page reached them.
+  if (data.channels) {
+    model.notificationChannels = data.channels;
   }
 
   // Paged as the next person in the schedule's rotation, or nobody was next.
@@ -419,11 +465,43 @@ const ESCALATED_PAST_TIMELINE = [
 ];
 
 /*
+ * The timeline of the run drawn as a page (?page=on-call-run): Level 1 paged
+ * two people through a schedule with a long name, and Jane acknowledged.
+ */
+const SHOWN_RUN_TIMELINE = [
+  step({
+    id: "f",
+    ruleName: "Level 1",
+    user: JANE,
+    scheduleName: LONG_SCHEDULE_NAME,
+    channels: [OnCallPageChannel.Push, OnCallPageChannel.SMS],
+    status: OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged,
+    statusMessage: "Successfully acknowledged.",
+    acknowledged: true,
+  }),
+  step({
+    id: "0",
+    ruleName: "Level 1",
+    user: ALEX,
+    scheduleName: LONG_SCHEDULE_NAME,
+    channels: [OnCallPageChannel.Email],
+    status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    statusMessage: "Notification sent by email.",
+  }),
+];
+
+/*
  * The run the timeline is of: a direct page, &run=next-in-rotation,
- * &run=empty-levels or &run=escalated-past.
+ * &run=empty-levels or &run=escalated-past - or, on a run's own page, the
+ * run it is about.
  */
 function shownTimeline() {
-  const shown = new URLSearchParams(window.location.search).get("run");
+  const params = new URLSearchParams(window.location.search);
+  const shown = params.get("run");
+
+  if (params.get("page") === "on-call-run") {
+    return SHOWN_RUN_TIMELINE;
+  }
 
   if (shown === "next-in-rotation") {
     return NEXT_IN_ROTATION_TIMELINE;
@@ -530,6 +608,10 @@ export function installOnCallLogs() {
     return result([], data);
   };
 
+  ModelAPI.getItem = async () => {
+    return shownRun();
+  };
+
   ModelAPI.count = async () => {
     return 0;
   };
@@ -584,6 +666,14 @@ export function OnCallTimelinePage() {
       <ExecutionLogTimelineTable
         onCallPolicyExecutionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)}
       />
+    </Frame>
+  );
+}
+
+export function OnCallRunPage() {
+  return (
+    <Frame>
+      <RunView executionLogId={new ObjectID(DIRECT_PAGE_RUN_ID)} />
     </Frame>
   );
 }

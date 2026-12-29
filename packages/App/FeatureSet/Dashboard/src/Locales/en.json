@@ -3757,7 +3757,6 @@
   "Alert Episode Title": "Alert Episode Title",
   "Alert Episode User Owner": "Alert Episode User Owner",
   "Alert Episode User Owners": "Alert Episode User Owners",
-  "Alert Episode:": "Alert Episode:",
   "Alert Episodes": "Alert Episodes",
   "Alert Feed": "Alert Feed",
   "Alert Feed Event": "Alert Feed Event",
@@ -22058,7 +22057,6 @@
   "Incident Episode Title": "Incident Episode Title",
   "Incident Episode User Owner": "Incident Episode User Owner",
   "Incident Episode User Owners": "Incident Episode User Owners",
-  "Incident Episode:": "Incident Episode:",
   "Incident Episodes": "Incident Episodes",
   "Incident Feed": "Incident Feed",
   "Incident Feed Event": "Incident Feed Event",
@@ -30528,7 +30526,6 @@
   "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.": "No on-call policy is attached to your burn rate rules — alerts will open without paging anyone.",
   "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.": "No on-call policy pages it and it owns nothing. Page it from an on-call policy's escalation rule, or make it an owner of a monitor.",
   "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.": "No on-call policy pages it, so nobody on it is paged. Add it to an on-call policy's escalation rule.",
-  "No on-call policy.": "No on-call policy.",
   "No on-call policy: alerts page nobody.": "No on-call policy: alerts page nobody.",
   "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.": "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
   "No on-call rule covers this severity, and paging the verified methods instead failed.": "No on-call rule covers this severity, and paging the verified methods instead failed.",
@@ -70571,5 +70568,10 @@
   "Delivery Report Callback URL": "Delivery Report Callback URL",
   "Delivery Report Secret": "Delivery Report Secret",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.",
+  "Deleted alert": "Deleted alert",
+  "Deleted alert episode": "Deleted alert episode",
+  "Deleted incident": "Deleted incident",
+  "Deleted incident episode": "Deleted incident episode",
+  "Deleted on-call policy": "Deleted on-call policy"
 }
