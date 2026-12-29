@@ -447,6 +447,85 @@ async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {
     Ok(())
 }
 
+/// The address of its ticket, which one step puts on a postmortem's action item, is what a later
+/// run finds the item by, as the templates for Jira do: that item alone, and only while it is open.
+#[tokio::test]
+async fn a_step_finds_an_action_item_by_the_link_another_put_on_it() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let (pool, project, run) = (&store.pool, store.project.as_str(), &store.run);
+    let incident = seed_incident(pool, project, "Checkout is down", false, false).await?;
+    let items = "IncidentPostmortemActionItem";
+    let ticket = "https://your-company.atlassian.net/browse/OPS-7";
+    for (title, status, link) in [
+        ("Make room on the disk", "Open", ticket),
+        ("Buy a disk", "WontDo", ticket),
+        ("Watch the disk", "Open", &format!("{ticket}0")),
+        ("Tell the shops", "Open", ""),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "IncidentPostmortemActionItem"
+                   ("_id", "version", "projectId", "incidentId", "title", "status")
+               VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, $5)"#,
+        )
+        .bind(&id)
+        .bind(project)
+        .bind(&incident)
+        .bind(title)
+        .bind(status)
+        .execute(pool)
+        .await?;
+        if !link.is_empty() {
+            let (one, linked) = (json!({ "_id": id }), json!({ "link": link }));
+            let written = (store.store)
+                .update_many(items, run, &query(one), &query(linked), 0, 1)
+                .await?;
+            assert_eq!(written, 1, "{title}");
+        }
+    }
+    let (of_the_ticket, done) = (
+        json!({ "link": ticket, "status": "Open" }),
+        json!({ "status": "Done" }),
+    );
+    for closed in [1, 0] {
+        let written = (store.store)
+            .update_many(
+                items,
+                run,
+                &query(of_the_ticket.clone()),
+                &query(done.clone()),
+                0,
+                10,
+            )
+            .await?;
+        assert_eq!(written, closed);
+    }
+    let stored: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "title", "status", "link" FROM "IncidentPostmortemActionItem" ORDER BY "title""#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let item = |title: &str, status: &str, link: Option<&str>| {
+        (
+            title.to_string(),
+            status.to_string(),
+            link.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        stored,
+        [
+            item("Buy a disk", "WontDo", Some(ticket)),
+            item("Make room on the disk", "Done", Some(ticket)),
+            item("Tell the shops", "Open", None),
+            item("Watch the disk", "Open", Some(&format!("{ticket}0"))),
+        ]
+    );
+    Ok(())
+}
+
 /// A run never changes the project's sign-in settings; by default, neither who has access nor
 /// the project's secrets; and a workflow given more acts with nothing until its run's grant
 /// is checked.

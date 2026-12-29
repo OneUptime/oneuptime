@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "The first 5 lines, up to 300 characters, with a link to the rest.",
   "The rest of the message stays the same.": "The rest of the message stays the same.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Where the work is tracked, such as a ticket in Jira or ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "World map of {{count}} network sites: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "World map of {{count}} network site: {{health}}",
   "of {{count}} units degraded": "of {{count}} units degraded",

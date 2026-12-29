@@ -1,9 +1,9 @@
 # Jira
 
-Keep [Jira](https://www.atlassian.com/software/jira) issues in step with your OneUptime incidents and alerts, both ways. Ready-made workflow templates open an issue for every incident or alert, move it as the record moves and copy notes into it as comments. Others declare incidents from new issues and bring status changes, comments and edits back. There is no plugin: the workflows call Jira's REST API, and Jira calls their webhook URLs.
+Keep [Jira](https://www.atlassian.com/software/jira) issues in step with your OneUptime incidents and alerts, both ways. Ready-made workflow templates open an issue for every incident or alert, move it as the record moves and copy notes into it as comments. Others declare incidents from new issues and bring status changes, comments and edits back. Two more open an issue for each action item of your postmortems, and close the action item when its issue is done. There is no plugin: the workflows call Jira's REST API, and Jira calls their webhook URLs.
 
 :::cards
-- [Start from a template](#start-from-a-template): The 17 templates, what they ask for, and how to set them up.
+- [Start from a template](#start-from-a-template): The 19 templates, what they ask for, and how to set them up.
 - [How the templates work](#how-the-templates-work): How issues and records stay linked, without loops.
 - [Build it yourself](#build-it-yourself): Each direction by hand, for when a template does not fit.
 - [Troubleshooting](#troubleshooting): What Jira's answers mean.
@@ -36,7 +36,7 @@ Everything on this page is written for **Jira Cloud**. [Jira Data Center](#jira-
 
 ## Start from a template
 
-The **Create a workflow** dialog has 17 Jira templates, under **Jira** in its category list: nine for incidents, then eight for alerts, each set under its own heading. They share one convention, labels on the Jira issue, so any combination of them works together.
+The **Create a workflow** dialog has 19 Jira templates, under **Jira** in its category list: nine for incidents, eight for alerts and two for action items, each set under its own heading. They share one convention, labels on the Jira issue, so any combination of them works together.
 
 ### Incident templates
 
@@ -71,7 +71,20 @@ The alert templates do the same jobs for alerts. There is one fewer, because ale
 | Add Jira comments to the alert as private notes                | Copies each comment on a linked issue onto the alert as a private note.                                                                                                   | Site URL, API URL, API token, and a Jira webhook for **Comment created** |
 | Add Jira issue changes to the alert as private notes           | Notes each edit to a linked issue — priority, assignee, summary and so on — on the alert as a private note. Status changes are left to the template above.                | Site URL, and a Jira webhook for **Issue updated**                       |
 
-None of the OneUptime → Jira templates send an incident marked [**Private Incident**](/docs/incidents/declaring-incidents#step-1-incident-details), or an alert marked **Private Alert**, to Jira: not the record, its state, its notes or its edits. See [Limitations](#limitations).
+### Action item templates
+
+These two are for the [action items of a postmortem](/docs/incidents/postmortems#track-action-items). They find each other through the action item's **Link**, which holds the issue's address, so give both the same **Jira Site URL**.
+
+| Template                                                     | What it does                                                                                                                                                                                                      | What it asks for                                                     |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| **OneUptime → Jira**                                         |                                                                                                                                                                                                                   |                                                                      |
+| Create a Jira issue when a postmortem action item is added   | Files an issue for each new action item, with its owner, priority and due date in the description, and puts the issue's address in the action item's **Link**. An action item that has a link already is skipped. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime**                                         |                                                                                                                                                                                                                   |                                                                      |
+| Close the postmortem action item when its Jira issue is done | When the issue moves to a Done status, the open action items that link to it are marked done. If the issue was declined, rejected or cancelled, they are marked **Won't Do** instead.                             | Site URL, and a Jira webhook for **Issue updated**                   |
+
+Jira says when the work is done: closing the action item in OneUptime leaves its issue as it is.
+
+None of the OneUptime → Jira templates send an incident marked [**Private Incident**](/docs/incidents/declaring-incidents#step-1-incident-details), or an alert marked **Private Alert**, to Jira: not the record, its state, its notes, its edits or its action items. See [Limitations](#limitations).
 
 ### What is different for alerts
 
@@ -94,14 +107,14 @@ An alert that takes the **No** side ends the run there, and no issue is filed fo
 
 ### What the templates ask for
 
-The **Configure** step of the create wizard asks for up to five values. The tables above show which ones each template needs.
+The **Configure** step of the create wizard asks for up to six values. The tables above show which ones each template needs.
 
 - **Jira Site URL** — the address you open Jira at, such as `https://your-domain.atlassian.net`. On Jira Data Center, its base URL, such as `https://jira.example.com:8443` or `https://example.com/jira`. The templates that bring Jira into OneUptime link the issue in the description or note they write, and that link always goes to this site, whatever the event says. So the field takes a site's address and nothing else: a scheme, a host, a port if there is one and, on Data Center, the path Jira runs under. It refuses the address of a page in the site, a query or a user name, and says what to type instead. A slash at the end is fine. If the variable is later emptied, the issue is named without a link.
 - **Jira API URL** — where the workflow sends its Jira requests: your site, such as `https://your-domain.atlassian.net`, with no trailing slash. With a scoped API token, which includes every service account token, use `https://api.atlassian.com/ex/jira/<cloudId>` instead. Your `cloudId` is in the JSON at `https://your-domain.atlassian.net/_edge/tenant_info`. With a classic token, this is the same address as the **Jira Site URL**, so in the templates that ask for both, the wizard fills it in from the **Jira Site URL** until you type into it.
 - **Jira API Token (base64 of email:token)** — not the token on its own, but the account's email and token encoded together, which is how Jira Cloud takes Basic auth. [Create the API token](#create-the-api-token) shows how. Tokens expire, a year after they are created by default, so note the date somewhere.
 - **Jira Project Key** — the project (space) new issues are filed in: the `OPS` in `OPS-123`.
 - **Jira Issue Type** — the type of issue to create, spelled exactly as it is in that project, such as `Task`, `Bug` or `Incident`.
-- **OneUptime URL** — the address you open OneUptime at: `https://oneuptime.com`, or your own host. The issue's description links back to the incident or alert with it.
+- **OneUptime URL** — the address you open OneUptime at: `https://oneuptime.com`, or your own host. The issue's description links back to the incident, the alert or the postmortem with it.
 
 ### Create the API token
 
@@ -135,7 +148,7 @@ Each workflow keeps its own copy of these values. When you replace the token, up
 
 ### Connect the webhook templates
 
-The Jira → OneUptime templates, four for incidents and four for alerts, start from a [Webhook trigger](/docs/workflows/triggers#webhook), so Jira has to be told where to send its events. Do it in this order:
+The Jira → OneUptime templates, four for incidents, four for alerts and one for action items, start from a [Webhook trigger](/docs/workflows/triggers#webhook), so Jira has to be told where to send its events. Do it in this order:
 
 1. Create the workflow and **turn it on first**. A workflow that is off answers Jira with `400`, and Jira does not retry a delivery refused with a `4xx`. Events sent before you turn it on are lost, not queued.
 2. Open the workflow's **Builder**, click the **Webhook** trigger block (`webhook-1`), and click **Copy URL** at the top of its settings. The URL looks like this:
@@ -158,6 +171,8 @@ The Jira → OneUptime templates, four for incidents and four for alerts, start 
 | Acknowledge or resolve the alert when its Jira issue moves    | **Issue updated**   | `project = OPS`                                              |
 | Add Jira comments to the alert as private notes               | **Comment created** | `project = OPS`                                              |
 | Add Jira issue changes to the alert as private notes          | **Issue updated**   | `project = OPS`                                              |
+| **Action items**                                              |                     |                                                              |
+| Close the postmortem action item when its Jira issue is done  | **Issue updated**   | `project = OPS`                                              |
 
 Replace `OPS` with your project key. The filter on the two templates that create a record keeps the issues OneUptime opened from reaching them at all: they would skip them anyway, but an event that never arrives costs no run. `labels != oneuptime` alone would also drop every issue that has no labels, which is why `labels is EMPTY` is there. The other templates only act on linked issues, so `project = OPS AND labels = oneuptime` is a tighter filter for them.
 
@@ -199,6 +214,8 @@ Jira holds the link. An issue that belongs to an incident or an alert carries tw
 - `oneuptime-incident-<incident id>` for an incident, or `oneuptime-alert-<alert id>` for an alert, which names the record. The id is the last part of the record's address in the dashboard: `/dashboard/<project id>/incidents/<incident id>`.
 
 The two create-issue templates add both labels when they file the issue, and the two templates that create a record from a Jira issue add both once the record exists. Every other template crosses over by them: the OneUptime → Jira ones search Jira for the record's label, and the Jira → OneUptime ones read the record's id off the issue's labels. So do not rename or remove them. To link an issue opened by hand, add the two labels yourself, but only when the record has no issue yet.
+
+An action item keeps its link itself: its **Link** is the issue's address, such as `https://your-domain.atlassian.net/browse/OPS-17`, and the issue carries `oneuptime` alone. To link an issue opened by hand, paste its address there.
 
 **An issue is linked to an incident or to an alert, never both.** The templates that create a record skip any issue that carries `oneuptime`, or a label starting with `oneuptime-incident-` or `oneuptime-alert-`, and the templates of one kind ignore issues linked to the other. When you link an issue by hand, give it one record label, not one of each.
 

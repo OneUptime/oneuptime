@@ -3575,11 +3575,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
           disableSort: disableSort,
           /*
            * A severity, a state or a status goes worst first on its first
-           * click (ColumnSort's RelationColumnSort).
+           * click (ColumnSort's RelationColumnSort), any other column the
+           * way its page says.
            */
           firstSortOrder: disableSort
             ? undefined
-            : relationSort?.firstSortOrder,
+            : relationSort?.firstSortOrder || column.firstSortOrder,
           key: columnKey,
           /*
            * `key` is only the first declared field, so a cell composed from

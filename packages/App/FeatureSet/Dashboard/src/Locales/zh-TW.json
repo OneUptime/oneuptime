@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "前 5 行，最多 300 個字元，並附上查看其餘內容的連結。",
   "The rest of the message stays the same.": "訊息的其餘部分保持不變。",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "單元是單元層級站點，例如門市；尚無狀態的單元不算作離線。運行時間涵蓋 30 天，「今天」為最近 24 小時，不含維護。裝置包括其下的每個站點。",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "追蹤這項工作的位置，例如 Jira 或 ServiceNow 中的工單。",
   "World map of {{count}} network sites: {{health}}": "{{count}} 個網路站點的世界地圖：{{health}}",
   "World map of {{count}} network sites: {{health}}_one": "{{count}} 個網路站點的世界地圖：{{health}}",
   "of {{count}} units degraded": "/ {{count}} 個單元效能下降",

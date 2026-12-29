@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "De første 5 linjer, op til 300 tegn, med et link til resten.",
   "The rest of the message stays the same.": "Resten af beskeden er den samme.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "Units er lokationer på enhedsniveau, fx butikker; en, der endnu ikke har nogen status, tæller ikke som offline. Oppetiden dækker 30 dage og 'i dag' de seneste 24 timer, uden vedligeholdelse. Enheder omfatter alle lokationer nedenunder.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Hvor arbejdet følges, for eksempel en sag i Jira eller ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "Verdenskort over {{count}} netværkslokationer: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "Verdenskort over {{count}} netværkslokation: {{health}}",
   "of {{count}} units degraded": "af {{count}} units forringet",

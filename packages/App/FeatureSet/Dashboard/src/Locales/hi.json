@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "पहली 5 पंक्तियाँ, अधिकतम 300 अक्षर, और बाकी के लिए एक लिंक।",
   "The rest of the message stays the same.": "संदेश का बाकी हिस्सा वैसा ही रहता है।",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "यूनिट इकाई-स्तर की साइटें हैं, जैसे स्टोर; जिस यूनिट की अभी कोई स्थिति नहीं है, वह ऑफ़लाइन नहीं गिनी जाती। अपटाइम 30 दिनों को कवर करता है और 'आज' पिछले 24 घंटों को, रखरखाव को छोड़कर। डिवाइस में नीचे की हर साइट शामिल है।",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "जहाँ काम को ट्रैक किया जाता है, जैसे Jira या ServiceNow में कोई टिकट।",
   "World map of {{count}} network sites: {{health}}": "{{count}} नेटवर्क साइटों का विश्व मानचित्र: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "{{count}} नेटवर्क साइट का विश्व मानचित्र: {{health}}",
   "of {{count}} units degraded": "/ {{count}} यूनिट के प्रदर्शन में गिरावट",

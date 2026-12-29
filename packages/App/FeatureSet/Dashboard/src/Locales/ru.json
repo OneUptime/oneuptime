@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "Первые 5 строк, до 300 символов, со ссылкой на остальное.",
   "The rest of the message stays the same.": "Остальная часть сообщения не меняется.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "Юниты — это площадки уровня единицы, например магазины; юнит, у которого пока нет статуса, не считается отключённым от сети. Доступность охватывает 30 дней, а 'сегодня' — последние 24 часа, без учёта обслуживания. Устройства охватывают все площадки ниже.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Где отслеживается работа, например тикет в Jira или ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "Карта мира с сетевыми площадками ({{count}}): {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "Карта мира с сетевыми площадками ({{count}}): {{health}}",
   "of {{count}} units degraded": "из {{count}} юнитов с деградацией",

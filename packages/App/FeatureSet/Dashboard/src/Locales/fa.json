@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "۵ خط اول، حداکثر ۳۰۰ نویسه، با پیوندی به بقیه.",
   "The rest of the message stays the same.": "بقیه پیام تغییری نمی‌کند.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "واحدها سایت‌هایی در سطح واحد هستند، مانند فروشگاه‌ها؛ واحدی که هنوز وضعیتی ندارد آفلاین شمرده نمی‌شود. زمان کارکرد ۳۰ روز را پوشش می‌دهد و «امروز» ۲۴ ساعت اخیر را، بدون احتساب تعمیر و نگهداری. دستگاه‌ها همه سایت‌های زیرین را شامل می‌شوند.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "جایی که کار در آن پیگیری می‌شود، مثلاً تیکتی در Jira یا ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "نقشه جهان با {{count}} سایت شبکه: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "نقشه جهان با {{count}} سایت شبکه: {{health}}",
   "of {{count}} units degraded": "از {{count}} واحد با کاهش کارایی",

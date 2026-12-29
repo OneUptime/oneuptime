@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "De 5 första raderna, upp till 300 tecken, med en länk till resten.",
   "The rest of the message stays the same.": "Resten av meddelandet är detsamma.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "Units är platser på enhetsnivå, till exempel butiker; en som inte har någon status än räknas inte som offline. Drifttiden täcker 30 dagar och 'i dag' de senaste 24 timmarna, utan underhåll. Enheter omfattar alla platser nedanför.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Där arbetet följs upp, till exempel ett ärende i Jira eller ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "Världskarta över {{count}} nätverksplatser: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "Världskarta över {{count}} nätverksplats: {{health}}",
   "of {{count}} units degraded": "av {{count}} units har försämrats",

@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "처음 5줄(최대 300자)과 나머지 내용으로 가는 링크.",
   "The rest of the message stays the same.": "메시지의 나머지 부분은 그대로입니다.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "유닛은 매장 같은 단위 수준의 사이트이며, 아직 상태가 없는 유닛은 오프라인으로 세지 않습니다. 가동 시간은 30일, '오늘'은 최근 24시간을 다루며 유지 관리는 제외합니다. 디바이스에는 하위 모든 사이트가 포함됩니다.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "작업을 추적하는 곳입니다. 예를 들어 Jira 또는 ServiceNow의 티켓 등이 있습니다.",
   "World map of {{count}} network sites: {{health}}": "네트워크 사이트 {{count}}곳의 세계 지도: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "네트워크 사이트 {{count}}곳의 세계 지도: {{health}}",
   "of {{count}} units degraded": "유닛 {{count}}개 중 저하됨",

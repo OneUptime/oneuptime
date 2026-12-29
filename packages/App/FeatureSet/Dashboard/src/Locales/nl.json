@@ -70558,6 +70558,7 @@
   "The first 5 lines, up to 300 characters, with a link to the rest.": "De eerste 5 tekstregels, tot 300 tekens, met een link naar de rest.",
   "The rest of the message stays the same.": "De rest van het bericht blijft hetzelfde.",
   "Units are unit-level sites such as stores; one with no status yet does not count as offline. Uptime covers 30 days and 'today' the last 24 hours, maintenance left out. Devices span every site below.": "Units zijn locaties op unitniveau, zoals winkels; een unit die nog geen status heeft, telt niet als offline. Uptime beslaat 30 dagen en 'vandaag' de laatste 24 uur, zonder onderhoud. Apparaten omvatten elke locatie eronder.",
+  "Where the work is tracked, such as a ticket in Jira or ServiceNow.": "Waar het werk wordt bijgehouden, bijvoorbeeld een ticket in Jira of ServiceNow.",
   "World map of {{count}} network sites: {{health}}": "Wereldkaart van {{count}} netwerklocaties: {{health}}",
   "World map of {{count}} network sites: {{health}}_one": "Wereldkaart van {{count}} netwerklocatie: {{health}}",
   "of {{count}} units degraded": "van {{count}} units verminderd",
