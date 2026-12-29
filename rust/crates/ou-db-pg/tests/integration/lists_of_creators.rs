@@ -27,6 +27,7 @@ const TEAM: &str = "33333333-3333-4333-8333-333333333333";
 const KEY: &str = "44444444-4444-4444-8444-444444444444";
 const WORKFLOW: &str = "55555555-5555-4555-8555-555555555555";
 const CONNECTION: &str = "66666666-6666-4666-8666-666666666666";
+const OPERATIONAL: &str = "77777777-7777-4777-8777-777777777777";
 
 /// The monitors, and who and what created each: their kind, its ID and the person.
 const MONITORS: [(&str, Option<&str>, Option<&str>, Option<&str>); 9] = [
@@ -50,6 +51,7 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut statements = vec![
         format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"),
         format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{TEAM}', 1, '{PROJECT}', 'Engineering', 'engineering')"),
+        format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority) VALUES ('{OPERATIONAL}', 1, '{PROJECT}', 'Operational', 'operational', '#16a34a', 1)"),
         format!("INSERT INTO \"AIAgent\" (_id, version, \"projectId\", name, slug, key, \"aiAgentVersion\", \"isGlobalAIAgent\", \"isDefault\", \"createdByUserId\", \"createdByActorType\") VALUES (gen_random_uuid(), 1, '{PROJECT}', 'agent', 'agent', 'k', '1.0.0', false, false, '{ADA}', 'User')"),
     ];
     let people = [
@@ -75,7 +77,7 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
     }
     for (name, kind, actor, person) in MONITORS {
         let (kind, actor, person) = (quoted(kind), quoted(actor), quoted(person));
-        statements.push(format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"createdByActorType\", \"createdByActorId\", \"createdByUserId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{name}', '{name}', 'Manual', {kind}, {actor}, {person})"));
+        statements.push(format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\", \"createdByActorType\", \"createdByActorId\", \"createdByUserId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{name}', '{name}', 'Manual', '{OPERATIONAL}', {kind}, {actor}, {person})"));
     }
     for sql in statements {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -98,7 +100,8 @@ fn reader(permissions: &[&str]) -> InteractionProps {
         UserTenantAccessPermission {
             permissions: permissions
                 .iter()
-                .map(|permission| UserPermission::allow(permission))
+                .copied()
+                .map(UserPermission::allow)
                 .collect(),
             is_sso_sign_in_awaited: false,
         },
