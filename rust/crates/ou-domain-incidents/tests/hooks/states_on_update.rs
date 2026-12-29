@@ -6,7 +6,7 @@
 //! told, its feed says why, and writing the state it is in already records nothing.
 
 use crate::common::{member, row, service_with, TestResult, PROJECT, USER_A};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgService, PlanType, UserGlobalAccessPermission,
@@ -489,5 +489,145 @@ async fn oneuptimes_own_write_of_a_state_is_not_asked_and_records_nothing() -> T
     .await?;
     assert_eq!(states(&rows), [IDENTIFIED]);
     assert_eq!(rows[0].4, None);
+    Ok(())
+}
+
+/// #21653 (1): when a record already has a later-dated state timeline entry (`startsAt > now`),
+/// an update trying to move its `current*StateId` past that future entry must be refused BEFORE
+/// mutating the record's current state column.
+#[tokio::test]
+async fn update_refused_by_later_dated_timeline_entry_leaves_state_unchanged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+
+    // Add a 5th incident state (Closed, order 5) and 3rd/4th alert states (Resolved/Closed).
+    let inc_closed = "e1e1e1e1-0005-4000-8000-000000000005";
+    let alert_resolved = "e2e2e2e2-0003-4000-8000-000000000003";
+    let alert_closed = "e2e2e2e2-0004-4000-8000-000000000004";
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES ($1::uuid, 1, $2::uuid, 'Closed', 'closed', '#111111', 5, false, false, true)"#,
+    )
+    .bind(inc_closed)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES
+             ($1::uuid, 1, $3::uuid, 'Resolved', '#00FF00', 3, false, false, true),
+             ($2::uuid, 1, $3::uuid, 'Closed', '#111111', 4, false, false, true)"#,
+    )
+    .bind(alert_resolved)
+    .bind(alert_closed)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let future = (Utc::now() + Duration::hours(20)).to_rfc3339();
+
+    // 1. Incident: Identified -> future Resolved -> PUT Closed must refuse AND keep Resolved.
+    let incident = create(
+        &service,
+        "Incident",
+        json!({ "title": "Future timeline incident", "incidentSeverityId": SEVERITY }),
+        &ada,
+    )
+    .await?;
+    create(
+        &service,
+        "IncidentStateTimeline",
+        json!({ "incidentId": incident, "incidentStateId": RESOLVED, "startsAt": future }),
+        &ada,
+    )
+    .await?;
+    assert_eq!(
+        column(&pool, "Incident", "currentIncidentStateId", &incident)
+            .await?
+            .as_deref(),
+        Some(RESOLVED)
+    );
+    let err = refusal(
+        update(
+            &service,
+            "Incident",
+            &incident,
+            json!({ "currentIncidentStateId": inc_closed }),
+            &ada,
+        )
+        .await,
+    );
+    assert!(
+        err.contains("cannot transition to Resolved state from Closed state"),
+        "unexpected refusal: {err}"
+    );
+    assert_eq!(
+        column(&pool, "Incident", "currentIncidentStateId", &incident)
+            .await?
+            .as_deref(),
+        Some(RESOLVED),
+        "refused update must leave currentIncidentStateId unchanged"
+    );
+    let inc_rows = timeline(
+        &pool,
+        "IncidentStateTimeline",
+        ("incidentId", "incidentStateId"),
+        &incident,
+    )
+    .await?;
+    assert_eq!(states(&inc_rows), [IDENTIFIED, RESOLVED]);
+
+    // 2. Alert: Identified -> future Resolved -> PUT Closed must refuse AND keep Resolved.
+    let alert = create(
+        &service,
+        "Alert",
+        json!({ "title": "Future timeline alert", "alertSeverityId": ALERT_SEVERITY }),
+        &ada,
+    )
+    .await?;
+    create(
+        &service,
+        "AlertStateTimeline",
+        json!({ "alertId": alert, "alertStateId": alert_resolved, "startsAt": future }),
+        &ada,
+    )
+    .await?;
+    assert_eq!(
+        column(&pool, "Alert", "currentAlertStateId", &alert)
+            .await?
+            .as_deref(),
+        Some(alert_resolved)
+    );
+    let err = refusal(
+        update(
+            &service,
+            "Alert",
+            &alert,
+            json!({ "currentAlertStateId": alert_closed }),
+            &ada,
+        )
+        .await,
+    );
+    assert!(
+        err.contains("cannot transition to Resolved state from Closed state"),
+        "unexpected refusal: {err}"
+    );
+    assert_eq!(
+        column(&pool, "Alert", "currentAlertStateId", &alert)
+            .await?
+            .as_deref(),
+        Some(alert_resolved),
+        "refused update must leave currentAlertStateId unchanged"
+    );
+    let alert_rows = timeline(
+        &pool,
+        "AlertStateTimeline",
+        ("alertId", "alertStateId"),
+        &alert,
+    )
+    .await?;
+    assert_eq!(states(&alert_rows), [ALERT_IDENTIFIED, alert_resolved]);
     Ok(())
 }

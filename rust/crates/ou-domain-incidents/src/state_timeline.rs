@@ -3,10 +3,10 @@
 //! (`NumberPrefixUtil`).
 
 use crate::state::{
-    holds_any_of, holds_any_permission, DomainError, PrivacyScope, StateDefinition,
-    StateTimelineRecordKind,
+    holds_any_of, DomainError, PrivacyScope, StateDefinition, StateTimelineRecordKind,
 };
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::rbac::RbacEngine;
+use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, UserType};
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -166,132 +166,57 @@ pub(crate) fn current_state_update_message(record: StateTimelineRecordKind) -> S
     format!("The {it}'s current state can't be changed on its timeline. To take it back, delete it: the {it} goes back to the state before. To move the {it} on, add a new state.")
 }
 
-/// The permissions that post a state change's private note, its public note, and
-/// write its root cause, for each record kind: the create lists of the note models
-/// (`IncidentInternalNote`, `AlertInternalNote`, `IncidentEpisodeInternalNote`,
-/// `AlertEpisodeInternalNote`, `IncidentPublicNote`, `ScheduledMaintenancePublicNote`)
-/// and the update list of the `rootCause` column of `Incident` and `Alert`. `None` where
-/// Node takes no such side effect: a scheduled maintenance posts no private note, only
-/// incidents and scheduled maintenance post a public note, and only incidents and alerts
-/// take a root cause.
-type SideEffectPermissions = (
-    Option<&'static [&'static str]>,
-    Option<&'static [&'static str]>,
-    Option<&'static [&'static str]>,
-);
+/// The models that store the side effects sent with a state change for `record_kind`:
+/// `(record_column, internal_note_table, public_note_table, root_cause_table)`.
+/// `None` where the kind takes no such side effect (alerts have no public notes; scheduled
+/// maintenance has no root cause).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateChangeSideEffectModels {
+    /// Foreign-key column on the note tables naming the parent record.
+    pub record_column: &'static str,
+    /// Internal / private note table.
+    pub internal_note_table: &'static str,
+    /// Public note table, if this record kind supports public notes.
+    pub public_note_table: Option<&'static str>,
+    /// Parent record table whose `rootCause` column is updated, if supported.
+    pub root_cause_table: Option<&'static str>,
+}
 
-const fn side_effect_permissions(record_kind: StateTimelineRecordKind) -> SideEffectPermissions {
-    const INCIDENT_ROOT_CAUSE: &[&str] = &[
-        "ProjectOwner",
-        "ProjectAdmin",
-        "ProjectMember",
-        "IncidentAdmin",
-        "IncidentMember",
-        "EditProjectIncident",
-    ];
+/// Returns the model tables that store each side effect of a state change for `record_kind`.
+pub const fn side_effect_models(
+    record_kind: StateTimelineRecordKind,
+) -> StateChangeSideEffectModels {
     match record_kind {
-        StateTimelineRecordKind::Incident => (
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "IncidentAdmin",
-                "IncidentMember",
-                "CreateIncidentInternalNote",
-            ]),
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "IncidentAdmin",
-                "IncidentMember",
-                "CreateIncidentPublicNote",
-            ]),
-            Some(INCIDENT_ROOT_CAUSE),
-        ),
-        StateTimelineRecordKind::Alert => (
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "AlertAdmin",
-                "AlertMember",
-                "CreateAlertInternalNote",
-            ]),
-            None,
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "AlertAdmin",
-                "AlertMember",
-                "EditAlert",
-            ]),
-        ),
-        StateTimelineRecordKind::IncidentEpisode => (
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "IncidentAdmin",
-                "IncidentMember",
-                "CreateIncidentEpisodeInternalNote",
-            ]),
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "IncidentAdmin",
-                "IncidentMember",
-                "CreateIncidentEpisodePublicNote",
-            ]),
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "IncidentAdmin",
-                "IncidentMember",
-                "EditIncidentEpisode",
-            ]),
-        ),
-        StateTimelineRecordKind::AlertEpisode => (
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "AlertAdmin",
-                "AlertMember",
-                "CreateAlertEpisodeInternalNote",
-            ]),
-            None,
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "AlertAdmin",
-                "AlertMember",
-                "EditAlertEpisode",
-            ]),
-        ),
-        StateTimelineRecordKind::ScheduledMaintenance => (
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "ScheduledMaintenanceAdmin",
-                "ScheduledMaintenanceMember",
-                "CreateScheduledMaintenanceInternalNote",
-            ]),
-            Some(&[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "ScheduledMaintenanceAdmin",
-                "ScheduledMaintenanceMember",
-                "CreateScheduledMaintenancePublicNote",
-            ]),
-            None,
-        ),
+        StateTimelineRecordKind::Incident => StateChangeSideEffectModels {
+            record_column: "incidentId",
+            internal_note_table: "IncidentInternalNote",
+            public_note_table: Some("IncidentPublicNote"),
+            root_cause_table: Some("Incident"),
+        },
+        StateTimelineRecordKind::Alert => StateChangeSideEffectModels {
+            record_column: "alertId",
+            internal_note_table: "AlertInternalNote",
+            public_note_table: None,
+            root_cause_table: Some("Alert"),
+        },
+        StateTimelineRecordKind::IncidentEpisode => StateChangeSideEffectModels {
+            record_column: "incidentEpisodeId",
+            internal_note_table: "IncidentEpisodeInternalNote",
+            public_note_table: Some("IncidentEpisodePublicNote"),
+            root_cause_table: Some("IncidentEpisode"),
+        },
+        StateTimelineRecordKind::AlertEpisode => StateChangeSideEffectModels {
+            record_column: "alertEpisodeId",
+            internal_note_table: "AlertEpisodeInternalNote",
+            public_note_table: None,
+            root_cause_table: Some("AlertEpisode"),
+        },
+        StateTimelineRecordKind::ScheduledMaintenance => StateChangeSideEffectModels {
+            record_column: "scheduledMaintenanceId",
+            internal_note_table: "ScheduledMaintenanceInternalNote",
+            public_note_table: Some("ScheduledMaintenancePublicNote"),
+            root_cause_table: None,
+        },
     }
 }
 
@@ -414,15 +339,10 @@ impl StateTransitionSideEffects {
     }
 }
 
-/// Refuses a state change whose note or root cause the caller may not write, before
-/// anything of the change is read or written (`StateChangeNote.assertCallerMayPost`,
-/// `StateChangePublicNote.assertCallerMayPost`, `StateChangeRootCause.assertCallerMayWrite`).
-/// Each is asked of the list its own model gives (`side_effect_permissions`); one the
-/// record kind does not take is not asked, as Node posts none.
-///
-/// Node asks the whole model permission check (`ModelPermission`) and words its refusal
-/// with the titles of the permissions that would allow it. That check is not ported:
-/// this asks `holds_any_permission` of the same list and says what was refused.
+/// Refuses a state change whose note or root cause the caller may not write according to the
+/// schema's own model permissions (including table-wide block permissions), without hand-copied
+/// permission lists (#21653). Hooks backed by PostgreSQL also enforce record-level label blocks,
+/// label scopes, and owned scopes before writing the timeline row.
 pub fn assert_side_effect_permissions(
     record_kind: StateTimelineRecordKind,
     project_id: &str,
@@ -432,29 +352,38 @@ pub fn assert_side_effect_permissions(
     if props.is_root || props.is_master_admin {
         return Ok(());
     }
-    let (private_note, public_note, root_cause) = side_effect_permissions(record_kind);
+    let models = side_effect_models(record_kind);
+    let held = RbacEngine::held_permissions_for(props, Some(project_id));
     let asked = [
         (
             side_effects.has_private_note(),
-            private_note,
+            Some(models.internal_note_table),
+            DatabaseRequestType::Create,
             "You do not have permission to add an internal note with this state change.",
         ),
         (
             side_effects.public_note.is_some(),
-            public_note,
+            models.public_note_table,
+            DatabaseRequestType::Create,
             "You do not have permission to add a public note with this state change.",
         ),
         (
             side_effects.written_root_cause.is_some(),
-            root_cause,
+            models.root_cause_table,
+            DatabaseRequestType::Update,
             "You do not have permission to update the root cause with this state change.",
         ),
     ];
-    for (is_asked, permissions, refusal) in asked {
-        if let Some(permissions) = permissions.filter(|_| is_asked) {
-            if !holds_any_permission(props, project_id, permissions) {
-                return Err(DomainError::NotAuthorized(refusal.to_string()));
-            }
+    for (is_asked, table_name, op, refusal) in asked {
+        let Some(table_name) = table_name.filter(|_| is_asked) else {
+            continue;
+        };
+        let Some(table) = find_table(table_name) else {
+            return Err(DomainError::NotAuthorized(refusal.to_string()));
+        };
+        let accepted = RbacEngine::table_permissions(table, op);
+        if held.find_table_wide_block(accepted).is_some() || !held.is_granted_any(accepted, None) {
+            return Err(DomainError::NotAuthorized(refusal.to_string()));
         }
     }
     Ok(())

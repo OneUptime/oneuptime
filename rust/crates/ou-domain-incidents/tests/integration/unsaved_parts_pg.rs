@@ -7,7 +7,10 @@ use crate::on_call_world::{
     PROJECT,
 };
 use chrono::{Duration, Utc};
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
+use ou_db_pg::{
+    find_table, CreateBy, DbError, InteractionProps, PermissionScope, PlanType,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
@@ -390,4 +393,154 @@ async fn what_followed(w: &OnCallWorld, incident: Uuid, alert: Uuid) -> TestResu
         feed,
         runs: runs.into_iter().map(|run| run.status).collect(),
     })
+}
+
+/// #21653 (2): a state change carrying a note or root cause whose permission is blocked for the
+/// record's label, granted only for other labels, or limited to owned records not owned by the
+/// caller must be refused whole BEFORE changing the record's state or adding a timeline row.
+#[tokio::test]
+async fn blocked_or_scoped_side_effects_refuse_state_change_whole() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let label_a = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Payments', 'payments', '#ff0000', NOW(), NOW())"#,
+    )
+    .bind(label_a)
+    .bind(PROJECT)
+    .execute(&w.0.pool)
+    .await?;
+
+    let props_with = |perms: Vec<UserPermission>| -> InteractionProps {
+        let mut p = InteractionProps::for_user(ADA.to_string(), Some(PROJECT.to_string()));
+        p.current_plan = Some(PlanType::Enterprise);
+        p.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![PROJECT.to_string()],
+            global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+        });
+        p.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                permissions: perms,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        p
+    };
+
+    let of = Record::Of(Kind::Incident);
+    let label_str = label_a.to_string();
+
+    // 1. Label-blocked EditProjectIncident / CreateIncidentInternalNote / CreateIncidentPublicNote
+    //    on an incident carrying label A -> refused whole.
+    let labelled = w.open(of).await?;
+    sqlx::query(r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#)
+        .bind(labelled)
+        .bind(label_a)
+        .execute(&w.0.pool)
+        .await?;
+
+    for (part, blocked_perm, refusal_phrase) in [
+        (
+            Part::RootCause,
+            "EditProjectIncident",
+            "update the root cause",
+        ),
+        (
+            Part::PrivateNote,
+            "CreateIncidentInternalNote",
+            "add an internal note",
+        ),
+        (
+            Part::PublicNote,
+            "CreateIncidentPublicNote",
+            "add a public note",
+        ),
+    ] {
+        let caller = props_with(vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("CreateIncidentStateTimeline"),
+            UserPermission::allow(blocked_perm),
+            UserPermission::block(blocked_perm).with_labels([label_str.as_str()]),
+        ]);
+        let answer = w.change_as(caller, of, labelled, &[part]).await?;
+        assert_eq!(
+            answer,
+            Some(DbError::NotAuthorized(format!(
+                "You do not have permission to {refusal_phrase} with this state change."
+            ))),
+            "label-blocked {blocked_perm}"
+        );
+        assert!(
+            !w.is_changed(of, labelled).await?,
+            "label-blocked {blocked_perm} must not change incident state"
+        );
+        assert!(w.kept(of, labelled, part).await?.is_empty());
+    }
+
+    // 2. Label-scoped EditProjectIncident / CreateIncidentInternalNote granted only for label A
+    //    on an incident WITHOUT label A -> refused whole.
+    let unlabelled = w.open(of).await?;
+    for (part, scoped_perm, refusal_phrase) in [
+        (
+            Part::RootCause,
+            "EditProjectIncident",
+            "update the root cause",
+        ),
+        (
+            Part::PrivateNote,
+            "CreateIncidentInternalNote",
+            "add an internal note",
+        ),
+    ] {
+        let caller = props_with(vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("CreateIncidentStateTimeline"),
+            UserPermission::allow(scoped_perm)
+                .with_labels([label_str.as_str()])
+                .with_scope(PermissionScope::Labels),
+        ]);
+        let answer = w.change_as(caller, of, unlabelled, &[part]).await?;
+        assert_eq!(
+            answer,
+            Some(DbError::NotAuthorized(format!(
+                "You do not have permission to {refusal_phrase} with this state change."
+            ))),
+            "label-scoped {scoped_perm}"
+        );
+        assert!(
+            !w.is_changed(of, unlabelled).await?,
+            "label-scoped {scoped_perm} must not change incident state"
+        );
+        assert!(w.kept(of, unlabelled, part).await?.is_empty());
+    }
+
+    // 3. Owned-scoped EditProjectIncident on an incident NOT owned by caller -> refused whole.
+    let owned_only = props_with(vec![
+        UserPermission::allow("ReadProjectIncident"),
+        UserPermission::allow("CreateIncidentStateTimeline"),
+        UserPermission::allow("EditProjectIncident").with_scope(PermissionScope::Owned),
+    ]);
+    let answer = w
+        .change_as(owned_only, of, unlabelled, &[Part::RootCause])
+        .await?;
+    assert_eq!(
+        answer,
+        Some(DbError::NotAuthorized(
+            "You do not have permission to update the root cause with this state change."
+                .to_string()
+        ))
+    );
+    assert!(!w.is_changed(of, unlabelled).await?);
+    assert!(w.kept(of, unlabelled, Part::RootCause).await?.is_empty());
+
+    let lines: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" IN ($1, $2)"#,
+    )
+    .bind(labelled)
+    .bind(unlabelled)
+    .fetch_one(&w.0.pool)
+    .await?;
+    assert_eq!(lines, 2, "no refused state change may add a timeline row");
+    Ok(())
 }

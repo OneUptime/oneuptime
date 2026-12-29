@@ -16,9 +16,10 @@
 //!   the timeline's hooks make when they move the record).
 
 use super::records::{place_in_turn, project_states_for_table, written_by_api_key};
-use super::{columns, id_of, object, read, refuse, table};
+use super::{columns, id_of, moment_of, object, read, refuse, table};
 use crate::state::{StateDefinition, StateTimelineRecordKind};
 use crate::state_timeline::{StateMoveState, StateMoveUtil};
+use chrono::Utc;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use serde_json::json;
@@ -163,6 +164,7 @@ impl StateWrittenByUpdate {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
             .await?;
+        let now = Utc::now();
         let mut states_of_project: HashMap<String, Vec<StateDefinition>> = HashMap::new();
         for row in &rows {
             let current = normalized(&id_of(row, state_column));
@@ -188,6 +190,46 @@ impl StateWrittenByUpdate {
                 StateMoveUtil::get_move_refusal(self.kind, Some(&from), &to, None, false)
             {
                 return refuse(refusal);
+            }
+            // Also check against the timeline's surrounding entries at `now`: if a later-dated
+            // entry exists (`startsAt > now`), `record_move` will insert before it and fail if
+            // `to` cannot precede that entry. Refuse before saving `current*StateId` (#21653).
+            let record_id = id_of(row, "_id");
+            if !record_id.is_empty() {
+                let query = object([
+                    (self.record_column, json!(record_id)),
+                    ("projectId", json!(project)),
+                ]);
+                let tl_select = [self.timeline_state_column, "startsAt", "createdAt"];
+                let mut lines = read(ctx, self.timeline_table, query, &tl_select, None).await?;
+                lines.sort_by_key(place_in_turn);
+                let place = lines
+                    .partition_point(|line| line.get("startsAt").and_then(moment_of) <= Some(now));
+                if let Some(after_line) = lines.get(place) {
+                    let before_state =
+                        place
+                            .checked_sub(1)
+                            .and_then(|idx| lines.get(idx))
+                            .map(|line| {
+                                StateMoveState::among(
+                                    states,
+                                    &normalized(&id_of(line, self.timeline_state_column)),
+                                )
+                            });
+                    let after_state = StateMoveState::among(
+                        states,
+                        &normalized(&id_of(after_line, self.timeline_state_column)),
+                    );
+                    if let Some(refusal) = StateMoveUtil::get_move_refusal(
+                        self.kind,
+                        before_state.as_ref(),
+                        &to,
+                        Some(&after_state),
+                        false,
+                    ) {
+                        return refuse(refusal);
+                    }
+                }
             }
         }
         Ok(())
