@@ -752,48 +752,55 @@ pub(super) async fn read_video_call_transcript_from_provider(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
-    let mut call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
+    let call = load_call_to_work_on(&state, &props, &project_id, &call_id_raw).await?;
     if let Some(transcripts) = state.call_transcripts() {
         return read_call_transcript_from_provider(&transcripts, &call, props.user_id.as_deref())
             .await;
     }
-    match state
-        .transcript_provider
-        .fetch_from_provider(&project_id, &call)
-        .await?
-    {
-        ProviderTranscriptResult::Unavailable { reason, message } => Ok(json_no_cache(&json!({
-            "added": false,
-            "reason": reason,
-            "message": message,
-        }))),
-        ProviderTranscriptResult::Found { text, format } => {
-            call.transcript = Some(text.clone());
-            call.transcript_source = Some("Provider".to_string());
-            read_call_transcript(
-                &state,
-                &project_id,
-                &mut call,
-                &text,
-                props.user_id.as_deref(),
-            )
-            .await;
-            state
-                .incidents_store
-                .upsert_video_call(call.clone())
-                .await?;
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(provider) = state.transcript_provider.as_ref() {
+        let mut call = call;
+        return match provider.fetch_from_provider(&project_id, &call).await? {
+            ProviderTranscriptResult::Unavailable { reason, message } => {
+                Ok(json_no_cache(&json!({
+                    "added": false,
+                    "reason": reason,
+                    "message": message,
+                })))
+            }
+            ProviderTranscriptResult::Found { text, format } => {
+                call.transcript = Some(text.clone());
+                call.transcript_source = Some("Provider".to_string());
+                read_call_transcript(
+                    &state,
+                    &project_id,
+                    &mut call,
+                    &text,
+                    props.user_id.as_deref(),
+                )
+                .await;
+                state
+                    .incidents_store
+                    .upsert_video_call(call.clone())
+                    .await?;
 
-            Ok(json_no_cache(&json!({
-                "added": true,
-                "transcriptSource": "Provider",
-                "transcriptInfo": {
-                    "format": format,
-                    "lineCount": text.lines().count(),
-                },
-                "callSummaryStatus": call.call_summary_status,
-            })))
-        }
+                Ok(json_no_cache(&json!({
+                    "added": true,
+                    "transcriptSource": "Provider",
+                    "transcriptInfo": {
+                        "format": format,
+                        "lineCount": text.lines().count(),
+                    },
+                    "callSummaryStatus": call.call_summary_status,
+                })))
+            }
+        };
     }
+    Ok(json_no_cache(&json!({
+        "added": false,
+        "reason": "NotSupported",
+        "message": "OneUptime cannot ask the provider for this call's transcript. Add the transcript yourself.",
+    })))
 }
 
 pub(super) async fn remove_video_call_transcript(

@@ -386,7 +386,6 @@ rust/crates/ou-domain-platform/src/pg_forms_security/security.rs
   pg_sync_security_case_evidence_files: DELETE SecurityCaseEvidence - only for a store without PostgreSQL, as tests use
   pg_sync_security_case_attached_events: DELETE SecurityCaseEvidence - only for a store without PostgreSQL, as tests use
   pg_sync_security_case_attached_events: INSERT SecurityCaseEvidence - only for a store without PostgreSQL, as tests use
-  pg_upsert_playbook_run: INSERT SecurityCase - only for a store without PostgreSQL, as tests use
 
 rust/crates/ou-domain-platform/src/pg_ops.rs
   pg_update_dashboard_master_password: UPDATE Dashboard - Node: DatabaseService.verifyHashedColumnValue, without hooks

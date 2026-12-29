@@ -46,6 +46,8 @@ use crate::postmortem::find_project_attachment;
 use crate::public_note_approvals::{NoteDecision, PublicNoteAsks, NOT_A_PERSON};
 use crate::record_access::{build_record_access, parse_record_id, RecordAccessKind};
 use crate::schedule_math::UserOverrideRecord;
+#[cfg(any(test, feature = "testing"))]
+use crate::state::ProviderTranscriptResult;
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
@@ -53,8 +55,7 @@ use crate::state::{
     CallSummaryStatus, DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
     IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
     OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StartCodeTaskRequest,
-    StateTimelineRecordKind,
+    RootCauseSuggestionStatus, StartCodeTaskRequest, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};

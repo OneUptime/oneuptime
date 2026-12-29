@@ -51,7 +51,7 @@ use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, NotificationDispatcher, OnCallStore,
-    OnCallTestPageEventsObserver, ReferenceTranscriptProvider, SystemClock,
+    OnCallTestPageEventsObserver, SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
@@ -315,14 +315,12 @@ pub(crate) fn build_state(
             .with_encryption_secret(secret.clone())
             .with_code_tasks(code_tasks),
     );
-    // Superseded immediately below by `state.set_call_transcripts(transcripts_of_calls)`.
-    let transcripts = Arc::new(ReferenceTranscriptProvider::default());
-    let state = IncidentsDomainState::new(
+    let state = IncidentsDomainState::for_server(
         parts.resolver(),
         Arc::new(PgIncidentsStore::new(pool)),
         oncall_store,
         ai_drafts,
-        transcripts,
+        transcripts_of_calls.clone(),
         Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
         secret,
         Arc::new(SystemClock),
@@ -351,7 +349,6 @@ pub(crate) fn build_state(
     state.set_server_products(server_products);
     // What a record's page offers is asked of the checks the app's own writes run.
     state.set_record_service(database.service());
-    state.set_call_transcripts(transcripts_of_calls.clone());
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(env),
         issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(env),

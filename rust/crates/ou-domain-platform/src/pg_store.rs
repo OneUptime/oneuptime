@@ -1265,6 +1265,7 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()> {
         self.pg_upsert_playbook_run(record).await
     }

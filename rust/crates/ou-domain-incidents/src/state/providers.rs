@@ -276,6 +276,8 @@ impl AiDraftProvider for UnconfiguredAiDraftProvider {
 }
 
 /// Outcome of reading a call transcript from an external provider (Zoom / Google Meet / Teams).
+/// Result of asking a meeting provider for a call's transcript, for tests.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderTranscriptResult {
     /// Transcript retrieved from provider.
@@ -294,7 +296,8 @@ pub enum ProviderTranscriptResult {
     },
 }
 
-/// Pluggable external video call transcript fetcher.
+/// Pluggable external video call transcript fetcher, for tests.
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 pub trait TranscriptProvider: Send + Sync + fmt::Debug {
     /// Attempts to fetch a transcript from the call's external provider.
@@ -306,6 +309,7 @@ pub trait TranscriptProvider: Send + Sync + fmt::Debug {
 }
 
 /// Reference in-memory transcript provider, for tests.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct ReferenceTranscriptProvider {
     transcripts: RwLock<HashMap<String, ProviderTranscriptResult>>,
@@ -321,6 +325,7 @@ impl ReferenceTranscriptProvider {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl TranscriptProvider for ReferenceTranscriptProvider {
     async fn fetch_from_provider(
