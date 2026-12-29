@@ -9,6 +9,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::project_defaults::most_telemetry_days;
+pub use ou_schema_ir::TELEMETRY_RETENTION_RESOURCE_TABLES;
 use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
 use ou_telemetry::retention_limits::RetentionMaximum;
@@ -270,28 +271,6 @@ impl ModelHooks for MonitorPaygHooks {
         Ok(OnUpdate::new(update_by))
     }
 }
-
-/// Resource tables carrying per-resource telemetry retention columns
-/// (`retainTelemetryDataForDays` / `telemetryRetentionConfig`).
-pub const TELEMETRY_RETENTION_RESOURCE_TABLES: &[&str] = &[
-    "CephCluster",
-    "CloudResource",
-    "DatabaseServer",
-    "DockerHost",
-    "DockerSwarmCluster",
-    "Host",
-    "IoTFleet",
-    "KubernetesCluster",
-    "OpenStackCloud",
-    "PodmanHost",
-    "ProxmoxCluster",
-    "RumApplication",
-    "ServerlessFunction",
-    "Service",
-    "StorageArray",
-    "VMwareVCenter",
-    "XcpNgPool",
-];
 
 pub(super) fn row_opt_str<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
     match row.get(key) {

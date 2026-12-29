@@ -753,7 +753,9 @@ impl RealtimeBus {
         Ok(rx)
     }
 
-    /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas.
+    /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas (tests only;
+    /// production servers consume [`Self::subscribe_cluster_events`] to handle resync notices).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn subscribe_cluster(&self) -> Result<mpsc::Receiver<ClusterMessage>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let mut events = self.subscribe_cluster_events().await?;
