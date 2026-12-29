@@ -148,7 +148,7 @@ Två fält löper över toppen av varje sida.
 | Var | Vad som finns där |
 | --- | --- |
 | Uppe till vänster | Projektväljaren: växla till ett annat av dina projekt, eller skapa ett nytt. |
-| Uppe till höger | **Sök** och **Fråga AI**, aviseringsklockan med [det som väntar på dig](#vad-klockan-räknar), **Hjälp**, och din bild, som öppnar menyn för ditt [konto](/docs/introduction/your-account). |
+| Uppe till höger | **Sök** och **Fråga AI**, **Har jour** medan du har jour, aviseringsklockan med [det som väntar på dig](#vad-klockan-räknar), **Hjälp**, och din bild, som öppnar menyn för ditt [konto](/docs/introduction/your-account). |
 | Under dem | **Hem** och **Produkter** till vänster, **Användarinställningar** till höger: hur OneUptime når dig i det här projektet. |
 
 **Hjälp** börjar med det som hjälper dig att lära dig: **Snabbstart**, **Så fungerar OneUptime**, **Ordlista** och den här dokumentationen (**Dokumentation**). Under dem finns listan **Kortkommandon** och support via e-post och på Slack. På en surfplatta eller i ett smalt fönster utelämnas **Fråga AI** för att spara plats: den finns bland åtgärderna i **Sök**. På en telefon flyttar **Sök** och **Hjälp** högst upp i menyknappens lista, **Hjälp** direkt under **Sök**; klockan och din bild finns kvar.
@@ -167,7 +167,7 @@ Klockan räknar de incidenter, larm och episoder som ingen har bekräftat än, i
 
 Tryck på klockan för att se vad som ligger bakom siffran: **Väntar på dig**, sedan **Väntar på andra**. Varje rad öppnar listan med exakt det den räknade, i alla dina projekt: **Aktiva incidenter**, **Aktiva larm** eller listan över deras episoder. Där ligger **Alla**, **Inte bekräftad**, **Väntar på dig** och **Väntar på andra** ett klick från varandra. Det som någon bekräftar lämnar klockan inom några sekunder, och ligger kvar på sin lista tills det är löst.
 
-Klockan har också jourpolicyerna du har jour i, dina väntande inbjudningar och, under **I det här projektet**, det som är öppet i produkterna du använder, som olösta undantag. Inget av detta ingår i den röda siffran.
+Klockan har också dina väntande inbjudningar och, under **I det här projektet**, det som är öppet i produkterna du använder, som olösta undantag. Inget av detta ingår i den röda siffran.
 
 ### Sidor och listor
 

@@ -96,7 +96,7 @@ Et projekts første politik kan gøre det allerede, når den oprettes: lad **Udl
 
 **Politikker** og **Tidsplaner** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** viser de chatværktøjer, projektet har forbundet, eller **Forbind et arbejdsområde**, når det ikke har nogen.
 
-Når du har vagt for en politik, viser klokken øverst til højre det. Klik på den for at åbne **Mine vagtpolitikker**: alle politikker, du har vagt for, i alle dine projekter, og om du er nævnt direkte, via et team eller via en vagtplan.
+Mens du har vagt for en politik, i et hvilket som helst af dine projekter, står der **På vagt** i topbjælken. På en telefon er det et grønt telefonrør. Klik på det for at åbne **Mine vagtpolitikker**: alle politikker, du har vagt for, i alle dine projekter, og om du er nævnt direkte, via et team eller via en vagtplan.
 
 ## Fejlfinding
 

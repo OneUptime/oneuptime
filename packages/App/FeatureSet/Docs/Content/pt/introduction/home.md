@@ -148,7 +148,7 @@ Duas barras atravessam o topo de cada página.
 | Onde | O que há |
 | --- | --- |
 | Canto superior esquerdo | O seletor de projetos: trocar para outro dos seus projetos, ou criar um novo. |
-| Canto superior direito | **Pesquisar** e **Pergunte à IA**, o sino de notificações com [o que aguarda você](#o-que-o-sino-conta), **Ajuda**, e sua foto, que abre o menu da sua [conta](/docs/introduction/your-account). |
+| Canto superior direito | **Pesquisar** e **Pergunte à IA**, **De plantão** enquanto você está de plantão, o sino de notificações com [o que aguarda você](#o-que-o-sino-conta), **Ajuda**, e sua foto, que abre o menu da sua [conta](/docs/introduction/your-account). |
 | Abaixo delas | **Início** e **Produtos** à esquerda, **Configurações do usuário** à direita: como o OneUptime contata você neste projeto. |
 
 **Ajuda** começa pelo que ajuda a aprender: **Início rápido**, **Como o OneUptime funciona**, **Glossário** e esta documentação (**Documentação**). Abaixo ficam a lista **Atalhos de teclado** e o suporte por e-mail e no Slack. Em um tablet ou em uma janela estreita, **Pergunte à IA** sai para ganhar espaço: ela está entre as ações de **Pesquisar**. Em um celular, **Pesquisar** e **Ajuda** passam para o topo da lista do botão de menu, **Ajuda** logo abaixo de **Pesquisar**; o sino e sua foto ficam.
@@ -167,7 +167,7 @@ O sino conta os incidentes, alertas e episódios que ninguém confirmou ainda, e
 
 Clique no sino para ver o que há por trás do número: **Aguardando você**, depois **Aguardando outras pessoas**. Cada linha abre a lista de exatamente o que ela contou, em todos os seus projetos: **Incidentes ativos**, **Alertas ativos** ou a lista dos episódios deles. Lá, **Todos**, **Não confirmado**, **Aguardando você** e **Aguardando outras pessoas** estão a um clique um do outro. O que alguém confirma sai do sino em segundos, e continua na lista até ser resolvido.
 
-O sino também traz as políticas de plantão em que você está de turno, seus convites pendentes e, em **Neste projeto**, o que está em aberto nos produtos que você usa, como exceções não resolvidas. Nada disso entra no número vermelho.
+O sino também traz seus convites pendentes e, em **Neste projeto**, o que está em aberto nos produtos que você usa, como exceções não resolvidas. Nada disso entra no número vermelho.
 
 ### Páginas e listas
 

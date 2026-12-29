@@ -148,7 +148,7 @@ Deux barres traversent le haut de chaque page.
 | Où | Ce qu'il y a |
 | --- | --- |
 | En haut à gauche | Le sélecteur de projet : passer à un autre de vos projets, ou en créer un nouveau. |
-| En haut à droite | **Rechercher** et **Demander à l'IA**, la cloche de notifications avec [ce qui vous attend](#ce-que-compte-la-cloche), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
+| En haut à droite | **Rechercher** et **Demander à l'IA**, **D'astreinte** tant que vous êtes d'astreinte, la cloche de notifications avec [ce qui vous attend](#ce-que-compte-la-cloche), **Aide**, et votre photo, qui ouvre le menu de votre [compte](/docs/introduction/your-account). |
 | En dessous | **Accueil** et **Produits** à gauche, **Paramètres utilisateur** à droite : comment OneUptime vous joint dans ce projet. |
 
 **Aide** commence par ce qui aide à apprendre : **Démarrage rapide**, **Comment fonctionne OneUptime**, **Glossaire** et cette documentation (**Documentation**). En dessous viennent la liste **Raccourcis clavier** et le support par e-mail et sur Slack. Sur une tablette ou dans une fenêtre étroite, **Demander à l'IA** disparaît pour gagner de la place : vous le trouvez parmi les actions de **Rechercher**. Sur un téléphone, **Rechercher** et **Aide** passent tout en haut de la liste du bouton de menu, **Aide** juste sous **Rechercher** ; la cloche et votre photo restent.
@@ -167,7 +167,7 @@ La cloche compte les incidents, les alertes et les épisodes que personne n'a en
 
 Cliquez sur la cloche pour voir ce qu'il y a derrière le nombre : **En attente de votre part**, puis **En attente d'autres personnes**. Chaque ligne ouvre la liste de ce qu'elle a compté, exactement, dans tous vos projets : **Incidents actifs**, **Alertes actives** ou la liste de leurs épisodes. Là, **Tous**, **Non pris en compte**, **En attente de votre part** et **En attente d'autres personnes** sont à un clic l'un de l'autre. Ce que quelqu'un prend en compte quitte la cloche en quelques secondes, et reste sur sa liste jusqu'à sa résolution.
 
-La cloche contient aussi les politiques d'astreinte dont vous êtes de garde, vos invitations en attente et, sous **Dans ce projet**, ce qui reste ouvert dans les produits que vous utilisez, comme les exceptions non résolues. Rien de cela n'est dans le nombre rouge.
+La cloche contient aussi vos invitations en attente et, sous **Dans ce projet**, ce qui reste ouvert dans les produits que vous utilisez, comme les exceptions non résolues. Rien de cela n'est dans le nombre rouge.
 
 ### Pages et listes
 

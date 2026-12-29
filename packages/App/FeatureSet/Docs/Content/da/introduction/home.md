@@ -148,7 +148,7 @@ To bjælker løber hen over toppen af hver side.
 | Hvor | Hvad der er |
 | --- | --- |
 | Øverst til venstre | Projektvælgeren: skift til et andet af dine projekter, eller opret et nyt. |
-| Øverst til højre | **Søg** og **Spørg AI**, notifikationsklokken med [det, der venter på dig](#hvad-klokken-tæller), **Hjælp**, og dit billede, som åbner menuen for din [konto](/docs/introduction/your-account). |
+| Øverst til højre | **Søg** og **Spørg AI**, **På vagt**, mens du har vagt, notifikationsklokken med [det, der venter på dig](#hvad-klokken-tæller), **Hjælp**, og dit billede, som åbner menuen for din [konto](/docs/introduction/your-account). |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brugerindstillinger** til højre: hvordan OneUptime kontakter dig i dette projekt. |
 
 **Hjælp** starter med det, der hjælper dig med at lære: **Hurtigstart**, **Sådan virker OneUptime**, **Ordliste** og denne dokumentation (**Dokumentation**). Under dem ligger listen **Tastaturgenveje** og support via e-mail og på Slack. På en tablet eller i et smalt vindue er **Spørg AI** udeladt for at spare plads: den findes blandt handlingerne i **Søg**. På en telefon flytter **Søg** og **Hjælp** øverst i menuknappens liste, **Hjælp** lige under **Søg**; klokken og dit billede bliver.
@@ -167,7 +167,7 @@ Klokken tæller de hændelser, advarsler og episoder, som ingen har bekræftet e
 
 Tryk på klokken for at se, hvad der ligger bag tallet: **Venter på dig**, derefter **Venter på andre**. Hver linje åbner listen over præcis det, den talte, på tværs af dine projekter: **Aktive hændelser**, **Aktive advarsler** eller listen over deres episoder. Der er **Alle**, **Ikke bekræftet**, **Venter på dig** og **Venter på andre** ét klik fra hinanden. Det, nogen bekræfter, forlader klokken inden for sekunder og bliver på sin liste, til det er løst.
 
-Klokken har også de vagtpolitikker, du har vagt i, dine ventende invitationer og, under **I dette projekt**, det, der står åbent i de produkter, du bruger, som uløste undtagelser. Intet af det er med i det røde tal.
+Klokken har også dine ventende invitationer og, under **I dette projekt**, det, der står åbent i de produkter, du bruger, som uløste undtagelser. Intet af det er med i det røde tal.
 
 ### Sider og lister
 

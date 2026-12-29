@@ -148,7 +148,7 @@ To linjer går over toppen av hver side.
 | Hvor | Hva som er der |
 | --- | --- |
 | Øverst til venstre | Prosjektvelgeren: bytt til et annet av prosjektene dine, eller opprett et nytt. |
-| Øverst til høyre | **Søk** og **Spør AI**, varselklokken med [det som venter på deg](#hva-varselklokken-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
+| Øverst til høyre | **Søk** og **Spør AI**, **På vakt** mens du har vakt, varselklokken med [det som venter på deg](#hva-varselklokken-teller), **Hjelp**, og bildet ditt, som åpner menyen for [kontoen](/docs/introduction/your-account) din. |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brukerinnstillinger** til høyre: hvordan OneUptime når deg i dette prosjektet. |
 
 **Hjelp** starter med det som hjelper deg å lære: **Hurtigstart**, **Slik fungerer OneUptime**, **Ordliste** og denne dokumentasjonen (**Dokumentasjon**). Under dem ligger listen **Hurtigtaster** og støtte på e-post og på Slack. På et nettbrett eller i et smalt vindu er **Spør AI** utelatt for å spare plass: den finnes blant handlingene i **Søk**. På en telefon flytter **Søk** og **Hjelp** øverst i listen til menyknappen, **Hjelp** rett under **Søk**; klokken og bildet ditt blir værende.
@@ -167,7 +167,7 @@ Varselklokken teller hendelsene, varslene og episodene som ingen har bekreftet e
 
 Trykk på klokken for å se hva som ligger bak tallet: **Venter på deg**, deretter **Venter på andre**. Hver linje åpner listen over nøyaktig det den telte, på tvers av prosjektene dine: **Aktive hendelser**, **Aktive varsler** eller listen over episodene deres. Der er **Alle**, **Ikke bekreftet**, **Venter på deg** og **Venter på andre** ett klikk fra hverandre. Det noen bekrefter, forlater klokken i løpet av sekunder og blir på listen sin til det er løst.
 
-Klokken har også vaktpolicyene du har vakt i, de ventende invitasjonene dine og, under **I dette prosjektet**, det som står åpent i produktene du bruker, som uløste unntak. Ingenting av dette er med i det røde tallet.
+Klokken har også de ventende invitasjonene dine og, under **I dette prosjektet**, det som står åpent i produktene du bruker, som uløste unntak. Ingenting av dette er med i det røde tallet.
 
 ### Sider og lister
 
