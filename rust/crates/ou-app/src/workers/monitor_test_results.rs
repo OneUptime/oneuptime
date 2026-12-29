@@ -560,9 +560,18 @@ mod tests {
             assert_eq!(world.cache.get(&runs).await?.as_deref(), Some("1"));
 
             // A change has as many steps as a new one may have, and no more.
+            let empty_step = json!({
+                "_type": "MonitorStep",
+                "value": {
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] },
+                    },
+                },
+            });
             let steps = |count: usize| {
                 json!({"monitorSteps": {"_type": "MonitorSteps", "value": {
-                    "monitorStepsInstanceArray": vec![json!({}); count],
+                    "monitorStepsInstanceArray": vec![empty_step.clone(); count],
                 }}})
             };
             assert_eq!(world.change_test_as(props, test, steps(100)).await?, 1);

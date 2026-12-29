@@ -307,10 +307,11 @@ async fn an_update_is_checked_with_the_half_and_the_switch_the_domain_has() -> T
         let at = ou_frontend_host::acme::uploaded_certificate_expiry(&pair.certificate_pem);
         Ok(json!(at.ok_or("no end")?.to_rfc3339()))
     };
-    let certificate = |pair: &CertificatePairPem| json!(pair.certificate_pem.trim());
-    let key = json!(first.private_key_pem.trim());
+    let certificate = |pair: &CertificatePairPem| json!(pair.certificate_pem);
+    let key = json!(first.private_key_pem);
     for kind in &kinds {
-        // Kept without the blank lines and spaces a paste picks up, and with when it ends.
+        // Kept in canonical RFC 7468 PEM without the blank lines and spaces a paste picks up, and
+        // with when it ends.
         let pasted = json!({
             "isCustomCertificate": true,
             "customCertificate": format!("\n\n  {}\n", first.certificate_pem),

@@ -1610,10 +1610,18 @@ async fn pre17_access_billing_and_analytics_refusal_conflict_and_retry_paths() -
         None,
     );
     refuse_table_op(pool, "Project", "UPDATE", "P0001").await?;
-    runner_billing
+    let cutoff_err = runner_billing
         .run_domain_migration("NotifyOwnersOfStoppedApiKeysAndScim")
-        .await?;
+        .await;
     allow_table_op(pool, "Project", "UPDATE").await?;
+    assert!(
+        cutoff_err.as_ref().is_err_and(|err| {
+            let msg = err.to_string();
+            msg.contains("NotifyOwnersOfStoppedApiKeysAndScim")
+                && msg.contains(&proj_free_key_only.to_string())
+        }),
+        "expected Project UPDATE refusal to propagate from NotifyOwnersOfStoppedApiKeysAndScim, got {cutoff_err:?}"
+    );
     runner_billing
         .run_domain_migration("NotifyOwnersOfStoppedApiKeysAndScim")
         .await?;
