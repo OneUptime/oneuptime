@@ -268,7 +268,8 @@ export const getCreatedByFilter: <
   model: TBaseModel;
   // The list's own.
   filters: Array<Filter<TBaseModel>>;
-  query: unknown;
+  // Its page lists what someone created, by a query of its own.
+  isAboutACreator: boolean;
   hasProject: boolean;
   isMasterAdmin: boolean;
   // How the project's people are read (RecordCreatorsAPI).
@@ -278,7 +279,7 @@ export const getCreatedByFilter: <
 >(data: {
   model: TBaseModel;
   filters: Array<Filter<TBaseModel>>;
-  query: unknown;
+  isAboutACreator: boolean;
   hasProject: boolean;
   isMasterAdmin: boolean;
   peopleAPI: typeof ModelAPI;
@@ -287,7 +288,7 @@ export const getCreatedByFilter: <
     data.filters.length === 0 ||
     !data.hasProject ||
     !isCreatorKept(data.model, data.isMasterAdmin) ||
-    namesCreator(data.query) ||
+    data.isAboutACreator ||
     data.filters.some((filter: Filter<TBaseModel>): boolean => {
       return namesCreator(filter.field);
     })

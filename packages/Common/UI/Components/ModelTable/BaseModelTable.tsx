@@ -231,7 +231,11 @@ import useCustomFieldColumns, {
 import ColumnsReadOnDemand, {
   getShownColumnsReadOnDemand,
 } from "./ColumnsReadOnDemand";
-import { CREATED_BY_FILTER_KEY, withCreatedByQuery } from "./CreatedByFilter";
+import {
+  CREATED_BY_FILTER_KEY,
+  namesCreator,
+  withCreatedByQuery,
+} from "./CreatedByFilter";
 import {
   getCreatedByFilter,
   getRecordCreatorColumns,
@@ -2126,6 +2130,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }).toModelAPI();
   }, []);
 
+  // Whether the page lists what someone created, by its own query.
+  const isAboutACreator: boolean = namesCreator(props.query);
+
   /*
    * The filters the list offers: its page's, then Created By. The page's
    * project is the address's: a list of the Admin Dashboard, or across
@@ -2137,7 +2144,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ? getCreatedByFilter<TBaseModel>({
             model: model,
             filters: props.filters,
-            query: props.query,
+            isAboutACreator: isAboutACreator,
             hasProject: Boolean(TabProject.getProjectIdFromUrl()),
             isMasterAdmin: User.isMasterAdmin(),
             peopleAPI: recordCreatorsAPI,
@@ -2147,7 +2154,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     return createdByFilter
       ? [...props.filters, createdByFilter]
       : props.filters;
-  }, [props.filters, props.disableRecordCreator, isCreatorReadable]);
+  }, [
+    props.filters,
+    props.disableRecordCreator,
+    isCreatorReadable,
+    isAboutACreator,
+  ]);
 
   const declaredColumns: Columns<TBaseModel> = useMemo(() => {
     if (

@@ -289,6 +289,24 @@ describe("the query a list is read with", () => {
     });
   });
 
+  test("a page's own list of what someone created stays theirs, whatever a saved view holds", () => {
+    const pageQuery: Query = {
+      filterGroups: new FilterGroups({
+        groups: [{ createdByUserId: new Includes([ADA]) }],
+      }),
+    };
+    const query: Query = withCreatedByQuery<Query>({
+      ...pageQuery,
+      [CREATED_BY_FILTER_KEY]: [GRACE],
+    });
+
+    expect(
+      ROWS.filter((row: Row): boolean => {
+        return matches(row, query) && !matches(row, pageQuery);
+      }),
+    ).toEqual([]);
+  });
+
   test("survives the way to the server and back", () => {
     for (const pick of PICKS) {
       const query: Query = withCreatedByQuery<Query>({

@@ -171,7 +171,8 @@ const withFilterGroups: (
     groups: existing.groups.flatMap(
       (group: FilterGroup): Array<FilterGroup> => {
         return creators.map((creator: FilterGroup): FilterGroup => {
-          return { ...group, ...creator };
+          // A creator the page's own group names is a bound of its list.
+          return { ...creator, ...group };
         });
       },
     ),
