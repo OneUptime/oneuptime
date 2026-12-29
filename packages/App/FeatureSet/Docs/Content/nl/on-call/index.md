@@ -109,7 +109,7 @@ Open **Bereikbaarheid → Gereedheid** en klik op **Dekking** in de rij van die 
 :::
 
 :::details Iemand op vakantie wordt nog steeds opgeroepen
-Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving onder **Bereikbaarheid → Schema's → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving op de pagina **Overschrijvingen** van een schema geldt alleen voor dat schema; een onder **Bereikbaarheid → Schema's → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 :::
 
 ## Volgende stappen

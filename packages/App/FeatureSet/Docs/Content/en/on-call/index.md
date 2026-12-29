@@ -109,7 +109,7 @@ Open **On-Call → Readiness** and click **Coverage** on their row. It shows the
 :::
 
 :::details A person on holiday is still being paged
-Add a user override with them under **Who is away?**. One under **On-Call → Schedules → User Overrides** covers every policy; one on a policy's own **User Overrides** page covers that policy only. See [User Overrides](/docs/on-call/user-overrides).
+Add a user override with them under **Who is away?**. One on a schedule's **Overrides** page covers that schedule only; one under **On-Call → Schedules → User Overrides** covers every policy; one on a policy's own **User Overrides** page covers that policy only. See [User Overrides](/docs/on-call/user-overrides).
 :::
 
 ## Next steps

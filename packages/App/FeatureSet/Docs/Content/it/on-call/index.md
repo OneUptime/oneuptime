@@ -109,7 +109,7 @@ Aprite **Reperibilità → Prontezza** e fate clic su **Copertura** nella sua ri
 :::
 
 :::details Una persona in ferie viene ancora avvisata
-Aggiungete una sostituzione utente con lei in **Chi è assente?**. Una sostituzione in **Reperibilità → Pianificazioni → Sostituzioni utente** copre tutte le policy; una sulla pagina **Sostituzioni utente** di una policy copre solo quella policy. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
+Aggiungete una sostituzione utente con lei in **Chi è assente?**. Una sostituzione sulla pagina **Sostituzioni** di una pianificazione copre solo quella pianificazione; una in **Reperibilità → Pianificazioni → Sostituzioni utente** copre tutte le policy; una sulla pagina **Sostituzioni utente** di una policy copre solo quella policy. Vedi [Sostituzioni utente](/docs/on-call/user-overrides).
 :::
 
 ## Passi successivi
