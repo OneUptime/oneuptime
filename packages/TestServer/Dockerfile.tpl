@@ -3,8 +3,10 @@
 # OneUptime-test-server-api Dockerfile
 #
 
-# Pull base image nodejs image.
-FROM public.ecr.aws/docker/library/node:26-alpine3.24
+# build: Node.js's own image, which has npm. `npm run dev` runs in it in
+# development; in production it type-checks the test server and bundles it,
+# and nothing else of it ships.
+FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS build
 RUN mkdir /tmp/npm &&  chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm && npm config set cache /tmp/npm --global
 
 RUN npm config set fetch-retries 5
@@ -24,21 +26,7 @@ COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js
 RUN node /tmp/UpdateNpmCli.js && rm /tmp/UpdateNpmCli.js
 
 
-# Per-build args (GIT_SHA / APP_VERSION / IS_ENTERPRISE_EDITION) are declared at
-# the bottom so the npm ci / compile layers stay cacheable across commits and
-# across the community + enterprise build passes.
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-
-LABEL org.opencontainers.image.title="OneUptime Test Server"
-LABEL org.opencontainers.image.description="OneUptime synthetic test server used by probes and end-to-end test suites."
-LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
-LABEL org.opencontainers.image.url="https://oneuptime.com"
-LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.vendor="OneUptime"
-LABEL org.opencontainers.image.licenses="Apache-2.0"
-
-
-
 
 # Upgrade OS packages, then install runtime tools + build toolchain.
 # `apk upgrade` pulls in Alpine security fixes published since the base image
@@ -62,16 +50,6 @@ RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
 # Common without its tests, which no image runs (see packages/Probe/Dockerfile.tpl).
 COPY --exclude=Tests ./packages/Common /usr/src/Common
 
-
-
-
-
-
-
-
-
-
-
 ENV PRODUCTION=true
 
 WORKDIR /usr/src/app
@@ -92,13 +70,45 @@ EXPOSE 3800
 #Run the app
 CMD [ "npm", "run", "dev" ]
 {{ else }}
-# Copy app source. --chown sets node (UID 1000) ownership at copy time so we
-# avoid a slow recursive `chown -R` over node_modules; deps stay root-owned and
-# world-readable.
-COPY --chown=1000:1000 ./packages/TestServer /usr/src/app
-# Type-check app source
-RUN npm run compile
-USER node
+COPY ./packages/TestServer /usr/src/app
+# Type-check app source, then bundle it with what it imports of Common into one
+# file, so the image needs no packages.
+RUN npm run compile \
+    && /usr/src/Common/node_modules/.bin/esbuild Index.ts --bundle --platform=node --target=node26 --sourcemap --outfile=build/Index.js
+
+# The image that ships: Alpine, the node binary and the test server's one file.
+# It is not built from Node.js's own image, so it never had npm, npx or the
+# packages npm brings, whose advisories scanners reported: the test server
+# starts none of them (#22070).
+FROM public.ecr.aws/docker/library/alpine:3.24
+
+LABEL org.opencontainers.image.title="OneUptime Test Server"
+LABEL org.opencontainers.image.description="OneUptime synthetic test server used by probes and end-to-end test suites."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+# Upgrade OS packages (Alpine security fixes published since the base image was
+# built) and install the libraries the node binary is linked with.
+RUN apk upgrade --no-cache && apk add --no-cache libatomic libstdc++
+
+ENV PRODUCTION=true
+
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+
+WORKDIR /usr/src/app
+COPY --from=build /usr/src/app/build/Index.js /usr/src/app/build/Index.js.map /usr/src/app/
+
+# Expose ports.
+#   - 3800: OneUptime-test-server-api
+EXPOSE 3800
+
+# The user Node.js's own image calls node, by number, so that Kubernetes can
+# tell that it is not root.
+USER 1000:1000
+
 # Per-build metadata last so the community + enterprise passes share every heavy
 # cached layer above — only this final metadata layer differs between them.
 ARG GIT_SHA
@@ -109,10 +119,6 @@ ENV APP_VERSION=${APP_VERSION}
 ENV IS_ENTERPRISE_EDITION=${IS_ENTERPRISE_EDITION}
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
-# Run the app: package.json's start script, through sh instead of npm, so node
-# is the container's only Node.js process, with a heap the script sizes to the
-# container's memory limit, running the JavaScript compiled above. See
-# App/Dockerfile.tpl for all three.
-CMD [ "node", "-r", "ts-node/register/transpile-only", "Index.ts" ]
-{{ end }}
 
+CMD [ "node", "--enable-source-maps", "Index.js" ]
+{{ end }}
