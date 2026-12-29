@@ -43,6 +43,10 @@ tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The server's allocator (`src/memory.rs`).
+tikv-jemallocator = { version = "0.7", features = ["background_threads"] }
+
 [dev-dependencies]
 async-trait.workspace = true
 futures.workspace = true

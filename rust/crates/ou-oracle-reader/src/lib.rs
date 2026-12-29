@@ -26,6 +26,7 @@ pub use settings::OracleSettings;
 
 use channel::{Answer, Ask};
 use ou_database_agent::rows::{Cell, Row};
+use ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
 use serde::{Deserialize, Serialize};
 use session::Session;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -87,6 +88,7 @@ impl OracleReader {
         let mut process = command
             .env_clear()
             .envs(passed_on)
+            .envs([HANDS_MEMORY_BACK_AT_ONCE])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

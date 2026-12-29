@@ -16,6 +16,7 @@ mod tests;
 
 use ou_db_pg::DbError;
 use ou_markdown::{to_carried_logo, CarriedLogo};
+use ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
 use parking_lot::Mutex;
 use std::error::Error;
 use std::ffi::OsString;
@@ -158,6 +159,7 @@ impl LogoPainter {
             .args(&self.arguments)
             .args(sides.map(|side| side.to_string()))
             .env_clear()
+            .envs([HANDS_MEMORY_BACK_AT_ONCE])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
