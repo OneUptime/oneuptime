@@ -236,7 +236,8 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
         className="flex min-w-0 items-start gap-1.5"
       >
         <Icon icon={IconProp.Filter} className="mt-0.5 h-4 w-4 flex-none" />
-        <span className="min-w-0">
+        {/* The note stands on its words' line, as what follows it does, not on its icon. */}
+        <span className="min-w-0 self-baseline">
           {translator.translateText(OWNERS_SCOPE_NOTE)}
         </span>
       </span>
