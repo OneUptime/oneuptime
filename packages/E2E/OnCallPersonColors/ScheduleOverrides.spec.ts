@@ -237,7 +237,8 @@ const ROTATION_COVERS: Array<string> = fs
 
 /*
  * Who covers somebody who is skipped is said in words alone, with no address
- * under them: they go on to a second line, and are never cut short.
+ * under them: they go on to as many lines as they need, and are never cut
+ * off, by an ellipsis or by the edge of their cell.
  */
 async function expectRotationCoversIsWhole(page: Page): Promise<void> {
   const cut: Array<string> = await page
@@ -246,16 +247,29 @@ async function expectRotationCoversIsWhole(page: Page): Promise<void> {
       (person: HTMLElement, inEveryLanguage: Array<string>): Array<string> => {
         const words: HTMLElement = person.lastElementChild as HTMLElement;
         const written: string = words.textContent || "";
-        const lineHeight: number = parseFloat(
-          window.getComputedStyle(words).lineHeight,
-        );
+
+        // The nearest box that hides what runs past it: the cell's, or the page.
+        let edge: HTMLElement = person;
+
+        while (
+          edge.parentElement &&
+          window.getComputedStyle(edge).overflowX === "visible"
+        ) {
+          edge = edge.parentElement;
+        }
 
         const isCut: (text: string) => boolean = (text: string): boolean => {
           words.textContent = text;
 
+          const range: Range = document.createRange();
+          range.selectNodeContents(words);
+          const drawn: DOMRect = range.getBoundingClientRect();
+          const room: DOMRect = edge.getBoundingClientRect();
+
           return (
-            words.scrollWidth > words.clientWidth + 1 ||
-            words.clientHeight > 2 * lineHeight + 1
+            drawn.left < room.left - 1 ||
+            drawn.right > room.right + 1 ||
+            words.scrollWidth > words.clientWidth + 1
           );
         };
         const cutShort: Array<string> = inEveryLanguage.filter(isCut);
