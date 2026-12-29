@@ -361,6 +361,8 @@ async function screenshot(
   await page.screenshot({
     path: path.join(SCREENSHOTS, `${name}-synthetic.png`),
     fullPage: !options.isDialog,
+    // A menu or a dialog that is still fading in is drawn as it settles.
+    animations: "disabled",
   });
 }
 
@@ -369,7 +371,7 @@ async function screenshot(
  * healthy, connected or fail), once it has read the Overview: its state,
  * why it could not, or - with no database - the product's explanation. On a busy
  * project, once it has read who owns what too, so the page is measured as
- * it settles.
+ * it settles - with every issue dismissed there is nothing to own.
  */
 async function openDataObservability(page: Page, query: string): Promise<void> {
   await page.goto(`${DATA_OBSERVABILITY}?${query}`);
@@ -382,7 +384,7 @@ async function openDataObservability(page: Page, query: string): Promise<void> {
       .or(page.getByTestId("refresh-button"))
       .or(showcase(page)),
   ).toBeVisible();
-  if (query.includes("data=busy")) {
+  if (query.includes("data=busy") && !query.includes("dismissed=all")) {
     await expect(page.getByTestId(ATTENTION_OWNERS).first()).toBeVisible();
   }
   // Every box is measured in the font it is drawn in.
@@ -2431,7 +2433,7 @@ test("the ticked issues are dismissed together, and restored the same way", asyn
   // Whose account is gone.
   await expect(
     attentionItem(page, "Table Late").getByTestId(ATTENTION_DISMISSED_BY),
-  ).toHaveText("Dismissed 1 day ago");
+  ).toHaveText("Dismissed a day ago");
   await screenshot(page, "data-observability-issues-dismissed-1440");
 
   await page.getByTestId("data-observability-issues-select-page").check();
