@@ -101,7 +101,7 @@ async fn recover_waiting_workflows_and_video_call_executor_error_paths() -> Test
         &dead_svc,
         &env,
         ai_service,
-        Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+        Arc::new(ou_db_pg::NoopWorkspaceMessaging),
     );
     let vc = VideoCallJobExecutor {
         pool: dead_pool,

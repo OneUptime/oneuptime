@@ -824,7 +824,7 @@ mod tests {
             &dummy_svc,
             &env,
             ai_service,
-            Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+            Arc::new(ou_db_pg::NoopWorkspaceMessaging),
         );
         let vc_exec = VideoCallJobExecutor {
             pool: pool.clone(),

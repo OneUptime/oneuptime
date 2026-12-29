@@ -27,7 +27,7 @@ use chrono::Utc;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, PgHookRegistry, PgService, PgServiceConfig,
     RbacEngine, SqlxPgExecutor,
@@ -299,10 +299,10 @@ pub(super) async fn security_case_declare_incident(
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
         let env = EnvSource::from_process_env().unwrap_or_default();
-        let messaging: Arc<dyn WorkspaceMessaging> = state
-            .workspace_messaging
-            .clone()
-            .unwrap_or_else(|| Arc::new(NotPortedWorkspaceMessaging));
+        let messaging: Arc<dyn WorkspaceMessaging> =
+            state.workspace_messaging.clone().ok_or_else(|| {
+                PlatformError::Internal("Workspace messaging is not configured.".to_string())
+            })?;
         let declared = declare_incident_for_case(&DeclareIncidentForCase {
             pool,
             service: service.as_ref(),

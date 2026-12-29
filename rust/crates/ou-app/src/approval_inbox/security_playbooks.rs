@@ -458,9 +458,7 @@ impl ApprovalSource for SecurityPlaybookApprovals {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use ou_db_pg::{
-        InteractionProps, NotPortedWorkspaceMessaging, PgServiceConfig, SqlxPgExecutor,
-    };
+    use ou_db_pg::{InteractionProps, NoopWorkspaceMessaging, PgServiceConfig, SqlxPgExecutor};
     use ou_wire::ExceptionCode;
     use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
@@ -478,7 +476,7 @@ mod tests {
         let adapter = SecurityPlaybookApprovals::new(
             pool,
             Arc::clone(&service),
-            Arc::new(NotPortedWorkspaceMessaging),
+            Arc::new(NoopWorkspaceMessaging),
         );
         assert!(format!("{adapter:?}").contains("SecurityPlaybookApprovals"));
         assert_eq!(adapter.engine(), UnifiedApprovalEngine::SecurityPlaybook);

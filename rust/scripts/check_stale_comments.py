@@ -6,7 +6,7 @@ Modes:
 
 Fails if:
   1. Production Rust code or comments contain stale `not ported yet` / `this port cannot judge`
-     claims (outside the temporary allowlist).
+     claims.
   2. Production Rust comments add new references to removed Node-era file paths
      (`packages/...`, `ee/...`, `agents/...`, `Scripts/...`) without tagging them with
      release `18.7.6` or commit `9d77202ce4e`, above the shrinking per-file baseline in
@@ -20,19 +20,12 @@ import pathlib
 import re
 import sys
 import tempfile
-from typing import Dict, FrozenSet, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 # Stale porting claims that must not reappear in production Rust code or comments (#21828).
 STALE_NOT_PORTED_RE = re.compile(
     r"\b(?:not ported yet|not ported to rust yet|not served by this server yet|this port cannot judge)\b",
     re.IGNORECASE,
-)
-
-# Temporary allowlist for `NotPortedWorkspaceMessaging` until its cleanup lands.
-STALE_NOT_PORTED_ALLOWLIST: FrozenSet[str] = frozenset(
-    {
-        "rust/crates/ou-db-pg/src/workspace_messaging.rs",
-    }
 )
 
 # Repo-relative legacy Node/script file paths cited inside Rust comments.
@@ -199,7 +192,7 @@ def check_stale_comments(root: pathlib.Path) -> int:
                 text = rs_file.read_text(encoding="utf-8", errors="replace")
                 checked_files += 1
                 stale_phrases, missing_paths = find_stale_comment_issues(text, root)
-                if stale_phrases and rel not in STALE_NOT_PORTED_ALLOWLIST:
+                if stale_phrases:
                     for lineno, phrase in stale_phrases:
                         phrase_failures.append(
                             "{}:{}: stale porting claim `{}`".format(rel, lineno, phrase)

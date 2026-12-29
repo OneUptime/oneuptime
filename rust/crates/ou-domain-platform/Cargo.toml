@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # In-memory store, provider, and recording notifier test doubles excluded from production binaries.
-testkit = []
+testkit = ["ou-db-pg/testkit"]
 # The runs of a test over each store, in memory and on PostgreSQL
 # (`ou_domain_platform::testing`).
 testing = ["testkit", "ou-db-pg/testing", "ou-db-ch/testing", "ou-workers/testkit", "dep:ou-testkit"]

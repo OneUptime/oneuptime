@@ -26,7 +26,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
+use ou_db_pg::workspace_messaging::{NoopWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
     PgServiceConfig, SqlxPgExecutor,
@@ -1046,7 +1046,7 @@ async fn wave7_paging_feed_all_record_kinds_and_transient_vs_permanent_errors_pg
 
     let dashboard_url =
         DashboardUrl::from_env(&EnvSource::from_pairs([("HOST", "oneuptime.test")]));
-    let ws: Arc<dyn WorkspaceMessaging> = Arc::new(NotPortedWorkspaceMessaging);
+    let ws: Arc<dyn WorkspaceMessaging> = Arc::new(NoopWorkspaceMessaging);
     let ok_deps = PagingFeedDeps {
         pool: &pool,
         service: &service,

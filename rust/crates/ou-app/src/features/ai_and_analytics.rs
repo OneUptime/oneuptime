@@ -255,7 +255,7 @@ pub(super) fn code_task_api_state(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let mut code_state = ou_ai::code_task::CodeTaskApiState::new(
+    let mut code_state = ou_ai::code_task::CodeTaskApiState::for_server(
         parts.resolver(),
         parts.database.service(),
         parts.datastores.postgres.clone(),
@@ -263,6 +263,7 @@ pub(super) fn code_task_api_state(
         ai.store.clone(),
         ai.usage.clone(),
         ai.billing.clone(),
+        Arc::new(parts.database.workspace_messaging()),
     )
     .with_server_products(server_products)
     .with_try_again_counters(parts.datastores.atomic_cache())
@@ -279,10 +280,6 @@ pub(super) fn code_task_api_state(
     if let Some(github_app) = github_app(parts.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
     }
-    // A pull request asked for from a step of a fix is said on its incident's or alert's feed
-    // and channels, linking to its task, in the name the installation goes by.
-    code_state =
-        code_state.with_workspace_messaging(Arc::new(parts.database.workspace_messaging()));
     if let Some(product_name) = parts.product_name() {
         code_state = code_state.with_product_name(product_name);
     }

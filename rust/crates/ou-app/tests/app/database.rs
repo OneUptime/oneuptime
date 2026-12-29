@@ -78,7 +78,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_domain_security::register_model_hooks(
         &mut each_crates,
         None,
-        Arc::new(ou_db_pg::NotPortedWorkspaceMessaging),
+        Arc::new(ou_db_pg::NoopWorkspaceMessaging),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
     ou_auth::sso_provider_writes::register_sign_in_rule_announcements(

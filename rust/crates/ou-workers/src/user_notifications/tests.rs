@@ -898,6 +898,7 @@ async fn pure_helpers_formatting_labels_callbacks_and_resolver(
         service,
         Arc::new(ou_cache::LocalCacheBackend::new(16)),
         Arc::clone(&milestones),
+        Arc::new(ou_db_pg::workspace_messaging::NoopWorkspaceMessaging),
     );
     let from_deps = ChannelDispatcher::from_executor_deps(&deps);
     assert!(Arc::ptr_eq(&from_deps.milestones(), &milestones));

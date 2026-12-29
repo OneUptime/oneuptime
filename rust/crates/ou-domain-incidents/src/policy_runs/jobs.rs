@@ -829,6 +829,7 @@ mod tests {
             service,
             Arc::new(LocalCacheBackend::new(32)),
             Arc::clone(&milestones),
+            Arc::new(ou_db_pg::workspace_messaging::NoopWorkspaceMessaging),
         );
 
         let dispatcher = build_live_dispatcher(&deps);

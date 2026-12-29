@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::json;
 use uuid::Uuid;
@@ -162,8 +162,7 @@ async fn undo_commands_handles_already_settled_pending_reconcile_and_policy_refu
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let services =
-        RemediationServices::new(pool.clone(), db, Arc::new(NotPortedWorkspaceMessaging));
+    let services = RemediationServices::new(pool.clone(), db, Arc::new(NoopWorkspaceMessaging));
 
     // 1. Suggestion with no commandPlan -> None
     let empty_id = Uuid::new_v4();

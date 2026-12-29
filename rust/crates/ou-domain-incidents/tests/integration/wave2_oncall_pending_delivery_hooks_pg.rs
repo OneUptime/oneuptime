@@ -23,7 +23,7 @@ use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{
-    NotPortedWorkspaceMessaging, WorkspaceAccount, WorkspaceMessaging, WorkspaceMessagingRelay,
+    NoopWorkspaceMessaging, WorkspaceAccount, WorkspaceMessaging, WorkspaceMessagingRelay,
     WorkspaceType,
 };
 use ou_db_pg::{
@@ -127,7 +127,7 @@ impl EnterpriseFeatures for AllEnterpriseEnabled {
 }
 
 fn build_hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
-    build_hooked_service_with(pool, Arc::new(NotPortedWorkspaceMessaging))
+    build_hooked_service_with(pool, Arc::new(NoopWorkspaceMessaging))
 }
 
 /// The service, whose hooks reach the project's chats through `channels`.
@@ -1179,7 +1179,7 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
     .with_env(env)
     .with_cache(cache.clone())
     .with_enterprise_features(Arc::new(AllEnterpriseEnabled))
-    .with_workspace_messaging(Arc::new(NotPortedWorkspaceMessaging))
+    .with_workspace_messaging(Arc::new(NoopWorkspaceMessaging))
     .with_webhook_ssrf_policy(loopback_ssrf())
     .with_expo_push_client(ExpoPushClient::new(
         format!("{mock_base}/expo/send"),

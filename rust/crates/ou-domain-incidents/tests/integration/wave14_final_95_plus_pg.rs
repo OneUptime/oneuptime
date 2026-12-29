@@ -39,7 +39,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
@@ -1787,7 +1787,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
             ai: Arc::new(ReferenceAiDraftProvider),
             tokens: Arc::new(DummyTokens),
             providers: TranscriptProviders::at("http://127.0.0.1:1"),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc)),
         },
     );
@@ -2554,7 +2554,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
             ai: Arc::new(ReferenceAiDraftProvider),
             tokens: Arc::new(DummyTokens),
             providers: TranscriptProviders::at("http://127.0.0.1:1"),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc)),
         },
     );

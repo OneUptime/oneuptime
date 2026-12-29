@@ -1096,6 +1096,7 @@ fn executor_deps_of(
         composition.database.service(),
         cache,
         composition.database.milestones(),
+        Arc::new(composition.database.workspace_messaging()),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_branding(branding)
@@ -1118,7 +1119,6 @@ fn executor_deps_of(
         .with_run_starter(composition.database.run_starter())
         .with_first_responder(composition.database.first_responder()),
     ))
-    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())
     .with_auto_import_rules(Arc::new(
         ou_domain_core::network_import::rule_monitors::RuleMonitors::new(

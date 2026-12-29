@@ -23,7 +23,7 @@ use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::workspace_messaging::NoopWorkspaceMessaging;
 use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -1660,7 +1660,7 @@ async fn wave5_live_ai_draft_provider_and_call_transcript_removal_pg() -> TestRe
             ai: Arc::new(ReferenceAiDraftProvider),
             tokens: Arc::new(DummyTokens),
             providers: TranscriptProviders::at("https://graph.microsoft.test"),
-            messaging: Arc::new(NotPortedWorkspaceMessaging),
+            messaging: Arc::new(NoopWorkspaceMessaging),
             posts: WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service)),
         },
     );
