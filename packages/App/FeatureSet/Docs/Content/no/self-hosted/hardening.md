@@ -13,14 +13,13 @@ Det finnes ingen DISA STIG for OneUptime. Denne veiledningen følger det STIG- o
 
 ## Kjør containerne med minst mulig rettigheter
 
-Helm-chartet gir hver container det den trenger, og ikke mer, uten at du stiller inn noe. Tjenestene til OneUptime kjører som UID 1000, ingress-gatewayen som nginx sin egen bruker og sonden som UID 65532. Ingen av dem kjører som root, får flere rettigheter mens den kjører, eller har et token for Kubernetes-API-et. De kjører under seccomp-profilen `RuntimeDefault`, på et rotfilsystem de ikke kan skrive til.
+Helm-chartet gir hver container det den trenger, og ikke mer, uten at du stiller inn noe. Tjenestene til OneUptime kjører som UID 1000, ingress-gatewayen som nginx sin egen bruker og sonden som UID 65532. Ingen av dem kjører som root, får flere rettigheter mens den kjører, eller har et token for Kubernetes-API-et. De kjører under seccomp-profilen `RuntimeDefault`, på et rotfilsystem de ikke kan skrive til. Et navnerom som håndhever Pod Security `baseline`, tar imot alle podene i chartet.
 
 Noen containere beholder mer, med vilje:
 
 | Container | Hva den beholder | Hvorfor |
 | --- | --- | --- |
 | PostgreSQL og ClickHouse | De starter som root og bytter så til sin egen bruker. | For å gi den brukeren dataene en installasjon allerede har. |
-| Sonde | Linux-funksjonene `NET_RAW` og `NET_BIND_SERVICE` | For å pinge og ta imot på porter under 1024. |
 | Global Runner | Retten til å bytte bruker | For å kjøre hvert steg som sin egen bruker. |
 
 Sett én verdi for å ta bort dette også, slik et navnerom som håndhever Pod Security `restricted`, krever. Hvert steg kjører da som Runnerens egen bruker:
@@ -317,7 +316,7 @@ Dette beskytter TLS 1.3-nøkkelavtaler mot harvest-now, decrypt-later-innsamling
 
 | Krav | Hvor det oppfylles |
 | --- | --- |
-| Containere kjører uten root, uten rettighetseskalering, med Linux-funksjoner fjernet | Standardverdiene i Helm-chartet, og `platform.preset: restricted` for databasene, sonden og den globale Runneren |
+| Containere kjører uten root, uten rettighetseskalering, med Linux-funksjoner fjernet | Standardverdiene i Helm-chartet, og `platform.preset: restricted` for databasene og den globale Runneren |
 | Ingen utgående tilkoblinger som ikke trengs | Air-gapped-verdiene, og nettverkspolicyene dine |
 | Kryptert transport | TLS på lastbalansereren eller ingressen din |
 | Sentral pålogging, flerfaktorautentisering | SSO med **Krev SSO for å logge på**, faktorene til identitetsleverandøren din |

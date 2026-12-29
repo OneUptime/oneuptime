@@ -2,11 +2,11 @@
 
 /**
  * What the chart lets each container do: nothing it does not need by default
- * (#17125), and under platform.preset (#12859) every pod the chart renders
- * passes Pod Security "restricted".
+ * (#17125), which passes Pod Security "baseline" (#16332), and under
+ * platform.preset (#12859) every pod the chart renders passes "restricted".
  *
  * A namespace that enforces restricted refused every pod the chart ran, and
- * even baseline refused the probe, which adds NET_RAW for ping: the probe
+ * even baseline refused the probe, which added NET_RAW for ping: the probe
  * Deployment made no pod, and monitors stopped being checked. platform.preset
  * (templates/_security-context.tpl) gives each pod what restricted,
  * OpenShift's restricted-v2 SCC and GKE Autopilot ask for. These tests render
@@ -15,7 +15,7 @@
  * the values docs/configuration.md gives them under "Pod Security"), and hold
  * every pod spec to the rules of
  * https://kubernetes.io/docs/concepts/security/pod-security-standards/ as
- * Kubernetes 1.33 checks them:
+ * Kubernetes 1.37 checks them:
  *
  *   - restricted and gke-autopilot: every container runs as a user Kubernetes
  *     can check is not root, by number (an image's USER node is a name, and
@@ -28,9 +28,10 @@
  * critical workers and the CloudNativePG backup report, which no render
  * turned on, ran without the preset's contexts and nothing said so.
  *
- * Without a preset, the same rules find what is left on purpose, which the
- * tests below list pod by pod: a template that leaves a container more than
- * that, or gives a pod a token it has no use for, fails here.
+ * Without a preset, every pod passes baseline, and restricted's rules find what
+ * is left on purpose, which the tests below list pod by pod: a template that
+ * leaves a container more than that, or gives a pod a token it has no use for,
+ * fails here.
  *
  * tests/platform-preset_test.yaml and tests/container-hardening_test.yaml in the
  * chart hold each pod's contexts, the Jobs that render only against a cluster,
@@ -50,7 +51,25 @@ const CONFIGURATION_DOC = path.join(CHART, "docs", "configuration.md");
 
 // --- Pod Security Standards --------------------------------------------------
 
-// Baseline's capabilities: restricted adds NET_BIND_SERVICE alone.
+// The capabilities baseline lets a container add: what a container runtime
+// gives every container, but for NET_RAW.
+const BASELINE_ADDED_CAPABILITIES = [
+  "AUDIT_WRITE",
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "FSETID",
+  "KILL",
+  "MKNOD",
+  "NET_BIND_SERVICE",
+  "SETFCAP",
+  "SETGID",
+  "SETPCAP",
+  "SETUID",
+  "SYS_CHROOT",
+];
+
+// Restricted lets it add this one.
 const RESTRICTED_ADDED_CAPABILITIES = ["NET_BIND_SERVICE"];
 
 // The sysctls every level allows ("safe" sysctls).
@@ -96,8 +115,21 @@ function containersOf(spec) {
   ];
 }
 
-// What Pod Security restricted refuses in a pod spec, one line each.
-function restrictedProblemsOf(spec) {
+// The checks and hooks of a container that name the host they ask.
+function handlersOf(container) {
+  const { postStart, preStop } = container.lifecycle || {};
+
+  return [
+    container.livenessProbe,
+    container.readinessProbe,
+    container.startupProbe,
+    postStart,
+    preStop,
+  ].filter(Boolean);
+}
+
+// What Pod Security baseline refuses in a pod spec, one line each.
+function baselineProblemsOf(spec) {
   const problems = [];
   const pod = spec.securityContext || {};
 
@@ -112,12 +144,8 @@ function restrictedProblemsOf(spec) {
   }
 
   for (const volume of spec.volumes || []) {
-    const type = Object.keys(volume).find((key) => {
-      return key !== "name";
-    });
-
-    if (!RESTRICTED_VOLUME_TYPES.has(type)) {
-      problems.push(`volume ${volume.name} is a ${type} volume`);
+    if (volume.hostPath) {
+      problems.push(`volume ${volume.name} is a hostPath volume`);
     }
   }
 
@@ -141,8 +169,8 @@ function restrictedProblemsOf(spec) {
     problems.push("runs AppArmor unconfined");
   }
 
-  if (pod.runAsUser === 0) {
-    problems.push("runs as root (runAsUser 0)");
+  if ((pod.seccompProfile || {}).type === "Unconfined") {
+    problems.push("runs with no seccomp profile (Unconfined)");
   }
 
   for (const container of containersOf(spec)) {
@@ -153,37 +181,12 @@ function restrictedProblemsOf(spec) {
       problems.push(`${name} is privileged`);
     }
 
-    if (own.allowPrivilegeEscalation !== false) {
-      problems.push(`${name} does not set allowPrivilegeEscalation: false`);
+    if ((own.seccompProfile || {}).type === "Unconfined") {
+      problems.push(`${name} runs with no seccomp profile (Unconfined)`);
     }
 
-    const runAsNonRoot =
-      own.runAsNonRoot !== undefined ? own.runAsNonRoot : pod.runAsNonRoot;
-
-    if (runAsNonRoot !== true) {
-      problems.push(`${name} does not run with runAsNonRoot: true`);
-    }
-
-    if (own.runAsUser === 0) {
-      problems.push(`${name} runs as root (runAsUser 0)`);
-    }
-
-    const seccomp = (own.seccompProfile || pod.seccompProfile || {}).type;
-
-    if (!SECCOMP_TYPES.has(seccomp)) {
-      problems.push(
-        `${name} has no RuntimeDefault or Localhost seccomp profile`,
-      );
-    }
-
-    const capabilities = own.capabilities || {};
-
-    if (!(capabilities.drop || []).includes("ALL")) {
-      problems.push(`${name} does not drop ALL capabilities`);
-    }
-
-    for (const added of capabilities.add || []) {
-      if (!RESTRICTED_ADDED_CAPABILITIES.includes(added)) {
+    for (const added of (own.capabilities || {}).add || []) {
+      if (!BASELINE_ADDED_CAPABILITIES.includes(added)) {
         problems.push(`${name} adds the ${added} capability`);
       }
     }
@@ -215,6 +218,80 @@ function restrictedProblemsOf(spec) {
         problems.push(`${name} uses host port ${port.hostPort}`);
       }
     }
+
+    for (const { httpGet, tcpSocket } of handlersOf(container)) {
+      const host = (httpGet || tcpSocket || {}).host;
+
+      if (host) {
+        problems.push(`${name} has a check of its own on the host ${host}`);
+      }
+    }
+  }
+
+  return problems;
+}
+
+// What Pod Security restricted refuses in a pod spec: what baseline refuses,
+// and what it asks for on top.
+function restrictedProblemsOf(spec) {
+  const problems = baselineProblemsOf(spec);
+  const pod = spec.securityContext || {};
+
+  for (const volume of spec.volumes || []) {
+    const type = Object.keys(volume).find((key) => {
+      return key !== "name";
+    });
+
+    if (type !== "hostPath" && !RESTRICTED_VOLUME_TYPES.has(type)) {
+      problems.push(`volume ${volume.name} is a ${type} volume`);
+    }
+  }
+
+  if (pod.runAsUser === 0) {
+    problems.push("runs as root (runAsUser 0)");
+  }
+
+  for (const container of containersOf(spec)) {
+    const own = container.securityContext || {};
+    const name = `container ${container.name}`;
+
+    if (own.allowPrivilegeEscalation !== false) {
+      problems.push(`${name} does not set allowPrivilegeEscalation: false`);
+    }
+
+    const runAsNonRoot =
+      own.runAsNonRoot !== undefined ? own.runAsNonRoot : pod.runAsNonRoot;
+
+    if (runAsNonRoot !== true) {
+      problems.push(`${name} does not run with runAsNonRoot: true`);
+    }
+
+    if (own.runAsUser === 0) {
+      problems.push(`${name} runs as root (runAsUser 0)`);
+    }
+
+    const seccomp = (own.seccompProfile || pod.seccompProfile || {}).type;
+
+    if (!SECCOMP_TYPES.has(seccomp)) {
+      problems.push(
+        `${name} has no RuntimeDefault or Localhost seccomp profile`,
+      );
+    }
+
+    const capabilities = own.capabilities || {};
+
+    if (!(capabilities.drop || []).includes("ALL")) {
+      problems.push(`${name} does not drop ALL capabilities`);
+    }
+
+    for (const added of capabilities.add || []) {
+      if (
+        BASELINE_ADDED_CAPABILITIES.includes(added) &&
+        !RESTRICTED_ADDED_CAPABILITIES.includes(added)
+      ) {
+        problems.push(`${name} adds the ${added} capability`);
+      }
+    }
   }
 
   return problems;
@@ -236,25 +313,25 @@ const describeWithHelm =
   HELM_MISSING && !process.env.CI ? describe.skip : describe;
 
 /*
- * The YAML values docs/configuration.md gives under "Pod Security" for the
- * chart key they start with: what the guard asks for, and what the
- * renders below use.
+ * The YAML values docs/configuration.md gives, under "Pod Security" or another
+ * heading, that start with this chart key or comment: what the guard asks for,
+ * and what the renders below use.
  */
-function documentedValues(topKey) {
+function documentedValues(start, heading = "Pod Security") {
   const text = fs.readFileSync(CONFIGURATION_DOC, "utf8");
-  const section = text.split("\n### Pod Security\n")[1].split("\n### ")[0];
+  const section = text.split(`\n### ${heading}\n`)[1].split("\n### ")[0];
   const blocks = [...section.matchAll(/```yaml\n([\s\S]*?)```/g)].map(
     (match) => {
       return match[1];
     },
   );
   const block = blocks.find((candidate) => {
-    return candidate.startsWith(`${topKey}:\n`);
+    return candidate.startsWith(start);
   });
 
   if (!block) {
     throw new Error(
-      `docs/configuration.md gives no ${topKey} values under "Pod Security"`,
+      `docs/configuration.md gives no ${start} values under "${heading}"`,
     );
   }
 
@@ -310,11 +387,11 @@ function highAvailability(preset, moving = false) {
   };
 
   if (preset === "restricted") {
-    Object.assign(values, documentedValues("altinity-clickhouse-operator"));
+    Object.assign(values, documentedValues("altinity-clickhouse-operator:"));
   }
 
   if (preset === "openshift") {
-    Object.assign(values, documentedValues("cloudnative-pg"));
+    Object.assign(values, documentedValues("cloudnative-pg:"));
   }
 
   return values;
@@ -416,11 +493,11 @@ function podSpecsOf(values) {
   }
 }
 
-function problemsByPod(specs) {
+function problemsByPod(specs, problemsOf = restrictedProblemsOf) {
   const problems = {};
 
   for (const { where, spec } of specs) {
-    const found = restrictedProblemsOf(spec);
+    const found = problemsOf(spec);
 
     if (found.length > 0) {
       problems[where] = found;
@@ -559,7 +636,6 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
 
     expect(problems["Deployment/oneuptime-probe-one"]).toEqual(
       expect.arrayContaining([
-        "container oneuptime-probe-one adds the NET_RAW capability",
         "container oneuptime-probe-one does not run with runAsNonRoot: true",
       ]),
     );
@@ -717,10 +793,6 @@ const LEFT_BY_DEFAULT = {
     "container oneuptime-global-runner does not set allowPrivilegeEscalation: false",
     "container oneuptime-global-runner does not drop ALL capabilities",
   ],
-  // Pings, traceroutes and packet captures (probeContainerSecurityContext).
-  "Deployment/oneuptime-probe-one": [
-    "container oneuptime-probe-one adds the NET_RAW capability",
-  ],
   "Deployment/oneuptime-clamav": startsAsRoot("clamav"),
   "StatefulSet/oneuptime-clickhouse-keeper": startsAsRoot("clickhouse-keeper"),
   "StatefulSet/oneuptime-clickhouse-shard0": startsAsRoot(
@@ -822,6 +894,40 @@ describeWithHelm("without a preset, a container has what it needs", () => {
       }),
     );
   };
+
+  test("baseline takes every pod, the operators' and what every option turns on included (#16332)", () => {
+    for (const values of allRenders("")) {
+      expect(problemsByPod(podSpecsOf(values), baselineProblemsOf)).toEqual({});
+    }
+  });
+
+  test("baseline takes the end-to-end tests' pods too, and refuses nginx's with nginx.sysctlTuning, as the documentation says", () => {
+    expect(
+      problemsByPod(
+        podSpecsOf({
+          cronJobs: { e2e: { enabled: true } },
+          nginx: { sysctlTuning: { enabled: true } },
+        }),
+        baselineProblemsOf,
+      ),
+    ).toEqual({
+      "Deployment/oneuptime-nginx": ["container sysctl-tuning is privileged"],
+    });
+  });
+
+  test("baseline refuses a probe the values give NET_RAW, so the check above checks something", () => {
+    const values = {
+      probeContainerSecurityContext: {
+        capabilities: { add: ["NET_BIND_SERVICE", "NET_RAW"] },
+      },
+    };
+
+    expect(problemsByPod(podSpecsOf(values), baselineProblemsOf)).toEqual({
+      "Deployment/oneuptime-probe-one": [
+        "container oneuptime-probe-one adds the NET_RAW capability",
+      ],
+    });
+  });
 
   test("restricted would refuse the pods listed above, for the reasons listed, and no other", () => {
     const seen = new Set();

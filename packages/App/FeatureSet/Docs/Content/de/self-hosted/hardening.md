@@ -13,14 +13,13 @@ Für OneUptime gibt es keinen DISA STIG. Dieser Leitfaden folgt dem, was STIG- u
 
 ## Die Container mit geringsten Rechten ausführen
 
-Das Helm-Chart gibt jedem Container, was er braucht, und nicht mehr, ohne dass Sie etwas einstellen. Die Dienste von OneUptime laufen als UID 1000, das Ingress-Gateway als nginx' eigener Benutzer und die Sonde als UID 65532. Keiner davon läuft als root, erhält im Betrieb weitere Rechte oder hat ein Token für die Kubernetes-API. Sie laufen unter dem seccomp-Profil `RuntimeDefault`, auf einem Root-Dateisystem, in das sie nicht schreiben können.
+Das Helm-Chart gibt jedem Container, was er braucht, und nicht mehr, ohne dass Sie etwas einstellen. Die Dienste von OneUptime laufen als UID 1000, das Ingress-Gateway als nginx' eigener Benutzer und die Sonde als UID 65532. Keiner davon läuft als root, erhält im Betrieb weitere Rechte oder hat ein Token für die Kubernetes-API. Sie laufen unter dem seccomp-Profil `RuntimeDefault`, auf einem Root-Dateisystem, in das sie nicht schreiben können. Ein Namespace, der Pod Security `baseline` durchsetzt, nimmt jeden Pod des Charts an.
 
 Einige Container behalten absichtlich mehr:
 
 | Container | Was er behält | Warum |
 | --- | --- | --- |
 | PostgreSQL und ClickHouse | Sie starten als root und wechseln dann zu ihrem eigenen Benutzer. | Um diesem Benutzer die Daten zu geben, die eine Installation schon hat. |
-| Sonde | Die Capabilities `NET_RAW` und `NET_BIND_SERVICE` | Um zu pingen und auf Ports unter 1024 zu empfangen. |
 | Globaler Runner | Das Recht, den Benutzer zu wechseln | Um jeden Schritt als eigenen Benutzer auszuführen. |
 
 Um auch das wegzunehmen, wie es ein Namespace verlangt, der Pod Security `restricted` durchsetzt, setzen Sie einen Wert. Jeder Schritt läuft dann als der Benutzer des Runners:
@@ -317,7 +316,7 @@ Dies schützt die TLS-1.3-Schlüsselvereinbarung vor Harvest-now-decrypt-later-A
 
 | Anforderung | Wo sie erfüllt wird |
 | --- | --- |
-| Container laufen ohne root, ohne Rechteausweitung, mit entzogenen Capabilities | Die Standardwerte des Helm-Charts, und `platform.preset: restricted` für die Datenbanken, die Sonde und den globalen Runner |
+| Container laufen ohne root, ohne Rechteausweitung, mit entzogenen Capabilities | Die Standardwerte des Helm-Charts, und `platform.preset: restricted` für die Datenbanken und den globalen Runner |
 | Keine ausgehenden Verbindungen, die nicht nötig sind | Die Air-Gapped-Werte und Ihre Netzwerkrichtlinien |
 | Verschlüsselte Übertragung | TLS an Ihrem Load Balancer oder Ingress |
 | Zentrale Anmeldung, Multi-Faktor-Authentifizierung | SSO mit **SSO für die Anmeldung erfordern**, die Faktoren Ihres Identitätsanbieters |

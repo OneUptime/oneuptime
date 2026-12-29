@@ -13,29 +13,7 @@
 {{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- /* Under platform.preset, the preset's in place of the probe's own (_security-context.tpl). */}}
-{{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
-{{- /* An image from before release 19 starts as root, and changes users with five more than the chart's two. */}}
-{{- $probeRunsNodeJs := include "oneuptime.imageRunsNodeJs" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "probe")) }}
-{{- if and $probeRunsNodeJs (eq (join " " (($probeContainerSecurityContext.capabilities | default dict).add | default list)) "NET_BIND_SERVICE NET_RAW") }}
-{{- $_ := set $probeContainerSecurityContext.capabilities "add" (list "CHOWN" "DAC_OVERRIDE" "KILL" "NET_BIND_SERVICE" "NET_RAW" "SETGID" "SETUID") }}
-{{- end }}
-{{- if $.Values.containerSecurityContext }}
-{{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
-{{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
-{{- $_ := set $probeContainerSecurityContext "seccompProfile" (deepCopy $.Values.containerSecurityContext.seccompProfile) }}
-{{- end }}
-{{- end }}
-{{- if $val.containerSecurityContext }}
-{{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $val.containerSecurityContext }}
-{{- if hasKey $val.containerSecurityContext "seccompProfile" }}
-{{- $_ := set $probeContainerSecurityContext "seccompProfile" (deepCopy $val.containerSecurityContext.seccompProfile) }}
-{{- end }}
-{{- end }}
-{{- /* As its image's user, on a read-only root file system. */}}
-{{- if not $probeRunsNodeJs }}
-{{- $probeContainerSecurityContext = (include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $probeContainerSecurityContext "Pod" $val.podSecurityContext "User" "probe" "ReadOnly" true "Indent" 0) | fromYaml).securityContext }}
-{{- end }}
+{{- $probeContainerSecurityContext := include "oneuptime.probe.containerSecurityContext" (dict "Root" $ "Probe" $val) | fromYaml }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

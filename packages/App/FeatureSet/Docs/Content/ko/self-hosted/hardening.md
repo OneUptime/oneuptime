@@ -13,14 +13,13 @@ OneUptime용 DISA STIG는 없습니다. 이 가이드는 STIG와 SRG 검토가 K
 
 ## 최소 권한으로 컨테이너 실행하기
 
-Helm 차트는 아무것도 설정하지 않아도 각 컨테이너에 필요한 것만 줍니다. OneUptime의 서비스는 UID 1000으로, 인그레스 게이트웨이는 nginx 자체 사용자로, 프로브는 UID 65532로 실행됩니다. 어느 것도 root로 실행되지 않고, 실행 중에 권한을 더 얻지 않으며, Kubernetes API 토큰을 갖지 않습니다. 모두 `RuntimeDefault` seccomp 프로필 아래에서, 쓸 수 없는 루트 파일 시스템 위에서 실행됩니다.
+Helm 차트는 아무것도 설정하지 않아도 각 컨테이너에 필요한 것만 줍니다. OneUptime의 서비스는 UID 1000으로, 인그레스 게이트웨이는 nginx 자체 사용자로, 프로브는 UID 65532로 실행됩니다. 어느 것도 root로 실행되지 않고, 실행 중에 권한을 더 얻지 않으며, Kubernetes API 토큰을 갖지 않습니다. 모두 `RuntimeDefault` seccomp 프로필 아래에서, 쓸 수 없는 루트 파일 시스템 위에서 실행됩니다. Pod Security `baseline`을 강제하는 네임스페이스는 차트의 모든 파드를 받아들입니다.
 
 일부 컨테이너는 의도적으로 더 많은 것을 유지합니다:
 
 | 컨테이너 | 유지하는 것 | 이유 |
 | --- | --- | --- |
 | PostgreSQL과 ClickHouse | root로 시작한 다음 자체 사용자로 바뀝니다. | 설치에 이미 있는 데이터를 그 사용자에게 넘기기 위해서입니다. |
-| 프로브 | `NET_RAW`와 `NET_BIND_SERVICE` capability | 핑을 보내고 1024 미만의 포트에서 수신하기 위해서입니다. |
 | 글로벌 Runner | 사용자를 바꿀 권한 | 각 단계를 별도의 사용자로 실행하기 위해서입니다. |
 
 Pod Security `restricted`를 강제하는 네임스페이스가 요구하는 것처럼 이것까지 빼려면 값 하나를 설정하세요. 그러면 각 단계는 Runner 자체 사용자로 실행됩니다:
@@ -317,7 +316,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | 요구 사항 | 충족되는 곳 |
 | --- | --- |
-| root 없이, 권한 상승 없이, capability를 제거한 채 실행되는 컨테이너 | Helm 차트의 기본값, 그리고 데이터베이스, 프로브, 글로벌 Runner에는 `platform.preset: restricted` |
+| root 없이, 권한 상승 없이, capability를 제거한 채 실행되는 컨테이너 | Helm 차트의 기본값, 그리고 데이터베이스와 글로벌 Runner에는 `platform.preset: restricted` |
 | 필요하지 않은 아웃바운드 연결 없음 | 에어갭용 값과 네트워크 정책 |
 | 암호화된 전송 | 로드 밸런서나 인그레스의 TLS |
 | 중앙 로그인, 다단계 인증 | **로그인에 SSO 필수**를 켠 SSO, ID 공급자의 인증 요소 |

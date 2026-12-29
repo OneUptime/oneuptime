@@ -13,14 +13,13 @@ OneUptime 沒有 DISA STIG。本指南遵循 STIG 和 SRG 審查通常對 Kubern
 
 ## 以最小權限執行容器
 
-Helm chart 只給每個容器它所需要的權限，您不必進行任何設定。OneUptime 的服務以 UID 1000 執行，輸入閘道以 nginx 自己的使用者執行，探測器以 UID 65532 執行。它們都不以 root 執行，執行時不會取得更多權限，也不持有 Kubernetes API 的權杖。它們在 `RuntimeDefault` seccomp 設定檔下執行，而且無法寫入自己的根檔案系統。
+Helm chart 只給每個容器它所需要的權限，您不必進行任何設定。OneUptime 的服務以 UID 1000 執行，輸入閘道以 nginx 自己的使用者執行，探測器以 UID 65532 執行。它們都不以 root 執行，執行時不會取得更多權限，也不持有 Kubernetes API 的權杖。它們在 `RuntimeDefault` seccomp 設定檔下執行，而且無法寫入自己的根檔案系統。強制執行 Pod Security `baseline` 的命名空間會接受 chart 的所有 Pod。
 
 有些容器刻意保留更多權限：
 
 | 容器 | 保留的權限 | 原因 |
 | --- | --- | --- |
 | PostgreSQL 和 ClickHouse | 以 root 啟動，然後切換到自己的使用者。 | 為了把安裝中既有的資料交給該使用者。 |
-| 探測器 | `NET_RAW` 和 `NET_BIND_SERVICE` 能力 | 為了傳送 ping，以及在 1024 以下的連接埠上接收資料。 |
 | 全域 Runner | 切換使用者的權限 | 為了讓每個步驟以各自的使用者執行。 |
 
 如果還要拿走這些權限（強制執行 Pod Security `restricted` 的命名空間就有此要求），只需設定一個值。此時每個步驟都以 Runner 自己的使用者執行：
@@ -317,7 +316,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | 要求 | 在哪裡滿足 |
 | --- | --- |
-| 容器不以 root 執行、不允許權限提升、丟棄能力 | Helm chart 的預設值；資料庫、探測器和全域 Runner 另需 `platform.preset: restricted` |
+| 容器不以 root 執行、不允許權限提升、丟棄能力 | Helm chart 的預設值；資料庫和全域 Runner 另需 `platform.preset: restricted` |
 | 沒有不必要的輸出連線 | 離線隔離安裝的 values，以及你的網路原則 |
 | 加密傳輸 | 在你的負載平衡器或 Ingress 上的 TLS |
 | 集中登入、多重要素驗證 | 開啟 **登入時要求使用 SSO** 的 SSO，以及你的身分提供者的驗證因素 |
