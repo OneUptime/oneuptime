@@ -189,6 +189,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier};
     use std::task::{Context, Poll, Waker};
+    use tracing::instrument::{Instrument as _, WithSubscriber as _};
+    use tracing::{info_span, Metadata, Span};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -332,6 +334,18 @@ mod tests {
         is_begun.recv()?;
         runtime.shutdown_timeout(Duration::from_secs(60));
         assert!(answer.try_recv()?);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_piece_is_done_in_the_span_of_its_task() -> TestResult {
+        let name = || Span::current().metadata().map(Metadata::name);
+        let task = async move {
+            let request = info_span!("a request");
+            out_of_the_way(MUCH, name).instrument(request).await
+        };
+        let named = tokio::spawn(task.with_subscriber(tracing_subscriber::registry()));
+        assert_eq!(named.await?, Some("a request"));
         Ok(())
     }
 
