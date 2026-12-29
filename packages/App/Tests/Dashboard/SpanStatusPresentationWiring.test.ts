@@ -230,6 +230,14 @@ const TRACE_CHART_WIDGET: SourceFile = readDashboardFile([
   "DashboardTraceChartComponent.tsx",
 ]);
 
+// The legend it draws: each label as it was named there.
+const TRACE_CHART_LEGEND: SourceFile = readDashboardFile([
+  "Components",
+  "Dashboard",
+  "Components",
+  "DashboardChartLegend.tsx",
+]);
+
 // Colors its series through TracesEntityDisplay's getTraceAnalyticsStatusColor.
 const TRACES_ANALYTICS_VIEW: SourceFile = readDashboardFile([
   "Components",
@@ -843,9 +851,11 @@ describe("the dashboard trace chart and table widgets", () => {
     expect(TRACE_CHART_WIDGET.source).toContain(
       "<Bar key={key} dataKey={key} name={labelForSeries(key)}",
     );
+    // The legend's too, which draws the label it is given (DashboardChartLegend).
     expect(TRACE_CHART_WIDGET.source).toContain(
-      '<span className="max-w-[180px] truncate text-xs text-gray-500"> {labelForSeries(key)} </span>',
+      "return { key, label: labelForSeries(key), color: colorForSeries(key, index), };",
     );
+    expect(TRACE_CHART_LEGEND.source).toContain("> {entry.label} </span>");
     // The old legend printed the raw key: "0", "1", "2".
     expect(TRACE_CHART_WIDGET.source).not.toContain("> {key} </span>");
   });

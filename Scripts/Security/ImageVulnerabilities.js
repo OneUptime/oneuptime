@@ -6,12 +6,16 @@
  * Scripts/GHA/scan_sbom_vulnerabilities.sh writes them), and what to do about
  * each. Three commands:
  *
- *   gate           The Build workflow's Vulnerability gate, on every pull
- *                  request into `release` (.github/workflows/build.yml), so on
- *                  every release before it ships. It fails while an image the
- *                  release would ship has a vulnerability that counts (below)
- *                  and that Scripts/Security/image-vulnerability-exceptions.json
- *                  does not accept, and says what to upgrade.
+ *   gate           The Build workflow's Vulnerability gate on every pull
+ *                  request into `release` (.github/workflows/build.yml) and
+ *                  the release workflow's `scan-sbom-vulnerabilities` job
+ *                  (.github/workflows/release.yml), so every release is gated
+ *                  both on its pull request and on the multi-arch images it
+ *                  actually built before anything ships. It fails while an
+ *                  image the release would ship has a vulnerability that
+ *                  counts (below) and that
+ *                  Scripts/Security/image-vulnerability-exceptions.json does
+ *                  not accept, and says what to upgrade.
  *
  *   issues         The nightly Vulnerability Re-scan of the latest release
  *                  (.github/workflows/vulnerability-rescan.yml). Most CVEs are
@@ -571,7 +575,7 @@ function coverageProblems(reports, { requireProductImages = false } = {}) {
     });
     if (missing.length > 0) {
       problems.push(
-        `No report for ${listOf(missing)}: the job of build.yml that builds ${missing.length === 1 ? "it" : "them"} wrote no SBOM.`,
+        `No report for ${listOf(missing)}: no SBOM was produced for ${missing.length === 1 ? "it" : "them"}.`,
       );
     }
   }

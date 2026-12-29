@@ -281,7 +281,7 @@
       "Quando ele cai",
       "Se não houver resposta, ou se a resposta for um erro, o OneUptime abre um incidente (Incidente crítico). Uma mudança de status precisa que as duas sondas conectadas concordem.",
       "Quem é avisado",
-      "A política de plantão \"Política de plantão padrão\" aciona Ada Lovelace para cada novo incidente e cada novo alerta. Você é proprietário deste monitor, então recebe um e-mail quando o status dele muda.",
+      "A política de plantão \"Política de plantão padrão\" aciona Ada Lovelace para cada novo incidente e cada novo alerta. Você é proprietário deste monitor, mas Status do monitor alterado está desativado nas suas configurações de notificação, portanto você não recebe um e-mail quando o status muda.",
       "Testado",
       "Ada Lovelace confirmou por e-mail após 14 segundos.",
       "Próximos passos",
@@ -302,7 +302,7 @@
       "link: Voltar à configuração"
     ],
     "width": 784,
-    "height": 694
+    "height": 714
   },
   "paging-reach-you": {
     "text": [

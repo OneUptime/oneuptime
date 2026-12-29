@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/browser-runner",
-  "version": "18.8.0",
+  "version": "19.0.0",
   "description": "Standalone browser runner for OneUptime synthetic monitors",
   "repository": {
     "type": "git",

@@ -136,6 +136,8 @@ Coloque o uso de bateria do aplicativo em **Sem restrições** nas configuraçõ
 
 :::details Os alertas críticos não tocam no modo silencioso
 Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta nesse celular. Depois verifique em **Configurações do usuário → Como me contatar** se a regra de plantão que enviou o acionamento está em **Alerta crítico**, não em **Normal**. Cada celular tem a sua própria chave.
+
+No Android, atualize também o aplicativo: até a versão 1.8.0, um acionamento crítico fica em silêncio num celular em vibração ou no silencioso. Um celular Samsung precisa estar em **Som**, com o **Não Perturbe** para uma noite tranquila: veja [Tocar mesmo no modo silencioso](/docs/mobile-desktop-apps/android-installation#tocar-mesmo-no-modo-silencioso).
 :::
 
 ### Aplicativo de desktop

@@ -136,6 +136,8 @@ Sett appens batteribruk til **Ubegrenset** i Android-innstillingene for OneUptim
 
 :::details Kritiske varsler ringer ikke gjennom lydløs
 Åpne **Settings** i appen: linjen under **Critical On-Call Alerts** sier hva som mangler på den telefonen. Sjekk deretter under **Brukerinnstillinger → Slik når man meg** at vaktregelen som sendte varselet, er satt til **Kritisk varsel**, ikke **Normal**. Hver telefon har sin egen bryter.
+
+På Android må du også oppdatere appen: til og med versjon 1.8.0 forblir et kritisk varsel stille på en telefon satt til vibrering eller lydløs. En Samsung-telefon må stå på **Lyd**, med **Ikke forstyrr** for en rolig natt: se [Ring gjennom lydløs](/docs/mobile-desktop-apps/android-installation#ring-gjennom-lydløs).
 :::
 
 ### Skrivebordsapp
