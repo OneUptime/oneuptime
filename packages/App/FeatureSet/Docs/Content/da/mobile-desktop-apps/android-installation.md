@@ -110,11 +110,16 @@ Android åbner sin liste **Adgang til Forstyr ikke**. Slå adgangen til for OneU
 
 ### Vælg en alarmlyd
 Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
+
+### Lad den ringe, til du svarer
+En advarsel spiller sin lyd én gang. Slå **Ring Until Answered** til under alarmlyden, så bliver den ved med at ringe, til du åbner eller afviser den, i op til 10 minutter.
 :::
 
 Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen gjort lydløs på samme måde som om natten for at høre, hvad en advarsel vil gøre.
 
 I versioner nyere end 1.8.0 ringer en kritisk advarsel som en alarm, så du også hører den på en telefon sat til vibration eller lydløs. Til og med 1.8.0 ringer den kun igennem Forstyr ikke: opdater appen.
+
+**Ring Until Answered** kræver også en version nyere end 1.8.0. Advarslen holder også op med at ringe, når du åbner eller bruger appen eller trækker notifikationspanelet ned, og når en anden apps notifikation giver lyd. Efter 10 minutter bliver den liggende i panelet uden at ringe.
 
 > [!IMPORTANT]
 > En Samsung-telefon afspiller slet ingen notifikationslyde på **Lydløs** eller **Vibration**, så dér ringer ingen advarsel. Vil du have en stille nat, så lad den stå på **Lyd**, og slå **Forstyr ikke** eller en tilstand som Søvn til, med alarmer tilladt i den. Appens **Settings** siger det, mens telefonen står på Lydløs eller Vibration.

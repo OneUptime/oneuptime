@@ -110,11 +110,16 @@ Android apre il suo elenco **Accesso Non disturbare**. Attiva l'accesso per OneU
 
 ### Scegliere un suono di allarme
 Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono del telefono, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Un avviso critico suona al volume della sveglia del telefono, quindi tienilo alto.
+
+### Far suonare finché non rispondi
+Un avviso riproduce il suo suono una volta. Attiva **Ring Until Answered** sotto il suono di allarme e continuerà a suonare finché non lo apri o lo scarti, per 10 minuti al massimo.
 :::
 
 Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato come lo silenzi di notte, per sentire cosa farà un avviso.
 
 Nelle versioni successive alla 1.8.0, un avviso critico suona come una sveglia, quindi lo senti anche su un telefono in vibrazione o in silenzioso. Fino alla 1.8.0 suona solo attraverso Non disturbare: aggiorna l'app.
+
+Anche **Ring Until Answered** richiede una versione successiva alla 1.8.0. L'avviso smette di suonare anche quando apri o usi l'app o abbassi l'area notifiche, e quando suona la notifica di un'altra app. Dopo 10 minuti resta nell'area notifiche senza suonare.
 
 > [!IMPORTANT]
 > Un telefono Samsung non riproduce alcun suono di notifica su **Silenzioso** o su **Vibrazione**, quindi in quel caso nessun avviso suona. Per una notte tranquilla, lascialo su **Suono** e attiva **Non disturbare**, o una modalità come quella per il sonno, consentendovi le sveglie. La schermata **Settings** dell'app lo dice finché il telefono è su Silenzioso o su Vibrazione.
