@@ -26,8 +26,8 @@ use crate::schedule_math::{
     working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
 };
 use crate::state::{
-    DomainClock, DomainError, EscalationRuleRecord, NotificationDispatcher, OnCallPolicyRecord,
-    OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
+    DomainClock, DomainError, EscalationRuleRecord, HolidayCalendarRecord, NotificationDispatcher,
+    OnCallPolicyRecord, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
@@ -37,6 +37,8 @@ use ou_db_pg::on_call_run_feed::{
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -927,28 +929,24 @@ impl std::fmt::Debug for EscalationEngine {
 }
 
 /// The layers of `schedule` as the resolution reads them: each layer's people in their turn
-/// order, its holidays (only from a calendar of the schedule's own project: another
-/// project's holidays are not this schedule's to keep, nor to show), and the schedule's
-/// time zone where the layer names none.
-pub async fn schedule_layer_inputs(
-    store: &dyn OnCallStore,
+/// Builds `LayerInput` descriptors from a stored `OnCallScheduleRecord` using preloaded
+/// holiday calendars keyed by lowercased calendar id.
+pub(crate) fn schedule_layer_inputs_with_calendars(
     schedule: &OnCallScheduleRecord,
-) -> Result<Vec<LayerInput>, DomainError> {
+    calendars: &HashMap<String, HolidayCalendarRecord>,
+) -> Vec<LayerInput> {
     let mut out = Vec::with_capacity(schedule.layers.len());
     for layer in &schedule.layers {
         let mut users = layer.layer_users.clone();
         users.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
         let user_ids: Vec<String> = users.into_iter().map(|u| u.user_id).collect();
-        let holidays = if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
-            store
-                .get_holiday_calendar(cal_id)
-                .await?
-                .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
-                .map(|c| c.holidays)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let holidays = layer
+            .holiday_calendar_id
+            .as_deref()
+            .and_then(|cal_id| calendars.get(&cal_id.to_lowercase()))
+            .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
+            .map(|c| c.holidays.clone())
+            .unwrap_or_default();
         let mut config = layer.config.clone();
         if config.timezone.is_none() {
             config.timezone = schedule.timezone.clone();
@@ -961,7 +959,28 @@ pub async fn schedule_layer_inputs(
             holidays,
         });
     }
-    Ok(out)
+    out
+}
+
+/// order, its holidays (only from a calendar of the schedule's own project: another
+/// project's holidays are not this schedule's to keep, nor to show), and the schedule's
+/// time zone where the layer names none.
+pub async fn schedule_layer_inputs(
+    store: &dyn OnCallStore,
+    schedule: &OnCallScheduleRecord,
+) -> Result<Vec<LayerInput>, DomainError> {
+    let mut calendars = HashMap::new();
+    for layer in &schedule.layers {
+        if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
+            let key = cal_id.to_lowercase();
+            if let Entry::Vacant(slot) = calendars.entry(key) {
+                if let Some(cal) = store.get_holiday_calendar(cal_id).await? {
+                    slot.insert(cal);
+                }
+            }
+        }
+    }
+    Ok(schedule_layer_inputs_with_calendars(schedule, &calendars))
 }
 
 mod actions;

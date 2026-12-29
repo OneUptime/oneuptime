@@ -7,6 +7,7 @@ use crate::escalation::{
 };
 use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_PASSED_ON, STEP_SKIPPED};
 use parking_lot::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The words of a page's status, as Node writes it in `status` (and in `statusMessage`
 /// where the page has none of its own).
@@ -63,6 +64,7 @@ pub struct InMemoryOnCallStore {
     /// Records whose `firstPagedAt` was recorded (for `#14414` Finding 4 tests).
     first_paged_at:
         RwLock<HashMap<(crate::escalation::TriggeredRecordKind, String), DateTime<Utc>>>,
+    mutation_epoch: AtomicU64,
     /// Execution logs whose ack timeout clock was started (for `#14414` Finding 6 tests).
     ack_timeout_started_at: RwLock<HashMap<String, DateTime<Utc>>>,
     /// Triggered records acknowledged via page acknowledgement (for `#14415` Finding 6 tests).
@@ -217,7 +219,12 @@ impl OnCallStore for InMemoryOnCallStore {
         policy.id = policy.id.to_lowercase();
         policy.project_id = policy.project_id.to_lowercase();
         self.policies.write().insert(policy.id.clone(), policy);
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(Ordering::Relaxed)
     }
 
     async fn list_escalation_rules(
@@ -250,6 +257,7 @@ impl OnCallStore for InMemoryOnCallStore {
         } else {
             list.push(rule);
         }
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -280,6 +288,7 @@ impl OnCallStore for InMemoryOnCallStore {
                     log.last_executed_escalation_rule_id = None;
                 }
             }
+            self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         }
         Ok(removed)
     }
@@ -315,6 +324,7 @@ impl OnCallStore for InMemoryOnCallStore {
         schedule.id = schedule.id.to_lowercase();
         schedule.project_id = schedule.project_id.to_lowercase();
         self.schedules.write().insert(schedule.id.clone(), schedule);
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -337,6 +347,7 @@ impl OnCallStore for InMemoryOnCallStore {
             ));
         }
         sched.layers = new_layers;
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(schedule_layers_state_of(sched))
     }
 
@@ -422,6 +433,7 @@ impl OnCallStore for InMemoryOnCallStore {
         let mut guard = self.overrides.write();
         let added = guard.get(&ov.id).map_or(guard.len(), |(added, _)| *added);
         guard.insert(ov.id.clone(), (added, ov));
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -471,6 +483,7 @@ impl OnCallStore for InMemoryOnCallStore {
             .map(|u| u.to_lowercase())
             .collect();
         self.teams.write().insert(team.id.clone(), team);
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -615,6 +628,7 @@ impl OnCallStore for InMemoryOnCallStore {
         self.holiday_calendars
             .write()
             .insert(calendar.id.clone(), calendar);
+        self.mutation_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

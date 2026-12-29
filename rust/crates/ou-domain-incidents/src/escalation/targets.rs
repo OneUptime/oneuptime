@@ -8,7 +8,8 @@
 
 use super::*;
 use crate::paging_feed::text::{ALREADY_PAGED_TIMELINE_MESSAGE, PASSED_ON_SKIP_MESSAGE};
-use crate::schedule_math::{off_hours_until, NextInRotation};
+use crate::schedule_math::{off_hours_until, NextInRotation, ScheduleEvent};
+use crate::state::{HolidayCalendarRecord, TeamRecord};
 use std::collections::HashMap;
 
 /// The line of a team that nobody has joined
@@ -502,33 +503,211 @@ impl EscalationEngine {
         }
     }
 
-    /// How `user_id` is on duty for a level of `policy` at `now`: named on it, which is neither a
-    /// team nor a schedule, in a team, or on call in a schedule. Whoever a user override covers or
-    /// skips is not on duty; whoever covers for them is, the way they would be.
+    /// How `user_id` is on duty for every escalation rule of every active policy in `project_id`
+    /// at `now`, computed from preloaded project data with at most one project-membership lookup
+    /// and memoized per-schedule rotation evaluation (#21650).
     ///
-    /// The next person in a rotation is not on duty: whoever is on call in the schedule is.
-    pub(crate) async fn on_duty_through(
+    /// Returns `(policy_index, rule_index, ways)` for each rule where `user_id` is currently on
+    /// duty, in policy and rule order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn project_on_duty_ways(
         &self,
-        policy: &OnCallPolicyRecord,
-        rule: &EscalationRuleRecord,
-        user_id: &str,
+        project_id: &str,
+        policies: &[OnCallPolicyRecord],
+        rules_by_policy: &HashMap<String, Vec<EscalationRuleRecord>>,
+        teams: &HashMap<String, TeamRecord>,
+        schedules: &HashMap<String, OnCallScheduleRecord>,
+        calendars: &HashMap<String, HolidayCalendarRecord>,
         overrides: &[UserOverrideRecord],
+        user_id: &str,
         now: DateTime<Utc>,
-    ) -> Result<Vec<PagedThrough>, DomainError> {
-        let on_duty = NamedTargets {
-            next_in_rotation_schedule_ids: &[],
-            ..NamedTargets::of_level(rule, &[])
+    ) -> Result<Vec<(usize, usize, Vec<PagedThrough>)>, DomainError> {
+        let user_lower = user_id.to_lowercase();
+        let policies_with_overrides: HashSet<String> = overrides
+            .iter()
+            .filter(|ov| ov.ends_at > ov.starts_at && ov.starts_at <= now && now < ov.ends_at)
+            .filter_map(|ov| ov.on_call_duty_policy_id.as_deref().map(str::to_lowercase))
+            .collect();
+
+        // Build LayerInputs once per distinct schedule referenced by any active rule.
+        let mut layers_by_schedule: HashMap<String, Vec<LayerInput>> = HashMap::new();
+        // Memoize `ScheduleResolution::current_on_call` per `(schedule_id, effective_policy_id)`
+        // where `effective_policy_id` is `None` unless the policy has an active policy-scoped
+        // override, so 60 policies sharing 3 schedules evaluate each schedule once.
+        let mut on_call_by_schedule: HashMap<(String, Option<String>), Option<ScheduleEvent>> =
+            HashMap::new();
+
+        let mut per_rule: Vec<(usize, usize, Vec<Target>)> = Vec::new();
+        let mut candidate_people: Vec<String> = Vec::new();
+
+        for (pol_idx, pol) in policies.iter().enumerate() {
+            let pol_key = pol.id.to_lowercase();
+            let Some(rules) = rules_by_policy.get(&pol_key) else {
+                continue;
+            };
+            let policy_override_key = policies_with_overrides
+                .contains(&pol_key)
+                .then(|| pol_key.clone());
+
+            for (rule_idx, rule) in rules.iter().enumerate() {
+                let mut targets: Vec<Target> = Vec::new();
+                for team_id in &rule.team_ids {
+                    let team_key = team_id.to_lowercase();
+                    let members = teams
+                        .get(&team_key)
+                        .filter(|team| team.project_id.eq_ignore_ascii_case(project_id))
+                        .map(|team| team.member_user_ids.as_slice())
+                        .unwrap_or_default();
+                    if members.is_empty() {
+                        targets.push(Target::Nobody {
+                            reason: SkipReason::EmptyTeam,
+                            through: PagedThrough {
+                                team_id: Some(team_key),
+                                ..PagedThrough::default()
+                            },
+                        });
+                    }
+                    for member in members {
+                        targets.push(named_person(
+                            member,
+                            Some(team_id),
+                            Some(&pol.id),
+                            overrides,
+                            now,
+                        ));
+                    }
+                }
+                for uid in &rule.user_ids {
+                    targets.push(named_person(uid, None, Some(&pol.id), overrides, now));
+                }
+                for schedule_id in &rule.schedule_ids {
+                    let sched_key = schedule_id.to_lowercase();
+                    let through = PagedThrough {
+                        team_id: None,
+                        schedule_id: Some(sched_key.clone()),
+                        is_next_in_rotation: false,
+                    };
+                    let eval_key = (sched_key.clone(), policy_override_key.clone());
+                    let slice = if let Some(cached) = on_call_by_schedule.get(&eval_key) {
+                        cached.clone()
+                    } else {
+                        let computed = if let Some(sched) = schedules
+                            .get(&sched_key)
+                            .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+                        {
+                            let layers = layers_by_schedule
+                                .entry(sched_key.clone())
+                                .or_insert_with(|| {
+                                    crate::escalation::schedule_layer_inputs_with_calendars(
+                                        sched, calendars,
+                                    )
+                                });
+                            ScheduleResolution::current_on_call(
+                                layers,
+                                overrides,
+                                policy_override_key.as_deref(),
+                                now,
+                            )
+                        } else {
+                            None
+                        };
+                        on_call_by_schedule.insert(eval_key, computed.clone());
+                        computed
+                    };
+                    let target = match slice {
+                        Some(slice) => {
+                            let recipient_user_id = slice.user_id.to_lowercase();
+                            let is_skip_cover = slice
+                                .override_meta
+                                .as_ref()
+                                .is_some_and(|meta| meta.is_skip);
+                            let covered = slice
+                                .override_meta
+                                .map(|meta| meta.original_user_id.to_lowercase());
+                            Target::Person {
+                                original_user_id: covered
+                                    .unwrap_or_else(|| recipient_user_id.clone()),
+                                recipient_user_id,
+                                away_until: None,
+                                is_skip_cover,
+                                through,
+                            }
+                        }
+                        None => Target::Nobody {
+                            reason: SkipReason::NobodyOnCall,
+                            through,
+                        },
+                    };
+                    targets.push(target);
+                }
+
+                // Only include rules where `user_lower` could possibly be a target (either directly
+                // or via fallback from an unaccepted cover) before checking project membership.
+                let touches_user = targets.iter().any(|target| match target {
+                    Target::Person {
+                        original_user_id,
+                        recipient_user_id,
+                        ..
+                    } => recipient_user_id == &user_lower || original_user_id == &user_lower,
+                    Target::Nobody { .. } => false,
+                });
+                if !touches_user {
+                    continue;
+                }
+                for target in &targets {
+                    if let Target::Person {
+                        original_user_id,
+                        recipient_user_id,
+                        ..
+                    } = target
+                    {
+                        candidate_people.push(original_user_id.clone());
+                        candidate_people.push(recipient_user_id.clone());
+                    }
+                }
+                per_rule.push((pol_idx, rule_idx, targets));
+            }
+        }
+
+        if per_rule.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        candidate_people.sort();
+        candidate_people.dedup();
+        let accepted_members = if candidate_people.is_empty() {
+            None
+        } else {
+            match self
+                .oncall_store
+                .find_accepted_project_member_ids(project_id, &candidate_people)
+                .await
+            {
+                Ok(members) => members,
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        error = %err,
+                        "Could not read who is a member of the project; evaluating on-duty status without that check."
+                    );
+                    None
+                }
+            }
         };
-        let targets = self
-            .resolve_targets(
-                &policy.project_id,
-                Some(&policy.id),
-                on_duty,
-                overrides,
-                now,
-            )
-            .await?;
-        Ok(targets.ways_to(&user_id.to_lowercase()))
+
+        let mut matched = Vec::new();
+        for (pol_idx, rule_idx, targets) in per_rule {
+            let resolved = ResolvedTargets {
+                targets,
+                members: accepted_members.clone(),
+                off_hours: None,
+            };
+            let ways = resolved.ways_to(&user_lower);
+            if !ways.is_empty() {
+                matched.push((pol_idx, rule_idx, ways));
+            }
+        }
+        Ok(matched)
     }
 
     /// Writes the run's line for a target it did not page (`writeSkipLine`): of its level

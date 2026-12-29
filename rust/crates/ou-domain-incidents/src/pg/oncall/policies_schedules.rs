@@ -264,7 +264,83 @@ impl PgOnCallStore {
             &teams,
         )
         .await?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
+        Ok(())
+    }
+
+    pub(super) async fn list_project_escalation_rules_impl(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        let Some(id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .all(
+                r#"WITH active_rules AS (
+                       SELECT r."_id", r."projectId", r."onCallDutyPolicyId", r."name", r."order",
+                              COALESCE(r."escalateAfterInMinutes", 0) AS "escalateAfterInMinutes"
+                       FROM "OnCallDutyPolicyEscalationRule" r
+                       JOIN "OnCallDutyPolicy" p
+                         ON p."_id" = r."onCallDutyPolicyId"
+                        AND p."deletedAt" IS NULL
+                        AND NOT p."isArchived"
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+                   ),
+                   rule_users AS (
+                       SELECT u."onCallDutyPolicyEscalationRuleId" AS rule_id,
+                              jsonb_agg(u."userId" ORDER BY u."createdAt", u."_id") AS ids
+                       FROM "OnCallDutyPolicyEscalationRuleUser" u
+                       JOIN active_rules ar ON ar."_id" = u."onCallDutyPolicyEscalationRuleId"
+                       WHERE u."deletedAt" IS NULL AND u."userId" IS NOT NULL
+                       GROUP BY u."onCallDutyPolicyEscalationRuleId"
+                   ),
+                   rule_teams AS (
+                       SELECT t."onCallDutyPolicyEscalationRuleId" AS rule_id,
+                              jsonb_agg(t."teamId" ORDER BY t."createdAt", t."_id") AS ids
+                       FROM "OnCallDutyPolicyEscalationRuleTeam" t
+                       JOIN active_rules ar ON ar."_id" = t."onCallDutyPolicyEscalationRuleId"
+                       WHERE t."deletedAt" IS NULL AND t."teamId" IS NOT NULL
+                       GROUP BY t."onCallDutyPolicyEscalationRuleId"
+                   ),
+                   rule_schedules AS (
+                       SELECT s."onCallDutyPolicyEscalationRuleId" AS rule_id,
+                              jsonb_agg(s."onCallDutyPolicyScheduleId" ORDER BY s."createdAt", s."_id")
+                                  FILTER (WHERE NOT s."pageNextInRotation") AS current_ids,
+                              jsonb_agg(s."onCallDutyPolicyScheduleId" ORDER BY s."createdAt", s."_id")
+                                  FILTER (WHERE s."pageNextInRotation") AS next_ids
+                       FROM "OnCallDutyPolicyEscalationRuleSchedule" s
+                       JOIN active_rules ar ON ar."_id" = s."onCallDutyPolicyEscalationRuleId"
+                       WHERE s."deletedAt" IS NULL AND s."onCallDutyPolicyScheduleId" IS NOT NULL
+                       GROUP BY s."onCallDutyPolicyEscalationRuleId"
+                   )
+                   SELECT jsonb_build_object(
+                       'id', r."_id",
+                       'projectId', r."projectId",
+                       'onCallDutyPolicyId', r."onCallDutyPolicyId",
+                       'name', r."name",
+                       'order', r."order",
+                       'escalateAfterInMinutes', r."escalateAfterInMinutes",
+                       'userIds', COALESCE(ru.ids, '[]'::jsonb),
+                       'teamIds', COALESCE(rt.ids, '[]'::jsonb),
+                       'scheduleIds', COALESCE(rs.current_ids, '[]'::jsonb),
+                       'nextInRotationScheduleIds', COALESCE(rs.next_ids, '[]'::jsonb)
+                   )
+                   FROM active_rules r
+                   LEFT JOIN rule_users ru ON ru.rule_id = r."_id"
+                   LEFT JOIN rule_teams rt ON rt.rule_id = r."_id"
+                   LEFT JOIN rule_schedules rs ON rs.rule_id = r."_id"
+                   ORDER BY r."order", r."_id""#,
+                id,
+            )
+            .await?;
+        let has_levels = !rows.is_empty();
+        let levels = decode_readable(rows, "level of an on-call policy");
+        if has_levels && levels.is_empty() {
+            return Err(DomainError::Internal(ROW_UNREADABLE_MESSAGE.to_string()));
+        }
+        Ok(levels)
     }
 
     pub(super) async fn list_escalation_rules_impl(
@@ -373,7 +449,9 @@ impl PgOnCallStore {
             &next,
         )
         .await?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
+        Ok(())
     }
 
     /// Deletes the rule and whom it pages, as Node deletes them.
@@ -410,7 +488,11 @@ impl PgOnCallStore {
         .await
         .map_err(failed)?;
         tx.commit().await.map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        let deleted = done.rows_affected() > 0;
+        if deleted {
+            self.bump_epoch();
+        }
+        Ok(deleted)
     }
 
     pub(super) async fn get_schedule_impl(
@@ -537,7 +619,9 @@ impl PgOnCallStore {
             true,
         )
         .await?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
+        Ok(())
     }
 
     /// Saves the layers only if they are still as the save read them: the schedule's row is
@@ -582,6 +666,7 @@ impl PgOnCallStore {
         )
         .await?;
         tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
         let saved = self
             .get_schedule(schedule_id)
             .await?
@@ -697,6 +782,7 @@ impl PgOnCallStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        self.bump_epoch();
         Ok(())
     }
 
@@ -807,7 +893,9 @@ impl PgOnCallStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        self.bump_epoch();
+        Ok(())
     }
 
     pub(super) async fn upsert_on_call_rule_impl(

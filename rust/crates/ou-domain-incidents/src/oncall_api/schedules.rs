@@ -422,8 +422,13 @@ pub(super) async fn run_after_save_schedule_layers(
         }
     }
 
-    // 2. The readiness cache, and the calendar feed cache keys of earlier servers.
+    // 2. The readiness cache, on-duty policies generation, and the calendar feed cache keys.
     state.clear_readiness_cache(Some(project_id));
+    crate::hooks::invalidate_on_duty_policies_projects(
+        state.cache_backend().as_ref(),
+        [project_id],
+    )
+    .await;
     if let Some(cache) = state.cache_backend() {
         let sched_key = format!(
             "on-call-calendar-feed-schedule-{}",

@@ -25,7 +25,10 @@
 
 use super::lifecycle::TimelineStateLock;
 use super::records::or_logged;
-use super::{columns, id_of, moment_of, refuse, table, IncidentsHookDeps};
+use super::{
+    columns, id_of, invalidate_on_duty_policies_projects, moment_of, refuse, table,
+    IncidentsHookDeps,
+};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::chat_people::PolicyLine;
@@ -35,6 +38,7 @@ use crate::policy_runs::schedule_roster::{OverriddenPeople, ScheduleChangeTeller
 use crate::state::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike, Utc};
+use ou_cache::CacheBackend;
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::relation_id::{read as read_id, read_consistent};
 use ou_db_pg::workspace_messaging::WorkspaceUpdateKind;
@@ -142,6 +146,7 @@ pub(super) fn register(
         "OnCallDutyPolicyUserOverride",
         Arc::new(UserOverrideHooks {
             pool: deps.postgres.clone(),
+            cache: deps.cache.clone(),
             dashboard_url: deps.dashboard_url.clone(),
             encryption_secret: deps.encryption_secret.clone(),
             previous_encryption_secret: deps.previous_encryption_secret.clone(),
@@ -151,13 +156,23 @@ pub(super) fn register(
 }
 
 /// What the hooks of user overrides read and write with.
-#[derive(Debug)]
 struct UserOverrideHooks {
     pool: Option<PgPool>,
+    cache: Option<Arc<dyn CacheBackend>>,
     dashboard_url: DashboardUrl,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     teller: ScheduleChangeTellerRelay,
+}
+
+impl std::fmt::Debug for UserOverrideHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserOverrideHooks")
+            .field("has_pool", &self.pool.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .field("dashboard_url", &self.dashboard_url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An override as a write left it or found it, before the write (`OverrideBeforeEdit`).
@@ -724,6 +739,8 @@ impl ModelHooks for UserOverrideHooks {
             self.tell_added(ctx.service, &added, author.as_deref())
                 .await;
             self.tell_who_is_on_call(std::iter::once(&added)).await;
+            invalidate_on_duty_policies_projects(self.cache.as_ref(), [added.project_id.as_str()])
+                .await;
         }
         Ok(created)
     }
@@ -828,6 +845,11 @@ impl ModelHooks for UserOverrideHooks {
             named.push(after);
         }
         self.tell_who_is_on_call(named.iter()).await;
+        invalidate_on_duty_policies_projects(
+            self.cache.as_ref(),
+            named.iter().map(|entry| entry.project_id.as_str()),
+        )
+        .await;
         Ok(())
     }
 
@@ -895,6 +917,11 @@ impl ModelHooks for UserOverrideHooks {
                 .await;
         }
         self.tell_who_is_on_call(removed.iter()).await;
+        invalidate_on_duty_policies_projects(
+            self.cache.as_ref(),
+            removed.iter().map(|entry| entry.project_id.as_str()),
+        )
+        .await;
         Ok(())
     }
 }
