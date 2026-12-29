@@ -2637,6 +2637,20 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const selectedLabelIdsKey: string = selectedLabelIds.join(",");
 
+  /*
+   * What the search box asks for, and what it asked for when the list was
+   * last read: a load that finds the two apart is the search's own, shown by
+   * the search box (getTableLoadingState). The search an address opened the
+   * list with is not one of those: its first load is the list's.
+   */
+  const searchKey: string = JSON.stringify([
+    debouncedSearchText.trim(),
+    selectedLabelIdsKey,
+  ]);
+  const lastReadSearchKeyRef: MutableRefObject<string> =
+    React.useRef<string>(searchKey);
+  const [isLoadOfNewSearch, setIsLoadOfNewSearch] = useState<boolean>(false);
+
   useEffect(() => {
     const handle: ReturnType<typeof setTimeout> = setTimeout(() => {
       setDebouncedSearchText(searchText);
@@ -2742,6 +2756,14 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    */
   const isFirstRenderRef: MutableRefObject<boolean> = React.useRef(true);
 
+  /*
+   * Set while the reader is being taken back to page 1 for a new search. The
+   * effect that reads the list runs once before the page has moved, and
+   * leaves the reading to the move: page 1,200 of the new search would be
+   * read first, for nobody, and a page that far in is the costly one.
+   */
+  const isMovingToFirstPageRef: MutableRefObject<boolean> = React.useRef(false);
+
   useEffect(() => {
     if (isFirstRenderRef.current) {
       isFirstRenderRef.current = false;
@@ -2749,7 +2771,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }
 
     // reset to first page whenever the active search term or labels change
-    setCurrentPageNumber(1);
+    if (currentPageNumber !== 1) {
+      isMovingToFirstPageRef.current = true;
+      setCurrentPageNumber(1);
+    }
   }, [debouncedSearchText, selectedLabelIdsKey]);
 
   /*
@@ -4094,8 +4119,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     }
 
     if (!isQuiet) {
+      setIsLoadOfNewSearch(searchKey !== lastReadSearchKeyRef.current);
       setIsLoading(true);
     }
+
+    lastReadSearchKeyRef.current = searchKey;
 
     if (props.onFetchInit) {
       props.onFetchInit(currentPageNumber, itemsOnPage);
@@ -4147,7 +4175,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         });
 
       if (pageToReadInstead !== undefined) {
-        setCurrentPageNumber(pageToReadInstead);
+        // A reader who has moved to another page since stays on that one.
+        setCurrentPageNumber((pageNumber: number): number => {
+          return pageNumber === currentPageNumber
+            ? pageToReadInstead
+            : pageNumber;
+        });
         return;
       }
 
@@ -4708,6 +4741,12 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   useEffect(() => {
+    if (isMovingToFirstPageRef.current) {
+      // The page is about to change, which runs this again.
+      isMovingToFirstPageRef.current = false;
+      return;
+    }
+
     fetchItems().catch((err: Error) => {
       setError(API.getFriendlyMessage(err));
     });
@@ -5888,7 +5927,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * When the load is driven by the search box, suppress the table-level
    * loading state so existing rows stay visible and the only spinner is
    * the one in the search bar. Sort / pagination / refresh loads still
-   * show the table loader because there is no other indicator for those.
+   * show the table loader because there is no other indicator for those,
+   * within a search too: a page far into what it found can take seconds, and
+   * the footer would name that page's rows under the rows of another.
    */
   type ShouldSuppressTableLoadingFunction = () => boolean;
   const isSearchActive: ShouldSuppressTableLoadingFunction = (): boolean => {
@@ -5896,7 +5937,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   };
 
   const getTableLoadingState: () => boolean = (): boolean => {
-    return isSearchActive() ? false : isLoading;
+    return isLoading && !(isSearchActive() && isLoadOfNewSearch);
   };
 
   type HasFilterAppliedFunction = (
