@@ -12,6 +12,7 @@ import {
   getHomeOverviewOnServer,
 } from "../../Components/Home/HomeOverviewData";
 import {
+  HOME_REMEMBERED_FILTERS,
   HOME_URL_STATE_KEY,
   HomeOwnerFacets,
   isHomeOwnerFilterRefused,
@@ -54,6 +55,7 @@ import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnbo
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate from "Common/UI/Utils/PermissionGate";
@@ -105,7 +107,8 @@ import React, {
  * headline, the strip, the open work and what is coming up to what it
  * matches, such as what some people and teams own (HomeOwnerFilter). It is
  * offered to whoever may filter every kind Home counts by owner, and kept in
- * Home's address, never anywhere else: Home opens on the whole project.
+ * Home's address. Home opens as its reader left it, on the chip they set and
+ * the kind of open work they picked (#16266); a link to it, as it says.
  */
 
 /*
@@ -287,6 +290,9 @@ const Home: FunctionComponent<ComponentProps> = (
   const isOwnerFilterRefused: boolean = useMemo((): boolean => {
     return isHomeOwnerFilterRefused();
   }, [hasPermissionSnapshot]);
+
+  // Before the chip, or Needs attention, first reads Home's address.
+  useRememberedFilters(HOME_REMEMBERED_FILTERS);
 
   const ownerFilter: UseResourceOwnersResult<Incident> =
     useResourceOwners<Incident>({
@@ -616,6 +622,7 @@ const Home: FunctionComponent<ComponentProps> = (
                 activeProductsCount={activeProductsCount}
                 isFilteredByOwner={isFilteredByOwner}
                 ownerFacets={ownerFacets}
+                onClearOwnerFilter={ownerFilter.clearAllFacets}
               />
             </div>
             <div
