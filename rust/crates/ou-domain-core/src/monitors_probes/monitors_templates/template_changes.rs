@@ -3,6 +3,7 @@
 use super::super::*;
 use super::monitor_routes::{assert_member_may_change_templates, require_project_template};
 use super::template_sync::{assert_can_delete_template_when_done, enqueue_run_template_changes};
+use crate::monitor_lifecycle::is_worth_a_line;
 use ou_workers::executors::monitors::{stop_template_change, MONITOR_NOT_REACHED_STOPPED};
 
 /// `NetworkDeviceAutoImportRule`, for a server whose records are in memory.
@@ -257,7 +258,7 @@ pub(in super::super) async fn template_change_start(
                         .to_string(),
                 ));
         };
-        if settings.kind != "link" || settings.delete_template_when_done {
+        if settings.kind != "link" || settings.sync.is_some() {
             return Err(DomainError::BadData(
                     "Only a change that links monitors to a template can move an auto import rule's monitors."
                         .to_string(),
@@ -538,12 +539,7 @@ pub(in super::super) async fn template_change_active_for_project(
 }
 
 fn left_monitors_out(change: &MonitorTemplateChangeRecord) -> bool {
-    change.results.iter().any(|line| {
-        matches!(
-            line.get("outcome").and_then(Value::as_str),
-            Some("skipped" | "failed" | "notReached")
-        )
-    })
+    change.results.iter().any(|line| is_worth_a_line(&line))
 }
 
 pub(in super::super) async fn template_change_auto_import_monitors(

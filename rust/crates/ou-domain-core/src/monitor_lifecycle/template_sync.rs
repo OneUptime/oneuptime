@@ -1,4 +1,8 @@
 use super::*;
+pub use ou_model_hooks::monitor_of_template::{
+    has_template_custom_field_defaults, is_blank_custom_field_value,
+    overlay_template_custom_fields, template_custom_field_defaults,
+};
 use ou_model_hooks::monitor_template_change::kept_step_paths;
 use serde::{Deserialize, Serialize};
 
@@ -821,62 +825,6 @@ pub fn retarget_device_monitor_steps(
         }
     }
     Ok(cloned)
-}
-
-/// Returns `true` when a custom field value is considered blank and should not overwrite
-/// an existing monitor value during template sync (`MonitorTemplateCustomFieldUtil.isBlank`).
-/// `false` and `0` are real defaults and return `false`.
-pub fn is_blank_custom_field_value(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::String(s) => s.trim().is_empty(),
-        Value::Array(arr) => arr.is_empty(),
-        Value::Bool(_) | Value::Number(_) | Value::Object(_) => false,
-    }
-}
-
-/// Extracts only non-blank default entries from a template's `customFields` bag
-/// (`MonitorTemplateCustomFieldUtil.getDefaults`).
-pub fn template_custom_field_defaults(
-    template_custom_fields: Option<&Value>,
-) -> Map<String, Value> {
-    let Some(obj) = template_custom_fields.and_then(Value::as_object) else {
-        return Map::new();
-    };
-    let mut out = Map::new();
-    for (k, v) in obj {
-        if !is_blank_custom_field_value(v) {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
-
-/// Returns `true` if `template_custom_fields` carries at least one non-blank default
-/// (`MonitorTemplateCustomFieldUtil.hasDefaults`).
-pub fn has_template_custom_field_defaults(template_custom_fields: Option<&Value>) -> bool {
-    !template_custom_field_defaults(template_custom_fields).is_empty()
-}
-
-/// Overlays non-blank defaults from `template_custom_fields` onto `monitor_custom_fields`,
-/// preserving any keys the monitor already holds that the template does not default
-/// (`MonitorTemplateCustomFieldUtil.applyDefaults`).
-pub fn overlay_template_custom_fields(
-    monitor_custom_fields: Option<&Value>,
-    template_custom_fields: Option<&Value>,
-) -> Option<Value> {
-    let defaults = template_custom_field_defaults(template_custom_fields);
-    if defaults.is_empty() {
-        return monitor_custom_fields.cloned();
-    }
-    let mut merged = monitor_custom_fields
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for (k, v) in defaults {
-        merged.insert(k, v);
-    }
-    Some(Value::Object(merged))
 }
 
 /// Returns `true` if any step in `monitor_steps` holds at least one criteria instance

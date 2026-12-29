@@ -71,6 +71,7 @@ pub mod managed_devices;
 pub mod metric_name;
 pub mod metric_type;
 pub mod monitor_fingerprint;
+pub mod monitor_of_template;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
