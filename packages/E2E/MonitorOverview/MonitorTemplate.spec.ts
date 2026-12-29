@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
  * A MONITOR THAT DOES NOT HAVE WHAT ITS TEMPLATE SAYS, ON THE REAL PAGES
@@ -146,19 +147,6 @@ function syncCriteria(within: Page | Locator): Locator {
   return within.getByRole("button", {
     name: /^Sync Criteria to .*Linked Monitors$/,
   });
-}
-
-// Nothing on the page is wider than the screen.
-async function expectNoSidewaysScroll(page: Page): Promise<void> {
-  expect(
-    await page.evaluate((): number => {
-      return (
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth
-      );
-    }),
-    "pixels the page scrolls sideways",
-  ).toBeLessThanOrEqual(0);
 }
 
 test.describe("A template's page says which linked monitors differ from it (#16490)", () => {
