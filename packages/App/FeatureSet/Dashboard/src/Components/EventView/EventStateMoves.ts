@@ -1,6 +1,7 @@
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
+import StateLabelsUtil, { RecordLabels } from "Common/Utils/StateLabels";
 import StateMoveUtil, { StateMoveList } from "Common/Utils/StateMove";
 import { StateListType } from "Common/Utils/StateOrder";
 import {
@@ -9,21 +10,28 @@ import {
   ALREADY_RESOLVED,
   EventStateKindDefinition,
   EventStateQuickMove,
+  STATE_IS_FOR_OTHER_LABELS,
 } from "./EventStateKinds";
 
 /*
  * Which moves a list offers a record, and why it leaves one alone, and the
  * state buttons of the record's own header - read from the project's states
- * by the one rule every state timeline holds (Common/Utils/StateMove). No
+ * by the one rule every state timeline holds (Common/Utils/StateMove), and
+ * from the labels a state may be only for (Common/Utils/StateLabels). No
  * React and no requests here: the hook that draws a list's actions
  * (useEventStateActions), the header's buttons (EventHeaderStateActions) and
  * the tests read the same answers.
+ *
+ * Whoever asks for a state to move a record into says what labels the
+ * record has, or that it did not read them (RecordLabels): a step of a
+ * certificate's renewal is never the next one of a full disk (#13775).
  */
 
 /*
  * A project's state as a list reads it: its id, name and place, its archive
- * switch, and the built-in flags that say which one Acknowledge, Resolve or
- * a maintenance move goes to. A model or its JSON will do.
+ * switch, the built-in flags that say which one Acknowledge, Resolve or a
+ * maintenance move goes to, and the labels it is only for. A model or its
+ * JSON will do.
  */
 export interface EventStateLike {
   id?: { toString: () => string } | string | null | undefined;
@@ -31,6 +39,7 @@ export interface EventStateLike {
   name?: string | null | undefined;
   order?: number | null | undefined;
   isArchived?: boolean | null | undefined;
+  onlyForLabels?: RecordLabels;
 }
 
 export const getStateId: (
@@ -93,8 +102,9 @@ export const getQuickMoveTarget: <T extends EventStateLike>(data: {
 /*
  * Why a record in `currentStateId` is not moved to `target`, in English, or
  * null when it may be: it is acknowledged or resolved already (for those two
- * moves), or the move would put it in the state it is in or back up the
- * list. The words are Dashboard keys; {{state}} names the target.
+ * moves), the move would put it in the state it is in or back up the list,
+ * or the state is only for labels it has none of. The words are Dashboard
+ * keys; {{state}} names the target.
  */
 export const getMoveRefusal: (data: {
   definition: EventStateKindDefinition;
@@ -102,12 +112,14 @@ export const getMoveRefusal: (data: {
   move: EventStateQuickMove | null;
   currentStateId: string | null | undefined;
   targetStateId: string;
+  labels: RecordLabels;
 }) => string | null = (data: {
   definition: EventStateKindDefinition;
   states: Array<EventStateLike>;
   move: EventStateQuickMove | null;
   currentStateId: string | null | undefined;
   targetStateId: string;
+  labels: RecordLabels;
 }): string | null => {
   const list: StateMoveList = data.definition.stateList;
 
@@ -146,6 +158,16 @@ export const getMoveRefusal: (data: {
     return ALREADY_AT_OR_PAST_STATE;
   }
 
+  const target: EventStateLike | undefined = data.states.find(
+    (state: EventStateLike): boolean => {
+      return getStateId(state) === data.targetStateId;
+    },
+  );
+
+  if (!StateLabelsUtil.isOfferedOn({ state: target, labels: data.labels })) {
+    return STATE_IS_FOR_OTHER_LABELS;
+  }
+
   return null;
 };
 
@@ -182,6 +204,8 @@ export const isQuickMoveOffered: (data: {
       move: data.move,
       currentStateId: data.currentStateId,
       targetStateId: getStateId(target),
+      // A named move goes to a built-in state, which is for every record.
+      labels: null,
     }) === null
   );
 };
@@ -189,24 +213,55 @@ export const isQuickMoveOffered: (data: {
 /*
  * The states a row's Change State offers: the ones it may move into next,
  * by the state timeline's rule, less the archived ones - nobody moves a
- * record into an archived state (Common/Utils/ArchivableValues). Every live
- * state for a row whose state the list did not read.
+ * record into an archived state (Common/Utils/ArchivableValues) - and the
+ * ones only for labels it has none of (Common/Utils/StateLabels). Every live
+ * state for a row whose state the list did not read, and for one whose
+ * labels it did not.
  */
 export const getStatesToOffer: <T extends EventStateLike>(data: {
   definition: EventStateKindDefinition;
   states: Array<T>;
   currentStateId: string | null | undefined;
+  labels: RecordLabels;
 }) => Array<T> = <T extends EventStateLike>(data: {
   definition: EventStateKindDefinition;
   states: Array<T>;
   currentStateId: string | null | undefined;
+  labels: RecordLabels;
 }): Array<T> => {
   return StateMoveUtil.getStatesToMoveTo<T>({
     list: data.definition.stateList,
     states: data.states,
     currentStateId: data.currentStateId,
   }).filter((state: T): boolean => {
-    return state.isArchived !== true;
+    return (
+      state.isArchived !== true &&
+      StateLabelsUtil.isOfferedOn({ state: state, labels: data.labels })
+    );
+  });
+};
+
+/*
+ * The states Change State offers the records selected on a list: every live
+ * one that is for at least one of them. Where each of them stands is not
+ * asked: a record that is there already, or whose labels the state is not
+ * for, is left alone, and the result says why (getMoveRefusal).
+ */
+export const getStatesToOfferSelection: <T extends EventStateLike>(data: {
+  states: Array<T>;
+  // The labels of each record.
+  labels: Array<RecordLabels>;
+}) => Array<T> = <T extends EventStateLike>(data: {
+  states: Array<T>;
+  labels: Array<RecordLabels>;
+}): Array<T> => {
+  return data.states.filter((state: T): boolean => {
+    return (
+      state.isArchived !== true &&
+      data.labels.some((labels: RecordLabels): boolean => {
+        return StateLabelsUtil.isOfferedOn({ state: state, labels: labels });
+      })
+    );
   });
 };
 
@@ -226,11 +281,13 @@ export interface EventStateButton<T> {
  * incidents, alerts, episodes and scheduled maintenance events:
  *
  *   - the main button, first, is the next state in the project's own order,
- *     the one the track under it shows as next (#16340). It was Resolve from
- *     Acknowledged on, whatever states the project had put in between. The
- *     one exception: while nobody has acknowledged an incident, an alert or
- *     an episode, its main button is Acknowledge, even past a state of the
- *     project's own before it, because acknowledging stops the paging;
+ *     the one the track under it shows as next (#16340): never an archived
+ *     one, nor one only for labels the record has none of
+ *     (getStatesToOffer). It was Resolve from Acknowledged on, whatever
+ *     states the project had put in between. The one exception: while nobody
+ *     has acknowledged an incident, an alert or an episode, its main button
+ *     is Acknowledge, even past a state of the project's own before it,
+ *     because acknowledging stops the paging;
  *   - the next named move after it has a button of its own beside it: Resolve
  *     beside "Mark as Stable" as beside Acknowledge, a maintenance event's
  *     end beside its start. A short incident goes straight to Resolved from
@@ -253,10 +310,12 @@ export const getStateButtons: <T extends EventStateLike>(data: {
   definition: EventStateKindDefinition;
   states: Array<T>;
   currentStateId: string | null | undefined;
+  labels: RecordLabels;
 }) => Array<EventStateButton<T>> = <T extends EventStateLike>(data: {
   definition: EventStateKindDefinition;
   states: Array<T>;
   currentStateId: string | null | undefined;
+  labels: RecordLabels;
 }): Array<EventStateButton<T>> => {
   const placeOf: (state: T) => number = (state: T): number => {
     return state.order ?? data.states.indexOf(state) + 1;
@@ -339,4 +398,17 @@ export const getRowStateId: (data: {
   }
 
   return getStateId(current as EventStateLike);
+};
+
+// The labels of a row, or undefined when its list did not read them.
+export const getRowLabels: (item: unknown) => RecordLabels = (
+  item: unknown,
+): RecordLabels => {
+  if (!item || typeof item !== "object") {
+    return undefined;
+  }
+
+  const labels: unknown = (item as Record<string, unknown>)["labels"];
+
+  return Array.isArray(labels) ? labels : undefined;
 };

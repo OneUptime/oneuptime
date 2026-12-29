@@ -74,6 +74,41 @@ describe("MonitoringIntervalUtil", () => {
     });
   });
 
+  /*
+   * Which monitors have a minute of their own (#14333), and are worded as
+   * how often alone. A schedule that names its times is kept as written.
+   */
+  describe("whether a schedule says only how often", () => {
+    test.each([
+      "*/5 * * * *",
+      "5m",
+      "Every 15 minutes",
+      "hourly",
+      "0 */6 * * *",
+      "Every day",
+      "0 0 * * 0",
+    ])("%j does", (interval: string) => {
+      expect(MonitoringIntervalUtil.saysOnlyHowOften(interval)).toBe(true);
+    });
+
+    test.each([
+      "* * * * *",
+      "3-59/5 * * * *",
+      "0,15,30,45 * * * *",
+      "0 0-23 * * *",
+      "0 0 * * 0-6",
+      "0 9 * * *",
+      "0 0 1 * *",
+      "*/7 * * * *",
+      "whenever",
+      "",
+      undefined,
+      null,
+    ])("%j does not", (interval: string | null | undefined) => {
+      expect(MonitoringIntervalUtil.saysOnlyHowOften(interval)).toBe(false);
+    });
+  });
+
   describe("valid cron is returned untouched", () => {
     const VALID: Array<string> = [
       "* * * * *",

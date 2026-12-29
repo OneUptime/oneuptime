@@ -181,6 +181,26 @@ Användbara autentiseringsuppgifter är en v1- eller v2c-uppsättning med en com
 
 Paketförlusten återanvänder [Ping-monitorns](/docs/monitor/ping-monitor) serie, så den läses likadant i hela produkten. Svarstiden har en egen serie, `oneuptime.monitor.ping.round.trip.time`, eftersom den vanliga svarstiden på en nätverksenhet är SNMP-walkens. Enhetens sida **Mätvärden** visar gränssnittsutnyttjande och hälso-OID:er i diagram; svarstiden för den senaste timmen ritas i enhetens panel på kartan.
 
+### Enheter per plats i diagram
+
+Varje mätvärde för en enhet, även för dess portar, OID:er och SNMP-tabeller, har dessa attribut:
+
+| Attribut | Vad det anger |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheten |
+| `probeId` | Sonden som avsökte den |
+| `siteId`, `siteName` | Den [plats](/docs/monitor/network-sites) som enheten finns på |
+| `siteCode` | Platsens kod, när den har en |
+
+Därmed kan ett diagram jämföra dina platser, och en plats du lägger till senare kommer med av sig själv. Välj `siteName` under **Gruppera efter** i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer) eller i ett diagram på en instrumentpanel, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhet du flyttar räknas på sin nya plats från nästa avsökning, och en plats du byter namn på fortsätter som en ny linje under sitt nya namn. `siteId` förblir densamma, så filtrera på den där ett namn kan ändras. En enhet utan plats har ingen av de tre.
+
 ### "SNMP failing" är inte "Down"
 
 En enhet som svarar på ping men vars walk misslyckas är **Uppe**, markerad med **SNMP failing**, och båda halvorna spelar roll:

@@ -13,6 +13,7 @@ mod live_stores_and_executor;
 mod model_store;
 mod nested_templates;
 mod oauth2_token;
+mod owners_of_failing_workflows;
 mod record_events;
 mod record_files_pg;
 mod refused_steps;

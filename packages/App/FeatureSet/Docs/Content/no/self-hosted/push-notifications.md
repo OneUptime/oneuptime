@@ -187,22 +187,30 @@ På et bygg uten entitlementet viser iOS verken forespørsel eller bryter, og in
 @tab Android
 Android har ikke noe godkjenningstrinn hos leverandøren, men omgåelse av Ikke forstyrr gis av brukeren på en systemskjerm i stedet for via en forespørsel i appen. Når en person slår på innstillingen, åpner appen **Settings > Notifications > Do Not Disturb access** for vedkommende og sjekker igjen når vedkommende kommer tilbake.
 
-To mekanismer er i spill, og de dekker ulike tilfeller:
+I versjoner nyere enn 1.8.0 spiller appen et kritisk varsel som en **alarm**, med alarmvolumet på telefonen. Om det høres, kommer an på hvordan telefonen er gjort stille:
 
-- Hver kritisk varslingskanal – `oncall_critical` og kanalen til hver alarmlyd – ber om `bypassDnd`, som dekker Ikke forstyrr og trenger tilgangen som er beskrevet ovenfor.
-- De samme kanalene bruker lydstrømmen **alarm**, som høres på en telefon der ringelyden bare er dempet. Den halvdelen trenger ingen tillatelse i det hele tatt.
+| Telefonen står på | De fleste Android-telefoner | Samsung-telefoner |
+| --- | --- | --- |
+| Ikke forstyrr, eller en modus som slår det på | Ringer | Ringer, når telefonen står på Lyd |
+| Vibrer eller Lydløs | Ringer | Forblir stille |
+| Ikke forstyrr som også demper alarmer | Kan forbli stille | Kan forbli stille |
 
-Android fryser innstillingene til en kanal når kanalen opprettes første gang, så de kan ikke endres med en appoppdatering – bare ved å levere en ny kanal-ID.
+- **Samsung**: På Vibrer og på Lydløs spiller telefonen ingen varslingslyder i det hele tatt, så ingen varsler ringer. Vil du ha en rolig natt, lar du den stå på Lyd og slår på Ikke forstyrr, eller en modus som Søvn.
+- **Ikke forstyrr** slipper alarmer gjennom, med mindre noen har slått dem av der. Der de er slått av, ringer et varsel likevel med tilgangen som er beskrevet ovenfor, så lenge telefonen står på Lyd og modusen ikke har sin egen liste over tillatte apper.
+
+Appens innstillingsskjerm sier fra når noe på telefonen ville holdt et varsel stille, og hva du gjør med det. Til og med versjon 1.8.0 ringer et kritisk varsel bare gjennom Ikke forstyrr, og forblir stille på Vibrer og på Lydløs på alle telefoner.
+
+Serveren trenger ikke å oppdateres for dette. Den oppgir varslingskanalen `oncall_critical`, eller kanalen til den valgte alarmen, som før, og appen spiller varslingen på alarmkanalen den har for den. Android fryser lyden til en kanal når kanalen opprettes første gang, så oppdateringen kommer med nye kanaler og beholder viktigheten, vibrasjonen og lyden noen hadde valgt for de gamle.
 :::
 
-For å sjekke at det virker, sender du en testvarsling til enheten fra **Brukerinnstillinger > Varslingsmetoder > Push-varslinger**. Når enheten har kritiske varsler slått på, sendes også testen som et kritisk varsel – så sett telefonen på lydløs først, og du hører om et ekte varsel ville nådd deg. Den samme listen viser om hver enhet har kritiske varsler slått på, og for en telefon som ikke har det, hvordan du slår dem på.
+For å sjekke at det virker, sender du en testvarsling til enheten fra **Brukerinnstillinger > Varslingsmetoder > Push-varslinger**. Når enheten har kritiske varsler slått på, sendes også testen som et kritisk varsel – så gjør telefonen stille først, slik den er om natten, og du hører om et ekte varsel ville nådd deg. Den samme listen viser om hver enhet har kritiske varsler slått på, og for en telefon som ikke har det, hvordan du slår dem på.
 
 ### Velge alarmlyd
 
 Et kritisk varsel spiller telefonens egen lyd for kritiske varsler, med mindre personen velger en annen. I appen tilbyr **Settings > Notifications > Alarm Sound**, som vises når Critical On-Call Alerts er slått på, fem kraftigere alarmer laget for å vekke folk: Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter svakt og blir stadig høyere. Hver av dem kan spilles av før den velges. Valget hører til enheten og lagres i `UserPush.criticalAlertSound`, og testvarselet spiller den også.
 
 - **iOS**: Varselet oppgir lyden, og iOS spiller den fra appen gjennom lydløs modus med lydstyrken som er valgt på samme skjerm: 25 %, 50 %, 75 % eller 100 %, som er standard. Lydstyrken lagres i `UserPush.criticalAlertVolume`.
-- **Android**: Hver alarm har sin egen varslingskanal (`oncall_critical_klaxon`, `oncall_critical_siren` og så videre), fordi Android fastsetter lyden til en kanal når kanalen opprettes. Serveren sender varslingen på kanalen til den valgte alarmen, og den spilles med alarmvolumet på telefonen.
+- **Android**: Hver alarm har sin egen varslingskanal, fordi Android fastsetter lyden til en kanal når kanalen opprettes. Serveren oppgir kanalen til den valgte alarmen (`oncall_critical_klaxon`, `oncall_critical_siren` og så videre), og varslingen spilles med alarmvolumet på telefonen.
 
 En enhet beholder systemlyden til den kjører en versjon av appen som tilbyr valget, så en eldre app får aldri tilsendt en alarm den ikke har.
 
@@ -231,7 +239,9 @@ En push-regel kan sende varselet sitt på nytt til noen bekrefter det. Under **B
 - Sjekk at bryteren er på for **den** enheten – innstillingen gjelder per enhet, og en ny installasjon eller en ny telefon satt opp fra bunnen av oppretter en ny enhetsregistrering (en telefon satt opp fra en sikkerhetskopi av den gamle tar over registreringen til den gamle telefonen så snart den ikke lenger mottar varslinger, med innstillingen appen hadde)
 - Sjekk vaktregelen for den alvorlighetsgraden under **Brukerinnstillinger > Slik når man meg**: en push-regel på «Normal» følger lydinnstillingene på telefonen, uansett hva bryteren på enheten sier
 - **iOS**: Bekreft at bygget har Apples entitlement for kritiske varsler (se ovenfor), og at Critical Alerts er tillatt under iOS Settings > Notifications > OneUptime On-Call
-- **Android**: Bekreft at appen har tilgang til Ikke forstyrr under Settings > Notifications > Do Not Disturb access
+- **Android**: Oppdater OneUptime On-Call. Til og med versjon 1.8.0 forblir et kritisk varsel stille på en telefon satt til vibrering eller lydløs, uansett hva som er innstilt i appen
+- **Samsung**: La telefonen stå på Lyd. På Vibrer og på Lydløs spiller den ingen varslingslyder i det hele tatt, uansett hva som er innstilt i appen; Ikke forstyrr, eller en modus som Søvn, holder natten rolig og lar varsler ringe
+- **Android**: Bekreft at appen har tilgang til Ikke forstyrr under Settings > Notifications > Do Not Disturb access, og at alarmer er tillatt i Ikke forstyrr og i hver modus som slår det på
 - **Android**: Hvis du har valgt en alarmlyd, må også dens egen varslingskanal få lov til å overstyre Ikke forstyrr; appens skjerm Alarm Sound sier fra når den ikke har det
 - Innstillingsskjermen sier hvilken av disse som mangler; den leser den gjeldende tilstanden tilbake fra operativsystemet i stedet for å stole på det appen sist ba om, og forteller serveren hva den finner
 

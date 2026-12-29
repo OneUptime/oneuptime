@@ -104,11 +104,20 @@ export default interface Columns<
    */
   foldInto?: string | undefined;
   /*
+   * With foldInto: folds before the table's other foldable columns do, so
+   * a column given to a list that filled its card folds none of them away.
+   * Spread through to the table as is (see the Table Column of the same
+   * name).
+   */
+  foldsFirst?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
-   * time among times does not ("Last match 2 hours ago").
+   * time among times does not ("Last match 2 hours ago"). Asked of each row
+   * where the value above it may say it (see the Table Column of the same
+   * name).
    */
-  showTitleWhenFolded?: boolean | undefined;
+  showTitleWhenFolded?: boolean | ((item: TEntity) => boolean) | undefined;
   /*
    * Its header has no edge to drag (see the Table Column of the same name).
    * Spread through to the table as is.

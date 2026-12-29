@@ -96,6 +96,7 @@ OneUptime legger selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endepunktet.
 | — | `openTelemetryExporter.existingSecret.name` | En egen Secret som inneholder headerne, så ingen pod-spesifikasjon gjør det |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` for et OneUptime-prosjekt; tom, løpende summer, for Prometheus og de fleste andre backender |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Andelen forespørsler, jobber og planlagte kjøringer som det sendes traces for, fra `0` til `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` navngir arbeidsflyten i målingene av arbeidsflytkjøringer, som `workflow.id` og `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Porten til Prometheus-endepunktet: se [Prometheus og Grafana](#prometheus-og-grafana) |
 
 ## Hvor du sender den
@@ -334,7 +335,7 @@ Varselet leser `up`, som Prometheus registrerer for hver skraping, så et OneUpt
 
 Hver måling OneUptime registrerer om seg selv, etter hva den måler. Navnene er OpenTelemetrys; ved skraping blir et `.` til en `_`, som i [Prometheus og Grafana](#prometheus-og-grafana). En teller kan bare vokse: Les raten. Et histogram teller verdier i buckets: Les persentilene. En måler, og en opp-ned-teller, er en verdi slik den er nå; i Prometheus-formatet er en opp-ned-teller en måler.
 
-Hver attributt har én av noen få verdier, for eksempel navnet på en kø eller mønsteret til en rute, aldri en person eller en post. Unntakene er `oneuptime.telemetry.ingest.dropped.count`, som navngir prosjektet og drop-filteret, og varslingsmålingene, som navngir en egendefinert kanal. Hver måling bærer også tjenestens egne attributter: `service.name`, og på Kubernetes poden, navnerommet og noden dens.
+Hver attributt har én av noen få verdier, for eksempel navnet på en kø eller mønsteret til en rute, aldri en person eller en post. Unntakene er `oneuptime.telemetry.ingest.dropped.count`, som navngir prosjektet og drop-filteret, og varslingsmålingene, som navngir en egendefinert kanal. Når `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` er `true`, navngir målingene av arbeidsflytkjøringer også arbeidsflyten, så de inneholder navnene på arbeidsflytene i alle prosjekter på denne OneUptime, med en serie for hver. Hver måling bærer også tjenestens egne attributter: `service.name`, og på Kubernetes poden, navnerommet og noden dens.
 
 En måling dukker opp når OneUptime registrerer den for første gang: en sondemåling bare i sondene, og en jobbmåling når en jobb kjører.
 
@@ -575,8 +576,8 @@ Denne utgivelsen registrerer sidene som er tilkoblet og hva de følger, forespø
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Teller | `1` | `outcome`, `mode` | Kjøringer av arbeidsflyter, etter `outcome` og `mode` |
-| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | Hvor lang tid hver kjøring tok |
+| `oneuptime.workflow.run.count` | Teller | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Kjøringer av arbeidsflyter, etter `outcome` og `mode`, og etter arbeidsflyt når det er [slått på](#innstillingene) |
+| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Hvor lang tid hver kjøring tok |
 | `oneuptime.workflow.component.count` | Teller | `1` | `workflow.component.id`, `outcome` | Arbeidsflytkomponenter som er kjørt, etter `workflow.component.id` og `outcome` |
 | `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | Hvor lang tid hver tok |
 | `oneuptime.runbook.execution.count` | Teller | `1` | `outcome` | Kjøringer av runbooks, etter `outcome` |

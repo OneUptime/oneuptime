@@ -430,6 +430,49 @@
       "example": "Automatically creates incidents, notifies team members, and escalates critical issues based on alert severity"
     },
     {
+      "name": "failingSince",
+      "sqlType": "timestamptz",
+      "columnType": "Date",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "WorkflowAdmin",
+          "WorkflowMember",
+          "WorkflowViewer",
+          "ReadWorkflow"
+        ],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When this workflow started failing: the first of its runs that failed since one last went well. Empty while it works. A run that somebody starts by hand and that fails does not count.",
+      "title": "Failing Since",
+      "volatile": true
+    },
+    {
       "name": "graph",
       "sqlType": "jsonb",
       "columnType": "JSON",
@@ -1994,6 +2037,7 @@
     "lastWebhookRequestAt",
     "lastWebhookError",
     "lastWebhookErrorAt",
+    "failingSince",
     "repeatableJobKey"
   ]
 }

@@ -276,3 +276,87 @@ async fn empty_verified_authenticator_setup_urls_migration_clears_only_verified_
     assert_eq!(still_pending_url, pending_url);
     Ok(())
 }
+
+/// Everyone who was subscribed before the report was one more thing to choose goes on getting it,
+/// whatever they picked and whoever added them, as does everyone the release before this one adds
+/// while the two run side by side: it names neither column (#12474). Run again, the migration
+/// changes nothing that was chosen since.
+#[tokio::test]
+async fn everyone_subscribed_before_goes_on_getting_the_reports() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, page) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    // The database as the release before left it, but for its rows.
+    sqlx::raw_sql(
+        r#"ALTER TABLE public."StatusPage" DROP COLUMN "sendReportsToNewSubscribers";
+           ALTER TABLE public."StatusPageSubscriber" DROP COLUMN "isSubscribedToReports";"#,
+    )
+    .execute(&pool)
+    .await?;
+    // A subscriber as that release writes one: its columns, and none of this one's.
+    let subscribe = |id: u128, picks: Value, by_team: bool| {
+        sqlx::query(
+            r#"INSERT INTO public."StatusPageSubscriber" (
+                   "_id", "version", "projectId", "statusPageId", "subscriberEmail",
+                   "isSubscribedToAllEventTypes", "statusPageEventTypes", "isAddedByTeam"
+               ) VALUES ($1, 1, $2, $3, $1::text || '@example.com', $4::jsonb = 'null', $4, $5)"#,
+        )
+        .bind(Uuid::from_u128(id))
+        .bind(project)
+        .bind(page)
+        .bind(picks)
+        .bind(by_team)
+        .execute(&pool)
+    };
+    sqlx::query(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Shop', 'shop')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO public."StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Status', 'status')"#,
+    )
+    .bind(page)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    subscribe(10, Value::Null, false).await?;
+    subscribe(11, json!(["Incident"]), false).await?;
+    subscribe(12, json!([]), true).await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "LetSubscribersChooseReports")
+        .ok_or("no such migration")?;
+    let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+    run().await?;
+    // One the release before adds after the migration ran.
+    subscribe(13, json!(["Announcement"]), false).await?;
+
+    let gets_them = || {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "isSubscribedToReports" FROM public."StatusPageSubscriber" ORDER BY "_id""#,
+        )
+        .fetch_all(&pool)
+    };
+    assert_eq!(gets_them().await?, [true; 4]);
+    let new_ones: bool =
+        sqlx::query_scalar(r#"SELECT "sendReportsToNewSubscribers" FROM public."StatusPage""#)
+            .fetch_one(&pool)
+            .await?;
+    assert!(new_ones);
+
+    // Someone stopped them; the migration runs again.
+    sqlx::query(
+        r#"UPDATE public."StatusPageSubscriber" SET "isSubscribedToReports" = false
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::from_u128(11))
+    .execute(&pool)
+    .await?;
+    run().await?;
+    assert_eq!(gets_them().await?, [true, false, true, true]);
+    Ok(())
+}

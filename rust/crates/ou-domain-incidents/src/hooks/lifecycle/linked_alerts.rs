@@ -2,10 +2,13 @@
 //! (Node's `IncidentAlertService`): the alerts follow the incident when it is acknowledged or
 //! resolved, and the incident is resolved with the last of its alerts.
 
+use super::super::moved_by::MovedBy;
 use super::super::moved_together::{take_along, MovedRecord, ALERTS};
 use super::super::records::{Moved, MovingRecords, Record, ToMove};
 use super::super::state_steps::StateSteps;
 use super::*;
+use crate::policy_runs::acknowledgement_clocks::read_last_moves;
+use crate::policy_runs::execute_pending::PendingRecordKind;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 
 /// The alerts that incidents take along.
@@ -54,11 +57,13 @@ pub(super) async fn take_linked_along(
     };
     let to_move = alerts.iter().filter_map(|alert| alert.following(&leads));
     let to_move: Vec<ToMove> = to_move.collect();
+    let by = steps.moved_by().clone();
     let records = MovingRecords {
         pool,
         record: Record::Alert,
         project_id,
         states: &states,
+        by: &by,
     };
     let outcome = records.move_together(to_move, steps).await;
     if !outcome.left.is_empty() {
@@ -76,12 +81,12 @@ pub(super) async fn take_linked_along(
 
 impl LinkedAlong {
     /// Moves those that are still to move, each by itself: those that did, each with the incident
-    /// it followed. One that cannot be moved is `left`.
+    /// it followed. One that cannot be moved is left of `steps`.
     pub(super) async fn move_alone(
         &mut self,
         ctx: HookContext<'_>,
         pool: &PgPool,
-        left: &StepsLeft,
+        steps: &StateSteps,
     ) -> Vec<(Uuid, MovedRecord)> {
         let mut moved = Vec::new();
         for one in std::mem::take(&mut self.alone) {
@@ -90,10 +95,10 @@ impl LinkedAlong {
                 continue;
             };
             let incident_id = lead.incident_id;
-            let moving = lead.take_alert(ctx, pool, one.record_id);
+            let moving = lead.take_alert(ctx, pool, one.record_id, steps.moved_by());
             let (is_moved, taken) = take_along(ALERTS, moving).await;
             if let Err(error) = is_moved {
-                left.leave_unless_refused(&error);
+                steps.left().leave_unless_refused(&error);
                 if !error.is_refusal() {
                     self.not_followed.insert(incident_id);
                 }
@@ -120,17 +125,18 @@ pub(crate) async fn takes_alerts_along(
 }
 
 /// Has an alert that was linked just now follow its incident, which may be acknowledged or
-/// resolved already.
+/// resolved already, for whoever did that.
 pub(crate) async fn follow_as_linked(
     ctx: HookContext<'_>,
     pool: &PgPool,
     incident: &WorkspaceRecord,
     alert_id: Uuid,
 ) -> Result<(), DbError> {
-    match Lead::read(pool, incident).await? {
-        Some(lead) => lead.take_alert(ctx, pool, alert_id).await,
-        None => Ok(()),
-    }
+    let Some(lead) = Lead::read(pool, incident).await? else {
+        return Ok(());
+    };
+    let by = lead.moved_by(pool).await?;
+    lead.take_alert(ctx, pool, alert_id, &by).await
 }
 
 const STATE_UNKNOWN: &str = "the alert is in a state that its project does not have";
@@ -224,19 +230,33 @@ impl Lead {
         Ok(leads.collect())
     }
 
-    /// Moves an alert where the incident takes it.
+    /// Which person moved the incident to where it takes its alerts.
+    async fn moved_by(&self, pool: &PgPool) -> Result<MovedBy, DbError> {
+        let kind = PendingRecordKind::Incident;
+        let moves = read_last_moves(pool, self.project_id, kind, self.incident_id).await;
+        let moves = moves.map_err(|error| DbError::Database(error.to_string()))?;
+        let move_there = if self.is_resolved {
+            moves.resolution
+        } else {
+            moves.acknowledgement
+        };
+        let person = move_there.and_then(|moved| moved.by_user_id);
+        Ok(MovedBy::named(person, None))
+    }
+
+    /// Moves an alert where the incident takes it, for whoever moved that one, `by`.
     async fn take_alert(
         &self,
         ctx: HookContext<'_>,
         pool: &PgPool,
         alert_id: Uuid,
+        by: &MovedBy,
     ) -> Result<(), DbError> {
         let Some(change) = self.change_of(pool, alert_id).await? else {
             return Ok(());
         };
         let timelines = table("AlertStateTimeline")?;
-        let root = InteractionProps::root();
-        let changed = ctx.service.create(timelines, change, &root, Vec::new());
+        let changed = ctx.service.create_with(timelines, by.line_along(change));
         let Err(error) = changed.await else {
             return Ok(());
         };

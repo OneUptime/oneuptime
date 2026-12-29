@@ -305,6 +305,11 @@ const REPORT_ROWS: Array<SubscriberTemplateVariableRow> = [
   { name: "statusPageUrl", description: "URL of the status page" },
   { name: "detailsUrl", description: "URL to view the full status page" },
   {
+    name: "manageSubscriptionUrl",
+    description:
+      "URL the subscriber uses to manage or unsubscribe from notifications",
+  },
+  {
     name: "unsubscribeUrl",
     description: "URL for subscribers to unsubscribe from notifications",
   },

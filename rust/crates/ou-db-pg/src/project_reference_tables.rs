@@ -1172,6 +1172,19 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
         json_columns: &[],
     },
     ProjectReferenceTable {
+        table: "AlertState",
+        checks_server_writes: true,
+        columns: &[ReferenceColumn {
+            column: "onlyForLabels",
+            id_column: None,
+            is_list: true,
+            model_name: "Only for Labels",
+            target: "Label",
+        }],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
         table: "AlertStateTimeline",
         checks_server_writes: true,
         columns: &[
@@ -5514,6 +5527,19 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "Label",
             },
         ],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
+        table: "IncidentState",
+        checks_server_writes: true,
+        columns: &[ReferenceColumn {
+            column: "onlyForLabels",
+            id_column: None,
+            is_list: true,
+            model_name: "Only for Labels",
+            target: "Label",
+        }],
         checked_by_service: &[],
         json_columns: &[],
     },

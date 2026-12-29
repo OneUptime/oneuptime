@@ -113,6 +113,24 @@ describe("on a right-to-left page", () => {
   });
 });
 
+describe("the copy button", () => {
+  // An ID or an address alone is a block of one line, 39px tall.
+  test.each([
+    ["one line", "oneuptime-4f1c8e2ab7d94c06a35e9d1f7b60c284", "top-1"],
+    ["one line that ends in a break", "claude mcp list\n", "top-1"],
+    ["two lines", "cd oneuptime\nnpm start", "top-2"],
+  ])(
+    "stands inside a block of %s",
+    (_lines: string, code: string, top: string) => {
+      const result: RenderResult = render(
+        <CodeBlock language="bash" code={code} />,
+      );
+
+      expect(result.getByTestId("code-block-copy-button")).toHaveClass(top);
+    },
+  );
+});
+
 describe("a long line", () => {
   test("scrolls as written by default: a program keeps its lines", () => {
     const result: RenderResult = render(

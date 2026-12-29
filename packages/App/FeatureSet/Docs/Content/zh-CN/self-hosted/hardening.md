@@ -5,7 +5,7 @@
 OneUptime 没有 DISA STIG。本指南遵循 STIG 和 SRG 审查通常对 Kubernetes 上的应用提出的要求，并指出哪些要求由你的平台而不是 OneUptime 满足。你的授权需要什么，由你的评估人员决定。
 
 :::cards
-- [最小权限](#以最小权限运行容器): 安全上下文，以及哪些容器以 root 运行及其原因。
+- [最小权限](#以最小权限运行容器): 每个容器能做什么，以及哪些容器能做得更多及其原因。
 - [网络](#让流量留在你的边界之内): 不自行向外连接，以及网络策略。
 - [身份](#控制谁可以登录): 所有人使用单点登录、双因素身份验证、会话限制。
 - [FIPS 140](#加密与-fips-140): OneUptime 的镜像使用什么，以及经过验证的模块应放在哪里。
@@ -13,29 +13,26 @@ OneUptime 没有 DISA STIG。本指南遵循 STIG 和 SRG 审查通常对 Kubern
 
 ## 以最小权限运行容器
 
-应用、worker 和遥测写入器以 UID 1000 运行，探测器以 UID 65532 运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
+Helm chart 只给每个容器它所需要的权限，你无需进行任何设置。OneUptime 的服务以 UID 1000 运行，入口网关以 nginx 自己的用户运行，探测器以 UID 65532 运行。它们都不以 root 运行，运行时不会获得更多权限，也不持有 Kubernetes API 的令牌。它们在 `RuntimeDefault` seccomp 配置文件下运行，并且无法写入自己的根文件系统。
+
+有些容器有意保留更多权限：
+
+| 容器 | 保留的权限 | 原因 |
+| --- | --- | --- |
+| PostgreSQL 和 ClickHouse | 以 root 启动，然后切换到自己的用户。 | 为了把安装中已有的数据交给该用户。 |
+| 探测器 | `NET_RAW` 和 `NET_BIND_SERVICE` 能力 | 为了发送 ping，以及在 1024 以下的端口上接收数据。 |
+| 全局 Runner | 切换用户的权限 | 为了让每个步骤以各自的用户运行。 |
+
+如果还要拿走这些权限（强制执行 Pod Security `restricted` 的命名空间就有此要求），只需设置一个值。此时每个步骤都以 Runner 自己的用户运行：
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-运行 `worker` 和 `telemetryWriter` 时，也在它们下面设置同样的内容。每个服务都接受自己的 `podSecurityContext` 和 `containerSecurityContext`；顶层的设置适用于没有设置这些值的每个服务。请先在预发布集群上结合你自己的准入策略试用这些设置。
+在 OpenShift 上设置 `openshift`，在 GKE Autopilot 上设置 `gke-autopilot`。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了每个容器及其用户。你在某个服务自己的 `podSecurityContext` 或 `containerSecurityContext` 中设置的值优先于 chart 的值。
 
-有一个容器有意以 root 身份启动：
-
-| 容器 | 原因 | 限制它的是什么 |
-| --- | --- | --- |
-| 入口网关（nginx） | 它是为安装提供服务的唯一入口。 | 你的网络策略，以及你在它的命名空间上强制执行的 Kubernetes Pod 安全级别。 |
+chart 有意不设置 CPU 限制。达到限制的容器会在每十分之一秒的剩余时间内被暂停，即使节点空闲也是如此，它正在响应的所有请求都要等待。如果你的某项策略要求限制，请设置 `<service>.resources.limits.cpu`。
 
 ## 让流量留在你的边界之内
 
@@ -320,7 +317,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | 要求 | 在哪里满足 |
 | --- | --- |
-| 容器不以 root 运行、不允许权限提升、丢弃能力 | 如上所述的 `app`、`worker` 和 `telemetryWriter` 安全上下文；探测器的默认设置 |
+| 容器不以 root 运行、不允许权限提升、丢弃能力 | Helm chart 的默认设置；数据库、探测器和全局 Runner 另需 `platform.preset: restricted` |
 | 没有不必要的出站连接 | 离线隔离安装的 values，以及你的网络策略 |
 | 加密传输 | 在你的负载均衡器或 Ingress 上的 TLS |
 | 集中登录、多因素身份验证 | 开启 **登录时要求使用 SSO** 的 SSO，以及你的身份提供商的验证因素 |

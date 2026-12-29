@@ -8,6 +8,7 @@ use crate::episode_causes::{
     EPISODE_RESOLVED_NO_NEW_ALERT, EPISODE_RESOLVED_NO_NEW_INCIDENT,
 };
 use crate::escalation::TriggeredRecordKind;
+use crate::hooks::MovedBy;
 use crate::record_on_call::RecordStateChange;
 use crate::rules::load_state_definitions;
 use ou_db_pg::PgService;
@@ -286,6 +287,34 @@ async fn member_states(
     .map_err(|e| e.to_string())
 }
 
+/// Who acknowledged the last of the records in the episode.
+async fn last_to_acknowledge_a_member(
+    pool: &PgPool,
+    tables: &EpisodeTables,
+    ep_id: Uuid,
+) -> Result<MovedBy, String> {
+    let last: Option<(Option<Uuid>, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT r."acknowledgedByUserId", r."acknowledgedByActorType"
+               FROM "{member_table}" m
+               JOIN "{rec_table}" r ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
+               WHERE m."{ep_col}" = $1 AND m."deletedAt" IS NULL
+                 AND r."acknowledgedAt" IS NOT NULL
+               ORDER BY r."acknowledgedAt" DESC
+               LIMIT 1"#,
+            member_table = tables.member_table,
+            rec_table = tables.rec_table,
+            rec_col = tables.rec_col,
+            ep_col = tables.ep_col,
+        )))
+        .bind(ep_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (user_id, actor_type) = last.unwrap_or_default();
+    Ok(MovedBy::named(user_id, actor_type))
+}
+
 /// The state of an open episode as it is now; `None` once it is resolved or gone.
 async fn open_episode_state(
     pool: &PgPool,
@@ -314,9 +343,9 @@ async fn open_episode_state(
 }
 
 /// Acknowledges an open episode once every record in it is acknowledged, or further along, so
-/// that its own on-call policy pages nobody any more (`EpisodeAutoAcknowledge`). `members` are
-/// the states of its records, read again before anything is written. Whether it was
-/// acknowledged now.
+/// that its own on-call policy pages nobody any more (`EpisodeAutoAcknowledge`): whoever
+/// acknowledged the last of them has it. `members` are the states of its records, read again
+/// before anything is written. Whether it was acknowledged now.
 async fn acknowledge_with_its_records(
     pool: &PgPool,
     service: &PgService,
@@ -343,6 +372,7 @@ async fn acknowledge_with_its_records(
         if is_over().await? || !row.is_answered(states, &members) {
             return Ok(false);
         }
+        let by = last_to_acknowledge_a_member(pool, tables, row.ep_id).await?;
         let write = EpisodeTimelineWrite {
             is_incident: tables.is_incident,
             tl_table_name: tables.tl_table,
@@ -352,6 +382,7 @@ async fn acknowledge_with_its_records(
             episode_id: row.ep_id,
             target_state_id: &acknowledged.id,
             root_cause: tables.all_acknowledged,
+            by,
         };
         let written = create_episode_timeline_via_service(service, write).await;
         // Somebody acknowledged or resolved it at the same moment.
@@ -641,6 +672,7 @@ async fn auto_resolve_single_episode(
                 episode_id: row.ep_id,
                 target_state_id: &resolved_state.id,
                 root_cause: tables.all_resolved,
+                by: MovedBy::default(),
             },
         )
         .await?;
@@ -971,6 +1003,7 @@ pub async fn resolve_inactive_episodes(
                             episode_id: ep_id,
                             target_state_id: &resolved_state.id,
                             root_cause: no_new_record,
+                            by: MovedBy::default(),
                         },
                     )
                     .await?;
@@ -1015,6 +1048,8 @@ struct EpisodeTimelineWrite<'a> {
     episode_id: Uuid,
     target_state_id: &'a str,
     root_cause: &'a str,
+    /// Whom it moves for: OneUptime itself, unless a person or something else acted.
+    by: MovedBy,
 }
 
 /// Moves an episode as OneUptime. The job that tells status page subscribers of an incident
@@ -1032,6 +1067,7 @@ async fn create_episode_timeline_via_service(
         episode_id,
         target_state_id,
         root_cause,
+        by,
     } = write;
     let tl_table = find_table(tl_table_name)
         .ok_or_else(|| format!("Table metadata missing for {tl_table_name}"))?;
@@ -1049,7 +1085,7 @@ async fn create_episode_timeline_via_service(
         row.insert("subscriberNotificationStatus".to_string(), json!("Pending"));
     }
     service
-        .create(tl_table, row, &root(), Vec::new())
+        .create_with(tl_table, by.line_along(row))
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())

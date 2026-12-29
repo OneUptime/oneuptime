@@ -1,4 +1,5 @@
 import PageMap from "../../Utils/PageMap";
+import { getWholeListQuery } from "../../Utils/RememberingLists";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import {
@@ -213,17 +214,18 @@ export function getRouteForCitationTarget(
     ? (RouteMap[pageMapKey] as Route)
     : undefined;
 
-  if (!route) {
+  if (!pageMapKey || !route) {
     return undefined;
   }
 
   const params: { [key: string]: string } = target.params || {};
   const firstParamValue: string | undefined = Object.values(params)[0];
 
+  // A list whole, as the answer read it, whatever its reader filters it by.
   return RouteUtil.populateRouteParams(
     route,
     firstParamValue ? { modelId: firstParamValue } : undefined,
-  );
+  ).addQueryParams(getWholeListQuery(pageMapKey));
 }
 
 /*

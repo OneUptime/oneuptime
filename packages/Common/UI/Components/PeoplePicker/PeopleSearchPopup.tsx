@@ -12,6 +12,10 @@ import {
 import { createTranslator } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import DROPDOWN_MENU_Z_INDEX from "../Dropdown/DropdownMenuZIndex";
+import OptionName from "../Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "../Dropdown/UseActiveOptionInSight";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -61,6 +65,11 @@ import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
  * Keyboard: typing searches, Up and Down move through the list, Enter picks,
  * Escape closes and hands focus back to the button that opened it.
  *
+ * Names are whole, on as many lines as they need (OptionName), so "Alpha
+ * Service - Team X - Primary" is told from its Secondary (#14304). What kind
+ * of record a row is, its section's heading says, which stays at the top
+ * while the section scrolls under it: no row repeats it.
+ *
  * A kind the reader may not pick (lockedKinds) is named after the ones they
  * may, under its own heading with a lock and the reason, and never searched:
  * a custom role that may add people as owners but not teams sees why the
@@ -68,7 +77,9 @@ import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
  */
 
 export const PEOPLE_SEARCH_DEBOUNCE_MS: number = 250;
-export const PEOPLE_SEARCH_POPUP_WIDTH_PX: number = 320;
+export const PEOPLE_SEARCH_POPUP_WIDTH_PX: number = 384;
+// Opened from a form's field, the list is as wide as the field, up to this.
+export const PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX: number = 576;
 export const PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX: number = 380;
 
 export type PeopleSearchSelectionMode = "toggle" | "add" | "single";
@@ -217,6 +228,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    activeOption.setPointedAt(false);
     setSearchText("");
     setDebouncedSearch("");
     setLoadError("");
@@ -288,6 +300,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
         const next: Array<PeoplePickerOption> = results.flat();
 
+        activeOption.setPointedAt(false);
         setRows(next);
         setActiveIndex(0);
         props.onOptionsLoaded?.(next);
@@ -382,28 +395,13 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
     clampedActiveIndex >= 0 ? visibleRows[clampedActiveIndex] : undefined;
 
   /*
-   * Keep the row the keyboard is on in view - once the list is placed at
-   * its button. Until then it is hidden where the page's flow would put it,
-   * past the page's end, and scrolling a row there into view scrolled the
-   * whole page down: the list then opened off the screen, above its button,
-   * whenever the rows arrived before the list was placed (a quick answer, a
-   * button low on the page).
+   * The rows can arrive before the list is placed (a quick answer, a button
+   * low on the page).
    */
-  const isPlaced: boolean = Boolean(popup.popupPosition);
-
-  useEffect(() => {
-    if (!activeRow || !isPlaced || typeof document === "undefined") {
-      return;
-    }
-
-    const element: HTMLElement | null = document.getElementById(
-      getOptionId(activeRow),
-    );
-
-    if (element && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "nearest" });
-    }
-  }, [activeRow ? getOptionId(activeRow) : "", isPlaced]);
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeRow ? getOptionId(activeRow) : undefined,
+    isListInPlace: Boolean(popup.popupPosition),
+  });
 
   const pick: (row: PeoplePickerOption) => Promise<void> = async (
     row: PeoplePickerOption,
@@ -449,6 +447,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      activeOption.setPointedAt(false);
       setActiveIndex(
         visibleRows.length === 0
           ? 0
@@ -459,6 +458,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
     if (event.key === "ArrowUp") {
       event.preventDefault();
+      activeOption.setPointedAt(false);
       setActiveIndex(Math.max(clampedActiveIndex - 1, 0));
       return;
     }
@@ -564,7 +564,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
           props.selectionMode === "toggle" ? true : undefined
         }
         aria-busy={isLoading}
-        className="min-h-0 flex-1 overflow-y-auto py-1"
+        className="min-h-0 flex-1 overflow-y-auto pb-1"
       >
         {isLoading && visibleRows.length === 0 && (
           <div className="flex items-center justify-center gap-2 px-3 py-6 text-sm text-gray-500">
@@ -605,22 +605,35 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
         {groups.map((group: RowGroup): ReactElement => {
           const headingId: string = `${baseId}-group-${group.kind}`;
+          const noteId: string = `${headingId}-note`;
+          const { groupTitle, groupNote, tag, isTagPartOfPick } =
+            group.definition;
 
           return (
             <div
               key={group.kind}
               role="group"
               aria-labelledby={headingId}
-              className="px-1"
+              aria-describedby={groupNote ? noteId : undefined}
             >
               <div
-                id={headingId}
-                className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
+                data-testid="people-search-group-heading"
+                data-list-heading
+                className="sticky top-0 z-10 flex flex-wrap items-baseline gap-x-2 bg-white px-4 pb-1 pt-2 text-xs text-gray-500"
               >
-                {translateString(group.definition.groupTitle) ||
-                  group.definition.groupTitle}
+                <span
+                  id={headingId}
+                  className="font-semibold uppercase tracking-wide"
+                >
+                  {translateString(groupTitle) || groupTitle}
+                </span>
+                {groupNote ? (
+                  <span id={noteId}>
+                    {translateString(groupNote) || groupNote}
+                  </span>
+                ) : null}
               </div>
-              <div className="px-1 pb-1">
+              <div className="px-2 pb-1">
                 {group.rows.map((row: PeoplePickerOption): ReactElement => {
                   rowIndex++;
                   const index: number = rowIndex;
@@ -631,17 +644,6 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                   const isPicked: boolean = props.selectedKeys.has(key);
                   const isActive: boolean = index === clampedActiveIndex;
                   const isPending: boolean = pendingKey === key;
-                  /*
-                   * A person's email, else what picking the row does, else
-                   * what kind of record it is.
-                   */
-                  const kindSubtitle: string | undefined =
-                    group.definition.searchSubtitle || group.definition.tag;
-                  const subtitle: string | undefined =
-                    row.description ||
-                    (kindSubtitle
-                      ? translateString(kindSubtitle) || kindSubtitle
-                      : undefined);
                   const sharedNameMark: SharedNameMark | undefined =
                     row.sharedName
                       ? sharedNameMarks.get(getSharedNameOptionKey(row.id))
@@ -664,6 +666,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                         event.preventDefault();
                       }}
                       onMouseEnter={() => {
+                        activeOption.setPointedAt(true);
                         setActiveIndex(index);
                       }}
                       onClick={() => {
@@ -682,45 +685,43 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                           hasProfilePicture: row.hasProfilePicture,
                         }}
                       />
-                      {sharedNameMark ? (
-                        /*
-                         * One of records that share a name: the pill its
-                         * list draws, and what sets this one apart in place
-                         * of what kind of record it is - the heading says
-                         * that (#10064).
-                         */
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <div className="min-w-0 truncate text-sm font-medium text-gray-900">
-                              {row.name}
-                            </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <OptionName
+                            text={row.name}
+                            className="text-sm font-medium text-gray-900"
+                          />
+                          {/*
+                           * The same schedule is a row of two sections: read
+                           * out one by one, its name alone is not enough.
+                           */}
+                          {isTagPartOfPick && tag ? (
+                            <span className="sr-only">
+                              ({translateString(tag) || tag})
+                            </span>
+                          ) : null}
+                          {/*
+                           * One of records that share a name: the pill its
+                           * list draws, and under it what sets this one
+                           * apart (#10064).
+                           */}
+                          {sharedNameMark ? (
                             <SharedNamePill mark={sharedNameMark} />
-                          </div>
-                          {sharedNameMark.detail ? (
-                            <SharedNameDetail
-                              mark={sharedNameMark}
-                              className="block truncate text-xs text-gray-500"
-                            />
-                          ) : (
-                            subtitle && (
-                              <div className="truncate text-xs text-gray-500">
-                                {subtitle}
-                              </div>
-                            )
-                          )}
+                          ) : null}
                         </div>
-                      ) : (
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-gray-900">
-                            {row.name}
-                          </div>
-                          {subtitle && (
-                            <div className="truncate text-xs text-gray-500">
-                              {subtitle}
-                            </div>
-                          )}
-                        </div>
-                      )}
+                        {sharedNameMark?.detail ? (
+                          <SharedNameDetail
+                            mark={sharedNameMark}
+                            className="block truncate text-xs text-gray-500"
+                          />
+                        ) : row.description && row.description !== row.name ? (
+                          // A person's email, unless it is what names them.
+                          <OptionName
+                            text={row.description}
+                            className="text-xs text-gray-500"
+                          />
+                        ) : null}
+                      </div>
                       {isPending ? (
                         <Icon
                           icon={IconProp.Spinner}
@@ -775,7 +776,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
               >
                 <div
                   id={headingId}
-                  className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
+                  className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-500"
                 >
                   <Icon
                     icon={IconProp.Lock}

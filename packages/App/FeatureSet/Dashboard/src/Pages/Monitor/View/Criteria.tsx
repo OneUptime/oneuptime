@@ -4,11 +4,15 @@ import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
 import MonitorStepsViewer from "../../../Components/Monitor/MonitorSteps/MonitorSteps";
 import MonitorConditionWithoutQueryNotice from "../../../Components/Monitor/MonitorConditionWithoutQueryNotice";
 import VMwareLegacySwapMonitorNotice from "../../../Components/Monitor/VMwareLegacySwapMonitorNotice";
+import DiffersFromTemplateNotice, {
+  canReadTemplateOfMonitor,
+} from "../../../Components/Monitor/TemplateChange/DiffersFromTemplateNotice";
+import { MonitorTemplatePart } from "../../../Components/Monitor/TemplateChange/MonitorTemplateSyncDialog";
 import MonitorWhoIsToldCard, {
   WhoIsToldPlace,
 } from "../../../Components/Monitor/Overview/MonitorWhoIsToldCard";
 import PageComponentProps from "../../PageComponentProps";
-import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
+import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import MonitorStepsType from "Common/Types/Monitor/MonitorSteps";
 import MonitorType, {
@@ -30,6 +34,7 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import React, {
   Fragment,
   FunctionComponent,
@@ -84,6 +89,9 @@ const MonitorCriteria: FunctionComponent<
         select: {
           monitorType: true,
           name: true,
+          ...(canReadTemplateOfMonitor()
+            ? { monitorTemplate: { _id: true, templateName: true } }
+            : {}),
         },
       });
 
@@ -99,6 +107,7 @@ const MonitorCriteria: FunctionComponent<
        * the titles it wrote - which it knows by the monitor's name.
        */
       setMonitorName(item.name || "");
+      setMonitorTemplate(item.monitorTemplate);
 
       const probes: Array<Probe> = await ProbeUtil.getAllProbes();
 
@@ -129,6 +138,10 @@ const MonitorCriteria: FunctionComponent<
 
   const [monitorName, setMonitorName] = useState<string>("");
 
+  const [monitorTemplate, setMonitorTemplate] = useState<
+    MonitorTemplate | undefined
+  >(undefined);
+
   const [monitorSteps, setMonitorSteps] = useState<
     MonitorStepsType | undefined
   >(undefined);
@@ -140,6 +153,21 @@ const MonitorCriteria: FunctionComponent<
     // fetch the model
     await fetchItem();
   }, []);
+
+  /*
+   * The criteria were changed by a notice above them, not by their own Edit:
+   * the ones read before are let go, so that Test Monitor and the notices
+   * take the new ones once the card has read them.
+   */
+  const readAgain: VoidFunction = (): void => {
+    setMonitorSteps(undefined);
+    fetchItem().catch(() => {
+      // fetchItem says its own failures.
+    });
+    setSavedCount((count: number): number => {
+      return count + 1;
+    });
+  };
 
   const getPageContent: GetReactElementFunction = (): ReactElement => {
     if (!monitorType || isLoading) {
@@ -203,14 +231,7 @@ const MonitorCriteria: FunctionComponent<
           <VMwareLegacySwapMonitorNotice
             monitorId={modelId}
             refreshToggle={savedCount.toString()}
-            onUpdated={() => {
-              fetchItem().catch(() => {
-                // fetchItem says its own failures.
-              });
-              setSavedCount((count: number): number => {
-                return count + 1;
-              });
-            }}
+            onUpdated={readAgain}
           />
         ) : (
           <></>
@@ -218,6 +239,13 @@ const MonitorCriteria: FunctionComponent<
         <MonitorConditionWithoutQueryNotice
           monitorType={monitorType}
           monitorSteps={monitorSteps}
+        />
+        <DiffersFromTemplateNotice
+          monitorId={modelId}
+          part={MonitorTemplatePart.Criteria}
+          monitorTemplate={monitorTemplate}
+          refreshToggle={savedCount.toString()}
+          onSynced={readAgain}
         />
         {getCriteriaCard()}
         {/*

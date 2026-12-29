@@ -107,6 +107,8 @@ const SETTINGS_REFERENCES: &[&str] = &[
     "NetworkSite.alertSeverity",
     "SecurityPlaybook.minimumSecurityCasePriority",
     "HostCollectorConfig.labels",
+    "AlertState.onlyForLabels",
+    "IncidentState.onlyForLabels",
 ];
 
 struct JsonUsageColumn {

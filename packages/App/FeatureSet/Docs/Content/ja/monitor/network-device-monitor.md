@@ -181,6 +181,26 @@ ping を送れないプローブは、代わりにデバイスの TCP ポート 
 
 パケットロスは [Ping モニター](/docs/monitor/ping-monitor) と同じ系列を使うため、製品全体で同じように読めます。往復時間には専用の系列 `oneuptime.monitor.ping.round.trip.time` があります。ネットワークデバイスでは単なる応答時間は SNMP ウォークの時間だからです。デバイスの **メトリクス** ページにはインターフェースの使用率とヘルス OID のグラフが表示され、直近 1 時間の往復時間はマップ上のデバイスのドロワーに描かれます。
 
+### デバイスをサイトごとにグラフ化する
+
+デバイスのメトリクスはすべて、ポート、OID、SNMP テーブルのものも含めて、次の属性を持ちます。
+
+| 属性 | 示すもの |
+| --- | --- |
+| `networkDeviceId`、`deviceName` | デバイス |
+| `probeId` | ポーリングしたプローブ |
+| `siteId`、`siteName` | デバイスがある [サイト](/docs/monitor/network-sites) |
+| `siteCode` | そのサイトのコード (ある場合) |
+
+そのため、ひとつのグラフでサイトどうしを比較でき、後から追加したサイトも自動で加わります。[メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) またはダッシュボードのグラフの **グループ化** で `siteName` を選ぶか、[PromQL](/docs/telemetry/promql) で書きます。
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+デバイスを移動すると、次のポーリングから新しいサイトのものとして数えられます。サイトの名前を変えると、新しい名前の新しい線として続きます。`siteId` は変わらないので、名前が変わるかもしれないところではこれで絞り込みます。どのサイトにもないデバイスには、このいずれもありません。
+
 ### 「SNMP 失敗中」は「ダウン」ではない
 
 ping には応答するがウォークが失敗するデバイスは **アップ** で、**SNMP 失敗中** のタグが付きます。どちらの意味も重要です。

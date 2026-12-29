@@ -1,5 +1,6 @@
 import { HomeOwnerFacets, getOwnerFilteredListQuery } from "./HomeOwnerFilter";
 import PageMap from "../../Utils/PageMap";
+import { getWholeListQuery } from "../../Utils/RememberingLists";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import Dictionary from "Common/Types/Dictionary";
@@ -11,7 +12,9 @@ import Dictionary from "Common/Types/Dictionary";
  * `query` carries the list's own filters, already encoded for the address
  * (TableFilterUrlState.getLinkQueryParams), so it opens showing exactly what
  * the number counted. While Home is filtered by owner (#12701),
- * `ownerFacets` sets the list's Owner chip to the same people and teams.
+ * `ownerFacets` sets the list's Owner chip to the same people and teams; while
+ * it is not, the list opens whole, whatever its reader last filtered it by
+ * (#16266): the number counted everybody's.
  */
 export type GetHomeListRouteFunction = (
   pageMap: PageMap,
@@ -30,7 +33,7 @@ export const getHomeListRoute: GetHomeListRouteFunction = (
 
   const params: Dictionary<string> | undefined = getOwnerFilteredListQuery({
     pageMap: pageMap,
-    query: query,
+    query: ownerFacets ? query : { ...getWholeListQuery(pageMap), ...query },
     ownerFacets: ownerFacets,
   });
 

@@ -2,6 +2,12 @@ import AppLink from "../AppLink/AppLink";
 import { ResourceOwnerEntry } from "../ResourceOwners/OwnerEntry";
 import { formatOverdue } from "./DataObservabilityFormat";
 import {
+  ISSUES_CHANGE_COPY,
+  IssuesChange,
+  canChangeIssue,
+  getIssuesChangeGate,
+} from "./IssueActions";
+import {
   AttentionKindCopy,
   AttentionTone,
   DATA_ATTENTION_COPY,
@@ -15,13 +21,28 @@ import useAttentionOwners, {
   AttentionOwners,
   getAttentionOwnerKey,
 } from "./useAttentionOwners";
+import useIssueChange, { IssueChange } from "./useIssueChange";
 import OneUptimeDate from "Common/Types/Date";
-import { DataAttentionItem } from "Common/Types/DataObservability/DataObservabilityAttention";
+import {
+  DataAttentionDismissal,
+  DataAttentionItem,
+} from "Common/Types/DataObservability/DataObservabilityAttention";
 import { DataObservabilityStoreSummary } from "Common/Types/DataObservability/DataObservabilityApiTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import { ListRowBox } from "Common/UI/Components/BulkUpdate/ListBulkHeader";
+import {
+  ListBulkActions,
+  ListSelectionState,
+} from "Common/UI/Components/BulkUpdate/useListSelection";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import IsolatedTextList from "Common/UI/Components/IsolatedText/IsolatedTextList";
+import { TABLE_SELECTED_ROW_CLASS_NAME } from "Common/UI/Components/Table/TableLayout";
+import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import {
   Translator,
   getInlineSeparator,
@@ -37,12 +58,21 @@ import React, { FunctionComponent, ReactElement } from "react";
  * sentence, the error its run gave, who owns it - or No owner with Add one -
  * whether anyone has been told (its open alert), or that nobody will be as
  * its database's alerts are off, and the one page where it is put right.
+ * One nobody needs to act on is dismissed from its row (#14495); a dismissed
+ * one is drawn in grey, says who dismissed it and when, and is restored from
+ * its own.
  */
 
 export const ATTENTION_ITEM_TEST_ID: string =
   "data-observability-attention-item";
 export const ATTENTION_OWNERS_TEST_ID: string =
   "data-observability-attention-owners";
+export const ATTENTION_SELECT_TEST_ID: string =
+  "data-observability-attention-select";
+export const ATTENTION_CHANGE_TEST_ID: string =
+  "data-observability-attention-change";
+export const ATTENTION_DISMISSED_BY_TEST_ID: string =
+  "data-observability-attention-dismissed-by";
 
 // The most owners named on one item: the rest are counted.
 export const MAX_OWNER_NAMES: number = 3;
@@ -66,7 +96,17 @@ function getOwnerName(
   );
 }
 
-function toneClasses(tone: AttentionTone): { icon: string; pill: string } {
+function toneClasses(
+  tone: AttentionTone,
+  isDismissed: boolean,
+): { icon: string; pill: string } {
+  if (isDismissed) {
+    return {
+      icon: "bg-gray-100 text-gray-500",
+      pill: "bg-gray-50 text-gray-600 ring-gray-200",
+    };
+  }
+
   return tone === AttentionTone.Danger
     ? {
         icon: "bg-red-50 text-red-600",
@@ -79,8 +119,18 @@ function toneClasses(tone: AttentionTone): { icon: string; pill: string } {
 }
 
 export interface ComponentProps {
+  // The same array until the items are read again.
   items: Array<DataAttentionItem>;
   stores: Array<DataObservabilityStoreSummary>;
+  // Told once an item was dismissed or restored: they are read again.
+  onChanged: () => void;
+  // The rows can be ticked, to dismiss or restore many at once.
+  bulk?:
+    | {
+        actions: ListBulkActions<DataAttentionItem>;
+        selection: ListSelectionState<DataAttentionItem>;
+      }
+    | undefined;
 }
 
 const AttentionItemList: FunctionComponent<ComponentProps> = (
@@ -90,6 +140,11 @@ const AttentionItemList: FunctionComponent<ComponentProps> = (
   // What sets one fact off from the next in the reader's language: "·", or "•" in Persian.
   const separator: string = getInlineSeparator(translator.language).trim();
   const owners: AttentionOwners = useAttentionOwners(props.items);
+  const issueChange: IssueChange = useIssueChange({
+    items: props.items,
+    onChanged: props.onChanged,
+  });
+  const gate: PermissionGateResult = getIssuesChangeGate();
   const storeById: Map<string, DataObservabilityStoreSummary> = new Map(
     props.stores.map(
       (
@@ -219,18 +274,68 @@ const AttentionItemList: FunctionComponent<ComponentProps> = (
     return <></>;
   };
 
+  const renderChange: (item: DataAttentionItem) => ReactElement = (
+    item: DataAttentionItem,
+  ): ReactElement => {
+    if (!canChangeIssue(item) || !(gate.isAllowed || gate.disabledReason)) {
+      return <></>;
+    }
+
+    const change: IssuesChange = item.dismissal
+      ? IssuesChange.Restore
+      : IssuesChange.Dismiss;
+
+    return (
+      <Button
+        title={ISSUES_CHANGE_COPY[change].title}
+        buttonStyle={ButtonStyleType.SECONDARY_LINK}
+        buttonSize={ButtonSize.ExtraSmall}
+        className="font-medium"
+        isLoading={issueChange.isBusy(item)}
+        disabled={!gate.isAllowed}
+        tooltip={gate.disabledReason}
+        onClick={() => {
+          issueChange.run(change, item);
+        }}
+        dataTestId={ATTENTION_CHANGE_TEST_ID}
+      />
+    );
+  };
+
+  const getDismissedWords: (dismissal: DataAttentionDismissal) => string = (
+    dismissal: DataAttentionDismissal,
+  ): string => {
+    const time: string = OneUptimeDate.fromNow(
+      OneUptimeDate.fromString(dismissal.at),
+    );
+
+    return dismissal.by
+      ? translator.translateTemplate("Dismissed by {{name}} {{time}}", {
+          name: dismissal.by,
+          time: time,
+        })
+      : translator.translateTemplate("Dismissed {{time}}", { time: time });
+  };
+
   return (
-    <ul className="divide-y divide-gray-100">
+    // A ticked row's wash reaches past its words, into the card's padding.
+    <ul className={`divide-y divide-gray-100 ${props.bulk ? "-mx-3" : ""}`}>
       {props.items.map(
         (item: DataAttentionItem, index: number): ReactElement => {
           const copy: AttentionKindCopy = DATA_ATTENTION_COPY[item.kind];
 
           // A kind a newer server sends: not told of until the page knows its words.
-          if (!copy) {
+          if (!copy || issueChange.isGone(item)) {
             return <React.Fragment key={index}></React.Fragment>;
           }
 
-          const tone: { icon: string; pill: string } = toneClasses(copy.tone);
+          const isSelected: boolean = Boolean(
+            props.bulk?.selection.isSelected(item),
+          );
+          const tone: { icon: string; pill: string } = toneClasses(
+            copy.tone,
+            Boolean(item.dismissal),
+          );
           const route: ReturnType<typeof getAttentionRoute> =
             getAttentionRoute(item);
           const since: string = item.since
@@ -245,8 +350,23 @@ const AttentionItemList: FunctionComponent<ComponentProps> = (
               key={`${item.kind}-${item.dataStoreId || ""}-${item.dataAssetId || ""}-${item.dataPipelineId || ""}-${item.dataCheckId || ""}-${item.dataProductId || ""}-${item.dataReconciliationId || ""}-${index}`}
               data-testid={ATTENTION_ITEM_TEST_ID}
               data-kind={item.kind}
-              className="flex gap-3 py-3"
+              data-selected={isSelected ? "true" : undefined}
+              className={`flex gap-3 py-3 ${props.bulk ? "px-3" : ""} ${
+                isSelected ? TABLE_SELECTED_ROW_CLASS_NAME : ""
+              }`}
             >
+              {props.bulk && canChangeIssue(item) ? (
+                <div className="mt-0.5 flex h-8 flex-none items-center">
+                  <ListRowBox<DataAttentionItem>
+                    item={item}
+                    bulk={props.bulk.actions}
+                    selection={props.bulk.selection}
+                    dataTestId={ATTENTION_SELECT_TEST_ID}
+                  />
+                </div>
+              ) : (
+                <></>
+              )}
               <div
                 className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg ${tone.icon}`}
                 aria-hidden="true"
@@ -288,6 +408,16 @@ const AttentionItemList: FunctionComponent<ComponentProps> = (
                 ) : (
                   <></>
                 )}
+                {item.dismissal ? (
+                  <p
+                    className="mt-0.5 text-xs font-medium text-gray-600 [overflow-wrap:anywhere]"
+                    data-testid={ATTENTION_DISMISSED_BY_TEST_ID}
+                  >
+                    {getDismissedWords(item.dismissal)}
+                  </p>
+                ) : (
+                  <></>
+                )}
                 <p className="mt-1 text-sm text-gray-700">
                   {translator.translateText(copy.sentence)}
                 </p>
@@ -313,6 +443,7 @@ const AttentionItemList: FunctionComponent<ComponentProps> = (
                       />
                     </>
                   </AppLink>
+                  {renderChange(item)}
                 </div>
               </div>
             </li>

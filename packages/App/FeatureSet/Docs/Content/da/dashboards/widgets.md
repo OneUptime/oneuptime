@@ -207,11 +207,11 @@ Brug dem til én side, der blander tilstanden af din infrastruktur med telemetri
 
 ### Network Map
 
-Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter, hvordan det står til med det. Sites tæt på hinanden deler en markør med antallet skrevet indeni; en markør, der står for præcis ét site, åbner det site, når du klikker på den.
+Dine netværkssites tegnet på verdenskortet, hvert fastgjort på sin egen breddegrad og længdegrad og farvet efter, hvordan det står til med det. Sites tæt på hinanden deler en markør med antallet skrevet indeni. Peg på en markør for at læse, hvordan det står til med hvert af dens sites, det værste først. Klik på den for at åbne dens site eller, når den står for flere, for at vælge et på listen over dem. På et offentligt dashboard siger en markør det samme og åbner ingen side.
 
 En markør er rød, når et site i den er offline, ravgul, når intet er offline, men et er forringet, grøn, når alle sites i den, der har en status, er i drift, og grå, når intet af dem har en status endnu. Et site uden status ændrer aldrig en markørs farve: peg på markøren for at læse, hvor mange af dens sites der endnu ikke har en. Signaturforklaringen under kortet nævner farverne, og (i) i slutningen af den siger, hvornår en markør får hver af dem.
 
-Kortet indrammer sig selv om de sites, det har tegnet: et netværk inden for ét land fylder rammen med det land, og ét spredt over flere kontinenter åbner på hele verden. Der er ingen knapper til at zoome eller panorere: en dashboardflise er et billede, og siden Network Map under Network er der, hvor du går hierarkiet igennem.
+Kortet indrammer sig selv om de sites, det har tegnet: et netværk inden for ét land fylder rammen med det land, og ét spredt over flere kontinenter åbner på hele verden. Tæt nok på tegner det også grænserne mellem delstater og provinser. Der er ingen knapper til at zoome eller panorere: en dashboardflise er et billede, og siden Network Map under Network er der, hvor du zoomer ind og går hierarkiet igennem.
 
 Over kortet står, hvor mange sites der er offline, og hvor mange der er forringede, for en rød prik på to pixels blandt to hundrede grønne er ikke noget, nogen læser på dashboardafstand. Under det fortæller en dækningslinje, hvad kortet ikke viser: sites uden koordinater, og om rækkegrænsen blev nået.
 

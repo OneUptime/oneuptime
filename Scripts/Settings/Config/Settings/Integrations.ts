@@ -215,6 +215,28 @@ const IntegrationsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY",
+      type: SettingType.Boolean,
+      defaultValue: "false",
+      helm: "securityEventConnections.allowServerAwsIdentity",
+      template: {
+        value: "false",
+        isNewBlock: true,
+        comment: [
+          "Whether AWS Security Hub connections (Security Events > Connections) may sign",
+          "in as this server's own AWS identity, so that no access key is stored. The",
+          "identity is the server's IAM role on Amazon EKS, ECS or EC2, or the AWS",
+          "profile AWS_PROFILE names. A connection can name a role that identity signs in",
+          "to first, such as one in the account that holds your Security Hub findings.",
+          "",
+          "The identity is the whole server's. Set to true, everyone who can add a",
+          "connection, in every project, can read the findings it may read. Leave it off",
+          "when projects on this server belong to people who should not see that.",
+          "It does nothing with BILLING_ENABLED=true.",
+        ],
+      },
+    },
+    {
       name: "GITHUB_APP_ID",
       type: SettingType.String,
       helm: "gitHubApp.id",

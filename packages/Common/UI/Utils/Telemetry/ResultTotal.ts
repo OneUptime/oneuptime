@@ -99,9 +99,9 @@ export default class ResultTotalUtil {
   }
 
   /*
-   * The total a pager may number its pages by and print as "of N", or
-   * undefined while there is none — the pager then pages forward on
-   * `hasMore` instead. A caller tracking the result total has one once it is
+   * The total a pager may number its last page by and print as "of N", or
+   * undefined while there is none — the pager then ends in a gap, as
+   * `hasMore` says. A caller tracking the result total has one once it is
    * exact. One that only says whether more rows follow has one exactly when
    * its page ends the list. One that says neither passes an exact count (a
    * Postgres-backed list), as every explorer used to.

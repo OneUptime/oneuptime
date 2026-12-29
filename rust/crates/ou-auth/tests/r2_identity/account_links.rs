@@ -906,7 +906,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .bind(PROJECT)
         .fetch_one(pg.pool())
         .await?;
-        assert_eq!(settings_count, 55);
+        assert_eq!(settings_count, 56);
     } else {
         assert!(app.store.email_verified_events().contains(&ada.id));
     }
@@ -945,7 +945,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .bind(PROJECT)
         .fetch_one(pg.pool())
         .await?;
-        assert_eq!(settings_count, 55);
+        assert_eq!(settings_count, 56);
     } else {
         assert!(app.store.email_verified_events().contains(&first.id));
     }
@@ -977,7 +977,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .bind(PROJECT)
         .fetch_one(pg.pool())
         .await?;
-        assert_eq!(settings_count, 55);
+        assert_eq!(settings_count, 56);
     } else {
         assert!(app.store.email_verified_events().contains(&magic_user.id));
     }
@@ -1049,7 +1049,7 @@ async fn reset_password_emails_owner_and_verify_paths_seed_notification_defaults
         .bind(PROJECT)
         .fetch_one(pg.pool())
         .await?;
-        assert_eq!(settings_count, 55);
+        assert_eq!(settings_count, 56);
         // Each of them is paged by email for incidents, alerts and their episodes.
         for person in [&ada.id, &first.id, &magic_user.id, &invited.id] {
             let rules: i64 = sqlx::query_scalar(

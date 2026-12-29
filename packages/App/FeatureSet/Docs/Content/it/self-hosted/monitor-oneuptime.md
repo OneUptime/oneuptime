@@ -96,6 +96,7 @@ OneUptime aggiunge da sé `/v1/traces`, `/v1/metrics` e `/v1/logs` all'endpoint.
 | — | `openTelemetryExporter.existingSecret.name` | Un tuo Secret che contiene le intestazioni, così che nessuna specifica di pod le contenga |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` per un progetto OneUptime; vuoto, cioè totali progressivi, per Prometheus e la maggior parte degli altri backend |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | La quota di richieste, job ed esecuzioni pianificate di cui vengono inviate le tracce, da `0` a `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` indica il flusso di lavoro nelle metriche delle esecuzioni dei flussi di lavoro, con `workflow.id` e `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | La porta dell'endpoint Prometheus: vedi [Prometheus e Grafana](#prometheus-e-grafana) |
 
 ## Dove inviarla
@@ -334,7 +335,7 @@ Legge `up`, che Prometheus registra a ogni scrape, quindi un progetto OneUptime 
 
 Ogni metrica che OneUptime registra su se stesso, per ciò che misura. I nomi sono quelli di OpenTelemetry; nello scrape, un `.` diventa `_`, come in [Prometheus e Grafana](#prometheus-e-grafana). Un contatore cresce soltanto: leggine il tasso. Un istogramma conta i valori in bucket: leggine i percentili. Un gauge, come un contatore up-down, è un valore com'è ora; nel formato di Prometheus, un contatore up-down è un gauge.
 
-Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema di una route, mai una persona o un record. Le eccezioni sono `oneuptime.telemetry.ingest.dropped.count`, che indica il progetto e il filtro di scarto, e le metriche delle notifiche, che indicano un canale personalizzato. Ogni metrica porta anche gli attributi propri del servizio: `service.name` e, su Kubernetes, il suo pod, namespace e nodo.
+Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema di una route, mai una persona o un record. Le eccezioni sono `oneuptime.telemetry.ingest.dropped.count`, che indica il progetto e il filtro di scarto, e le metriche delle notifiche, che indicano un canale personalizzato. Finché `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` è `true`, le metriche delle esecuzioni dei flussi di lavoro indicano anche il flusso di lavoro, quindi contengono i nomi dei flussi di lavoro di tutti i progetti di questo OneUptime, con una serie per ciascuno. Ogni metrica porta anche gli attributi propri del servizio: `service.name` e, su Kubernetes, il suo pod, namespace e nodo.
 
 Una metrica compare quando OneUptime la registra per la prima volta: quella di una sonda solo nelle sonde, e quella di un job quando un job viene eseguito.
 
@@ -575,8 +576,8 @@ Questa versione registra le pagine connesse e ciò che seguono, le richieste di 
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Contatore | `1` | `outcome`, `mode` | Esecuzioni dei flussi di lavoro, per `outcome` e `mode` |
-| `oneuptime.workflow.run.duration` | Istogramma | `ms` | `outcome`, `mode` | Quanto è durata ogni esecuzione |
+| `oneuptime.workflow.run.count` | Contatore | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Esecuzioni dei flussi di lavoro, per `outcome` e `mode`, e per flusso di lavoro quando è [attivato](#le-impostazioni) |
+| `oneuptime.workflow.run.duration` | Istogramma | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Quanto è durata ogni esecuzione |
 | `oneuptime.workflow.component.count` | Contatore | `1` | `workflow.component.id`, `outcome` | Componenti dei flussi di lavoro eseguiti, per `workflow.component.id` e `outcome` |
 | `oneuptime.workflow.component.duration` | Istogramma | `ms` | `workflow.component.id`, `outcome` | Quanto è durato ciascuno |
 | `oneuptime.runbook.execution.count` | Contatore | `1` | `outcome` | Esecuzioni dei runbook, per `outcome` |

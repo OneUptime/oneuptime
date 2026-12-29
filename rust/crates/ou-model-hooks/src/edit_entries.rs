@@ -1511,7 +1511,7 @@ mod tests {
         let mut no_diff = Said::default();
         let same_row = row(json!({ "customFields": { "f0": "a" } }));
         custom_field_changes(&fields, &same_row, &same_row, &mut no_diff);
-        assert!(no_diff.sections.is_empty());
+        assert!(no_diff.sections.markdown.is_empty());
 
         let mut after_map = Map::new();
         for i in 0..(MAX_CUSTOM_FIELDS + 3) {
@@ -1524,7 +1524,7 @@ mod tests {
             &row(json!({ "customFields": Value::Object(after_map) })),
             &mut many_diff,
         );
-        assert!(many_diff.sections.contains("more"));
+        assert!(many_diff.sections.markdown.contains("more"));
 
         let rec = RecordName::new("Incident", "#7", "https://ou.test/i");
         assert!(postmortem_note(&rec, true).contains("updated"));

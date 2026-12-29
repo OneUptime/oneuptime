@@ -25,6 +25,7 @@ const AlertsPage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   return (
     <AlertsTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         currentAlertStateId: new Includes(

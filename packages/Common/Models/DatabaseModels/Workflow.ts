@@ -1158,6 +1158,35 @@ export default class Workflow extends BaseModel {
   })
   public lastWebhookErrorAt?: Date = undefined;
 
+  /*
+   * Written as the workflow's runs end (ou-workers' executors/
+   * workflow_failing, #14848), without hooks and without touching
+   * updatedAt: a run is not an edit of the workflow.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.WorkflowAdmin,
+      Permission.WorkflowMember,
+      Permission.WorkflowViewer,
+      Permission.ReadWorkflow,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Failing Since",
+    description:
+      "When this workflow started failing: the first of its runs that failed since one last went well. Empty while it works. A run that somebody starts by hand and that fails does not count.",
+  })
+  public failingSince?: Date = undefined;
+
   // This is a BullMQ job key that is used to schedule job for this workflow. This is used internally to remove existing job.
   @ColumnAccessControl({
     create: [],

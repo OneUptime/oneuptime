@@ -114,7 +114,7 @@ Für die Replikate der App müssen Sie keine Sticky Sessions einrichten. Eine Se
 
 ## Viele Monitore betreiben
 
-Jeder Worker jeder Sonde fragt die App-Pods stapelweise nach den fälligen Monitoren, und jeder fällige Monitor geht an genau einen von ihnen. Alle Monitore mit einem Intervall von einer Minute werden zu Beginn jeder Minute gemeinsam fällig, daher zählt, wie schnell die Monitore einer ganzen Minute verteilt werden. Die Zahlen unten wurden mit 39.700 Monitoren gemessen (28.200 jede Minute geprüft und 11.500 alle fünf Minuten), auf einer Sonde mit 20 Replikaten, wobei jede Datenbankanweisung 50 oder 100 ms langsamer war als auf einer unbelasteten Maschine, wie auf einer ausgelasteten.
+Jeder Worker jeder Sonde fragt die App-Pods stapelweise nach den fälligen Monitoren, und jeder fällige Monitor geht an genau einen von ihnen. Alle Monitore mit einem Intervall von einer Minute werden zu Beginn jeder Minute gemeinsam fällig, daher zählt, wie schnell die Monitore einer ganzen Minute verteilt werden. Seltener geprüfte haben jeweils ihre eigene Minute in ihrem Intervall, sodass eine Minute nur einen Teil von ihnen bringt: siehe [Wann Sonden prüfen](/docs/monitor/criteria-and-statuses#wann-sonden-prüfen). Die Zahlen unten wurden davor gemessen, mit 39.700 Monitoren (28.200 jede Minute geprüft und 11.500 alle fünf Minuten, alle in derselben), auf einer Sonde mit 20 Replikaten, wobei jede Datenbankanweisung 50 oder 100 ms langsamer war als auf einer unbelasteten Maschine, wie auf einer ausgelasteten.
 
 ### Monitore in größeren Stapeln verteilen
 

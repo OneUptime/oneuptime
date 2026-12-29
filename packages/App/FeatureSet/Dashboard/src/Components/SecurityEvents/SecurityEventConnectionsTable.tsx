@@ -19,6 +19,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import {
   SecurityEventConnectorDefinition,
   areSecurityEventConnectorAlertsPushed,
+  getAskedConnectorSecrets,
   getSecurityEventConnectorDefinition,
   getSecurityEventConnectorTitle,
 } from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
@@ -209,6 +210,23 @@ export function getConnectionProviderDetailParts(
   }
 
   return parts;
+}
+
+/*
+ * Whether a connection keeps credentials that could be replaced: one that
+ * signs in to AWS as the server OneUptime runs on keeps none (#14913).
+ */
+export function hasConnectionCredentials(
+  connection: Pick<SecurityEventConnection, "provider" | "config">,
+): boolean {
+  const definition: SecurityEventConnectorDefinition | undefined =
+    getSecurityEventConnectorDefinition(connection.provider);
+
+  return (
+    !definition ||
+    getAskedConnectorSecrets({ definition, config: connection.config }).length >
+      0
+  );
 }
 
 /*
@@ -709,6 +727,7 @@ const SecurityEventConnectionsTable: FunctionComponent = (): ReactElement => {
             title: "Update credentials",
             buttonStyleType: ButtonStyleType.OUTLINE,
             icon: IconProp.Key,
+            isVisible: hasConnectionCredentials,
             disabled: !updateGate.isAllowed,
             tooltip: updateGate.isAllowed
               ? "Replace this connection's stored credentials. They can never be read back, so rotating them needs its own door."

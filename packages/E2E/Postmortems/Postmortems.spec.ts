@@ -3798,39 +3798,47 @@ test.describe("an incident's Postmortem page", () => {
     }) => {
       await openLong(page);
       const reading: CommentsNow = await readOn(page, 9000);
-      // A paragraph nobody commented on, on screen: three clicks select it.
-      const paragraph: { words: string; x: number; y: number } =
-        await page.evaluate((): { words: string; x: number; y: number } => {
-          const found: Element = Array.from(
-            document.querySelectorAll(
-              '[data-testid="collaborative-editor-content"] > p',
-            ),
-          ).find((candidate: Element): boolean => {
-            const place: DOMRect = candidate.getBoundingClientRect();
+      // A paragraph nobody commented on, on screen: dragged over from its first word to its last.
+      const paragraphs: Locator = page
+        .getByTestId("collaborative-editor-content")
+        .locator("> p");
+      const paragraph: Locator = paragraphs.nth(
+        await paragraphs.evaluateAll((all: Array<Element>): number => {
+          return all.findIndex((one: Element): boolean => {
+            const place: DOMRect = one.getBoundingClientRect();
 
             return (
               place.top > 300 &&
               place.bottom < 800 &&
-              !candidate.querySelector("[data-comment-thread]")
+              !one.querySelector("[data-comment-thread]")
             );
-          })!;
-          const place: DOMRect = found.getBoundingClientRect();
-
-          return {
-            words: (found.textContent || "").split(" ").slice(0, 6).join(" "),
-            x: place.left + 60,
-            y: place.top + 12,
-          };
-        });
-
-      await page.mouse.click(paragraph.x, paragraph.y, { clickCount: 3 });
+          });
+        }),
+      );
+      const words: string = (await paragraph.textContent())!;
+      const [place] = await boxesInOneFrame([paragraph]);
+      await page.mouse.move(place!.x + 1, place!.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(
+        place!.x + place!.width - 1,
+        place!.y + place!.height - 12,
+        { steps: 5 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async (): Promise<string> => {
+          return await page.evaluate((): string => {
+            return window.getSelection()!.toString();
+          });
+        })
+        .toBe(words);
       await pressWhereItStands(
         page,
         page.getByTestId("collaborative-editor-comment"),
       );
       const box: Locator = page.getByTestId("postmortem-comment-new-thread");
       await expect(box).toBeInViewport({ ratio: 1 });
-      await expect(box).toContainText(paragraph.words);
+      await expect(box).toContainText(words);
       expect((await atRest(page)).postmortem).toBe(reading.postmortem);
 
       await page.keyboard.type("Is this in the runbook?");
@@ -3846,9 +3854,8 @@ test.describe("an incident's Postmortem page", () => {
       const after: CommentsNow = await atRest(page);
       expect(after.open).toBe(reading.open + 1);
       expect(after.postmortem).toBe(reading.postmortem);
-      expect(after.threadsWhole).toEqual(
-        expect.arrayContaining(after.marked.slice(0, 1)),
-      );
+      // In its place among the threads of the text on screen, which need not all fit beside it.
+      expectInStep(after, "a new thread");
       await expect(written).toHaveAttribute("data-on-screen", "true");
     });
 

@@ -523,6 +523,12 @@ for (const { language, direction, width } of [
       words,
     });
     await expect(page.locator("html")).toHaveAttribute("dir", direction);
+    // The summary says what a rule does once the rule posts somewhere.
+    await dialogOf(page)
+      .getByRole("switch", {
+        name: words["Create a channel for each monitor"]!,
+      })
+      .click();
 
     const fold: Locator = choiceFold(page);
 

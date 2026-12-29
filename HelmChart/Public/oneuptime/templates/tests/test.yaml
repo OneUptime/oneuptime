@@ -60,8 +60,7 @@ spec:
     - name: oneuptime-test
       imagePullPolicy: {{ $.Values.image.pullPolicy }}
       image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" "test") }}
-      securityContext:
-        {{- toYaml $containerSecurityContext | nindent 8 }}
+      {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $containerSecurityContext "User" "node" "ReadOnly" true "Indent" 6) }}
       resources:
         {{- toYaml ($testHook.resources | default (dict "requests" (dict "cpu" "50m" "memory" "64Mi") "limits" (dict "memory" "256Mi"))) | nindent 8 }}
       env:

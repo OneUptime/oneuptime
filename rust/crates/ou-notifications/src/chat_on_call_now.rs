@@ -108,7 +108,8 @@ impl ChatReader<'_> {
         let answer = OnCallNow {
             schedules,
             is_cut,
-            link: self.page("on-call-duty/schedules"),
+            // Every schedule, whatever filters its reader left there (`RememberedFilters.ts`).
+            link: self.page("on-call-duty/schedules?filters=none"),
             product_name: self.product_name,
         };
         Ok(answer.written())

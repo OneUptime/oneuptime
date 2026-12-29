@@ -1,5 +1,6 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { fetchEventStates } from "./eventStates";
 import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
 import {
@@ -213,26 +214,7 @@ export async function fetchIncidentById(
 export async function fetchIncidentStates(
   projectId: string,
 ): Promise<IncidentState[]> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/incident-state/get-list?skip=0&limit=20",
-    {
-      query: {},
-      select: {
-        _id: true,
-        name: true,
-        color: true,
-        isResolvedState: true,
-        isAcknowledgedState: true,
-        isCreatedState: true,
-        order: true,
-      },
-      sort: { order: "ASC" },
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
-  return response.data.data;
+  return fetchEventStates<IncidentState>(projectId, "incident-state");
 }
 
 export async function fetchIncidentStateTimeline(

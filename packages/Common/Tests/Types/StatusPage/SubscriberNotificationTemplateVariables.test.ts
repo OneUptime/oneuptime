@@ -554,6 +554,13 @@ describe("SubscriberNotificationTemplateVariables", () => {
     expect(report).toContain("report.averageUptimePercent");
     expect(report).toContain("report.rows");
   });
+
+  test("the report offers the link that stops it alone beside the one that ends the subscription", () => {
+    const report: Array<string> = names(Event.SubscriberReport);
+
+    expect(report).toContain("manageSubscriptionUrl");
+    expect(report).toContain("unsubscribeUrl");
+  });
 });
 
 /*

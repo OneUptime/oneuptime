@@ -21,11 +21,13 @@ export interface TelemetryPaginationProps {
    * screen keep their range while the next page loads.
    */
   isLoading?: boolean | undefined;
+  // The page could not be read: the footer says nothing of its rows.
+  isError?: boolean | undefined;
   itemLabel?: string | undefined;
   /*
    * Set when `totalItems` is not a total but the lower bound an analytics
-   * list endpoint answers with: the footer then pages forward while more
-   * rows follow, and prints no "of N" and no page numbers it cannot know.
+   * list endpoint answers with: the footer then numbers the pages it knows
+   * of, and prints no "of N" and no last page.
    */
   hasMore?: boolean | undefined;
   // Rows this page rendered, so the printed range never runs past them.
@@ -56,7 +58,7 @@ const TelemetryPagination: FunctionComponent<TelemetryPaginationProps> = (
       isCompact={true}
       className="bg-gray-50/50"
       isLoading={Boolean(props.isLoading)}
-      isError={false}
+      isError={Boolean(props.isError)}
       isDisabled={Boolean(props.isDisabled)}
       onNavigateToPage={(pageNumber: number, itemsOnPage: number) => {
         if (itemsOnPage !== props.pageSize) {

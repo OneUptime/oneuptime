@@ -5,6 +5,7 @@ Cada vez que se ejecuta un flujo de trabajo, OneUptime guarda un registro de lo 
 :::cards
 - [Estados de una ejecución](#estados-de-una-ejecución): Qué significan Programado, Esperando, Ejecutado y los demás estados.
 - [Leer una ejecución](#leer-una-ejecución): Sigue el camino que tomó una ejecución, bloque a bloque.
+- [Enterarse cuando falla un flujo de trabajo](#enterarse-cuando-falla-un-flujo-de-trabajo): Sus propietarios reciben un aviso una vez, y otra cuando vuelve a funcionar.
 - [Solución de problemas](#solución-de-problemas): Un flujo de trabajo que no se ejecutó, un bloque que nunca se ejecutó, un valor que llegó vacío.
 :::
 
@@ -110,6 +111,16 @@ Las mismas dos descargas están en el menú **⋯** de cada ejecución en las do
 Los archivos se nombran según el flujo de trabajo, la ejecución y cuándo empezó, en UTC, así que una carpeta de ellos se ordena por flujo de trabajo y después por hora: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 Una descarga no contiene nada que no pudieras leer ya en la ejecución. Los secretos y los campos que un bloque marca como sensibles se ocultan cuando se registra la ejecución, así que también están ocultos en el archivo, y cualquiera que pueda abrir una ejecución puede descargarla.
+
+## Enterarse cuando falla un flujo de trabajo
+
+Cuando un flujo de trabajo empieza a fallar, sus propietarios reciben un correo con el motivo y un enlace a sus ejecuciones. Se les avisa una vez, no por cada ejecución que falla, y otra vez cuando vuelve a funcionar: una ejecución ha ido bien y ninguna ha fallado durante una hora. Un flujo de trabajo sin propietarios avisa a los Propietarios del proyecto. Para recibirlo por otro canal, o no recibirlo, cambia **El flujo de trabajo falla** en tus [ajustes de notificaciones](/docs/notifications/notification-settings).
+
+Mientras falla, el flujo de trabajo muestra **Fallando** junto a **Habilitado** en **Flujos de trabajo**, y su propia página dice desde cuándo.
+
+Una ejecución que alguien inició a mano, también una de prueba, no avisa a nadie de que falló: quien la inició lo ve.
+
+En una instalación propia, las métricas del propio OneUptime pueden decir qué flujo de trabajo falló, para una alerta fuera de OneUptime: consulta [Los ajustes](/docs/self-hosted/monitor-oneuptime#los-ajustes).
 
 ## Solución de problemas
 
