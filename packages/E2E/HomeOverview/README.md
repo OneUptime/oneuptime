@@ -109,6 +109,9 @@ command palette.
   its name keeps, nothing cut off and no axe rule broken; the first owner's name and "+1", No owner,
   and Yours on what the reader owns or is paged for, with why under the pointer; what nobody has
   picked up first and bold, however old.
+- **Home, opened again** (#16266): on the owner and on the kind of open work its reader left it on,
+  at 1280px and 390px, with the chip and Clear all in sight; one click clears it for good; a link to
+  Home (`?filters=none`) shows what it says and leaves alone what is remembered.
 - **The row under the status strip**: at 1440px and 1280px, in every scenario (quiet, healthy,
   maintenance, attention, busy, many, many with nothing coming up, new, the batch failing, German
   and dark), Needs attention and the side column's last card end on one line, with Explore 20px
