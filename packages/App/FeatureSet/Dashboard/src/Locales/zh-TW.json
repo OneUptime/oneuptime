@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "顯示此儀表板變數中選取的 SLO——即 sloName 鍵上的「遙測屬性」變數。上方固定了 SLO 時會忽略此項。在公開儀表板上，檢視者可以選擇專案中任何作用中的 SLO。",
-  "Show who was notified": "顯示已通知的對象",
   "Show whole map": "顯示整個地圖",
   "Show why": "顯示原因",
   "Show {{count}}": "顯示（{{count}}）",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "狀態在哪些事件上提供：所有事件，或僅限至少帶有一個所示標籤的事件。內建狀態在所有事件上提供。",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "狀態在哪些警示上提供：所有警示，或僅限至少帶有一個所示標籤的警示。內建狀態在所有警示上提供。",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "在帶有其中任一標籤的事件上提供；留空則在所有事件上提供。標籤規則可以依監測器或其類型為事件新增標籤。",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "在帶有其中任一標籤的警示上提供；留空則在所有警示上提供。標籤規則可以依監測器或其類型為警示新增標籤。"
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "在帶有其中任一標籤的警示上提供；留空則在所有警示上提供。標籤規則可以依監測器或其類型為警示新增標籤。",
+  "Show owners": "顯示擁有者"
 }

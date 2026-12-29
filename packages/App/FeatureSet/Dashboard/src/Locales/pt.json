@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Mostrar o SLO escolhido nesta variável do painel — uma variável do tipo Atributo de telemetria na chave sloName. É ignorada enquanto houver um SLO fixado acima. Em um painel público, quem vê pode escolher qualquer SLO ativo do projeto.",
-  "Show who was notified": "Mostrar quem foi notificado",
   "Show whole map": "Mostrar o mapa inteiro",
   "Show why": "Mostrar o motivo",
   "Show {{count}}": "Mostrar ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Em quais incidentes um estado é oferecido: em todos, ou somente nos que têm pelo menos um dos rótulos mostrados. Os estados integrados são oferecidos em todos os incidentes.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Em quais alertas um estado é oferecido: em todos, ou somente nos que têm pelo menos um dos rótulos mostrados. Os estados integrados são oferecidos em todos os alertas.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Oferecido nos incidentes que têm um destes rótulos, ou em todos os incidentes quando vazio. As regras de rótulos podem rotular incidentes pelo monitor ou pelo tipo dele.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Oferecido nos alertas que têm um destes rótulos, ou em todos os alertas quando vazio. As regras de rótulos podem rotular alertas pelo monitor ou pelo tipo dele."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Oferecido nos alertas que têm um destes rótulos, ou em todos os alertas quando vazio. As regras de rótulos podem rotular alertas pelo monitor ou pelo tipo dele.",
+  "Show owners": "Mostrar proprietários"
 }

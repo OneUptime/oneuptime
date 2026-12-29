@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.",
-  "Show who was notified": "Show who was notified",
   "Show whole map": "Show whole map",
   "Show why": "Show why",
   "Show {{count}}": "Show {{count}}",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.",
+  "Show owners": "Show owners"
 }

@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "De SLO tonen die in deze dashboardvariabele is gekozen, een variabele van het type Telemetrie-attribuut op de sleutel sloName. Wordt genegeerd zolang hierboven een SLO is vastgezet. Op een openbaar dashboard kunnen kijkers elke actieve SLO van het project kiezen.",
-  "Show who was notified": "Tonen wie een melding kreeg",
   "Show whole map": "Hele kaart tonen",
   "Show why": "Toon waarom",
   "Show {{count}}": "Tonen ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Bij welke incidenten een status wordt aangeboden: bij alle, of alleen bij die met ten minste één van de getoonde labels. De ingebouwde statussen worden bij alle incidenten aangeboden.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Bij welke waarschuwingen een status wordt aangeboden: bij alle, of alleen bij die met ten minste één van de getoonde labels. De ingebouwde statussen worden bij alle waarschuwingen aangeboden.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Wordt aangeboden bij incidenten met een van deze labels, of bij alle incidenten als het veld leeg is. Labelregels kunnen incidenten labelen op basis van hun monitor of het type ervan.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Wordt aangeboden bij waarschuwingen met een van deze labels, of bij alle waarschuwingen als het veld leeg is. Labelregels kunnen waarschuwingen labelen op basis van hun monitor of het type ervan."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Wordt aangeboden bij waarschuwingen met een van deze labels, of bij alle waarschuwingen als het veld leeg is. Labelregels kunnen waarschuwingen labelen op basis van hun monitor of het type ervan.",
+  "Show owners": "Eigenaren tonen"
 }

@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Vis SLO-en som er valgt i denne dashbordvariabelen – en variabel av typen Telemetriattributt på nøkkelen sloName. Ignoreres mens en SLO er festet ovenfor. På et offentlig dashbord kan seerne velge hvilken som helst aktiv SLO i prosjektet.",
-  "Show who was notified": "Vis hvem som ble varslet",
   "Show whole map": "Vis hele kartet",
   "Show why": "Vis hvorfor",
   "Show {{count}}": "Vis ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Hvilke hendelser en tilstand tilbys på: alle, eller bare dem som har minst én av etikettene som vises. De innebygde tilstandene tilbys på alle hendelser.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Hvilke varsler en tilstand tilbys på: alle, eller bare dem som har minst én av etikettene som vises. De innebygde tilstandene tilbys på alle varsler.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Tilbys på hendelser som har en av disse etikettene, eller på alle hendelser når feltet er tomt. Etikettregler kan gi hendelser etiketter etter monitoren deres eller typen til monitoren.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Tilbys på varsler som har en av disse etikettene, eller på alle varsler når feltet er tomt. Etikettregler kan gi varsler etiketter etter monitoren deres eller typen til monitoren."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Tilbys på varsler som har en av disse etikettene, eller på alle varsler når feltet er tomt. Etikettregler kan gi varsler etiketter etter monitoren deres eller typen til monitoren.",
+  "Show owners": "Vis eiere"
 }

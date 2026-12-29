@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Das SLO anzeigen, das in dieser Dashboard-Variable gewählt ist – einer Variable vom Typ Telemetrie-Attribut mit dem Schlüssel sloName. Wird ignoriert, solange oben ein SLO festgelegt ist. Auf einem öffentlichen Dashboard können Betrachter jedes aktive SLO des Projekts wählen.",
-  "Show who was notified": "Anzeigen, wer benachrichtigt wurde",
   "Show whole map": "Ganze Karte anzeigen",
   "Show why": "Grund anzeigen",
   "Show {{count}}": "Anzeigen ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Bei welchen Vorfällen ein Status angeboten wird: bei allen oder nur bei denen, die mindestens eine der gezeigten Beschriftungen haben. Die vordefinierten Status werden bei allen Vorfällen angeboten.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Bei welchen Warnungen ein Status angeboten wird: bei allen oder nur bei denen, die mindestens eine der gezeigten Beschriftungen haben. Die vordefinierten Status werden bei allen Warnungen angeboten.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Wird bei Vorfällen angeboten, die eine dieser Beschriftungen haben, oder bei allen Vorfällen, wenn das Feld leer ist. Beschriftungsregeln können Vorfälle nach ihrem Monitor oder dessen Typ beschriften.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Wird bei Warnungen angeboten, die eine dieser Beschriftungen haben, oder bei allen Warnungen, wenn das Feld leer ist. Beschriftungsregeln können Warnungen nach ihrem Monitor oder dessen Typ beschriften."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Wird bei Warnungen angeboten, die eine dieser Beschriftungen haben, oder bei allen Warnungen, wenn das Feld leer ist. Beschriftungsregeln können Warnungen nach ihrem Monitor oder dessen Typ beschriften.",
+  "Show owners": "Eigentümer anzeigen"
 }

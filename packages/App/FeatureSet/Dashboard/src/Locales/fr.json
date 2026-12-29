@@ -46057,7 +46057,6 @@
   "Show which workers and why": "Show which workers and why",
   "Show which workloads and why": "Show which workloads and why",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "Afficher le SLO choisi dans cette variable du tableau de bord — une variable Attribut de télémétrie sur la clé sloName. Ignoré tant qu'un SLO est fixé ci-dessus. Sur un tableau de bord public, les lecteurs peuvent choisir n'importe quel SLO actif du projet.",
-  "Show who was notified": "Afficher qui a été notifié",
   "Show whole map": "Afficher toute la carte",
   "Show why": "Afficher la raison",
   "Show {{count}}": "Afficher ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "Sur quels incidents un état est proposé : sur tous, ou seulement sur ceux qui ont au moins une des étiquettes affichées. Les états intégrés sont proposés sur tous les incidents.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "Sur quelles alertes un état est proposé : sur toutes, ou seulement sur celles qui ont au moins une des étiquettes affichées. Les états intégrés sont proposés sur toutes les alertes.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "Proposé sur les incidents qui ont une de ces étiquettes, ou sur tous si le champ est vide. Les règles d'étiquettes peuvent étiqueter les incidents selon leur moniteur ou son type.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Proposé sur les alertes qui ont une de ces étiquettes, ou sur toutes si le champ est vide. Les règles d'étiquettes peuvent étiqueter les alertes selon leur moniteur ou son type."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "Proposé sur les alertes qui ont une de ces étiquettes, ou sur toutes si le champ est vide. Les règles d'étiquettes peuvent étiqueter les alertes selon leur moniteur ou son type.",
+  "Show owners": "Afficher les propriétaires"
 }

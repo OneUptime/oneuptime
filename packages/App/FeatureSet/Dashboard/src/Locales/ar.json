@@ -46057,7 +46057,6 @@
   "Show which workers and why": "إظهار أي العمّال ولماذا",
   "Show which workloads and why": "إظهار أي أحمال العمل ولماذا",
   "Show whichever SLO is picked in this dashboard variable — a Telemetry Attribute variable on the sloName key. Ignored while an SLO is pinned above. On a public dashboard, viewers can pick any active SLO in the project.": "عرض هدف SLO المختار في متغير لوحة المعلومات هذا — متغير من نوع سمة القياس عن بُعد على المفتاح sloName. يُتجاهل ما دام هدف SLO مثبتًا أعلاه. في لوحة معلومات عامة يستطيع المشاهدون اختيار أي هدف SLO نشط في المشروع.",
-  "Show who was notified": "عرض من أُشعر",
   "Show whole map": "إظهار الخريطة كاملة",
   "Show why": "إظهار السبب",
   "Show {{count}}": "إظهار ({{count}})",
@@ -70767,5 +70766,6 @@
   "Which incidents a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every incident.": "الحوادث التي تُعرض عليها الحالة: كل الحوادث، أو فقط الحوادث التي تحمل واحدة على الأقل من التسميات الظاهرة. وتُعرض الحالات المدمجة على كل حادثة.",
   "Which alerts a state is offered on: every one, or only those that have at least one of the labels shown. The built-in states are offered on every alert.": "التنبيهات التي تُعرض عليها الحالة: كل التنبيهات، أو فقط التنبيهات التي تحمل واحدة على الأقل من التسميات الظاهرة. وتُعرض الحالات المدمجة على كل تنبيه.",
   "Offered on incidents that have one of these labels, or on every incident when empty. Label rules can label incidents by their monitor or its type.": "تُعرض على الحوادث التي تحمل إحدى هذه التسميات، أو على كل حادثة إذا تُرك الحقل فارغًا. ويمكن لقواعد التسميات أن تضيف التسميات إلى الحوادث بحسب مراقبتها أو نوع المراقبة.",
-  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "تُعرض على التنبيهات التي تحمل إحدى هذه التسميات، أو على كل تنبيه إذا تُرك الحقل فارغًا. ويمكن لقواعد التسميات أن تضيف التسميات إلى التنبيهات بحسب مراقبتها أو نوع المراقبة."
+  "Offered on alerts that have one of these labels, or on every alert when empty. Label rules can label alerts by their monitor or its type.": "تُعرض على التنبيهات التي تحمل إحدى هذه التسميات، أو على كل تنبيه إذا تُرك الحقل فارغًا. ويمكن لقواعد التسميات أن تضيف التسميات إلى التنبيهات بحسب مراقبتها أو نوع المراقبة.",
+  "Show owners": "إظهار المالكين"
 }

@@ -183,9 +183,9 @@ describe("the shared kinds", () => {
     expect(SHARED_FEED_ENTRY_KINDS.StateChanged.tone).toBe(FeedTone.Record);
   });
 
-  test("owners notified say who, behind their details", () => {
+  test("owners notified say who, behind their details, in words that hold when nobody was", () => {
     expect(SHARED_FEED_ENTRY_KINDS.OwnerNotificationSent.moreText).toBe(
-      "Show who was notified",
+      "Show owners",
     );
   });
 
