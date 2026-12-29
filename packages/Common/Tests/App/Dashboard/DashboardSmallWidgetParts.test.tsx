@@ -144,11 +144,12 @@ describe("how much room a widget has", () => {
 
   test("what a widget draws is told of it only when its room turns, not at every pixel of a resize", () => {
     const drawn: MockFunction = getJestMockFunction();
-    const Reader: React.FunctionComponent = React.memo((): ReactElement => {
+    const Reader: () => ReactElement = (): ReactElement => {
       drawn(useDashboardWidgetRoom());
       return <></>;
-    });
-    const reader: ReactElement = <Reader />;
+    };
+    const MemoizedReader: React.FunctionComponent = React.memo(Reader);
+    const reader: ReactElement = <MemoizedReader />;
     const at: (widthInPx: number, heightInPx: number) => ReactElement = (
       widthInPx: number,
       heightInPx: number,
