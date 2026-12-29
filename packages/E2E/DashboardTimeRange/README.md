@@ -18,7 +18,8 @@ database or running OneUptime services. The fixture listens only on `127.0.0.1:4
 Which dashboard a page shows is its id (`Fixture/Boards.js`): the product's Metrics
 Dashboard template saved on Past 1 Day refreshing every minute, saved before the
 defaults (no time range, no auto-refresh) and saved on Past 1 Week with auto-refresh
-off, and a new dashboard with no widget yet. Every metric read is answered with a repeatable curve over the window it asks for
+off, a new dashboard with no widget yet, and the first one again with charts five rows
+tall, where a narrow one too has room for its legend. Every metric read is answered with a repeatable curve over the window it asks for
 and recorded with that window, so a test reads which time range the widgets used.
 Saves are recorded with the config they wrote and kept for the tab, so a reload opens
 what was saved. The query string sets the rest for the dashboard inside OneUptime:

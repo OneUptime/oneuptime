@@ -53,6 +53,11 @@ import { Translator } from "../../../../Utils/TranslateTemplate";
 import useTranslator from "../../../../Utils/UseTranslator";
 import { getYAxisDomain } from "../Utils/GetYAxisDomain";
 import {
+  ChartAxesRoom,
+  getChartAxesRoom,
+  useChartRoom,
+} from "../../ChartGroup/ChartRoom";
+import {
   ChartOwnScale,
   ChartSecondYAxis,
   SECOND_Y_AXIS_ID,
@@ -794,8 +799,11 @@ const BarChart: React.ForwardRefExoticComponent<
         : undefined;
     const CustomTooltip: React.ComponentType<any> | undefined = customTooltip;
     const isReducedMotion: boolean = usePrefersReducedMotion();
+    const axesRoom: ChartAxesRoom = getChartAxesRoom(useChartRoom());
     const paddingValue: number =
-      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis) ? 0 : 20;
+      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis)
+        ? 0
+        : axesRoom.timeAxisPaddingInPx;
     const [legendHeight, setLegendHeight] = React.useState(60);
     const [activeLegend, setActiveLegend] = React.useState<string | undefined>(
       undefined,
@@ -1059,7 +1067,11 @@ const BarChart: React.ForwardRefExoticComponent<
                   }
                 : {})}
               margin={{
-                bottom: xAxisLabel ? 40 : showXAxis ? 24 : 8,
+                bottom: xAxisLabel
+                  ? 40
+                  : showXAxis
+                    ? axesRoom.underTimeAxisInPx
+                    : 8,
                 left: yAxisLabel ? 20 : 0,
                 right: yAxisLabel ? 5 : 8,
                 /*
@@ -1084,6 +1096,7 @@ const BarChart: React.ForwardRefExoticComponent<
                 />
               ) : null}
               <XAxis
+                height={axesRoom.timeAxisHeightInPx}
                 hide={!showXAxis}
                 tick={{
                   transform:

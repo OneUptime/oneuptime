@@ -34,6 +34,7 @@ use chrono::{DateTime, Utc};
 use ou_config::{js, js_json};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_runtime::turns::out_of_the_way;
 use ou_telemetry::auth::BudgetSignal;
 pub(crate) use ou_telemetry::decode_base64_like_node;
 use ou_telemetry::exception::{
@@ -497,7 +498,7 @@ async fn prometheus_remote_write(
             .map_err(prometheus_refusal)?
     };
 
-    let refused = |err: WireCodecError| {
+    let unreadable = |err: WireCodecError| {
         let refusal = match err {
             WireCodecError::UnpackedTooLarge(err) => BodyRefusal::TooLarge(err),
             err => BodyRefusal::Unreadable(err.to_string()),
@@ -509,18 +510,22 @@ async fn prometheus_remote_write(
         )
             .into_response()
     };
-    let request = PrometheusRequest::read(&proto_bytes, is_v2).map_err(refused)?;
+    let read = || PrometheusRequest::read(&proto_bytes, is_v2);
+    let request = out_of_the_way(proto_bytes.len(), read)
+        .await
+        .map_err(unreadable)?;
     let write = request
         .into_metrics(&state.prometheus_types, &policy.project_id)
         .await
-        .map_err(refused)?;
+        .map_err(unreadable)?;
 
+    let refused = write.refusal_text();
     if !write.request.resource_metrics.is_empty() {
         if let Err(err_resp) = ingest_otlp_metrics(
             &state,
             &policy,
             &headers,
-            &write.request,
+            write.request,
             proto_bytes.len() as u64,
             OverBudget::Refused(TelemetryIngestSurface::PrometheusRemoteWrite),
         )
@@ -550,7 +555,7 @@ async fn prometheus_remote_write(
 
     // A partial write: the rest is stored, and the 400's text, which
     // senders log, says what was refused; they do not send it again.
-    let mut resp = if let Some(refused) = write.refusal_text() {
+    let mut resp = if let Some(refused) = refused {
         (
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -625,12 +630,13 @@ async fn loki_push(
 
     // Node answers a body it cannot read in plain text, which clients log.
     let now = Utc::now();
-    let otlp_req = if is_proto {
-        decode_loki_proto_to_otlp(&decoded, now)
+    let decode = if is_proto {
+        decode_loki_proto_to_otlp
     } else {
-        decode_loki_json_to_otlp(&decoded, now)
-    }
-    .map_err(|refusal| {
+        decode_loki_json_to_otlp
+    };
+    let otlp_req = out_of_the_way(decoded.len(), || decode(&decoded, now)).await;
+    let otlp_req = otlp_req.map_err(|refusal| {
         (
             refusal.status(),
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -643,7 +649,7 @@ async fn loki_push(
         &state,
         &policy,
         &headers,
-        &otlp_req,
+        otlp_req,
         decoded.len() as u64,
         OverBudget::Refused(TelemetryIngestSurface::Loki),
     )

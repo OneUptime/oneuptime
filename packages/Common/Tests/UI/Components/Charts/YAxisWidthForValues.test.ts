@@ -124,6 +124,28 @@ describe("getYAxisWidthForValuesInPx", () => {
     ).toBe(200);
   });
 
+  test("a chart with little room says how little its axis may take (issue #22008)", () => {
+    const data: Array<SeriesPoint> = [
+      { seriesName: "a", data: [{ x: new Date(0), y: 3 }] },
+    ];
+    const formatter: (value: number) => string = (value: number): string => {
+      return String(Math.round(value));
+    };
+
+    expect(getYAxisWidthInPx({ data, formatter })).toBe(Y_AXIS_WIDTH_IN_PX);
+    expect(getYAxisWidthInPx({ data, formatter, minWidthInPx: 28 })).toBe(28);
+    // And its widest tick is still measured.
+    expect(
+      getYAxisWidthInPx({
+        data,
+        formatter: (value: number): string => {
+          return `${Math.round(value)} requests`;
+        },
+        minWidthInPx: 28,
+      }),
+    ).toBeGreaterThanOrEqual(widthFor("3 requests"));
+  });
+
   test("the ticks between the bottom and the top are measured: 500 ms under 1.5 s", () => {
     const formatter: (value: number) => string = (value: number): string => {
       return value < 1000

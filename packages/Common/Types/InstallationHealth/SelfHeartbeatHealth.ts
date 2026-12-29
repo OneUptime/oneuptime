@@ -1,4 +1,6 @@
 import { translationKey } from "../Translator";
+import { ServerInstallKind } from "../ServerSetup/ServerInstallKind";
+import { InstallKindWords } from "./InstallKindWords";
 
 /*
  * THE HEARTBEAT THIS SERVER SENDS SOMEONE OUTSIDE IT, AS ONEUPTIME HEALTH
@@ -18,7 +20,8 @@ import { translationKey } from "../Translator";
  *   - a finding worth a look when the URL did not take the last one - an
  *     answer that is not 2xx, or no answer - since then whoever watches
  *     from outside hears nothing while all is well, and is not warned when
- *     it is not.
+ *     it is not. A 401 or a 403 has words and a fix of its own: whoever
+ *     watches most likely requires a secret (SELF_HEARTBEAT_SECRET, #16330).
  *
  * Only the URL's host is ever shown: the URL holds the monitor's secret key.
  *
@@ -64,6 +67,35 @@ export const INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS: string =
     "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
   );
 
+/*
+ * The finding's words, and its fix, when the URL refused the heartbeat with
+ * 401 or 403 (#16330): it requires a secret, as a OneUptime project that
+ * requires one on every request does, and got none, or a wrong one.
+ */
+export const INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_WORDS: string =
+  translationKey(
+    "The heartbeat URL refused the heartbeat with {{status}} at {{time}}: most likely it requires a secret, and got none or a wrong one. Whoever watches this server from outside does not hear from it.",
+  );
+
+export const INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX: string =
+  translationKey(
+    "Set SELF_HEARTBEAT_SECRET in config.env, or selfMonitoring.heartbeatSecret in the Helm chart's values, to a secret the heartbeat URL accepts. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+  );
+
+// The same, for this install only (InstallKindWords, #12793).
+export const INSTALLATION_HEALTH_SELF_HEARTBEAT_SECRET_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "Set SELF_HEARTBEAT_SECRET in config.env to a secret the heartbeat URL accepts, and run npm start. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "Set selfMonitoring.heartbeatSecret in the Helm values to a secret the heartbeat URL accepts, and run helm upgrade. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+    ),
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set SELF_HEARTBEAT_SECRET in .env beside compose.quickstart.yml to a secret the heartbeat URL accepts, and run docker compose -f compose.quickstart.yml up -d. For a OneUptime monitor, that is one of its project's, under Monitors > Settings > Inbound Webhook Secrets.",
+    ),
+  };
+
 // Longest error kept of a heartbeat that got no answer.
 const ERROR_MAX_LENGTH: number = 200;
 
@@ -92,6 +124,11 @@ export default class SelfHeartbeatHealthUtil {
       attempt.statusCode >= 200 &&
       attempt.statusCode < 300
     );
+  }
+
+  // Whether that answer says that it wants a secret, or another one.
+  public static isSecretRefused(statusCode: number | null): boolean {
+    return statusCode === 401 || statusCode === 403;
   }
 
   // A heartbeat as kept, read strictly: anything else is none.

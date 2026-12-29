@@ -209,6 +209,7 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
         hasCornerMark={retiredMetricNotices.length > 0}
         widthInPx={props.dashboardComponentWidthInPx}
         heightInPx={props.dashboardComponentHeightInPx}
+        isEditMode={props.isEditMode}
         componentId={props.componentId?.toString() || ""}
         isLoading={isLoading}
         hasEverLoaded={metricResults.length > 0}

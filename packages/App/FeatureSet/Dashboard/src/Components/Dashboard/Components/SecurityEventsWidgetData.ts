@@ -317,3 +317,57 @@ export function buildSecurityEventsFlow(
 
   return { nodes, links };
 }
+
+/*
+ * THE ROOM THE FLOW'S LABELS HAVE (issue #22008).
+ *
+ * Its three layers - sources, classes, severities - are spread over the
+ * widget's width, each node's label right of it: in the room before the next
+ * layer, or, for a severity, in a margin past it. That margin is what the
+ * longest severity needs, and in a narrow widget a share of the width, so
+ * the classes keep a word of theirs.
+ */
+export const SECURITY_EVENTS_FLOW_LAYER_COUNT: number = 3;
+export const SECURITY_EVENTS_FLOW_MARGIN_IN_PX: number = 8;
+export const SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX: number = 8;
+export const SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX: number = 4;
+
+const WIDEST_SEVERITY_LABEL_IN_PX: number = 92;
+const SEVERITY_LABEL_SHARE_OF_WIDTH: number = 0.3;
+
+// What a widget's card takes of its width: its border and its padding.
+const WIDGET_CARD_CHROME_WIDTH_IN_PX: number = 26;
+
+export interface SecurityEventsFlowLabelRoom {
+  betweenLayersInPx: number;
+  pastSeveritiesInPx: number;
+}
+
+export function getSecurityEventsFlowLabelRoom(
+  widgetWidthInPx: number,
+): SecurityEventsFlowLabelRoom {
+  const flowWidth: number = Math.max(
+    widgetWidthInPx - WIDGET_CARD_CHROME_WIDTH_IN_PX,
+    0,
+  );
+  const pastSeveritiesInPx: number = Math.min(
+    WIDEST_SEVERITY_LABEL_IN_PX,
+    Math.round(flowWidth * SEVERITY_LABEL_SHARE_OF_WIDTH),
+  );
+  const betweenLayers: number =
+    (flowWidth -
+      SECURITY_EVENTS_FLOW_MARGIN_IN_PX -
+      SECURITY_EVENTS_FLOW_LAYER_COUNT * SECURITY_EVENTS_FLOW_NODE_WIDTH_IN_PX -
+      SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX -
+      pastSeveritiesInPx) /
+    (SECURITY_EVENTS_FLOW_LAYER_COUNT - 1);
+
+  return {
+    // Clear of the next layer's node by as much as of its own.
+    betweenLayersInPx: Math.max(
+      betweenLayers - 2 * SECURITY_EVENTS_FLOW_LABEL_GAP_IN_PX,
+      0,
+    ),
+    pastSeveritiesInPx,
+  };
+}
