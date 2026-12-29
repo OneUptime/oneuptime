@@ -82,6 +82,14 @@ export interface ComponentProps {
 export const CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME: string =
   "mt-3 inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
 
+/*
+ * "Updated just now" is beside Refresh, on the headline's line, where it
+ * costs the strip no height. A phone has no room for it there: it is the
+ * last line.
+ */
+const UPDATED_CLASS_NAME: string =
+  "ou-animate-fade-in col-span-full row-start-3 whitespace-nowrap text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:self-center";
+
 interface ToneClassNames {
   // Behind the words.
   band: string;
@@ -120,8 +128,21 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       ? null
       : verdict;
 
+  // When the numbers were read, or that they could not be read again.
   const getUpdatedElement: () => ReactElement | null =
     (): ReactElement | null => {
+      if (props.error) {
+        return (
+          <span
+            data-testid="home-health-refresh-failed"
+            className={`${UPDATED_CLASS_NAME} font-medium text-red-600`}
+            title={props.error}
+          >
+            {translator.translateText("Could not refresh")}
+          </span>
+        );
+      }
+
       if (!props.loadedAt) {
         return null;
       }
@@ -142,7 +163,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       return (
         <span
           data-testid="home-health-updated"
-          className="whitespace-nowrap text-xs text-gray-500"
+          className={`${UPDATED_CLASS_NAME} text-gray-500`}
           title={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
             props.loadedAt,
           )}
@@ -162,7 +183,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       aria-label={refreshLabel}
       title={refreshLabel}
       data-testid="home-health-refresh"
-      className={`-my-1 -me-1 inline-flex h-8 w-8 flex-none items-center justify-center rounded-md text-gray-500 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+      className={`col-start-2 row-start-1 -my-1 -me-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-gray-500 [@media(pointer:coarse)]:-my-2.5 [@media(pointer:coarse)]:-me-2.5 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 sm:col-start-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
         {
           isBusy: props.isLoading || props.isRefreshing,
           hoverClassName: "hover:bg-white hover:text-gray-900",
@@ -233,16 +254,15 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
       health.kind !== ProjectHealthKind.OwnersClear ? (
       <span
         data-testid="home-health-owner-scope"
-        className="flex min-w-0 items-start gap-1.5"
+        className="flex items-start gap-1.5"
       >
         <Icon icon={IconProp.Filter} className="mt-0.5 h-4 w-4 flex-none" />
-        {/* The note stands on its words' line, as what follows it does, not on its icon. */}
-        <span className="min-w-0 self-baseline">
+        <span className="min-w-0">
           {translator.translateText(OWNERS_SCOPE_NOTE)}
         </span>
       </span>
     ) : (
-      <span data-testid="home-health-summary" className="min-w-0">
+      <span data-testid="home-health-summary">
         {translateProjectHealthText(translator, health.summary)}
       </span>
     );
@@ -274,57 +294,63 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
         ) : (
           <span className="mt-0.5 h-9 w-9 flex-none motion-safe:animate-pulse rounded-full bg-gray-200"></span>
         )}
-        <div className="min-w-0 flex-1">
+        <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
           {health ? (
-            <div className="ou-animate-fade-in">
+            <>
               <h2
                 data-testid="home-health-headline"
-                className="text-base font-semibold leading-6 text-gray-900 sm:text-lg"
+                className="ou-animate-fade-in col-start-1 row-start-1 text-base font-semibold leading-6 text-gray-900 sm:text-lg"
               >
                 {translateProjectHealthText(translator, health.headline)}
               </h2>
-              <div className="flex max-w-2xl flex-wrap items-baseline gap-x-2 text-sm text-gray-600">
+              <p className="ou-animate-fade-in col-span-full row-start-2 max-w-2xl text-sm text-gray-600">
                 {summary}
-                {props.error ? (
-                  <span
-                    data-testid="home-health-refresh-failed"
-                    className="whitespace-nowrap text-xs font-medium text-red-600"
-                    title={props.error}
-                  >
-                    {translator.translateText("Could not refresh")}
-                  </span>
-                ) : (
-                  getUpdatedElement()
-                )}
-              </div>
+              </p>
+              {getUpdatedElement()}
               {health.kind === ProjectHealthKind.NotSetUp &&
               props.canCreateMonitor ? (
-                <AppLink
-                  to={RouteUtil.populateRouteParams(
-                    RouteMap[PageMap.MONITOR_GUIDED_SETUP] as Route,
-                  )}
-                  className={CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME}
-                >
-                  <span
-                    data-testid="home-health-create-monitor"
-                    className="inline-flex items-center gap-1.5"
+                <div className="ou-animate-fade-in col-span-full row-start-4">
+                  <AppLink
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.MONITOR_GUIDED_SETUP] as Route,
+                    )}
+                    className={CREATE_FIRST_MONITOR_BUTTON_CLASS_NAME}
                   >
-                    <Icon icon={IconProp.Add} className="h-4 w-4 flex-none" />
-                    <span className="whitespace-nowrap">
-                      {translator.translateText("Create your first monitor")}
+                    <span
+                      data-testid="home-health-create-monitor"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <Icon icon={IconProp.Add} className="h-4 w-4 flex-none" />
+                      <span className="whitespace-nowrap">
+                        {translator.translateText("Create your first monitor")}
+                      </span>
                     </span>
-                  </span>
-                </AppLink>
+                  </AppLink>
+                </div>
               ) : null}
-            </div>
+            </>
           ) : (
-            <div data-testid="home-health-loading" className="space-y-1.5 pt-1">
-              <div className="h-5 w-56 max-w-full motion-safe:animate-pulse rounded bg-gray-200"></div>
-              <div className="h-4 w-80 max-w-full motion-safe:animate-pulse rounded bg-gray-200"></div>
+            // A bar on the line of each of the words to come, so that nothing below moves.
+            <div
+              data-testid="home-health-loading"
+              className="col-start-1 row-span-2 row-start-1 motion-safe:animate-pulse"
+            >
+              <div className="flex h-6 items-center sm:h-7">
+                <div className="h-4 w-56 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-5 items-center">
+                <div className="h-3 w-80 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-5 items-center sm:hidden">
+                <div className="h-3 w-40 max-w-full rounded bg-gray-200"></div>
+              </div>
+              <div className="flex h-4 items-center sm:hidden">
+                <div className="h-2.5 w-24 rounded bg-gray-200"></div>
+              </div>
             </div>
           )}
+          {refreshButton}
         </div>
-        {refreshButton}
       </div>
       <OverviewStats
         counts={props.counts}

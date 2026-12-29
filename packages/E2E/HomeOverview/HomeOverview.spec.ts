@@ -2401,12 +2401,12 @@ const LOOKS: Array<Look> = [
 
 // The most the strip may take of a screen of this width, in any language.
 const STRIP_HEIGHTS: Array<{ width: number; height: number; most: number }> = [
-  { width: 1440, height: 900, most: 112 },
-  { width: 1280, height: 800, most: 112 },
+  { width: 1440, height: 900, most: 100 },
+  { width: 1280, height: 800, most: 100 },
   { width: 1024, height: 768, most: 176 },
   { width: 768, height: 1024, most: 192 },
-  { width: 390, height: 844, most: 280 },
-  { width: 320, height: 640, most: 320 },
+  { width: 390, height: 844, most: 330 },
+  { width: 320, height: 640, most: 380 },
 ];
 
 test.describe("the status strip", () => {
@@ -2506,23 +2506,22 @@ test.describe("the status strip", () => {
     });
   });
 
-  test("the first open incident is on the first screen, on a laptop and on a phone", async ({
+  test("what needs attention is on the first screen: its first incident on a laptop, its title on a phone", async ({
     page,
   }: {
     page: Page;
   }) => {
-    for (const size of [
-      { width: 1280, height: 800 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(size);
-      await openReady(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openReady(page);
+    await expect(
+      page.getByTestId("home-attention-row-incidents").first(),
+    ).toBeInViewport({ ratio: 1 });
 
-      await expect(
-        page.getByTestId("home-attention-row-incidents").first(),
-        `at ${size.width}px`,
-      ).toBeInViewport({ ratio: 1 });
-    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReady(page);
+    await expect(
+      page.getByRole("heading", { name: "Needs attention", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
   });
 
   test("nothing jumps: the strip that loads is as tall as the strip that has loaded", async ({
@@ -2548,10 +2547,7 @@ test.describe("the status strip", () => {
         .getByTestId("home-project-health")
         .boundingBox())!.height;
 
-      // A line of a summary that takes two on a phone.
-      expect(Math.abs(loaded - loading), `at ${size.width}px`).toBeLessThan(
-        size.width < 768 ? 24 : 4,
-      );
+      expect(Math.abs(loaded - loading), `at ${size.width}px`).toBeLessThan(4);
     }
   });
 
