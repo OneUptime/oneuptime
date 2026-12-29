@@ -93,7 +93,7 @@ impl UserOverrideHooks {
             return;
         }
         let project_id = before.project_id.as_str();
-        let told = self.told_of(project_id, &before.scope).await;
+        let told = self.told_of(after).await;
         if told.is_empty() {
             return;
         }
@@ -173,7 +173,7 @@ impl UserOverrideHooks {
         author: Option<&str>,
     ) {
         let project_id = before.project_id.as_str();
-        let told = self.told_of(project_id, &before.scope).await;
+        let told = self.told_of(before).await;
         if told.is_empty() {
             return;
         }
@@ -204,7 +204,7 @@ impl UserOverrideHooks {
                 &["Their shifts on this schedule go back to **", "**."],
                 &[m(away)],
             ),
-            None => md(&["All alerts will be routed back to **", "**"], &[m(away)]),
+            None => md(&["All alerts will be routed back to **", "**."], &[m(away)]),
             Some(remaining) => {
                 let cover_id = remaining.cover_user_id.map(|id| id.to_string());
                 let zones = self
@@ -270,7 +270,7 @@ impl UserOverrideHooks {
 
 /// "<lead><person>** for the [On-Call Policy <name>](<link>). <rest>", as `policy`'s feed writes
 /// each entry about an override: "for the [On-Call Schedule <name>](<link>)" about one on a
-/// schedule it pages through.
+/// schedule it pages through. An override on such a schedule that comes first is named too.
 pub(super) fn feed_sentence(
     lead: &str,
     person: &MarkdownText,
@@ -281,8 +281,8 @@ pub(super) fn feed_sentence(
         Some((name, link)) => ("** for the [On-Call Schedule ", name, link),
         None => ("** for the [On-Call Policy ", &policy.name, &policy.link),
     };
-    md(
+    policy.and_what_comes_first(md(
         &[lead, on, "](", "). ", ""],
         &[m(person), t(name), t(link), m(&rest)],
-    )
+    ))
 }

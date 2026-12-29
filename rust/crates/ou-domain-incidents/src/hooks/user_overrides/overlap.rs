@@ -382,6 +382,35 @@ pub(super) async fn still_covering_after_removal(
     })
 }
 
+/// The names of the schedules `policy_id` pages through that have an override of their own for the
+/// person of `entry`, during any of the time it has left: it comes first there.
+pub(super) async fn schedules_overridden(
+    pool: &PgPool,
+    entry: &OverrideBefore,
+    policy_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let id = |text: &str| Uuid::parse_str(text).ok();
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT s."name"
+           FROM "OnCallDutyPolicyUserOverride" o
+           JOIN "OnCallDutyPolicySchedule" s
+             ON s."_id" = o."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
+           JOIN "OnCallDutyPolicyEscalationRuleSchedule" paged
+             ON paged."onCallDutyPolicyScheduleId" = s."_id" AND paged."onCallDutyPolicyId" = $3
+            AND paged."deletedAt" IS NULL
+           WHERE o."projectId" = $1 AND o."overrideUserId" = $2 AND o."deletedAt" IS NULL
+             AND o."startsAt" < $5 AND o."endsAt" > GREATEST($4, NOW())
+           ORDER BY s."name""#,
+    )
+    .bind(id(&entry.project_id))
+    .bind(id(&entry.away_user_id))
+    .bind(id(policy_id))
+    .bind(entry.starts_at)
+    .bind(entry.ends_at)
+    .fetch_all(pool)
+    .await
+}
+
 /// Refuses `candidate` when another override of the same person in the same scope overlaps it.
 pub(super) async fn refuse_overlap(
     pool: &PgPool,

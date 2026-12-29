@@ -1,4 +1,5 @@
 use super::access::may_change_global;
+use super::scope::USER_OVERRIDE_ONE_SCOPE_REFUSAL;
 use super::*;
 use chrono::TimeZone;
 
@@ -146,12 +147,19 @@ fn a_feed_names_the_schedule_an_override_is_on_or_else_the_policy() {
         name: "Payments".to_string(),
         link: "https://oneuptime.example.com/policy".to_string(),
         schedule: None,
+        overridden_schedules: Vec::new(),
     };
     let said = |policy: &ToldPolicy| feed_sentence("Changed **", &person, policy, rest.clone());
     assert_eq!(
         said(&policy).as_str(),
         "Changed **Ada** for the [On-Call Policy Payments](https://oneuptime.example.com/policy). What changed."
     );
+    policy.overridden_schedules = vec!["Night".to_string(), "Secondary".to_string()];
+    assert_eq!(
+        said(&policy).as_str(),
+        "Changed **Ada** for the [On-Call Policy Payments](https://oneuptime.example.com/policy). What changed. Their shifts on **Night, Secondary** follow the override on the schedule."
+    );
+    policy.overridden_schedules.clear();
     policy.schedule = Some((
         "Secondary".to_string(),
         "https://oneuptime.example.com/schedule".to_string(),

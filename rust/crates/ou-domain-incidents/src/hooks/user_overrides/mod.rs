@@ -76,8 +76,8 @@ use access::{
 use edit_validation::feed_sentence;
 pub(super) use overlap::name_in_project;
 use overlap::{
-    adds_time, edit_refusal, is_same_minute, refuse_overlap, still_covering_after_removal,
-    OverrideTimes, TimesChange,
+    adds_time, edit_refusal, is_same_minute, refuse_overlap, schedules_overridden,
+    still_covering_after_removal, OverrideTimes, TimesChange,
 };
 use scope::{is_any_global, scope_of_write, Scope};
 /// Manage On-Call Policy User Overrides for Own Team (`USER_OVERRIDE_TEAM_PERMISSION`).
@@ -318,18 +318,28 @@ impl UserOverrideHooks {
         }
     }
 
-    /// Who hears of an override in `scope`: its policy, or every policy in service that pages
-    /// through its schedule. Nobody of a global one, which is on no policy of its own.
-    async fn told_of(&self, project_id: &str, scope: &Scope) -> Vec<ToldPolicy> {
-        match scope {
+    /// Who hears of `entry`: its policy, or every policy in service that pages through its
+    /// schedule. Nobody of a global one, which is on no policy of its own.
+    async fn told_of(&self, entry: &OverrideBefore) -> Vec<ToldPolicy> {
+        let project_id = entry.project_id.as_str();
+        match &entry.scope {
             Scope::Global => Vec::new(),
             Scope::Policy(policy_id) => {
                 let (name, link) = self.policy_of(project_id, policy_id).await;
+                let overridden_schedules = match &self.pool {
+                    Some(pool) => or_logged(
+                        schedules_overridden(pool, entry, policy_id).await,
+                        Vec::new(),
+                        "The overrides on a policy's schedules could not be read, so its feed names none",
+                    ),
+                    None => Vec::new(),
+                };
                 vec![ToldPolicy {
                     policy_id: policy_id.clone(),
                     name,
                     link,
                     schedule: None,
+                    overridden_schedules,
                 }]
             }
             Scope::Schedule(schedule_id) => {
@@ -349,6 +359,7 @@ impl UserOverrideHooks {
                         policy_id: policy_id.to_string(),
                         name,
                         schedule: Some(schedule.clone()),
+                        overridden_schedules: Vec::new(),
                     })
                     .collect()
             }
@@ -387,6 +398,7 @@ impl UserOverrideHooks {
         };
         let (channels, pool, now) = (teller.channels().clone(), pool.clone(), Utc::now());
         let (author, from, until) = (author.and_then(id), entry.starts_at, entry.ends_at);
+        let told = told.clone();
         notices_on_their_way::start_in_turn(policy_id, async move {
             let line = PolicyLine {
                 project_id,
@@ -408,7 +420,7 @@ impl UserOverrideHooks {
                         from,
                         until,
                     };
-                    say(&line, moment)
+                    told.and_what_comes_first(say(&line, moment))
                 })
                 .await;
         });
@@ -661,7 +673,7 @@ impl UserOverrideHooks {
     /// (`onCreateSuccess`).
     async fn tell_added(&self, service: &PgService, added: &OverrideBefore, author: Option<&str>) {
         let project_id = added.project_id.as_str();
-        let told = self.told_of(project_id, &added.scope).await;
+        let told = self.told_of(added).await;
         if told.is_empty() {
             return;
         }
@@ -709,6 +721,26 @@ struct ToldPolicy {
     name: String,
     link: String,
     schedule: Option<(String, String)>,
+    /// Of an override on the policy itself, the names of the schedules it pages through that have
+    /// an override of their own for the person meanwhile, which comes first there.
+    overridden_schedules: Vec<String>,
+}
+
+impl ToldPolicy {
+    /// What is `said` of an override, and on which schedules another one comes first.
+    fn and_what_comes_first(&self, said: MarkdownText) -> MarkdownText {
+        if self.overridden_schedules.is_empty() {
+            return said;
+        }
+        md(
+            &[
+                "",
+                " Their shifts on **",
+                "** follow the override on the schedule.",
+            ],
+            &[m(&said), t(&self.overridden_schedules.join(", "))],
+        )
+    }
 }
 
 /// `mdText`.

@@ -573,7 +573,7 @@ async fn an_override_over_stays_as_it_was_and_no_time_moves_to_the_past() -> Tes
     assert_eq!(
         feed[1].1,
         format!(
-            "❌ Removed a User Override Rule for user **[Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA})** for the [On-Call Policy Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY}). All alerts will be routed back to **[Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA})**"
+            "❌ Removed a User Override Rule for user **[Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA})** for the [On-Call Policy Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY}). All alerts will be routed back to **[Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA})**."
         )
     );
     Ok(())
@@ -1103,6 +1103,41 @@ async fn an_override_on_a_schedule_changes_that_schedule_alone_and_is_told_so() 
             && text.ends_with("each of their turns on this schedule goes to the next person in the rotation. No other schedule changes."),
         "{text}"
     );
+
+    // One on the policy too: its feed and channels say that Secondary's comes first there.
+    let first_on = " Their shifts on **Secondary** follow the override on the schedule.";
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), under_way(), false))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let id = relation_id::read(&answer["_id"]).ok_or("the override's id")?;
+    assert_eq!(w.on_call_in(SCHEDULE).await?.as_deref(), Some(BO));
+    assert_eq!(w.on_call_in(SECONDARY).await?.as_deref(), Some(CY));
+    let (status, answer) = w
+        .send(Method::DELETE, &format!("{PATH}/{id}"), "owner", None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let told = w.told_of_overrides(POLICY).await?;
+    let [.., (added, adds), (removed, removes)] = told.as_slice() else {
+        return Err(format!("{told:?}").into());
+    };
+    assert_eq!(
+        (added.as_str(), removed.as_str()),
+        ("UserOverrideAdded", "UserOverrideRemoved")
+    );
+    assert!(adds.ends_with(first_on), "{adds}");
+    assert!(
+        removes.ends_with(&format!(
+            "All alerts will be routed back to **{ada}**.{first_on}"
+        )),
+        "{removes}"
+    );
+    let said = in_slack(&w.posted().await);
+    let of_policy: Vec<&String> = said
+        .iter()
+        .filter(|says| says.ends_with(first_on))
+        .collect();
+    assert_eq!(of_policy.len(), 2, "{said:?}");
     Ok(())
 }
 
