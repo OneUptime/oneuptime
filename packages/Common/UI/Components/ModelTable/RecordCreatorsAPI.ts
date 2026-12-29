@@ -6,15 +6,18 @@ import MultiSearch from "../../../Types/BaseDatabase/MultiSearch";
 import Query from "../../../Types/BaseDatabase/Query";
 import Search from "../../../Types/BaseDatabase/Search";
 import Select from "../../../Types/BaseDatabase/Select";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import {
   CREATED_BY_USER_COLUMN,
   CREATED_BY_USER_ID_COLUMN,
 } from "../../../Types/Database/UserAttribution";
 import Email from "../../../Types/Email";
+import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../Utils/Project";
+import { searchForEveryWord } from "../../Utils/SearchWords";
 import { getPersonName } from "../Detail/DetailRecordActivity";
 import {
   getPeoplePickerKindDefinition,
@@ -41,7 +44,8 @@ import {
  *
  * Nobody learns a name here that the list does not show them: a creator is
  * read off records the reader may read, by the server's own rules, and a
- * read it refuses finds no one.
+ * read it refuses finds no one. One that failed says nothing of who is
+ * there, so whom the filter holds is not taken for gone.
  */
 
 /*
@@ -67,15 +71,28 @@ const readPeopleQuery: (query: Record<string, unknown>) => PeopleQuery = (
     };
   }
 
-  const search: unknown = Object.values(query).find(
-    (value: unknown): boolean => {
-      return value instanceof Search || value instanceof MultiSearch;
-    },
-  );
-
+  // Each word that was typed is a condition of its own (EntityDropdownQuery).
   return {
-    searchText: search ? String((search as Search<string>).value).trim() : "",
+    searchText: Object.values(query)
+      .filter((value: unknown): boolean => {
+        return value instanceof Search || value instanceof MultiSearch;
+      })
+      .map((value: unknown): string => {
+        return String((value as Search<string>).value).trim();
+      })
+      .join(" "),
   };
+};
+
+const toNobodyIfRefused: (error: unknown) => [] = (error: unknown): [] => {
+  if (
+    error instanceof HTTPErrorResponse &&
+    error.statusCode === ExceptionCode.NotAuthorizedException
+  ) {
+    return [];
+  }
+
+  throw error;
 };
 
 // A person as the picker reads a record: a name, always, and their email.
@@ -164,18 +181,34 @@ export default class RecordCreatorsAPI {
       return members;
     }
 
-    const others: Array<User> = await this.getCreators({
-      query: {
-        [CREATED_BY_USER_COLUMN]: {
-          [query.searchText.includes("@") ? "email" : "name"]: new Search(
-            query.searchText,
-          ),
-        },
-        ...(memberIds.length > 0
-          ? { [CREATED_BY_USER_ID_COLUMN]: new IncludesNoneOrNull(memberIds) }
-          : {}),
+    const others: Array<User> = await searchForEveryWord<User>({
+      searchText: query.searchText,
+      search: (text: string): Promise<Array<User>> => {
+        return this.getCreators({
+          query: {
+            [CREATED_BY_USER_COLUMN]: {
+              [text.includes("@") ? "email" : "name"]: new Search(text),
+            },
+            ...(memberIds.length > 0
+              ? {
+                  [CREATED_BY_USER_ID_COLUMN]: new IncludesNoneOrNull(
+                    memberIds,
+                  ),
+                }
+              : {}),
+          },
+          limit: CREATOR_SEARCH_LIMIT,
+        });
       },
-      limit: CREATOR_SEARCH_LIMIT,
+      getTexts: (user: User): Array<string | undefined> => {
+        return [user.name?.toString(), user.email?.toString()];
+      },
+      getKey: (user: User): string => {
+        return user._id!;
+      },
+    }).catch((): Array<User> => {
+      // The members found stay on offer.
+      return [];
     });
 
     return [...members, ...others];
@@ -209,8 +242,8 @@ export default class RecordCreatorsAPI {
           email: option.description,
         });
       });
-    } catch {
-      return [];
+    } catch (error) {
+      return toNobodyIfRefused(error);
     }
   }
 
@@ -248,8 +281,8 @@ export default class RecordCreatorsAPI {
           );
         }
       }
-    } catch {
-      return [];
+    } catch (error) {
+      return toNobodyIfRefused(error);
     }
 
     return [...creators.values()];

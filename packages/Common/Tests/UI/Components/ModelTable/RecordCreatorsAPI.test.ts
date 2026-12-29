@@ -39,13 +39,16 @@ jest.mock("../../../../UI/Utils/Project", () => {
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import TeamMember from "../../../../Models/DatabaseModels/TeamMember";
 import User from "../../../../Models/DatabaseModels/User";
+import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesNoneOrNull from "../../../../Types/BaseDatabase/IncludesNoneOrNull";
 import MultiSearch from "../../../../Types/BaseDatabase/MultiSearch";
 import Search from "../../../../Types/BaseDatabase/Search";
 import Email from "../../../../Types/Email";
+import ExceptionCode from "../../../../Types/Exception/ExceptionCode";
 import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
+import { withSearch } from "../../../../UI/Components/EntityDropdown/EntityDropdownQuery";
 import RecordCreatorsAPI, {
   CREATOR_SEARCH_LIMIT,
   MEMBERSHIP_SEARCH_LIMIT,
@@ -123,7 +126,15 @@ const answer: (data: Array<unknown>) => () => Promise<unknown> = (
 };
 
 const refuse: () => Promise<never> = async (): Promise<never> => {
-  throw new Error("You do not have permission to read this.");
+  throw new HTTPErrorResponse(
+    ExceptionCode.NotAuthorizedException,
+    { message: "You do not have permission to read this." },
+    {},
+  );
+};
+
+const fail: () => Promise<never> = async (): Promise<never> => {
+  throw new HTTPErrorResponse(504, { message: "Gateway Timeout" }, {});
 };
 
 const peopleAPI: typeof ModelAPI = new RecordCreatorsAPI({
@@ -253,6 +264,41 @@ describe("the people a name typed in the picker finds", () => {
     });
   });
 
+  test("whoever holds every typed word, in any order, among those who left too", async () => {
+    // Left as well, and holds one of the two words.
+    const kateJohnson: Person = {
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "Kate Johnson",
+      email: "kate@example.com",
+    };
+
+    mockGetMembers.mockImplementation(answer([]));
+    mockGetRecords.mockImplementation(async (read: Read): Promise<unknown> => {
+      const search: Search<string> = (
+        read.query["createdByUser"] as Record<string, Search<string>>
+      )["name"]!;
+
+      return await answer(
+        [KATHERINE, kateJohnson]
+          .filter((person: Person): boolean => {
+            return person.name
+              .toLowerCase()
+              .includes(search.value.toLowerCase());
+          })
+          .map(monitorOf),
+      )();
+    });
+
+    // A condition for each word, as the picker sends them.
+    expect((await ask(withSearch({}, "name", "johnson kath"))).people).toEqual([
+      line(KATHERINE),
+    ]);
+    expect((await ask(withSearch({}, "name", "johnson"))).people).toEqual([
+      line(KATHERINE),
+      line(kateJohnson),
+    ]);
+  });
+
   test("an email is looked for among emails", async () => {
     mockGetMembers.mockImplementation(answer([]));
 
@@ -275,6 +321,15 @@ describe("the people a name typed in the picker finds", () => {
   test("a list whose creators the reader may not read finds the project's people alone", async () => {
     mockGetMembers.mockImplementation(answer([membershipOf(ADA)]));
     mockGetRecords.mockImplementation(refuse);
+
+    expect((await ask({ name: new Search("ada") })).people).toEqual([
+      line(ADA),
+    ]);
+  });
+
+  test("a search of a long list that ran out of time leaves the project's people on offer", async () => {
+    mockGetMembers.mockImplementation(answer([membershipOf(ADA)]));
+    mockGetRecords.mockImplementation(fail);
 
     expect((await ask({ name: new Search("ada") })).people).toEqual([
       line(ADA),
@@ -309,6 +364,22 @@ describe("the names of the people the filter holds", () => {
     expect(
       (await ask({ _id: new Includes([new ObjectID(NOBODY)]) })).people,
     ).toEqual([]);
+  });
+
+  test("somebody whose name could not be read is not said to be gone", async () => {
+    mockGetMembers.mockImplementation(answer([]));
+    mockGetRecords.mockImplementation(fail);
+
+    await expect(
+      ask({ _id: new Includes([new ObjectID(KATHERINE.id)]) }),
+    ).rejects.toBeInstanceOf(HTTPErrorResponse);
+
+    mockGetMembers.mockImplementation(fail);
+    mockGetRecords.mockImplementation(answer([]));
+
+    await expect(
+      ask({ _id: new Includes([new ObjectID(ADA.id)]) }),
+    ).rejects.toBeInstanceOf(HTTPErrorResponse);
   });
 
   test("an id written in capitals is the same person", async () => {
