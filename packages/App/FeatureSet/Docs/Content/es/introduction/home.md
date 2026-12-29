@@ -148,7 +148,7 @@ Dos barras recorren la parte superior de cada página.
 | Dónde | Qué hay |
 | --- | --- |
 | Arriba a la izquierda | El selector de proyectos: cambiar a otro de tus proyectos, o crear uno nuevo. |
-| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, la campana de notificaciones con [lo que te espera](#qué-cuenta-la-campana), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
+| Arriba a la derecha | **Buscar** y **Preguntar a la IA**, **De guardia** mientras estás de guardia, la campana de notificaciones con [lo que te espera](#qué-cuenta-la-campana), **Ayuda**, y tu foto, que abre el menú de tu [cuenta](/docs/introduction/your-account). |
 | Debajo | **Inicio** y **Productos** a la izquierda, **Ajustes de usuario** a la derecha: cómo te localiza OneUptime en este proyecto. |
 
 **Ayuda** empieza por lo que te ayuda a aprender: **Inicio rápido**, **Cómo funciona OneUptime**, **Glosario** y esta documentación (**Documentación**). Debajo están la lista **Atajos de teclado** y el soporte por correo y en Slack. En una tableta o en una ventana estrecha, **Preguntar a la IA** se quita para ganar espacio: está entre las acciones de **Buscar**. En un teléfono, **Buscar** y **Ayuda** pasan arriba del todo en la lista del botón de menú, **Ayuda** justo debajo de **Buscar**; la campana y tu foto se quedan.
@@ -167,7 +167,7 @@ La campana cuenta los incidentes, las alertas y los episodios que nadie ha recon
 
 Pulsa la campana para ver qué hay detrás del número: **Esperándote** y, debajo, **Esperando a otros**. Cada línea abre la lista de exactamente lo que contó, en todos tus proyectos: **Incidentes activos**, **Alertas activas** o la lista de sus episodios. Allí, **Todos**, **No reconocido**, **Esperándote** y **Esperando a otros** están a un clic. Lo que alguien reconoce sale de la campana en segundos, y sigue en su lista hasta que se resuelve.
 
-La campana también tiene las políticas de guardia en las que estás de turno, tus invitaciones pendientes y, bajo **En este proyecto**, lo que queda abierto en los productos que usas, como las excepciones sin resolver. Nada de eso está en el número rojo.
+La campana también tiene tus invitaciones pendientes y, bajo **En este proyecto**, lo que queda abierto en los productos que usas, como las excepciones sin resolver. Nada de eso está en el número rojo.
 
 ### Páginas y listas
 

@@ -148,7 +148,7 @@ Twee balken lopen bovenaan over elke pagina.
 | Waar | Wat er staat |
 | --- | --- |
 | Linksboven | De projectkiezer: naar een ander van uw projecten wisselen, of een nieuw aanmaken. |
-| Rechtsboven | **Zoeken** en **AI vragen**, de meldingenbel met [wat op u wacht](#wat-de-bel-telt), **Hulp**, en uw foto, die het menu van uw [account](/docs/introduction/your-account) opent. |
+| Rechtsboven | **Zoeken** en **AI vragen**, **Dienst** zolang u dienst hebt, de meldingenbel met [wat op u wacht](#wat-de-bel-telt), **Hulp**, en uw foto, die het menu van uw [account](/docs/introduction/your-account) opent. |
 | Daaronder | **Start** en **Producten** links, **Gebruikersinstellingen** rechts: hoe OneUptime u in dit project bereikt. |
 
 **Hulp** begint met wat u helpt leren: **Snelstart**, **Hoe OneUptime werkt**, **Woordenlijst** en deze documentatie (**Documentatie**). Daaronder staan de lijst **Sneltoetsen** en ondersteuning per e-mail en op Slack. Op een tablet of in een smal venster verdwijnt **AI vragen** om ruimte te besparen: u vindt het tussen de acties in **Zoeken**. Op een telefoon staan **Zoeken** en **Hulp** helemaal bovenaan in de lijst van de menuknop, **Hulp** direct onder **Zoeken**; de bel en uw foto blijven.
@@ -167,7 +167,7 @@ De bel telt de incidenten, waarschuwingen en episodes die nog niemand heeft beve
 
 Klik op de bel om te zien wat er achter het getal zit: **Wacht op u**, en daaronder **Wacht op anderen**. Elke regel opent de lijst met precies wat die telde, over al uw projecten: **Actieve incidenten**, **Actieve waarschuwingen** of de lijst van hun episodes. Daar liggen **Alle**, **Niet bevestigd**, **Wacht op u** en **Wacht op anderen** één klik uit elkaar. Wat iemand bevestigt, verdwijnt binnen enkele seconden uit de bel en blijft op zijn lijst staan tot het is opgelost.
 
-In de bel staan ook het bereikbaarheidsbeleid waarin u dienst hebt, uw openstaande uitnodigingen en, onder **In dit project**, wat openstaat in de producten die u gebruikt, zoals onopgeloste uitzonderingen. Niets daarvan zit in het rode getal.
+In de bel staan ook uw openstaande uitnodigingen en, onder **In dit project**, wat openstaat in de producten die u gebruikt, zoals onopgeloste uitzonderingen. Niets daarvan zit in het rode getal.
 
 ### Pagina's en lijsten
 

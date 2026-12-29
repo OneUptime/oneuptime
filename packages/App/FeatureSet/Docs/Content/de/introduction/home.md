@@ -148,7 +148,7 @@ Zwei Leisten ziehen sich oben über jede Seite.
 | Wo | Was dort ist |
 | --- | --- |
 | Oben links | Die Projektauswahl: zu einem anderen Ihrer Projekte wechseln oder ein neues anlegen. |
-| Oben rechts | **Suchen** und **KI fragen**, die Benachrichtigungsglocke mit dem, [was auf Sie wartet](#was-die-glocke-zählt), **Hilfe**, und Ihr Bild, das Ihr [Konto](/docs/introduction/your-account)-Menü öffnet. |
+| Oben rechts | **Suchen** und **KI fragen**, **Im Dienst**, solange Sie Bereitschaft haben, die Benachrichtigungsglocke mit dem, [was auf Sie wartet](#was-die-glocke-zählt), **Hilfe**, und Ihr Bild, das Ihr [Konto](/docs/introduction/your-account)-Menü öffnet. |
 | Darunter | **Startseite** und **Produkte** links, **Benutzereinstellungen** rechts: wie OneUptime Sie in diesem Projekt erreicht. |
 
 **Hilfe** beginnt mit dem, was beim Lernen hilft: **Schnellstart**, **So funktioniert OneUptime**, **Glossar** und diese Dokumentation (**Dokumentation**). Darunter folgen die Liste **Tastenkürzel** und Support per E-Mail und auf Slack. Auf einem Tablet oder in einem schmalen Fenster fällt **KI fragen** weg, um Platz zu sparen: Sie finden es unter den Aktionen in **Suchen**. Auf einem Telefon wandern **Suchen** und **Hilfe** ganz nach oben in die Liste der Menüschaltfläche, **Hilfe** direkt unter **Suchen**; die Glocke und Ihr Bild bleiben.
@@ -167,7 +167,7 @@ Die Glocke zählt die Vorfälle, Warnungen und Episoden, die noch niemand bestä
 
 Klicken Sie auf die Glocke, um zu sehen, was hinter der Zahl steckt: **Wartet auf Sie**, dann **Wartet auf andere**. Jede Zeile öffnet die Liste mit genau dem, was sie gezählt hat, über Ihre Projekte hinweg: **Aktive Vorfälle**, **Aktive Warnungen** oder die Liste ihrer Episoden. Dort liegen **Alle**, **Nicht bestätigt**, **Wartet auf Sie** und **Wartet auf andere** einen Klick auseinander. Was jemand bestätigt, verschwindet innerhalb von Sekunden aus der Glocke und bleibt auf seiner Liste, bis es behoben ist.
 
-Die Glocke enthält auch die Bereitschaftsrichtlinien, in denen Sie Dienst haben, Ihre offenen Einladungen und unter **In diesem Projekt** das, was in den Produkten, die Sie nutzen, offen ist, etwa ungelöste Ausnahmen. Nichts davon steckt in der roten Zahl.
+Die Glocke enthält auch Ihre offenen Einladungen und unter **In diesem Projekt** das, was in den Produkten, die Sie nutzen, offen ist, etwa ungelöste Ausnahmen. Nichts davon steckt in der roten Zahl.
 
 ### Seiten und Listen
 
