@@ -4,6 +4,12 @@ import {
   canReadMonitorDevice,
   getMonitorNetworkDeviceFormField,
 } from "../MonitorNetworkDeviceField";
+import {
+  MONITOR_SITE_FIELD_TITLE,
+  canReadMonitorSite,
+  getMonitorSiteFormField,
+} from "../MonitorSiteField";
+import NetworkSiteElement from "../../NetworkSite/NetworkSiteElement";
 import AppLink from "../../AppLink/AppLink";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -69,6 +75,9 @@ function DeviceLink(props: { device: NetworkDevice }): ReactElement {
  * person tied it to, or the one an import made it for, each a link to the
  * device's page. A Ping, IP, Port, NTP, Website, API or SSL Certificate
  * monitor a person made is tied, or untied, with Edit.
+ *
+ * One at a network site says which too (issue #22009), whatever its type,
+ * and is moved, or taken from the site, with Edit.
  */
 const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -79,12 +88,14 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
     !props.isMadeForDevice &&
     isDeviceTargetMonitorType(props.monitorType);
 
+  const canReadSite: boolean = canReadMonitorSite();
+
   /*
-   * The edit form's More fields: the labels and, for a monitor a person made
-   * that checks a host, the device it checks - changed or cleared with Edit.
-   * Not offered for one an import made for a device: that one is the
-   * device's already, and the server refuses it. One section, so both fold
-   * under the one header.
+   * The edit form's More fields: the labels, for a monitor a person made
+   * that checks a host the device it checks, and the site it is at - changed
+   * or cleared with Edit. The device is not offered for one an import made
+   * for a device: that one is the device's already, and the server refuses
+   * it. One section, so all fold under the one header.
    */
   const moreFields: FormFieldCollapsibleSection<Monitor> =
     getAdvancedFormSection<Monitor>();
@@ -95,6 +106,35 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
           placeholder: "Not tied to a device",
           collapsibleSection: moreFields,
         }),
+      ]
+    : [];
+
+  const siteFormFields: Fields<Monitor> = canReadSite
+    ? [getMonitorSiteFormField({ collapsibleSection: moreFields })]
+    : [];
+
+  const siteFields: Array<Field<Monitor>> = canReadSite
+    ? [
+        {
+          field: {
+            site: {
+              _id: true,
+              name: true,
+            },
+          },
+          title: MONITOR_SITE_FIELD_TITLE,
+          fieldType: FieldType.Element,
+          showIf: (item: Monitor): boolean => {
+            return Boolean(item.site?._id);
+          },
+          getElement: (item: Monitor): ReactElement => {
+            return (
+              <span className="font-medium text-gray-900">
+                <NetworkSiteElement networkSite={item.site!} />
+              </span>
+            );
+          },
+        },
       ]
     : [];
 
@@ -171,6 +211,7 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
         },
         getLabelsFormField<Monitor>({ collapsibleSection: moreFields }),
         ...deviceFormFields,
+        ...siteFormFields,
       ]}
       refresher={props.refresher}
       onSaveSuccess={() => {
@@ -220,6 +261,7 @@ const MonitorOverviewDetailsCard: FunctionComponent<ComponentProps> = (
             },
           },
           ...deviceFields,
+          ...siteFields,
           {
             field: {
               createdAt: true,

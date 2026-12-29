@@ -3,6 +3,7 @@ import {
   DeviceHealthCounts,
   emptyDeviceHealthCounts,
 } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
+import { MonitorHealthCounts, SiteContents } from "./SiteContents";
 
 /*
  * Pure, react-free client-side shapes for the Network Site hierarchy
@@ -54,8 +55,19 @@ export interface SiteUnitStats {
   offlineUnits: number;
 }
 
-// One child row of /network-site/children.
-export interface SiteChildView {
+/*
+ * One child row of /network-site/children, with the health of every device
+ * (issue #3320) and of every monitor (#22009) at this child or below it.
+ *
+ * `deviceStats.total` is always `deviceCount` — see ChildAggregate on the
+ * server for why both are carried.
+ *
+ * Neither is ever undefined on the client even against a server that
+ * predates it: the parser falls back to a zeroed tally, which reads as "this
+ * level has nothing to say about devices" rather than crashing every consumer
+ * that indexes into it.
+ */
+export interface SiteChildView extends SiteContents {
   id: string;
   name: string;
   siteType: string;
@@ -63,17 +75,6 @@ export interface SiteChildView {
   currentMonitorStatus: SiteStatusInfo | undefined;
   childSiteCount: number;
   deviceCount: number;
-  /*
-   * The health of every device in this child's subtree (issue #3320).
-   * `deviceStats.total` is always `deviceCount` — see ChildAggregate on the
-   * server for why both are carried.
-   *
-   * Never undefined on the client even against a server that predates it:
-   * the parser falls back to a zeroed tally, which reads as "this level has
-   * nothing to say about devices" rather than crashing every consumer that
-   * indexes into it.
-   */
-  deviceStats: DeviceHealthCounts;
   unitStats: SiteUnitStats;
   uptimePercent: number | null;
   /*
@@ -132,6 +133,8 @@ export interface SiteChildrenResponse {
    * children. Zeroed at the root, which has no site of its own.
    */
   ownDeviceStats: DeviceHealthCounts;
+  // The monitors at that level itself, a device's own among them left out.
+  ownMonitorStats: MonitorHealthCounts;
   deviceScope: SiteDeviceScope;
   childrenTruncated: boolean;
   descendantCountsTruncated: boolean;
@@ -151,8 +154,11 @@ export interface SiteChildrenResponse {
  */
 export type SiteMapMode = "grouped" | "all";
 
-// One marker row of /network-site/map, with how the units in it are.
-export interface MapSiteView extends SiteUnitStats {
+/*
+ * One marker row of /network-site/map, with how the units in it are, and the
+ * devices and monitors at it or below it.
+ */
+export interface MapSiteView extends SiteUnitStats, SiteContents {
   id: string;
   name: string;
   siteType: string;
@@ -239,6 +245,25 @@ export interface SiteSearchResponse {
   isTruncated: boolean;
 }
 
+// A monitor at a site that is not operational, as the site's Overview names it.
+export interface UnhealthyMonitorView {
+  id: string;
+  name: string;
+  currentMonitorStatus: SiteStatusInfo & { isOfflineState: boolean };
+}
+
+/*
+ * What /network-site/{id}/monitor-health says of the monitors at one site
+ * itself (#22009): how many are how, and which are not operational, the worst
+ * first. A monitor that stands for a device counted beside it is in neither.
+ */
+export interface SiteMonitorHealthResponse {
+  monitorStats: MonitorHealthCounts;
+  notOperational: Array<UnhealthyMonitorView>;
+  // There are more of those than the server names.
+  isTruncated: boolean;
+}
+
 const asString: (value: unknown, fallback: string) => string = (
   value: unknown,
   fallback: string,
@@ -300,7 +325,7 @@ const parseBreadcrumbEntry: (value: unknown) => SiteBreadcrumbEntry | null = (
 };
 
 /*
- * A device-health tally, narrowed defensively.
+ * A tally of how devices, or monitors, are, narrowed defensively.
  *
  * Every field falls back to zero and `total` is CLAMPED UP to the sum of
  * the four states: a payload where they disagree (an older server, a
@@ -308,7 +333,7 @@ const parseBreadcrumbEntry: (value: unknown) => SiteBreadcrumbEntry | null = (
  * which is the kind of number that makes an operator stop trusting the
  * page.
  */
-const parseDeviceHealthCounts: (value: unknown) => DeviceHealthCounts = (
+const parseHealthCounts: (value: unknown) => DeviceHealthCounts = (
   value: unknown,
 ): DeviceHealthCounts => {
   const counts: DeviceHealthCounts = emptyDeviceHealthCounts();
@@ -357,6 +382,15 @@ const parseUnitStats: (row: JSONObject) => SiteUnitStats = (
   };
 };
 
+const parseSiteContents: (row: JSONObject) => SiteContents = (
+  row: JSONObject,
+): SiteContents => {
+  return {
+    deviceStats: parseHealthCounts(row["deviceStats"]),
+    monitorStats: parseHealthCounts(row["monitorStats"]),
+  };
+};
+
 const parseChildRow: (value: unknown) => SiteChildView | null = (
   value: unknown,
 ): SiteChildView | null => {
@@ -375,7 +409,7 @@ const parseChildRow: (value: unknown) => SiteChildView | null = (
     currentMonitorStatus: parseStatusInfo(row["currentMonitorStatus"]),
     childSiteCount: asFiniteNumber(row["childSiteCount"], 0),
     deviceCount: asFiniteNumber(row["deviceCount"], 0),
-    deviceStats: parseDeviceHealthCounts(row["deviceStats"]),
+    ...parseSiteContents(row),
     unitStats: parseUnitStats((row["unitStats"] || {}) as JSONObject),
     uptimePercent:
       typeof rawUptime === "number" && Number.isFinite(rawUptime)
@@ -482,7 +516,8 @@ export const parseSiteChildrenResponse: (
     breadcrumb: breadcrumb,
     children: children,
     links: links,
-    ownDeviceStats: parseDeviceHealthCounts(data?.["ownDeviceStats"]),
+    ownDeviceStats: parseHealthCounts(data?.["ownDeviceStats"]),
+    ownMonitorStats: parseHealthCounts(data?.["ownMonitorStats"]),
     deviceScope: {
       attachedDeviceCount: Math.max(
         0,
@@ -641,6 +676,7 @@ export const parseSiteMapResponse: (
           asFiniteNumber(row["unlocatedDescendantCount"], 0),
         ),
         ...parseUnitStats(row),
+        ...parseSiteContents(row),
         childSiteCount: Math.max(0, asFiniteNumber(row["childSiteCount"], 0)),
       };
     })
@@ -668,6 +704,50 @@ export const parseSiteMapResponse: (
     sites: sites,
     links: links,
     unplacedSites: unplacedSites,
+    isTruncated: data?.["isTruncated"] === true,
+  };
+};
+
+const parseUnhealthyMonitor: (value: unknown) => UnhealthyMonitorView | null = (
+  value: unknown,
+): UnhealthyMonitorView | null => {
+  const row: JSONObject = (value || {}) as JSONObject;
+  const id: string = asString(row["id"], "");
+  const status: SiteStatusInfo | undefined = parseStatusInfo(
+    row["currentMonitorStatus"],
+  );
+  if (!id || !status) {
+    return null;
+  }
+  return {
+    id: id,
+    name: asString(row["name"], "Unnamed monitor"),
+    currentMonitorStatus: {
+      ...status,
+      isOfflineState:
+        (row["currentMonitorStatus"] as JSONObject)["isOfflineState"] === true,
+    },
+  };
+};
+
+/*
+ * Narrow an untyped /network-site/{id}/monitor-health payload. Rows without
+ * an id or a status are dropped: they could not be opened, or said nothing.
+ */
+export const parseSiteMonitorHealthResponse: (
+  data: JSONObject | undefined,
+) => SiteMonitorHealthResponse = (
+  data: JSONObject | undefined,
+): SiteMonitorHealthResponse => {
+  return {
+    monitorStats: parseHealthCounts(data?.["monitorStats"]),
+    notOperational: asRows(data?.["notOperational"])
+      .map(parseUnhealthyMonitor)
+      .filter(
+        (row: UnhealthyMonitorView | null): row is UnhealthyMonitorView => {
+          return row !== null;
+        },
+      ),
     isTruncated: data?.["isTruncated"] === true,
   };
 };

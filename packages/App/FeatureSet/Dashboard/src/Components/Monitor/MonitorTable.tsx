@@ -83,7 +83,14 @@ import {
   MONITOR_TEMPLATE_FACET_QUERY_FIELD,
   buildMonitorTemplateFacetQuery,
   isQueryScopedToMonitorTemplate,
+  isQueryScopedToNetworkSite,
 } from "./MonitorFacets";
+import { MONITOR_SITE_FACET } from "./MonitorSiteFacet";
+import {
+  MONITOR_SITE_FIELD_TITLE,
+  canReadMonitorSite,
+} from "./MonitorSiteField";
+import NetworkSiteElement from "../NetworkSite/NetworkSiteElement";
 import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners, {
   ResourceFacet,
@@ -113,6 +120,7 @@ import ProbeUtil from "../../Utils/Probe";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useMonitorTemplateBulkActions from "./TemplateChange/useMonitorTemplateBulkActions";
+import useBulkMonitorSiteActions from "./useBulkMonitorSiteActions";
 import { MonitorTemplateChangeDialogTemplate } from "./TemplateChange/MonitorTemplateChangeDialog";
 import MonitorStatusSummaryCards from "./MonitorStatusSummaryCards";
 import {
@@ -206,6 +214,15 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
   const isScopedToTemplate: boolean = isQueryScopedToMonitorTemplate(
     props.query,
   );
+
+  /*
+   * A network site's Monitors page is this table scoped by `siteId` (issue
+   * #22009), without the Network Site chip and column for the same reasons.
+   * Neither is drawn for a reader who may not see where a monitor is.
+   */
+  const canReadSite: boolean = canReadMonitorSite();
+  const isScopedToSite: boolean = isQueryScopedToNetworkSite(props.query);
+  const showSite: boolean = canReadSite && !isScopedToSite;
 
   const isArchivedView: boolean = Boolean(props.isArchivedView);
 
@@ -434,6 +451,33 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     },
   };
 
+  /*
+   * Off by default like Template: most monitors are at no network site, and
+   * the ones that are say so on their own page.
+   */
+  const monitorSiteColumn: Column<Monitor> = {
+    field: {
+      site: {
+        _id: true,
+        name: true,
+      },
+    },
+    title: MONITOR_SITE_FIELD_TITLE,
+    type: FieldType.Entity,
+    isHiddenByDefault: true,
+    description: "The network site this monitor is at, if any.",
+    getElement: (item: Monitor): ReactElement => {
+      return item.site?._id ? (
+        <NetworkSiteElement networkSite={item.site} />
+      ) : (
+        <TableEmptyValue />
+      );
+    },
+    getExportValue: (item: Monitor): string => {
+      return item.site?.name || "";
+    },
+  };
+
   const monitorExtraFacets: Array<ResourceFacet> = [
     {
       key: "currentMonitorStatus",
@@ -538,6 +582,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
     },
     ...(showStatusSummary ? [MONITOR_MONITORING_FACET] : []),
     ...(isScopedToTemplate ? [] : [monitorTemplateFacet]),
+    ...(showSite ? [MONITOR_SITE_FACET] : []),
   ];
 
   /*
@@ -597,6 +642,9 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
       },
       onDialogClosed: props.onTemplateChangeDialogClosed,
     });
+
+  const { bulkActions: siteBulkActions, modals: siteBulkActionModals } =
+    useBulkMonitorSiteActions();
 
   const { bulkActions: ownerBulkActions, modals: ownerBulkActionModals } =
     useBulkOwnerActions<Monitor>({
@@ -859,13 +907,18 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
          * Accepted cost of the split: anyone who had arranged the Linked
          * Monitors card while it shared the monitors-list key loses that one
          * arrangement once, and the card returns to its declared columns.
+         *
+         * A network site's Monitors page has a key of its own for the same
+         * reason: it drops the Network Site column.
          */
         userPreferencesKey={
           isArchivedView
             ? "monitors-archived-table"
             : isScopedToTemplate
               ? "monitor-template-monitors-table"
-              : "monitors-table"
+              : isScopedToSite
+                ? "network-site-monitors-table"
+                : "monitors-table"
         }
         customFieldsModelType={MonitorCustomField}
         id={isArchivedView ? "monitors-archived-table" : "Monitors-table"}
@@ -881,6 +934,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
                 ...labelBulkActions,
                 ...ownerBulkActions,
                 ...templateBulkActions,
+                ...(canReadSite ? siteBulkActions : []),
                 ...archiveBulkActions,
                 ModalTableBulkDefaultActions.Delete,
               ],
@@ -966,6 +1020,8 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           incomingRequestMonitorHeartbeatCheckedAt: true,
           incomingEmailMonitorLastEmailReceivedAt: true,
           incomingEmailMonitorHeartbeatCheckedAt: true,
+          // For Set and Clear Network Site: which are at a site already.
+          ...(canReadSite ? { siteId: true } : {}),
         }}
         noItemsMessage={props.noItemsMessage}
         showRefreshButton={true}
@@ -1077,6 +1133,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           },
           ...inlineTelemetryColumns,
           ...(isScopedToTemplate ? [] : [monitorTemplateColumn]),
+          ...(showSite ? [monitorSiteColumn] : []),
           {
             field: {
               labels: {
@@ -1149,6 +1206,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
       {labelBulkActionModals}
       {ownerBulkActionModals}
       {templateBulkActionModals}
+      {siteBulkActionModals}
 
       {showRemoveProbesModal && (
         <BasicFormModal

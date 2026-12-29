@@ -18,6 +18,7 @@ import {
   MarkerPlacement,
   resolveMarkerCollisions,
 } from "./Geo/MarkerLayout";
+import { describeSiteContents } from "./SiteContents";
 import { MapLinkView, MapSiteView, SiteMapMode } from "./SiteHierarchyTypes";
 import {
   MarkedSite,
@@ -563,6 +564,7 @@ export const describeMarkerSite: (site: MapSiteView) => string = (
       ),
     );
   }
+  parts.push(...describeSiteContents(site));
   if (site.isDerivedLocation) {
     parts.push(
       site.locatedDescendantCount > 0
@@ -1488,6 +1490,7 @@ const describeClusterMarker: (sites: ReadonlyArray<MarkedSite>) => string = (
     return [
       site.detail ? `${site.name} — ${site.detail}` : site.name,
       site.status,
+      ...(site.contents ? describeSiteContents(site.contents) : []),
     ].join(" · ");
   }
   return describeSiteCluster(sites).join(" · ");
@@ -1503,6 +1506,7 @@ const markedSiteOf: (site: MapSiteView) => MarkedSite = (
     health: health,
     status: describeSiteHealth(health),
     detail: site.parentBreadcrumb,
+    contents: site,
   };
 };
 

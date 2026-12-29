@@ -14,6 +14,7 @@ import NetworkSiteLinks from "../Pages/NetworkSite/Links";
 import NetworkSiteSettingsSiteTypes from "../Pages/NetworkSite/Settings/SiteTypes";
 import NetworkSiteView from "../Pages/NetworkSite/View/Index";
 import NetworkSiteViewDevices from "../Pages/NetworkSite/View/Devices";
+import NetworkSiteViewMonitors from "../Pages/NetworkSite/View/Monitors";
 import NetworkSiteViewChildSites from "../Pages/NetworkSite/View/ChildSites";
 import NetworkSiteViewEndpoints from "../Pages/NetworkSite/View/Endpoints";
 import NetworkSiteViewTraffic from "../Pages/NetworkSite/View/Traffic";
@@ -108,6 +109,16 @@ const NetworkSiteRoutes: FunctionComponent<ComponentProps> = (
             <NetworkSiteViewDevices
               {...props}
               pageRoute={RouteMap[PageMap.NETWORK_SITE_VIEW_DEVICES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.NETWORK_SITE_VIEW_MONITORS)}
+          element={
+            <NetworkSiteViewMonitors
+              {...props}
+              pageRoute={RouteMap[PageMap.NETWORK_SITE_VIEW_MONITORS] as Route}
             />
           }
         />
