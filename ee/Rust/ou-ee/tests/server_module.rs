@@ -923,10 +923,11 @@ fn written_in(folder: &Path, files: &mut Vec<PathBuf>) -> TestResult {
 /// from it: the rest of the server knows of an installation's own branding.
 #[test]
 fn the_option_is_named_in_the_enterprise_code_alone() -> TestResult {
-    const SCHEMA: [&str; 3] = [
+    const SCHEMA: [&str; 4] = [
         "packages/Common/Models/DatabaseModels/EnterpriseLicense.ts",
         "packages/SDK/src/generated/InternalModels/EnterpriseLicense.ts",
         "rust/crates/ou-db-pg/baseline/schema.sql",
+        "rust/schema-ir/postgres/EnterpriseLicense.json",
     ];
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut files = Vec::new();

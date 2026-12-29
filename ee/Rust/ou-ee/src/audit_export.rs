@@ -823,9 +823,18 @@ mod tests {
 
         // Secret decryption (plaintext, empty, non-object JSON, OpenSSL ciphertext with primary & previous key) + merge.
         assert!(decrypt_json_secrets(None, "sec", None).is_ok());
-        assert!(decrypt_json_secrets(Some("[1,2]"), "sec", None).is_err());
-        assert!(decrypt_json_secrets(Some("not-json"), "sec", None).is_err());
-        assert!(decrypt_json_secrets(Some("{bad"), "sec", None).is_err());
+        assert_eq!(
+            decrypt_json_secrets(Some("[1,2]"), "sec", None),
+            Err("Secrets JSON must be an object".to_string())
+        );
+        assert!(matches!(
+            decrypt_json_secrets(Some("not-json"), "sec", None),
+            Err(err) if err.starts_with("Invalid secrets JSON:")
+        ));
+        assert!(matches!(
+            decrypt_json_secrets(Some("{bad"), "sec", None),
+            Err(err) if err.starts_with("Invalid secrets JSON:")
+        ));
         let plain =
             decrypt_json_secrets(Some(r#"{"token":"abc"}"#), "sec", None).unwrap_or_default();
         assert_eq!(plain["token"], "abc");
@@ -835,18 +844,29 @@ mod tests {
         let dec_prev =
             decrypt_json_secrets(Some(&enc), "new-key", Some("old-key")).unwrap_or_default();
         assert_eq!(dec_prev["secretAccessKey"], "s3sec");
-        assert!(decrypt_json_secrets(Some(&enc), "wrong-key", None).is_err());
-        assert!(decrypt_json_secrets(
-            Some(&format!("{}corrupt", ou_crypto::ENCRYPTED_VALUE_PREFIX)),
-            "sec",
-            None
-        )
-        .is_err());
+        assert_eq!(
+            decrypt_json_secrets(Some(&enc), "wrong-key", None),
+            Err("Failed to decrypt stored secrets".to_string())
+        );
+        assert_eq!(
+            decrypt_json_secrets(
+                Some(&format!("{}corrupt", ou_crypto::ENCRYPTED_VALUE_PREFIX)),
+                "sec",
+                None
+            ),
+            Err("Failed to decrypt stored secrets".to_string())
+        );
 
         let enc_non_obj = ou_crypto::encrypt("[]", "sec");
-        assert!(decrypt_json_secrets(Some(&enc_non_obj), "sec", None).is_err());
+        assert_eq!(
+            decrypt_json_secrets(Some(&enc_non_obj), "sec", None),
+            Err("Decrypted secrets must be a JSON object".to_string())
+        );
         let enc_bad = ou_crypto::encrypt("{bad", "sec");
-        assert!(decrypt_json_secrets(Some(&enc_bad), "sec", None).is_err());
+        assert!(matches!(
+            decrypt_json_secrets(Some(&enc_bad), "sec", None),
+            Err(err) if err.starts_with("Decrypted secrets are not valid JSON:")
+        ));
 
         assert_eq!(merge_secret_overrides(&plain, None), plain);
         let merged = merge_secret_overrides(

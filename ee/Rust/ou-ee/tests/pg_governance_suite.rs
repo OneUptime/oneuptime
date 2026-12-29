@@ -2789,12 +2789,17 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     let exp_cursor = Uuid::new_v4();
     let exp_future = Uuid::new_v4();
     let exp_s3_wait = Uuid::new_v4();
+    let unreadable_secrets = ou_crypto::encrypt_with_salt(
+        r#"{"authHeaderValue":"secret"}"#,
+        "another-encryption-secret",
+        b"gov-sec1",
+    );
     sqlx::query(
         r#"INSERT INTO "AuditLogExport"
            (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled",
             "schemaVersion", "cursorCreatedAt", "cursorEntryId", "startsAt")
            VALUES
-           ($1, 1, NULL, 'BadSec', 'webhook', $5, 'not-valid-json', true, 3, NULL, NULL, NULL),
+           ($1, 1, NULL, 'BadSec', 'webhook', $5, $11, true, 3, NULL, NULL, NULL),
            ($2, 1, NULL, 'CursorExp', 'webhook', $5, '{}', true, 3, $6, $7, NULL),
            ($3, 1, NULL, 'FutureStart', 'webhook', $5, '{}', true, 3, NULL, NULL, $8),
            ($4, 1, NULL, 'S3Wait', 's3-compatible', $10, '{"secretAccessKey":"b"}', true, 3, NULL, NULL, $9)"#,
@@ -2814,6 +2819,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         "endpoint": format!("http://{hook_addr}/s3"),
         "accessKeyId": "a",
     }))
+    .bind(&unreadable_secrets)
     .execute(&pool)
     .await?;
 
