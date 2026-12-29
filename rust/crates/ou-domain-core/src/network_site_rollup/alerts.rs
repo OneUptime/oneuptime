@@ -199,7 +199,7 @@ pub(super) enum Found<'a> {
         to: &'a ProjectStatus,
         from: Option<&'a ProjectStatus>,
     },
-    /// Without a device that reports a status.
+    /// Without a device or a monitor that reports a status.
     Silent,
     /// As it was: the site alerts on a change only.
     AsItWas,
@@ -490,7 +490,7 @@ fn alert_of(owed: &OwedAlert, name: Option<&str>, status: &str, severity: Uuid) 
         .text(site)
         .lit("** changed to **")
         .text(status)
-        .lit("**, rolled up from the devices at this site and every site below it. This alert auto-resolves when the site rolls back up to an operational status.")
+        .lit("**, rolled up from the devices and monitors at this site and every site below it. This alert auto-resolves when the site rolls back up to an operational status.")
         .build()
         .into_string();
     let root_cause = FeedMarkdown::builder()
@@ -530,9 +530,9 @@ fn recovered_root_cause(site_name: &str, status: &ProjectStatus) -> String {
 /// (`getNothingReportsRootCause`).
 fn nothing_reports_root_cause(site_name: &str) -> String {
     FeedMarkdown::builder()
-        .lit("No device at network site **")
+        .lit("Nothing at network site **")
         .text(site_name)
-        .lit("** reports a status any more: their polling is turned off, they have no probe, or the monitors behind them have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.")
+        .lit("** reports a status any more: its devices have their polling turned off or no probe, or its monitors and those behind its devices have their monitoring turned off or are archived, or no device or monitor is left at the site. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device or monitor at the site reports a problem again, a new alert is opened.")
         .build()
         .into_string()
 }

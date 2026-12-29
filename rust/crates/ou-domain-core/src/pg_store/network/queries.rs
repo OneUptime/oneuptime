@@ -78,7 +78,8 @@ pub(super) const SITES: &str = r#"
     WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
     ORDER BY s."createdAt" DESC, s."_id""#;
 
-/// Node's full 7-table `NetworkSiteUsage` predicates (`#14160`):
+/// What uses a site: Node's 7-table `NetworkSiteUsage` predicates (`#14160`), and the monitors at
+/// it:
 /// 1. `NetworkDevice` (including archived; `deletedAt IS NULL`)
 /// 2. `NetworkSite` child (`parentSiteId`, NO `deletedAt IS NULL` filter — deleted children still hold FK)
 /// 3. `NetworkEndpoint` (`deletedAt IS NULL`)
@@ -86,6 +87,7 @@ pub(super) const SITES: &str = r#"
 /// 5. `NetworkSiteAssignmentRule` (`deletedAt IS NULL`)
 /// 6. `NetworkDeviceNamingRuleSite` JOIN `NetworkDeviceNamingRule` (`deletedAt IS NULL`)
 /// 7. `ScheduledMaintenanceNetworkSite` JOIN `ScheduledMaintenance` (`deletedAt IS NULL`, active/upcoming)
+/// 8. `Monitor` (including archived; `deletedAt IS NULL`)
 macro_rules! site_not_in_use_clauses {
     () => {
         r#"
@@ -106,7 +108,8 @@ macro_rules! site_not_in_use_clauses {
           AND sm."projectId" = s."projectId" AND sm."deletedAt" IS NULL
           AND (sm."endsAt" IS NULL OR sm."endsAt" > now())
         WHERE smns."networkSiteId" = s."_id"
-      )"#
+      )
+      AND NOT EXISTS (SELECT 1 FROM "Monitor" mo WHERE mo."siteId" = s."_id" AND mo."deletedAt" IS NULL)"#
     };
 }
 
@@ -119,7 +122,7 @@ pub(super) const LIST_EMPTY_SITES: &str = concat!(
 );
 
 /// Whether site `$1` of project `$2` is one nothing uses (`NetworkSiteUsage.findSitesInUse`):
-/// none of the 7 tables above names it.
+/// none of the 8 tables above names it.
 pub(crate) const SITE_IS_UNUSED: &str = concat!(
     r#"SELECT EXISTS (SELECT 1 FROM "NetworkSite" s
        WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#,

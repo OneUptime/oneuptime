@@ -22,6 +22,7 @@ use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod monitors;
 mod owed_alerts;
 
 /// The worker's stores on `pool`, the service holding the alerts' hooks as the server's does.
@@ -486,7 +487,7 @@ async fn a_site_nothing_reports_on_goes_back_to_no_status_and_its_alert_resolves
     .await?;
     assert!(root_cause
         .unwrap_or_default()
-        .starts_with("No device at network site **HQ** reports a status any more"));
+        .starts_with("Nothing at network site **HQ** reports a status any more"));
     Ok(())
 }
 

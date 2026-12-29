@@ -1,6 +1,8 @@
+import { translationKey } from "../Translator";
+
 /*
- * How a NetworkSite turns the health of the devices in its subtree into ONE
- * status for itself.
+ * How a NetworkSite turns the health of the devices and the monitors in its
+ * subtree into ONE status for itself.
  *
  * The two policies answer different questions, and which one a site should
  * use depends entirely on what the site represents:
@@ -20,15 +22,15 @@
  */
 export enum SiteHealthRollupPolicy {
   /*
-   * The worst status any device in the subtree reports wins, where "worst"
-   * is the highest MonitorStatus.priority. One offline device makes the site
-   * offline, however many healthy devices sit beside it.
+   * The worst status any device or monitor in the subtree has wins, where
+   * "worst" is the highest MonitorStatus.priority. One offline device makes
+   * the site offline, however many healthy devices sit beside it.
    */
   WorstStatus = "WorstStatus",
 
   /*
-   * The site's status is decided by what SHARE of the subtree's devices are
-   * non-operational:
+   * The site's status is decided by what SHARE of the subtree's devices and
+   * monitors, counted together, are non-operational:
    *
    *   share >= offlineThresholdPercent -> the project's offline status
    *   share > 0                        -> the project's degraded status
@@ -36,9 +38,9 @@ export enum SiteHealthRollupPolicy {
    *                                       project has no degraded row)
    *   share == 0                       -> the project's operational status
    *
-   * Devices that have never reported are not counted in either the numerator
-   * or the denominator - the same rule WorstStatus uses when it skips a
-   * pending device rather than reading it as an outage.
+   * What has never reported is not counted in either the numerator or the
+   * denominator - the same rule WorstStatus uses when it skips a pending
+   * device rather than reading it as an outage.
    */
   PercentThreshold = "PercentThreshold",
 }
@@ -58,21 +60,29 @@ export const DefaultSiteHealthRollupPolicy: SiteHealthRollupPolicy =
   SiteHealthRollupPolicy.WorstStatus;
 
 /*
- * Share of a subtree's reporting devices that must be non-operational before
- * a PercentThreshold site calls itself offline. Half is a deliberately
+ * Share of what reports in a subtree that must be non-operational before a
+ * PercentThreshold site calls itself offline. Half is a deliberately
  * unopinionated starting point: it is the one value where "most of this
  * region is down" and "most of this region is up" swap places.
  */
 export const DefaultSiteOfflineThresholdPercent: number = 50;
 
-// Human-readable label for one policy, shared by the settings UI.
+/*
+ * What each policy is called in the settings, in English. Neither says what
+ * is counted: that is devices and monitors, and the field says so.
+ */
+export const SITE_HEALTH_WORST_STATUS_LABEL: string =
+  translationKey("Worst status");
+export const SITE_HEALTH_PERCENT_DOWN_LABEL: string =
+  translationKey("Percentage down");
+
 export function getSiteHealthRollupPolicyLabel(
   policy: SiteHealthRollupPolicy,
 ): string {
   if (policy === SiteHealthRollupPolicy.PercentThreshold) {
-    return "Percentage of devices down";
+    return SITE_HEALTH_PERCENT_DOWN_LABEL;
   }
-  return "Worst status of any device";
+  return SITE_HEALTH_WORST_STATUS_LABEL;
 }
 
 /*
