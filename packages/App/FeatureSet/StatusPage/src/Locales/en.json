@@ -287,6 +287,9 @@
       "select": "Select Event Types to Subscribe",
       "selectDescription": "Please select the event types you want to subscribe to."
     },
+    "report": {
+      "title": "Subscribe to the Uptime Report"
+    },
     "update": {
       "title": "Update Subscription",
       "description": "You can update your subscription preferences or unsubscribe here.",
@@ -560,6 +563,23 @@
   "Completed in the Last {{count}} Days_one": "Completed in the Last Day",
   "None is planned, and none took place in the last {{count}} days.": "None is planned, and none took place in the last {{count}} days.",
   "None is planned, and none took place in the last {{count}} days._one": "None is planned, and none took place in the last day.",
+  "A summary of uptime and incidents, every hour.": "A summary of uptime and incidents, every hour.",
+  "A summary of uptime and incidents, every {{count}} hours.": "A summary of uptime and incidents, every {{count}} hours.",
+  "A summary of uptime and incidents, every {{count}} hours._one": "A summary of uptime and incidents, every {{count}} hour.",
+  "A summary of uptime and incidents, every day.": "A summary of uptime and incidents, every day.",
+  "A summary of uptime and incidents, every {{count}} days.": "A summary of uptime and incidents, every {{count}} days.",
+  "A summary of uptime and incidents, every {{count}} days._one": "A summary of uptime and incidents, every {{count}} day.",
+  "A summary of uptime and incidents, every week.": "A summary of uptime and incidents, every week.",
+  "A summary of uptime and incidents, every {{count}} weeks.": "A summary of uptime and incidents, every {{count}} weeks.",
+  "A summary of uptime and incidents, every {{count}} weeks._one": "A summary of uptime and incidents, every {{count}} week.",
+  "A summary of uptime and incidents, every month.": "A summary of uptime and incidents, every month.",
+  "A summary of uptime and incidents, every {{count}} months.": "A summary of uptime and incidents, every {{count}} months.",
+  "A summary of uptime and incidents, every {{count}} months._one": "A summary of uptime and incidents, every {{count}} month.",
+  "A summary of uptime and incidents, every year.": "A summary of uptime and incidents, every year.",
+  "A summary of uptime and incidents, every {{count}} years.": "A summary of uptime and incidents, every {{count}} years.",
+  "A summary of uptime and incidents, every {{count}} years._one": "A summary of uptime and incidents, every {{count}} year.",
+  "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.": "The next one is sent on {{date}} and covers {{startDate}} to {{endDate}}.",
+  "The next one is sent on {{date}} and covers {{coveredDate}}.": "The next one is sent on {{date}} and covers {{coveredDate}}.",
   "serverMessages": {
     "signInToView": "You do not have access to this status page. Please sign in to view it.",
     "sessionExpired": "Session expired. Please sign in again.",
