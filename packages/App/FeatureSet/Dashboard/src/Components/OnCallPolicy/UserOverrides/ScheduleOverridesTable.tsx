@@ -7,7 +7,6 @@ import {
   getSavedOverrideScopeKey,
   getScheduleOverrideScopeKey,
 } from "./ScheduleOverrideScopes";
-import { USER_OVERRIDE_ROTATION_COVERS_TEXT } from "./UserOverrideForm";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
   toUserOverrideEditTarget,
@@ -20,6 +19,7 @@ import {
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "./UserOverrideOverlapsMark";
+import UserOverrideRotationCovers from "./UserOverrideRotationCovers";
 import { getGlobalUserOverrideLock } from "./GlobalUserOverrideLock";
 import {
   UserOverridePolicy,
@@ -91,7 +91,6 @@ import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteCon
 import FilterButtons, {
   FilterButtonOption,
 } from "Common/UI/Components/FilterButtons/FilterButtons";
-import Icon from "Common/UI/Components/Icon/Icon";
 import Table from "Common/UI/Components/Table/Table";
 import { getFilteredEmptyStateProps } from "Common/UI/Components/Table/TableEmptyStateBuilders";
 import { getTableHeaderButtons } from "Common/UI/Components/Table/TableHeaderControls";
@@ -677,20 +676,7 @@ const ScheduleOverridesTable: FunctionComponent<ComponentProps> = (
           );
         }
 
-        return (
-          <div
-            data-testid="user-override-rotation-covers"
-            data-table-shrinks="true"
-            className="flex min-w-0 items-center"
-          >
-            <span className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-200">
-              <Icon icon={IconProp.Refresh} className="h-4 w-4" />
-            </span>
-            <span className="ml-3 min-w-0 truncate">
-              {translator.translateText(USER_OVERRIDE_ROTATION_COVERS_TEXT)}
-            </span>
-          </div>
-        );
+        return <UserOverrideRotationCovers />;
       },
     },
     {

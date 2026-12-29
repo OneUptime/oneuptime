@@ -219,6 +219,56 @@ async function expectEndsAreInSight(page: Page): Promise<void> {
   expect(hidden).toEqual([]);
 }
 
+// "Next person in the rotation", in every language the Dashboard speaks.
+const LOCALES: string = path.resolve(
+  __dirname,
+  "../../App/FeatureSet/Dashboard/src/Locales",
+);
+const ROTATION_COVERS: Array<string> = fs
+  .readdirSync(LOCALES)
+  .filter((file: string): boolean => {
+    return file.endsWith(".json");
+  })
+  .map((file: string): string => {
+    return JSON.parse(fs.readFileSync(path.join(LOCALES, file), "utf8"))[
+      "Next person in the rotation"
+    ];
+  });
+
+/*
+ * Who covers somebody who is skipped is said in words alone, with no address
+ * under them: they go on to a second line, and are never cut short.
+ */
+async function expectRotationCoversIsWhole(page: Page): Promise<void> {
+  const cut: Array<string> = await page
+    .getByTestId("user-override-rotation-covers")
+    .evaluate(
+      (person: HTMLElement, inEveryLanguage: Array<string>): Array<string> => {
+        const words: HTMLElement = person.lastElementChild as HTMLElement;
+        const written: string = words.textContent || "";
+        const lineHeight: number = parseFloat(
+          window.getComputedStyle(words).lineHeight,
+        );
+
+        const isCut: (text: string) => boolean = (text: string): boolean => {
+          words.textContent = text;
+
+          return (
+            words.scrollWidth > words.clientWidth + 1 ||
+            words.clientHeight > 2 * lineHeight + 1
+          );
+        };
+        const cutShort: Array<string> = inEveryLanguage.filter(isCut);
+        words.textContent = written;
+
+        return cutShort;
+      },
+      ROTATION_COVERS,
+    );
+
+  expect(cut).toEqual([]);
+}
+
 for (const look of LOOKS) {
   test(`${look.name}: each override says what it changes, and one added is for this schedule`, async ({
     page,
@@ -234,6 +284,7 @@ for (const look of LOOKS) {
     await expect(pills.nth(1)).toContainText(LONG_POLICY_NAME);
     await expect(pills.nth(2)).toHaveText(look.words.thisSchedule);
     await expectScopesFit(page);
+    await expectRotationCoversIsWhole(page);
     if (look.width === WIDE) {
       await expectEndsAreInSight(page);
     }

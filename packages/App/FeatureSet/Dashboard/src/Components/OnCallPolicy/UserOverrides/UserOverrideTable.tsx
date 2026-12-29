@@ -1,5 +1,4 @@
 import ProjectUserElement from "../../../Components/User/ProjectUserElement";
-import { USER_OVERRIDE_ROTATION_COVERS_TEXT } from "./UserOverrideForm";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
   toUserOverrideEditTarget,
@@ -12,6 +11,7 @@ import {
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "./UserOverrideOverlapsMark";
+import UserOverrideRotationCovers from "./UserOverrideRotationCovers";
 import { getGlobalUserOverrideLock } from "./GlobalUserOverrideLock";
 import {
   UserOverrideTeamLimit,
@@ -33,7 +33,6 @@ import {
 import { formatHandOffInstant } from "../OnCallScheduleLayer/LayerSummary";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
-import Icon from "Common/UI/Components/Icon/Icon";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import PermissionGate, {
   ModelAction,
@@ -305,25 +304,7 @@ const UserOverrideTable: FunctionComponent<ComponentProps> = (
           );
         }
 
-        /*
-         * Nobody named: the person away is skipped, and the next person in
-         * each of their rotations takes the turn. Drawn the way a person is
-         * in the cell beside it (UserElement): a round mark where the avatar
-         * would be - the rotation's icon - and the words where the name is.
-         */
-        return (
-          <div
-            data-testid="user-override-rotation-covers"
-            className="flex items-center"
-          >
-            <span className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500 ring-1 ring-inset ring-gray-200">
-              <Icon icon={IconProp.Refresh} className="h-4 w-4" />
-            </span>
-            <span className="ml-3">
-              {translator.translateText(USER_OVERRIDE_ROTATION_COVERS_TEXT)}
-            </span>
-          </div>
-        );
+        return <UserOverrideRotationCovers />;
       },
     },
     {
