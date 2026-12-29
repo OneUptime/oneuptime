@@ -14,8 +14,8 @@ use crate::policy_runs::schedule_handoff::{
 use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
 use crate::public_note_approvals::PublicNoteAsks;
 use crate::schedule_math::{
-    is_turn_pausing, is_turn_resuming, off_hours_until, roster_turn_key, ScheduleResolution,
-    ScheduleRosterSnapshot, UserOverrideRecord,
+    is_turn_pausing, is_turn_resuming, off_hours_until, roster_turn_key, OverrideContext,
+    ScheduleResolution, ScheduleRosterSnapshot, UserOverrideRecord,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
@@ -115,9 +115,9 @@ struct WorkedOut {
 }
 
 /// Works out who is on call in `schedule_id` at `now`, and who is next; none when the schedule is
-/// gone. A schedule that exactly one policy in service pages follows that policy's own overrides
-/// too, as its pages do. With several, it follows the overrides of the whole project alone, and each
-/// policy that has overrides of its own is worked out by itself.
+/// gone. A schedule follows its own overrides and those of the whole project, and, when exactly one
+/// policy in service pages it, that policy's own too, as its pages do. With several, each policy
+/// that has overrides of its own is worked out by itself.
 async fn work_out(
     pool: &PgPool,
     oncall_store: &dyn OnCallStore,
@@ -144,7 +144,7 @@ async fn work_out(
         ScheduleResolution::roster_snapshot(
             &layers,
             &overrides,
-            policy,
+            OverrideContext::in_schedule(&schedule.id).for_policy(policy),
             schedule.covers_only_active_hours,
             now,
         )
@@ -158,7 +158,7 @@ async fn work_out(
     for policy in policies {
         let id = policy.policy_id.to_string();
         let has_own = overrides.iter().any(|entry| {
-            entry.on_call_duty_policy_id.is_some() && entry.applies_to_policy(Some(&id))
+            entry.policy_id().is_some() && entry.applies_in(OverrideContext::of_policy(Some(&id)))
         });
         let own = (has_own && only.is_none()).then(|| snapshot(Some(&id)));
         let previous = previous.of(policy.policy_id).clone();

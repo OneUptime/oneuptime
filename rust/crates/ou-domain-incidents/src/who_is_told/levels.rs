@@ -6,7 +6,9 @@
 //! with what brought the page to them, and the targets that reach nobody, with why.
 
 use super::targets::{NotPaged, ReachedThrough};
-use crate::schedule_math::{off_hours_until, LayerInput, ScheduleResolution, UserOverrideRecord};
+use crate::schedule_math::{
+    off_hours_until, LayerInput, OverrideContext, ScheduleResolution, UserOverrideRecord,
+};
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -217,18 +219,16 @@ struct OverrideRow {
     created_at: Option<DateTime<Utc>>,
 }
 
-/// Of a person's overrides in force, the one that decides (`pickAwayOverride`): never another
-/// policy's own; then the one that names who covers over a skip, the policy's own over a global
-/// one, the one that starts first, the one added first (`UserOverrideOverlap.compareUse`).
+/// Of a person's overrides in force, the one that decides for a page of `policy` that names them
+/// (`pickAwayOverride`): never another policy's own, nor one on a schedule, which is about their
+/// turns in it only; then the policy's own over a global one, the one that names who covers over a
+/// skip, the one that starts first, the one added first (`UserOverrideOverlap.compareUse`).
 fn pick_away_override(overrides: &[OverrideRow], policy: &str) -> Option<AwayOverride> {
     let mut theirs: Vec<&OverrideRow> = overrides
         .iter()
         .filter(|row| {
-            row.record
-                .on_call_duty_policy_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .is_none_or(|id| id.eq_ignore_ascii_case(policy))
+            let context = OverrideContext::of_policy(Some(policy));
+            row.record.applies_in(context)
         })
         .collect();
     theirs.sort_by(|a, b| {
@@ -375,8 +375,8 @@ impl<'a> LevelReader<'a> {
         Ok(found)
     }
 
-    /// The overrides in force at `now` of each of `people` that decide what happens to their
-    /// pages through `policy` (`getAwayOverrides`), by the person's lower-cased id.
+    /// The overrides in force at `now` of each of `people` that decide what happens to the pages
+    /// `policy` sends them by name or by team (`getAwayOverrides`), by the person's lower-cased id.
     async fn away_overrides(
         &self,
         people: &[Uuid],
@@ -393,6 +393,7 @@ impl<'a> LevelReader<'a> {
                FROM "OnCallDutyPolicyUserOverride"
                WHERE "overrideUserId" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
                  AND ("onCallDutyPolicyId" = $3 OR "onCallDutyPolicyId" IS NULL)
+                 AND "onCallDutyPolicyScheduleId" IS NULL
                  AND "startsAt" <= $4 AND "endsAt" >= $4"#,
         )
         .bind(people)
@@ -425,6 +426,7 @@ impl<'a> LevelReader<'a> {
                         override_user_id: person,
                         route_alerts_to_user_id: text("routeAlertsToUserId"),
                         on_call_duty_policy_id: text("onCallDutyPolicyId"),
+                        on_call_duty_policy_schedule_id: None,
                         starts_at,
                         ends_at,
                     },
@@ -546,6 +548,7 @@ impl<'a> LevelReader<'a> {
                 continue;
             };
             let name = name.clone().unwrap_or_default();
+            let context = OverrideContext::in_schedule(schedule_id).for_policy(Some(&policy_text));
             let read = self.schedule(schedule_id).await?;
             let layers = read
                 .as_ref()
@@ -561,10 +564,7 @@ impl<'a> LevelReader<'a> {
                 let next = (!layers.is_empty())
                     .then(|| {
                         ScheduleResolution::next_in_rotation_user(
-                            layers,
-                            &overrides,
-                            Some(&policy_text),
-                            self.now,
+                            layers, &overrides, context, self.now,
                         )
                     })
                     .flatten();
@@ -579,12 +579,7 @@ impl<'a> LevelReader<'a> {
             }
             let on_call = (!layers.is_empty())
                 .then(|| {
-                    ScheduleResolution::current_on_call_user(
-                        layers,
-                        &overrides,
-                        Some(&policy_text),
-                        self.now,
-                    )
+                    ScheduleResolution::current_on_call_user(layers, &overrides, context, self.now)
                 })
                 .flatten();
             match on_call {
@@ -853,6 +848,7 @@ mod tests {
                 override_user_id: "ana".to_string(),
                 route_alerts_to_user_id: cover.map(str::to_string),
                 on_call_duty_policy_id: policy.map(str::to_string),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: now + Duration::minutes(starts_in_minutes),
                 ends_at: now + Duration::hours(5),
             },

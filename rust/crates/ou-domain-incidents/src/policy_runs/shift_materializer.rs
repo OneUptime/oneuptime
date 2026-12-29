@@ -7,8 +7,8 @@
 //!
 //! 1. its layers are worked out over the window and two rotation periods (or a day) either
 //!    side, so a shift that overlaps the window keeps its true start;
-//! 2. the overrides of its people are applied in the roster's context: the policy it is
-//!    attached to when it is attached to exactly one, global overrides only otherwise;
+//! 2. the overrides of its people are applied in the roster's context: the schedule's own, those
+//!    of the policy it is attached to when it is attached to exactly one, and the global ones;
 //! 3. the segments overlapping the window become shifts: one person, one override, one layer
 //!    and one rotation period each, with Node's minute-aligned seams;
 //! 4. attached to two or more policies with a policy-scoped override, each such policy's
@@ -20,8 +20,8 @@
 //! name typed for them, else the address they were invited at (`PendingInviteeProfiles`).
 //!
 //! Each shift carries what a calendar entry says of it as well: the layer it comes from, the
-//! override that put its person there (when, and for which policy), and the schedule's last
-//! edit and `shiftConfigVersion` (`lastModifiedAt`, `shiftConfigVersion`).
+//! override that put its person there (when, and for which policy or schedule), and the
+//! schedule's last edit and `shiftConfigVersion` (`lastModifiedAt`, `shiftConfigVersion`).
 
 use super::resolved_shifts::{resolve_shifts, ResolvedShifts};
 use crate::escalation::schedule_layer_inputs;
@@ -66,8 +66,12 @@ pub struct ShiftOverride {
     pub override_starts_at: DateTime<Utc>,
     /// When it ends (`overrideEndsAt`).
     pub override_ends_at: DateTime<Utc>,
-    /// The policy it is for; none for a global override (`onCallDutyPolicyId`).
+    /// The policy it is for; none for a global override, or for one on the schedule
+    /// (`onCallDutyPolicyId`).
     pub on_call_duty_policy_id: Option<String>,
+    /// The schedule it is for, when it is on this schedule alone (`onCallDutyPolicyScheduleId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_call_duty_policy_schedule_id: Option<String>,
     /// Whether it names nobody: the rotation's person is away and the next one who is not
     /// has the turn (`isSkip`).
     pub is_skip: bool,
@@ -185,7 +189,8 @@ fn db_err(err: sqlx::Error) -> DomainError {
 /// The schedules each of `user_ids` can hold a shift on in `project_id` between
 /// `window_start` and `window_end` (`getCandidateScheduleIdsForUsers` with
 /// `includeCoveringShifts`): those whose layers have them, and those of the people they
-/// cover for through an override overlapping the window. Every user has an entry.
+/// cover for through an override overlapping the window: the one schedule of an override that is
+/// on one. Every user has an entry.
 pub async fn candidate_schedule_ids_for_users(
     pool: &PgPool,
     project_id: Uuid,
@@ -214,9 +219,11 @@ pub async fn candidate_schedule_ids_for_users(
         }
     }
 
-    // Who each of them covers for: substitute -> the people they stand in for.
-    let covering: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "routeAlertsToUserId", "overrideUserId" FROM "OnCallDutyPolicyUserOverride"
+    // Who each of them covers for, and on which schedule: substitute -> the people they stand in
+    // for.
+    let covering: Vec<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "routeAlertsToUserId", "overrideUserId", "onCallDutyPolicyScheduleId"
+           FROM "OnCallDutyPolicyUserOverride"
            WHERE "routeAlertsToUserId" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
              AND "overrideUserId" IS NOT NULL
              AND "startsAt" <= $4 AND "endsAt" >= $3"#,
@@ -229,9 +236,15 @@ pub async fn candidate_schedule_ids_for_users(
     .await
     .map_err(db_err)?;
     let mut covered_by: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    for (substitute, covered) in covering {
-        if candidates.contains_key(&substitute) {
-            covered_by.entry(covered).or_default().insert(substitute);
+    for (substitute, covered, only_schedule) in covering {
+        let Some(list) = candidates.get_mut(&substitute) else {
+            continue;
+        };
+        match only_schedule {
+            Some(schedule_id) => list.push(schedule_id),
+            None => {
+                covered_by.entry(covered).or_default().insert(substitute);
+            }
         }
     }
     if !covered_by.is_empty() {
@@ -456,6 +469,7 @@ fn to_shift(
             override_starts_at: meta.override_starts_at.unwrap_or(shift.start),
             override_ends_at: meta.override_ends_at.unwrap_or(shift.end),
             on_call_duty_policy_id: meta.on_call_duty_policy_id.clone(),
+            on_call_duty_policy_schedule_id: meta.on_call_duty_policy_schedule_id.clone(),
             is_skip: meta.is_skip,
         }),
         policy_variant_of: variant,
@@ -539,7 +553,14 @@ pub async fn materialize_for_schedules(
             .collect();
         // Ordered by policy: the rules of one stand together.
         policy_ids.dedup();
-        let shifts = resolve_shifts(&layers, overrides, &policy_ids, window_start, window_end);
+        let shifts = resolve_shifts(
+            &record.id,
+            &layers,
+            overrides,
+            &policy_ids,
+            window_start,
+            window_end,
+        );
         let resolved = Resolved {
             schedule: MaterializedSchedule {
                 schedule_id: *schedule_id,
