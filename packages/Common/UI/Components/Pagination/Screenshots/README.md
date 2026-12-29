@@ -3,7 +3,9 @@
 What the shared pagination control (`../Pagination.tsx`) looks like in the
 states that are worth arguing about. Rendered from the real component inside
 the real Card and Table, against the dashboard's own Tailwind build and
-`Common/UI/Styles/Theme.css`, with headless Chromium.
+`Common/UI/Styles/Theme.css`, with headless Chromium. The dialog and the
+telemetry picture are drawn from the offline fixture,
+`packages/E2E/Pagination/Fixture`.
 
 | File                              | Shows                                                                                                                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
