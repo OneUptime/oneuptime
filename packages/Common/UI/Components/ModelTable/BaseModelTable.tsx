@@ -135,6 +135,7 @@ import { getRecordDisplayName } from "../../Utils/ModelDisplayName";
 import Icon from "../Icon/Icon";
 import Filter from "../ModelFilter/Filter";
 import { DropdownOption, DropdownOptionLabel } from "../Dropdown/Dropdown";
+import PaginationUtil from "../Pagination/PaginationUtil";
 import Pill, { PillSize } from "../Pill/Pill";
 import { PillTone } from "../Pill/PillTone";
 import LayeredPopover, {
@@ -2466,7 +2467,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
   const [hasMore, setHasMore] = useState<boolean | undefined>(undefined);
   /*
    * The count stopped at its cap: totalItemsCount is the cap, read
-   * "10,000+", and the list pages by previous and next (ListCount.ts). The
+   * "10,000+", and the page numbers have no last one (ListCount.ts). The
    * ref is what a read asks with, including a live read's closure.
    */
   const [isCountCapped, setIsCountCapped] = useState<boolean>(false);
@@ -3137,6 +3138,13 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
    * over the rows they asked for.
    */
   const fetchGenerationRef: MutableRefObject<number> = React.useRef(0);
+  /*
+   * The same count, of the reads the reader asked for alone: only the newest
+   * of them draws. A page far into a long list takes the server seconds, and
+   * a search made meanwhile answers first - the far page's rows, landing
+   * last, were put over what the search found.
+   */
+  const readerFetchGenerationRef: MutableRefObject<number> = React.useRef(0);
 
   /*
    * The ids of the rows on the page, as last read: null until the first
@@ -3324,9 +3332,11 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
       sayItemChanged(hasOwnDeleteWord ? ITEM_REMOVED : ITEM_DELETED, item);
 
       if (data.length === 1 && currentPageNumber > 1) {
+        // The page before, read by the page number's own effect.
         setCurrentPageNumber(currentPageNumber - 1);
+      } else {
+        await fetchItems();
       }
-      await fetchItems();
     } catch (err) {
       setErrorModalWhatFailed(
         getDeleteWhatFailed(
@@ -3335,9 +3345,8 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         ),
       );
       setErrorModalText(API.getFriendlyMessage(err));
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   const serializeToTableColumns: VoidFunction = (): void => {
@@ -4000,12 +4009,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
      */
     quiet?: boolean | undefined;
     /*
-     * When the page asked for has no rows left but earlier pages do - a bulk
-     * Delete that took every row of the last page - go to the last page that
-     * has rows, instead of an empty page under a "Showing 21-20 of 20".
-     */
-    stayInRange?: boolean | undefined;
-    /*
      * A read nobody asked for: the list keeping itself current
      * (useLiveRows). Quiet, and a read that fails keeps the rows on
      * screen rather than putting an error where they were - the next change
@@ -4059,7 +4062,6 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
 
   const fetchItems: FetchItemsFunction = async (options?: {
     quiet?: boolean | undefined;
-    stayInRange?: boolean | undefined;
     isBackground?: boolean | undefined;
     createdIds?: Array<string> | undefined;
   }): Promise<void> => {
@@ -4067,7 +4069,25 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const isQuiet: boolean = Boolean(options?.quiet) || isBackground;
 
     fetchGenerationRef.current += 1;
+
+    if (!isBackground) {
+      readerFetchGenerationRef.current += 1;
+    }
+
     const generation: number = fetchGenerationRef.current;
+    const readerGeneration: number = readerFetchGenerationRef.current;
+
+    /*
+     * The reader moved on while this read was out - another page, a search,
+     * a filter: the read they asked for last owns the rows, the page and the
+     * loader. A live read gives way to any newer read; one the reader asked
+     * for only to a newer one of theirs.
+     */
+    const isOvertaken: () => boolean = (): boolean => {
+      return isBackground
+        ? generation !== fetchGenerationRef.current
+        : readerGeneration !== readerFetchGenerationRef.current;
+    };
 
     if (!isBackground) {
       setError("");
@@ -4108,42 +4128,30 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         }),
       });
 
-      if (
-        options?.stayInRange &&
-        listResult.data.length === 0 &&
-        listResult.count > 0 &&
-        currentPageNumber > 1
-      ) {
-        /*
-         * The page number's own effect fetches the last page with rows; the
-         * empty one is never drawn.
-         */
-        setCurrentPageNumber(
-          Math.max(
-            1,
-            Math.min(
-              currentPageNumber - 1,
-              Math.ceil(listResult.count / itemsOnPage),
-            ),
-          ),
-        );
+      if (isOvertaken()) {
+        return;
+      }
 
-        if (!isQuiet) {
-          setIsLoading(false);
-        }
+      /*
+       * A page past the end - a number typed too high, a link to page 40 of
+       * what is now 3 pages, a last page whose rows were all deleted: the
+       * last page with rows is read instead, by the page number's own
+       * effect, and the empty one is never drawn.
+       */
+      const pageToReadInstead: number | undefined =
+        PaginationUtil.getPageBeforeEmptyPage({
+          currentPageNumber: currentPageNumber,
+          itemsOnPage: itemsOnPage,
+          itemsOnCurrentPage: listResult.data.length,
+          totalItemsCount: listResult.count,
+        });
 
+      if (pageToReadInstead !== undefined) {
+        setCurrentPageNumber(pageToReadInstead);
         return;
       }
 
       if (isBackground) {
-        /*
-         * The reader moved on while this read was out - another page, a
-         * search, a filter: the read they asked for owns the rows.
-         */
-        if (generation !== fetchGenerationRef.current) {
-          return;
-        }
-
         // A list that could not be read before reads now: the error goes.
         setError("");
       }
@@ -4219,12 +4227,16 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * next change reads again.
          */
         Logger.error(API.getFriendlyMessage(err));
-      } else {
+      } else if (!isOvertaken()) {
         setError(API.getFriendlyMessage(err));
       }
     }
 
-    if (!isQuiet) {
+    /*
+     * The newest read the reader asked for ends the loading, whichever read
+     * began it: the one it overtook leaves the loader to it.
+     */
+    if (!isBackground && !isOvertaken()) {
       setIsLoading(false);
     }
   };
@@ -6435,8 +6447,7 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
         })()}
         onBulkActionEnd={async () => {
           clearBulkSelectionState();
-          // A bulk Delete can empty the page it was started on.
-          await fetchItems({ stayInRange: true });
+          await fetchItems();
         }}
         onBulkActionStart={() => {}}
         bulkSelectedItems={bulkSelectedItems}
