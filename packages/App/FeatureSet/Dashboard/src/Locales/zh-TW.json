@@ -70571,5 +70571,11 @@
   "Delivery Report Callback URL": "送達報告回呼 URL",
   "Delivery Report Secret": "送達報告密鑰",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "請在用於接收簡訊送達狀態事件的 AWS SNS 主題訂閱中輸入此 HTTPS 端點。",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "請在用於接收簡訊送達報告的 Azure Event Grid 訂閱中輸入此 Webhook 端點。",
+  "{{count}} thread above": "上方 {{count}} 個討論串",
+  "{{count}} thread below": "下方 {{count}} 個討論串",
+  "{{count}} threads above": "上方 {{count}} 個討論串",
+  "{{count}} threads above_one": "上方 {{count}} 個討論串",
+  "{{count}} threads below": "下方 {{count}} 個討論串",
+  "{{count}} threads below_one": "下方 {{count}} 個討論串"
 }

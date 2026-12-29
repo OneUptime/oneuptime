@@ -70571,5 +70571,11 @@
   "Delivery Report Callback URL": "نشانی بازگشتی گزارش تحویل",
   "Delivery Report Secret": "راز گزارش تحویل",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "این نقطه پایانی HTTPS را برای رویدادهای وضعیت تحویل پیامک در اشتراک موضوع AWS SNS خود وارد کنید.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید.",
+  "{{count}} thread above": "{{count}} رشته گفتگو در بالا",
+  "{{count}} thread below": "{{count}} رشته گفتگو در پایین",
+  "{{count}} threads above": "{{count}} رشته گفتگو در بالا",
+  "{{count}} threads above_one": "{{count}} رشته گفتگو در بالا",
+  "{{count}} threads below": "{{count}} رشته گفتگو در پایین",
+  "{{count}} threads below_one": "{{count}} رشته گفتگو در پایین"
 }

@@ -70571,5 +70571,11 @@
   "Delivery Report Callback URL": "Callback-URL für Zustellberichte",
   "Delivery Report Secret": "Zustellbericht-Geheimnis",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Geben Sie diesen HTTPS-Endpunkt in Ihrem AWS-SNS-Themenabonnement für SMS-Zustellstatusereignisse ein.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Geben Sie diesen Webhook-Endpunkt in Ihrem Azure-Event-Grid-Abonnement für SMS-Zustellberichte ein."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Geben Sie diesen Webhook-Endpunkt in Ihrem Azure-Event-Grid-Abonnement für SMS-Zustellberichte ein.",
+  "{{count}} thread above": "{{count}} Thread weiter oben",
+  "{{count}} thread below": "{{count}} Thread weiter unten",
+  "{{count}} threads above": "{{count}} Threads weiter oben",
+  "{{count}} threads above_one": "{{count}} Thread weiter oben",
+  "{{count}} threads below": "{{count}} Threads weiter unten",
+  "{{count}} threads below_one": "{{count}} Thread weiter unten"
 }
