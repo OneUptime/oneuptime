@@ -19,6 +19,30 @@ use uuid::Uuid;
 /// How many rows of a kind are read for a project (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
 
+/// Somebody a level names, before who takes their page is looked at.
+struct Candidate {
+    target: LevelTarget,
+    /// Who takes their turn in the schedule that brings the page to them. A schedule applies the
+    /// overrides itself.
+    cover_of_turn: Option<String>,
+    /// Whether an override of theirs sends the page on.
+    applies_override: bool,
+}
+
+impl Candidate {
+    /// Somebody the level names, or a member of a team it names.
+    fn named(user_id: String, reached_through: Option<ReachedThrough>) -> Self {
+        Self {
+            target: LevelTarget {
+                user_id,
+                reached_through,
+            },
+            cover_of_turn: None,
+            applies_override: true,
+        }
+    }
+}
+
 /// Somebody a level pages, and why them (`PolicyLevelTarget`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LevelTarget {
@@ -540,7 +564,7 @@ impl<'a> LevelReader<'a> {
         policy: Uuid,
         schedules: &[ScheduleOfRule],
         not_paged: &mut Vec<NotPaged>,
-    ) -> Result<Vec<LevelTarget>, DomainError> {
+    ) -> Result<Vec<Candidate>, DomainError> {
         let mut targets = Vec::new();
         let policy_text = policy.to_string();
         for (schedule_id, name, next_in_rotation) in schedules {
@@ -569,24 +593,39 @@ impl<'a> LevelReader<'a> {
                     })
                     .flatten();
                 match next {
-                    Some(user_id) => targets.push(LevelTarget {
-                        user_id,
-                        reached_through: ReachedThrough::ScheduleNextInRotation(name).if_named(),
+                    Some(user_id) => targets.push(Candidate {
+                        target: LevelTarget {
+                            user_id,
+                            reached_through: ReachedThrough::ScheduleNextInRotation(name)
+                                .if_named(),
+                        },
+                        cover_of_turn: None,
+                        applies_override: false,
                     }),
                     None => not_paged.push(NotPaged::NobodyNextInRotation(name)),
                 }
                 continue;
             }
             let on_call = (!layers.is_empty())
-                .then(|| {
-                    ScheduleResolution::current_on_call_user(layers, &overrides, context, self.now)
-                })
+                .then(|| ScheduleResolution::current_on_call(layers, &overrides, context, self.now))
                 .flatten();
             match on_call {
-                Some(user_id) => targets.push(LevelTarget {
-                    user_id,
-                    reached_through: ReachedThrough::Schedule(name).if_named(),
-                }),
+                Some(turn) => {
+                    // Whoever comes next in the rotation, as somebody is skipped, has the turn.
+                    let covered = turn.override_meta.filter(|meta| !meta.is_skip);
+                    let (user_id, cover_of_turn) = match covered {
+                        Some(meta) => (meta.original_user_id, Some(turn.user_id)),
+                        None => (turn.user_id, None),
+                    };
+                    targets.push(Candidate {
+                        target: LevelTarget {
+                            user_id,
+                            reached_through: ReachedThrough::Schedule(name).if_named(),
+                        },
+                        cover_of_turn,
+                        applies_override: false,
+                    });
+                }
                 None => {
                     // Nobody is meant to be on call in its off hours (#12654).
                     let begins_at = read.as_ref().and_then(|read| {
@@ -612,10 +651,6 @@ impl<'a> LevelReader<'a> {
         rule: Uuid,
         order: i64,
     ) -> Result<Level, DomainError> {
-        struct Candidate {
-            target: LevelTarget,
-            applies_override: bool,
-        }
         let mut not_paged: Vec<NotPaged> = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
 
@@ -641,12 +676,8 @@ impl<'a> LevelReader<'a> {
                 not_paged.push(NotPaged::TeamHasNoMembers(name));
                 continue;
             }
-            candidates.extend(members.into_iter().map(|user_id| Candidate {
-                target: LevelTarget {
-                    user_id,
-                    reached_through: ReachedThrough::Team(name.clone()).if_named(),
-                },
-                applies_override: true,
+            candidates.extend(members.into_iter().map(|user_id| {
+                Candidate::named(user_id, ReachedThrough::Team(name.clone()).if_named())
             }));
         }
 
@@ -660,13 +691,12 @@ impl<'a> LevelReader<'a> {
         .fetch_all(self.pool)
         .await
         .map_err(failed("the people of an escalation rule"))?;
-        candidates.extend(users.iter().flatten().map(|user_id| Candidate {
-            target: LevelTarget {
-                user_id: user_id.clone(),
-                reached_through: None,
-            },
-            applies_override: true,
-        }));
+        candidates.extend(
+            users
+                .into_iter()
+                .flatten()
+                .map(|user_id| Candidate::named(user_id, None)),
+        );
 
         // In the order of a page: whoever is on call before whoever is next.
         let schedules: Vec<ScheduleOfRule> = sqlx::query_as(
@@ -682,16 +712,10 @@ impl<'a> LevelReader<'a> {
         .fetch_all(self.pool)
         .await
         .map_err(failed("the schedules of an escalation rule"))?;
-        // The schedules applied their overrides already.
-        candidates.extend(
-            self.read_schedules(policy, &schedules, &mut not_paged)
-                .await?
-                .into_iter()
-                .map(|target| Candidate {
-                    target,
-                    applies_override: false,
-                }),
-        );
+        let through_schedules = self
+            .read_schedules(policy, &schedules, &mut not_paged)
+            .await?;
+        candidates.extend(through_schedules);
 
         let overridden: Vec<Uuid> = candidates
             .iter()
@@ -701,28 +725,31 @@ impl<'a> LevelReader<'a> {
             .into_iter()
             .collect();
         let away = self.away_overrides(&overridden, policy).await?;
+        let away_override = |candidate: &Candidate| {
+            let own_id = candidate.target.user_id.to_lowercase();
+            away.get(&own_id).filter(|_| candidate.applies_override)
+        };
+        let cover_of = |candidate: &Candidate| match away_override(candidate) {
+            Some(away) => away.cover_user_id.clone(),
+            None => candidate.cover_of_turn.clone(),
+        };
         // Who is paged, and who covers for them: whether they are members is asked of these.
         let after_overrides: Vec<String> = candidates
             .iter()
             .flat_map(|candidate| {
-                let their_own = &candidate.target.user_id;
-                match away
-                    .get(&their_own.to_lowercase())
-                    .filter(|_| candidate.applies_override)
-                {
-                    Some(away) => away
-                        .cover_user_id
-                        .iter()
-                        .flat_map(|cover| [cover.clone(), their_own.clone()])
-                        .collect(),
-                    None => vec![their_own.clone()],
-                }
+                let their_own = candidate.target.user_id.clone();
+                cover_of(candidate).into_iter().chain([their_own])
             })
             .collect();
         let members = self.project_members(&after_overrides).await?;
+        let covered = candidates
+            .iter()
+            .filter(|candidate| cover_of(candidate).is_some())
+            .map(|candidate| candidate.target.user_id.to_lowercase());
         let named: HashSet<String> = away
             .keys()
             .cloned()
+            .chain(covered)
             .chain(
                 after_overrides
                     .iter()
@@ -738,17 +765,18 @@ impl<'a> LevelReader<'a> {
         let mut said: HashSet<String> = HashSet::new();
         let mut targets: Vec<LevelTarget> = Vec::new();
         for candidate in candidates {
+            let away = away_override(&candidate);
+            let cover = cover_of(&candidate);
             let mut target = candidate.target;
             let own_id = target.user_id.to_lowercase();
-            let away = away.get(&own_id).filter(|_| candidate.applies_override);
-            if let Some(away) = away {
-                let Some(cover) = away.cover_user_id.clone() else {
-                    if said.insert(own_id.clone()) {
-                        let who = name_of(&target.user_id);
-                        not_paged.push(NotPaged::AwayWithNobodyCovering(who, away.ends_at));
-                    }
-                    continue;
-                };
+            if let (Some(away), None) = (away, &cover) {
+                if said.insert(own_id) {
+                    let who = name_of(&target.user_id);
+                    not_paged.push(NotPaged::AwayWithNobodyCovering(who, away.ends_at));
+                }
+                continue;
+            }
+            if let Some(cover) = cover {
                 if members.contains(&cover.to_lowercase()) || !members.contains(&own_id) {
                     let who = name_of(&target.user_id);
                     target = LevelTarget {
