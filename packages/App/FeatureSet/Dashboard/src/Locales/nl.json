@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "Callback-URL voor bezorgrapporten",
   "Delivery Report Secret": "Geheim voor bezorgrapporten",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Vul dit HTTPS-eindpunt in bij uw AWS SNS-onderwerpabonnement voor SMS-bezorgstatusgebeurtenissen.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Vul dit webhook-eindpunt in bij uw Azure Event Grid-abonnement voor SMS-bezorgrapporten.",
+  "Is Subscribed to Reports": "Geabonneerd op rapporten",
+  "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Nieuwe e-mail-abonnees krijgen alleen rapporten als ze daarvoor kiezen. Voor huidige abonnees verandert er niets.",
+  "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Nieuwe e-mail-abonnees krijgen rapporten, tenzij ze ervoor kiezen om ze niet te ontvangen. Voor huidige abonnees verandert er niets.",
+  "Send Reports to New Subscribers": "Rapporten naar nieuwe abonnees sturen",
+  "Send reports to new subscribers": "Rapporten naar nieuwe abonnees sturen",
+  "Subscribe to the Uptime Report": "Abonneren op het beschikbaarheidsrapport",
+  "Subscribed to the Uptime Report?": "Geabonneerd op het beschikbaarheidsrapport?",
+  "The report this status page emails on a schedule.": "Het rapport dat deze statuspagina volgens een schema per e-mail verstuurt."
 }

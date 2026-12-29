@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "Tilbakeringings-URL for leveringsrapporter",
   "Delivery Report Secret": "Hemmelighet for leveringsrapporter",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Skriv inn dette HTTPS-endepunktet i AWS SNS-emneabonnementet ditt for hendelser om SMS-leveringsstatus.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Skriv inn dette webhook-endepunktet i Azure Event Grid-abonnementet ditt for SMS-leveringsrapporter."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Skriv inn dette webhook-endepunktet i Azure Event Grid-abonnementet ditt for SMS-leveringsrapporter.",
+  "Is Subscribed to Reports": "Abonnerer på rapporter",
+  "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Nye e-postabonnenter får bare rapporter hvis de velger det. Ingenting endres for nåværende abonnenter.",
+  "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Nye e-postabonnenter får rapporter med mindre de velger dem bort. Ingenting endres for nåværende abonnenter.",
+  "Send Reports to New Subscribers": "Send rapporter til nye abonnenter",
+  "Send reports to new subscribers": "Send rapporter til nye abonnenter",
+  "Subscribe to the Uptime Report": "Abonner på oppetidsrapporten",
+  "Subscribed to the Uptime Report?": "Abonnerer på oppetidsrapporten?",
+  "The report this status page emails on a schedule.": "Rapporten som denne statussiden sender på e-post etter en tidsplan."
 }

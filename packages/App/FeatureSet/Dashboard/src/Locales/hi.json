@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "डिलीवरी रिपोर्ट कॉलबैक URL",
   "Delivery Report Secret": "डिलीवरी रिपोर्ट सीक्रेट",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "SMS डिलीवरी स्थिति इवेंट के लिए अपने AWS SNS विषय सदस्यता में यह HTTPS एंडपॉइंट दर्ज करें।",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।"
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "SMS डिलीवरी रिपोर्ट के लिए अपनी Azure Event Grid सदस्यता में यह वेबहुक एंडपॉइंट दर्ज करें।",
+  "Is Subscribed to Reports": "रिपोर्ट की सदस्यता ली है",
+  "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "नए ईमेल सब्सक्राइबर को रिपोर्ट तभी मिलती है जब वे इसे चुनते हैं। मौजूदा सब्सक्राइबर के लिए कुछ नहीं बदलता।",
+  "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "नए ईमेल सब्सक्राइबर को रिपोर्ट मिलती है, जब तक कि वे इसे लेने से मना न करें। मौजूदा सब्सक्राइबर के लिए कुछ नहीं बदलता।",
+  "Send Reports to New Subscribers": "नए सब्सक्राइबर को रिपोर्ट भेजें",
+  "Send reports to new subscribers": "नए सब्सक्राइबर को रिपोर्ट भेजें",
+  "Subscribe to the Uptime Report": "अपटाइम रिपोर्ट की सदस्यता लें",
+  "Subscribed to the Uptime Report?": "क्या अपटाइम रिपोर्ट की सदस्यता ली है?",
+  "The report this status page emails on a schedule.": "वह रिपोर्ट जिसे यह स्थिति पृष्ठ शेड्यूल पर ईमेल करता है।"
 }

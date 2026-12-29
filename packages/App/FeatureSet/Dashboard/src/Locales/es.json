@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "URL de devolución de llamada de informes de entrega",
   "Delivery Report Secret": "Secreto de informes de entrega",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "Introduce este punto de conexión HTTPS en tu suscripción al tema de AWS SNS para eventos de estado de entrega de SMS.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "Introduce este punto de conexión de webhook en tu suscripción de Azure Event Grid para informes de entrega de SMS.",
+  "Is Subscribed to Reports": "Suscrito a los informes",
+  "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "Los nuevos suscriptores por correo electrónico reciben informes solo si lo eligen. Nada cambia para los suscriptores actuales.",
+  "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "Los nuevos suscriptores por correo electrónico reciben informes salvo que elijan no recibirlos. Nada cambia para los suscriptores actuales.",
+  "Send Reports to New Subscribers": "Enviar informes a los nuevos suscriptores",
+  "Send reports to new subscribers": "Enviar informes a los nuevos suscriptores",
+  "Subscribe to the Uptime Report": "Suscribirse al informe de disponibilidad",
+  "Subscribed to the Uptime Report?": "¿Suscrito al informe de disponibilidad?",
+  "The report this status page emails on a schedule.": "El informe que esta página de estado envía por correo electrónico según una programación."
 }

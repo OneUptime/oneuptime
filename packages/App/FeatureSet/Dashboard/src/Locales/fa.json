@@ -70571,5 +70571,13 @@
   "Delivery Report Callback URL": "نشانی بازگشتی گزارش تحویل",
   "Delivery Report Secret": "راز گزارش تحویل",
   "Enter this HTTPS endpoint in your AWS SNS topic subscription for SMS delivery status events.": "این نقطه پایانی HTTPS را برای رویدادهای وضعیت تحویل پیامک در اشتراک موضوع AWS SNS خود وارد کنید.",
-  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید."
+  "Enter this webhook endpoint in your Azure Event Grid subscription for SMS delivery reports.": "این نقطه پایانی وب‌هوک را برای گزارش‌های تحویل پیامک در اشتراک Azure Event Grid خود وارد کنید.",
+  "Is Subscribed to Reports": "مشترک گزارش‌ها است",
+  "New email subscribers get reports only if they choose to. Current subscribers keep what they have.": "مشترکان ایمیلی جدید فقط در صورت انتخاب خودشان گزارش دریافت می‌کنند. برای مشترکان فعلی چیزی تغییر نمی‌کند.",
+  "New email subscribers get reports unless they choose not to. Current subscribers keep what they have.": "مشترکان ایمیلی جدید گزارش دریافت می‌کنند، مگر اینکه خودشان آن را نخواهند. برای مشترکان فعلی چیزی تغییر نمی‌کند.",
+  "Send Reports to New Subscribers": "ارسال گزارش به مشترکان جدید",
+  "Send reports to new subscribers": "ارسال گزارش به مشترکان جدید",
+  "Subscribe to the Uptime Report": "عضویت در گزارش زمان کارکرد",
+  "Subscribed to the Uptime Report?": "مشترک گزارش زمان کارکرد است؟",
+  "The report this status page emails on a schedule.": "گزارشی که این صفحه وضعیت طبق زمان‌بندی ایمیل می‌کند."
 }

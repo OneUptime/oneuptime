@@ -401,3 +401,84 @@ describe.each(TABS)("the $tab tab", (tab: ChannelTab) => {
     ).toContain("Add in Bulk");
   });
 });
+
+/*
+ * On a page that sends reports, its email subscribers' list says who gets
+ * them: Add, Edit and Add in Bulk ask, and the list filters by it (#12474).
+ */
+describe("the uptime report in the lists", () => {
+  function pageSends(columns: Partial<StatusPage>): void {
+    getItemMock.mockImplementation(async (): Promise<unknown> => {
+      const page: StatusPage = new StatusPage();
+      page._id = STATUS_PAGE_ID;
+      page.enableEmailSubscribers = true;
+      return Object.assign(page, columns);
+    });
+  }
+
+  function namesOf(prop: "formFields" | "filters"): Array<string> {
+    return (lastTable()[prop] as Array<{ field: Record<string, unknown> }>)
+      .map((entry: { field: Record<string, unknown> }): Array<string> => {
+        return Object.keys(entry.field || {});
+      })
+      .flat();
+  }
+
+  function reportField(): Record<string, unknown> | undefined {
+    return (lastTable()["formFields"] as Array<Record<string, unknown>>).find(
+      (field: Record<string, unknown>): boolean => {
+        return "isSubscribedToReports" in (field["field"] as object);
+      },
+    );
+  }
+
+  test("Email asks and filters on a page that sends reports, starting as the page's new subscribers do", async () => {
+    pageSends({ isReportEnabled: true, sendReportsToNewSubscribers: false });
+    await openAt("");
+
+    await waitFor(() => {
+      expect(reportField()).toBeDefined();
+    });
+    expect(reportField()!["defaultValue"]).toBe(false);
+    expect(namesOf("filters")).toContain("isSubscribedToReports");
+
+    cleanup();
+    recordedTables.length = 0;
+    pageSends({ isReportEnabled: true });
+    await openAt("");
+
+    await waitFor(() => {
+      expect(reportField()).toBeDefined();
+    });
+    expect(reportField()!["defaultValue"]).toBe(true);
+  });
+
+  test.each([
+    ["sends no reports", { isReportEnabled: false }],
+    [
+      "sends its subscribers nothing at all",
+      { isReportEnabled: true, sendSubscriberNotifications: false },
+    ],
+  ])(
+    "Email says nothing about reports on a page that %s",
+    async (_label: string, columns: Partial<StatusPage>) => {
+      pageSends(columns);
+      await openAt("");
+
+      expect(reportField()).toBeUndefined();
+      expect(namesOf("filters")).not.toContain("isSubscribedToReports");
+    },
+  );
+
+  test.each(
+    TABS.filter((tab: ChannelTab): boolean => {
+      return tab.channel !== StatusPageSubscriberChannel.Email;
+    }),
+  )("$tab never asks: a report is an email", async (tab: ChannelTab) => {
+    pageSends({ isReportEnabled: true });
+    await openAt(`?channel=${tab.channel}`);
+
+    expect(reportField()).toBeUndefined();
+    expect(namesOf("filters")).not.toContain("isSubscribedToReports");
+  });
+});
