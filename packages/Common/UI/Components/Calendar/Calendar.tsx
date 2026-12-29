@@ -1009,7 +1009,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       const overlayStyle: React.CSSProperties = {
         ...getOverlayEventStyle(backgroundColor),
         borderRadius: "0.375rem",
-        display: "block",
       };
 
       return {
@@ -1029,7 +1028,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         ),
         borderRadius: "0.375rem",
         border: "0px",
-        display: "block",
       };
 
       return {
@@ -1051,7 +1049,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       color: computedTextColor,
       borderRadius: "0.375rem",
       border: "0px",
-      display: "block",
     };
 
     /*

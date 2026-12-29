@@ -19,6 +19,8 @@ import path from "path";
  *   - never leave the block, and are cut at their own end whichever way the
  *     page and the name read.
  *
+ * The agenda says all of them, a day's shifts beside its date.
+ *
  * Screenshots land in output/playwright/on-call-person-colors-ui/, named
  * *-synthetic.png because every record in them is fabricated.
  */
@@ -100,7 +102,7 @@ async function open(page: Page, query: string): Promise<void> {
 
 async function showView(
   page: Page,
-  view: "month" | "week" | "day",
+  view: "month" | "week" | "day" | "agenda",
 ): Promise<void> {
   const button: Locator = page.getByTestId(`calendar-view-switch-${view}`);
 
@@ -549,6 +551,159 @@ test.describe("a month", () => {
 
     await shot(page, "month");
   });
+});
+
+test.describe("the agenda", () => {
+  for (const theme of ["light", "dark"]) {
+    test(`its columns stand under their headings, and a day's date is in no shift's colour, in the ${theme} theme`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, `away=1&theme=${theme}`);
+      await showView(page, "agenda");
+
+      const agenda: {
+        card: string;
+        headings: Array<number>;
+        rows: Array<{
+          words: string;
+          starts: Array<number>;
+          date: { colour: string; height: number; span: number } | null;
+          height: number;
+          stripe: { colour: string; width: string; isTheirs: boolean };
+        }>;
+      } = await page
+        .locator(".rbc-agenda-view")
+        .evaluate((view: HTMLElement) => {
+          const startOf: (element: Element) => number = (
+            element: Element,
+          ): number => {
+            return Math.round(element.getBoundingClientRect().left);
+          };
+          const heightOf: (element: Element) => number = (
+            element: Element,
+          ): number => {
+            return element.getBoundingClientRect().height;
+          };
+          // The colour a page writes any way it likes, as the browser says it.
+          const colourOf: (written: string) => string = (
+            written: string,
+          ): string => {
+            const swatch: HTMLElement = document.createElement("i");
+            swatch.style.color = written;
+            document.body.append(swatch);
+            const said: string = window.getComputedStyle(swatch).color;
+            swatch.remove();
+            return said;
+          };
+
+          return {
+            card: window.getComputedStyle(view).backgroundColor,
+            headings: Array.from(view.querySelectorAll("th")).map(startOf),
+            rows: Array.from(
+              view.querySelectorAll<HTMLElement>("tbody > tr"),
+            ).map((row: HTMLElement) => {
+              const date: HTMLTableCellElement | null =
+                row.querySelector<HTMLTableCellElement>(
+                  ".rbc-agenda-date-cell",
+                );
+              const time: CSSStyleDeclaration = window.getComputedStyle(
+                row.querySelector(".rbc-agenda-time-cell")!,
+              );
+
+              return {
+                words: row.querySelector(".rbc-agenda-event-cell")!
+                  .textContent!,
+                starts: [
+                  date,
+                  row.querySelector(".rbc-agenda-time-cell"),
+                  row.querySelector(".rbc-agenda-event-cell"),
+                ]
+                  .filter((cell: Element | null): cell is Element => {
+                    return cell !== null;
+                  })
+                  .map(startOf),
+                date: date
+                  ? {
+                      colour: window.getComputedStyle(date).backgroundColor,
+                      height: heightOf(date),
+                      span: date.rowSpan,
+                    }
+                  : null,
+                height: heightOf(row),
+                stripe: {
+                  colour: time.borderInlineStartColor,
+                  width: time.borderInlineStartWidth,
+                  isTheirs:
+                    time.borderInlineStartColor ===
+                    colourOf(
+                      row.style.getPropertyValue("--oneuptime-event-accent"),
+                    ),
+                },
+              };
+            }),
+          };
+        });
+
+      expect(agenda.headings).toHaveLength(3);
+      expect(agenda.rows.length).toBeGreaterThan(10);
+
+      agenda.rows.forEach((row: (typeof agenda.rows)[number], at: number) => {
+        // Under its heading, but for the pixel or two of a stripe or a line.
+        const headings: Array<number> = row.date
+          ? agenda.headings
+          : agenda.headings.slice(1);
+
+        expect({
+          at,
+          isUnderItsHeading: row.starts.map(
+            (start: number, column: number): boolean => {
+              return Math.abs(start - headings[column]!) <= 3;
+            },
+          ),
+        }).toEqual({
+          at,
+          isUnderItsHeading: headings.map((): boolean => {
+            return true;
+          }),
+        });
+
+        if (row.date) {
+          const itsRows: Array<(typeof agenda.rows)[number]> =
+            agenda.rows.slice(at, at + row.date.span);
+
+          expect(row.date.colour).toBe(agenda.card);
+          expect(row.date.height).toBeCloseTo(
+            itsRows.reduce(
+              (sum: number, each: (typeof agenda.rows)[number]): number => {
+                return sum + each.height;
+              },
+              0,
+            ),
+            -1,
+          );
+        }
+
+        // Whoever is covered for, in their own colour beside the time.
+        if (row.words.includes("for Catherine Cole")) {
+          expect(row.stripe).toEqual({
+            colour: row.stripe.colour,
+            width: "4px",
+            isTheirs: true,
+          });
+        }
+      });
+
+      expect(
+        agenda.rows.filter((row: (typeof agenda.rows)[number]): boolean => {
+          return row.words === "⇄ Emory Evans for Catherine Cole";
+        }).length,
+      ).toBeGreaterThan(0);
+
+      await shot(page, `agenda-${theme}`);
+    });
+  }
 });
 
 test.describe("on a phone", () => {

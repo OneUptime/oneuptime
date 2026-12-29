@@ -491,6 +491,7 @@
    query): its time takes 0.875rem of its height, each line of its words
    1rem, less a pixel an overlay's dashed edge may need. */
 .oneuptime-calendar .rbc-day-slot .rbc-event {
+  display: block; /* the library's is a flex box */
   container: oneuptime-calendar-block / size;
 }
 
@@ -841,6 +842,19 @@
   border-top: none;
 }
 
+/* A day's date stands beside all its events, so it wears none of their
+   colours. */
+.oneuptime-calendar
+  .rbc-agenda-view
+  table.rbc-agenda-table
+  tbody
+  > tr
+  > td.rbc-agenda-date-cell {
+  background-color: #ffffff;
+  color: #374151; /* gray-700 */
+  border-top-color: #e5e7eb; /* gray-200 */
+}
+
 .oneuptime-calendar .rbc-agenda-empty {
   padding: 1.5rem;
   text-align: center;
@@ -958,13 +972,14 @@
 
 /* The agenda view renders events as table rows, where an absolutely positioned
    stripe has nothing to anchor to. Give that view a plain border on its
-   leading edge instead so the same event is still marked there. */
+   leading edge instead - beside its time: the date before it is the day's -
+   so the same event is still marked there. */
 .oneuptime-calendar
   .rbc-agenda-view
   table.rbc-agenda-table
   tbody
   > tr.oneuptime-calendar-event--override
-  > td:first-child {
+  > td.rbc-agenda-time-cell {
   border-inline-start: 0.25rem solid var(--oneuptime-event-accent, #6b7280);
 }
 

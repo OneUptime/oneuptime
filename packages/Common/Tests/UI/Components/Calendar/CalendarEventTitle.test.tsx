@@ -223,6 +223,41 @@ describe("the calendar draws its blocks' titles with it", () => {
   });
 
   /*
+   * Each row used to be drawn as a block of its own (display: block, among
+   * the event's styles): no cell stood under its column's heading, and a
+   * day's second event started where the first one's date did.
+   */
+  test("the agenda's rows are rows of one table: a day's date stands beside all its events", () => {
+    const rows: Array<HTMLElement> = Array.from(
+      draw({ view: DefaultCalendarView.Agenda }).querySelectorAll<HTMLElement>(
+        ".rbc-agenda-content tbody > tr",
+      ),
+    );
+
+    expect(rows).toHaveLength(2);
+
+    for (const row of rows) {
+      expect(row.style.display).toBe("");
+      // In its event's colour, as a block is.
+      expect(row.style.backgroundColor).not.toBe("");
+    }
+
+    const dates: Array<HTMLTableCellElement> = rows.flatMap(
+      (row: HTMLElement): Array<HTMLTableCellElement> => {
+        return Array.from(
+          row.querySelectorAll<HTMLTableCellElement>(".rbc-agenda-date-cell"),
+        );
+      },
+    );
+
+    expect(
+      dates.map((date: HTMLTableCellElement): number => {
+        return date.rowSpan;
+      }),
+    ).toEqual([2]);
+  });
+
+  /*
    * In a week and a day react-big-calendar's block is a button in the tab
    * order. Around a page's own button it was a stop before it, with nothing
    * to press: Tab went twice through every shift, and Enter on the first did
@@ -338,9 +373,12 @@ describe("Calendar.css: a block's lines", () => {
         "line-height",
       ),
     ).toBe(1);
-    // The block is what is measured.
+    // The block is what is measured, its lines one under another.
     expect(ruleOf(".oneuptime-calendar .rbc-day-slot .rbc-event")).toContain(
       "container: oneuptime-calendar-block / size;",
+    );
+    expect(ruleOf(".oneuptime-calendar .rbc-day-slot .rbc-event")).toContain(
+      "display: block;",
     );
   });
 
