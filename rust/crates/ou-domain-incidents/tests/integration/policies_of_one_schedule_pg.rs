@@ -25,6 +25,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const OVERRIDE: &str = "OnCallDutyPolicyUserOverride";
+const PAGED_SCHEDULE: &str = "OnCallDutyPolicyEscalationRuleSchedule";
 const SILENCE: [&str; 0] = [];
 
 /// The schedule of [`Nights`], for an override of its own.
@@ -99,6 +100,23 @@ impl Nights {
             overrides.push(self.w.create_row(OVERRIDE, row).await?);
         }
         Ok(overrides)
+    }
+
+    /// Has the only level of `policy` page the schedule too, from now on.
+    async fn is_paged_by(&self, policy: Uuid) -> TestResult<Uuid> {
+        let rule: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
+        )
+        .bind(policy)
+        .fetch_one(&self.w.pool)
+        .await?;
+        let paged = json!({
+            "projectId": PROJECT,
+            "onCallDutyPolicyId": policy,
+            "onCallDutyPolicyEscalationRuleId": rule,
+            "onCallDutyPolicyScheduleId": self.schedule,
+        });
+        self.w.create_row(PAGED_SCHEDULE, paged).await
     }
 
     fn policy(&self, name: &str) -> Uuid {
@@ -380,13 +398,13 @@ async fn an_override_of_the_schedule_is_told_for_each_policy_and_changes_no_othe
     );
 
     // Nobody books it again for a policy that pages Nights from now on.
-    let level = Level {
-        schedules: &[nights.schedule],
-        minutes: 5,
-        ..Level::default()
-    };
-    w.policy_of("Billing", &[level]).await?;
-    hand_over(w, Utc::now()).await?;
+    let billing = w.policy("Billing", &[(&[ADA], 5)]).await?;
+    let before = w.mail.sent().len();
+    nights.is_paged_by(billing).await?;
+    assert_eq!(
+        nights.told_since(before).await,
+        [told("dan", "You are now on-call for Billing")]
+    );
     assert_eq!(
         on_call_time(w).await?,
         [
@@ -500,23 +518,9 @@ async fn a_policy_that_pages_a_schedule_from_now_on_tells_only_whom_it_pages() -
     let billing = w.policy("Billing", &[(&[ADA], 5)]).await?;
     let tomorrow = Utc::now() + Duration::days(1);
     w.away_from(Some(billing), BOB, Some(DAN), tomorrow).await?;
-    let rule: Uuid = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
-    )
-    .bind(billing)
-    .fetch_one(&w.pool)
-    .await?;
 
     let before = w.mail.sent().len();
-    let paged = json!({
-        "projectId": PROJECT,
-        "onCallDutyPolicyId": billing,
-        "onCallDutyPolicyEscalationRuleId": rule,
-        "onCallDutyPolicyScheduleId": nights.schedule,
-    });
-    let row = w
-        .create_row("OnCallDutyPolicyEscalationRuleSchedule", paged)
-        .await?;
+    let row = nights.is_paged_by(billing).await?;
     // Bob never was on call for it.
     assert_eq!(
         nights.told_since(before).await,
@@ -528,8 +532,7 @@ async fn a_policy_that_pages_a_schedule_from_now_on_tells_only_whom_it_pages() -
     assert_eq!(on_call_time(w).await?, on_call);
 
     let before = w.mail.sent().len();
-    w.delete("OnCallDutyPolicyEscalationRuleSchedule", row)
-        .await?;
+    w.delete(PAGED_SCHEDULE, row).await?;
     assert_eq!(nights.told_since(before).await, NOBODY);
     assert_eq!(on_call_time(w).await?, of_the_others);
     Ok(())
