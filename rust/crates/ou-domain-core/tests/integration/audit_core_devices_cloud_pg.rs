@@ -45,8 +45,8 @@ use ou_domain_core::cloud_cost_reports::sender::{
 };
 use ou_domain_core::cloud_reads::health::{Reading, Readings, Severity};
 use ou_domain_core::cloud_reads::readings::{
-    collect as collect_readings, from_streamed, merge_collected_readings, write_from_payloads,
-    write_from_payloads_with_streamed, write_reason, Collected, Held, WriteReason,
+    collect as collect_readings, from_streamed, merge_collected_readings,
+    write_collected_with_streamed, write_from_payloads, write_reason, Collected, Held, WriteReason,
 };
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -2740,7 +2740,7 @@ async fn cloud_tags_suggestions_and_readings_stream_merge_work_on_pg() -> TestRe
         missing[0].missing
     );
 
-    // 2. cloud_reads::readings: collect (same-ts split sum + highest), from_streamed, merge_collected_readings, write_reason, write_from_payloads_with_streamed
+    // 2. cloud_reads::readings: collect (same-ts split sum + highest), from_streamed, merge_collected_readings, write_reason, write_collected_with_streamed
     let now = Utc::now();
     let t_str = now.to_rfc3339();
     let earlier_str = (now - ChronoDuration::minutes(5)).to_rfc3339();
@@ -2880,7 +2880,7 @@ async fn cloud_tags_suggestions_and_readings_stream_merge_work_on_pg() -> TestRe
         None
     );
 
-    // from_streamed + merge_collected_readings + write_from_payloads_with_streamed
+    // from_streamed + merge_collected_readings + write_collected_with_streamed
     let mut streamed = std::collections::HashMap::new();
     let res_id_key = "aws:111122223333:us-east-1:ec2_instance:i-0abc1234".to_string();
     streamed.insert(
@@ -2918,7 +2918,15 @@ async fn cloud_tags_suggestions_and_readings_stream_merge_work_on_pg() -> TestRe
     let merged = merge_collected_readings(&older_map, &converted);
     assert_eq!(merged[&res_id_key].readings["cpu_utilization"].value, 42.5);
 
-    let wr = write_from_payloads_with_streamed(&pool, project_id, cc_id, &[], streamed, now).await;
+    let wr = write_collected_with_streamed(
+        &pool,
+        project_id,
+        cc_id,
+        std::collections::HashMap::new(),
+        streamed,
+        now,
+    )
+    .await;
     assert_eq!(wr.written, 1);
     // Second call with empty payloads and no streamed updates exercises write_from_payloads too
     let _wr2 = write_from_payloads(&pool, project_id, cc_id, &[], now).await;
