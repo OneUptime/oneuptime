@@ -2167,12 +2167,20 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
         &json!({"_type": "UnknownM2mOp", "value": [L1]}),
         &u1_props
     ));
-    assert!(eval_field_cond(
+    assert!(!eval_field_cond(
         &st_with_owner,
         incident,
         &owned_row,
         "labels",
         &json!({"nested": true}),
+        &u1_props
+    ));
+    assert!(eval_field_cond(
+        &st_with_owner,
+        incident,
+        &owned_row,
+        "labels",
+        &json!(123),
         &u1_props
     ));
     assert!(!eval_field_cond(

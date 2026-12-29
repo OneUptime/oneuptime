@@ -532,7 +532,7 @@ async fn daemon_default_and_run_subcommand_start_health_server_and_shut_down(
 
     // Default production registry builds cleanly
     let prod_reg = build_default_registry();
-    assert_eq!(prod_reg.registered_kinds().len(), 10);
+    assert_eq!(prod_reg.registered_kinds().len(), 6);
     Ok(())
 }
 

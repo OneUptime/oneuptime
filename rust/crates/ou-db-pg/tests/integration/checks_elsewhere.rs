@@ -10,13 +10,17 @@ use super::sources::sources;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Where the first step is asked outside the data layer, and what asks the second there.
-const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 6] = [
+const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 7] = [
     (
         "crates/ou-analytics-api/src/telemetry_exception_api/merge_summary.rs",
         "find_one_updatable_by_id",
     ),
     (
         "crates/ou-domain-core/src/users/api_keys.rs",
+        "find_one_updatable_by_id",
+    ),
+    (
+        "crates/ou-domain-incidents/src/hooks/lifecycle/mod.rs",
         "find_one_updatable_by_id",
     ),
     (
@@ -38,13 +42,15 @@ const ASK_ABOUT_THE_RECORD_TOO: [(&str, &str); 6] = [
 ];
 
 /// Where nothing is written as OneUptime after it.
-const WRITE_NOTHING_THEMSELVES: [&str; 3] = [
+const WRITE_NOTHING_THEMSELVES: [&str; 4] = [
     // Tells what still uses a record, before it is archived or deleted.
     "crates/ou-base-api/src/router/handlers.rs",
     // Asks about reads only.
     "crates/ou-domain-platform/src/caller_guard.rs",
     // A hook of the caller's own update, which the data layer holds to the record.
     "crates/ou-model-hooks/src/resource_defaults/subscriber_notifications.rs",
+    // Checks delete permission when a workflow step asks for limit 0 and returns 0 without writing.
+    "crates/ou-workflow/src/model_store.rs",
 ];
 
 /// Whether `code` asks `RbacEngine` about an update or a delete: the check of an update, or the

@@ -193,6 +193,7 @@ const OF_ITS_OWN: &[OwnLists] = &[
         NoTable,
         &[
             "ou-app/src/data_migration_domain/pre17_access_billing/permissions_and_invites.rs TELEMETRY_METRICS_INPUT_PERMS",
+            "ou-db-pg/src/grant_ceiling.rs NOT_COVERED_BY_PROJECT_ADMIN",
             "ou-db-pg/src/grant_ceiling.rs PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE",
             "ou-db-pg/src/metadata.rs SCOPE_EXEMPT_PERMISSIONS",
             "ou-model-hooks/src/custom_role_sync/hooks.rs BUILT_IN_ROLE_PERMISSIONS",

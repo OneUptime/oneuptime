@@ -250,8 +250,11 @@ mod tests {
         assert_eq!(decrypt_stored(Some(&sealed), &settings), "value");
         let old = ou_crypto::encrypt("older", "key-zero");
         assert_eq!(decrypt_stored(Some(&old), &settings), "older");
-        // What neither key reads reads as nothing.
-        assert_eq!(decrypt_stored(Some("plain"), &settings), "");
+        // Plaintext stored before a column was encrypted is returned as-is; a ciphertext
+        // sealed with another key reads as nothing.
+        assert_eq!(decrypt_stored(Some("plain"), &settings), "plain");
+        let unreadable = ou_crypto::encrypt("other", "key-other");
+        assert_eq!(decrypt_stored(Some(&unreadable), &settings), "");
         assert_eq!(decrypt_stored(None, &settings), "");
         assert_eq!(encrypt_column("apiKey", "", 500, "key-one")?, "");
         assert_eq!(

@@ -1230,27 +1230,36 @@ mod tests {
     fn watchlist_chunking_multi_cidr_threat_feed_types_and_top_groups_bounds(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3 table")?;
-        let gen = StatementGenerator::new(log_table, "oneuptime");
+        let log_gen = StatementGenerator::new(log_table, "oneuptime");
+        let sec_table = find_ch_table("SecurityEventItemV1").ok_or("SecurityEventItemV1 table")?;
+        let sec_gen = StatementGenerator::new(sec_table, "oneuptime");
 
         // Multi-chunk exact values (> 90 KiB hex), multi-CIDR ranges, and threat-intel indicatorTypes.
         let large_values: Vec<Value> = (0..2200)
             .map(|idx| json!(format!("ioc-value-{idx:06}-padding-text")))
             .collect();
+        let watchlist = json!({
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "exactValues": large_values,
+            "ranges": ["10.0.0.0/8", "192.168.0.0/16"],
+            "threatIntelFeed": {
+                "projectId": "p1",
+                "feedId": "f1",
+                "indicatorTypes": ["ip", "domain"]
+            }
+        });
+        let mut log_query = Map::new();
+        log_query.insert("projectId".to_string(), json!("p1"));
+        log_query.insert("body".to_string(), watchlist.clone());
+        assert!(matches!(
+            log_gen.to_where_statement(&log_query, None),
+            Err(ClickHouseError::BadQuery(_))
+        ));
+
         let mut query = Map::new();
-        query.insert(
-            "body".to_string(),
-            json!({
-                "_type": BOUND_WATCHLIST_OP_TYPE,
-                "exactValues": large_values,
-                "ranges": ["10.0.0.0/8", "192.168.0.0/16"],
-                "threatIntelFeed": {
-                    "projectId": "p1",
-                    "feedId": "f1",
-                    "indicatorTypes": ["ip", "domain"]
-                }
-            }),
-        );
-        let compiled = gen.to_where_statement(&query, None)?;
+        query.insert("projectId".to_string(), json!("p1"));
+        query.insert("message".to_string(), watchlist);
+        let compiled = sec_gen.to_where_statement(&query, None)?;
         assert!(compiled.sql.contains("isIPAddressInRange("));
         assert!(compiled.sql.contains(" OR (isIPAddressInRange("));
         assert!(compiled.sql.contains("WHERE indicatorTypeLatest IN"));

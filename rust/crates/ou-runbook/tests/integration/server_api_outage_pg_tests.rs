@@ -7,7 +7,7 @@ use crate::run_access_pg_tests::{member, row, webhook_runbook, Grant};
 use crate::run_audit_tests::Acme;
 use crate::runs_at_work_tests;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
@@ -149,10 +149,22 @@ async fn while_postgresql_is_away_every_call_is_a_server_error() -> TestResult {
     let of_a_job = ["heartbeat", "result"].map(|route| format!("job/{job}/{route}"));
     let mut routes = work.to_vec();
     routes.extend(of_a_job.iter().map(String::as_str));
-    for server in [&server, &other] {
-        for (uri, project, body) in register("during") {
-            let (status, _, answer) = server.post(uri, project, &body).await?;
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {answer}");
+    for (server, knows_key) in [(&server, true), (&other, false)] {
+        for (uri, caller_project, body) in register("during") {
+            let (status, headers, answer) = server.post(uri, caller_project, &body).await?;
+            if knows_key || std::ptr::eq(caller_project, &account) {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {answer}");
+            } else {
+                // Uncached telemetry ingestion key lookups answer 503 with Retry-After during PostgreSQL outages (#21746).
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {answer}");
+                assert_eq!(
+                    headers
+                        .get(header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok()),
+                    Some("5"),
+                    "{uri}: {headers:?}"
+                );
+            }
         }
         for (uri, body) in calls(&routes) {
             let (status, _, answer) = server.post(&uri, &project, &body).await?;
