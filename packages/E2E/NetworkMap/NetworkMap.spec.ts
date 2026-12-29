@@ -3,7 +3,6 @@ import {
   Locator,
   Page,
   Request,
-  Route,
   test,
   TestInfo,
 } from "@playwright/test";
@@ -12,6 +11,27 @@ import {
   describePageLanguages,
 } from "../SuiteHelpers/LocaleChunks";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  AMBER,
+  DrawnMarker,
+  GRAY,
+  GREEN,
+  LOOKS,
+  MAP_PATH,
+  PROJECT,
+  RED,
+  drawnMarkers,
+  isPhone,
+  keepToTheFixture,
+  markerNamed,
+  markerOf,
+  openMap,
+  pageMarkers,
+  screenshot,
+  showAllSites,
+  siteId,
+  sitePath,
+} from "./Helpers";
 
 /*
  * A network drawn on the world map, in a real browser: the Network Map page
@@ -44,148 +64,17 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * Screenshots are saved for review under output/playwright/network-map-ui.
  */
 
-interface FixtureRecord {
-  lists: Array<{ select: Record<string, unknown> }>;
-  posts: Array<{ route: string; data: Record<string, unknown> }>;
-  unexpected: Array<string>;
-}
-
-declare global {
-  interface Window {
-    __networkMapFixture?: FixtureRecord | undefined;
-  }
-}
-
-// The fixture's port, as its config and server read it.
-const PORT: string = process.env["NETWORK_MAP_FIXTURE_PORT"] || "4823";
-
-const PROJECT: string = "/dashboard/10000000-0000-4000-8000-0000000022a3";
-const MAP_PATH: string = `${PROJECT}/network-sites/map`;
 const DASHBOARD_ID: string = "db000000-0000-4000-8000-0000000022a3";
 const BOARD_PATH: string = `${PROJECT}/dashboards/${DASHBOARD_ID}`;
 const PUBLIC_PATH: string = `/public-dashboard/${DASHBOARD_ID}`;
 
-const SCREENSHOTS: string = "../../output/playwright/network-map-ui";
-
 // A file of outlines as the app is built: "WorldLakesDetailGeometry-446KMNMK.js".
 const GEOMETRY_FILE: RegExp = /\/(World[A-Za-z]+)Geometry-[A-Z0-9]+\.js$/;
 
-// The palette (Components/NetworkSite/SiteHealth.ts).
-const RED: string = "#ef4444";
-const AMBER: string = "#f59e0b";
-const GREEN: string = "#10b981";
-const GRAY: string = "#9ca3af";
-
-const pageErrors: Map<Page, Array<string>> = new Map();
-
-test.beforeEach(async ({ page }: { page: Page }) => {
-  const errors: Array<string> = [];
-  pageErrors.set(page, errors);
-  page.on("pageerror", (error: Error): void => {
-    errors.push(error.message);
-  });
-
-  // Nothing may leave the fixture server.
-  await page.route("**/*", async (route: Route) => {
-    const target: URL = new URL(route.request().url());
-
-    if (target.hostname === "127.0.0.1" && target.port === PORT) {
-      await route.continue();
-      return;
-    }
-
-    errors.push(`asked ${target.host}`);
-    await route.abort();
-  });
-});
-
-test.afterEach(async ({ page }: { page: Page }) => {
-  expect(pageErrors.get(page) || [], "what went wrong in the page").toEqual([]);
-  expect(
-    await page.evaluate((): Array<string> => {
-      return window.__networkMapFixture?.unexpected || [];
-    }),
-    "what the page asked for that the fixture does not model",
-  ).toEqual([]);
-});
-
-function isPhone(testInfo: TestInfo): boolean {
-  return testInfo.project.name === "phone";
-}
-
-async function screenshot(
-  target: Page | Locator,
-  name: string,
-  testInfo: TestInfo,
-): Promise<void> {
-  await target.screenshot({
-    path: `${SCREENSHOTS}/${name}-${testInfo.project.name}.png`,
-  });
-}
-
-// The page's own map: every marker is a button named by what it says.
-function pageMarkers(page: Page): Locator {
-  return page.locator("svg [role='button'][aria-label]");
-}
+keepToTheFixture();
 
 function widgetMarkers(page: Page): Locator {
   return page.getByTestId("network-map-widget-marker");
-}
-
-interface DrawnMarker {
-  // What it says to someone who cannot see it.
-  words: string;
-  color: string;
-}
-
-/*
- * Every marker drawn: its words, and the color of its body, the last shape
- * of it that is filled with a health's color.
- */
-async function drawnMarkers(markers: Locator): Promise<Array<DrawnMarker>> {
-  await expect(markers.first()).toBeVisible();
-
-  return await markers.evaluateAll(
-    (elements: Array<Element>): Array<DrawnMarker> => {
-      return elements.map((element: Element): DrawnMarker => {
-        const fills: Array<string> = Array.from(
-          element.querySelectorAll("circle, rect"),
-        )
-          .map((shape: Element): string => {
-            return shape.getAttribute("fill") || "";
-          })
-          .filter((fill: string): boolean => {
-            return fill.startsWith("#");
-          });
-
-        return {
-          words: element.getAttribute("aria-label") || "",
-          color: fills[fills.length - 1] || "",
-        };
-      });
-    },
-  );
-}
-
-async function markerNamed(
-  markers: Locator,
-  name: string,
-): Promise<DrawnMarker> {
-  const found: DrawnMarker | undefined = (await drawnMarkers(markers)).find(
-    (marker: DrawnMarker): boolean => {
-      return marker.words.includes(name);
-    },
-  );
-
-  expect(found, `a marker that names ${name}`).toBeDefined();
-  return found!;
-}
-
-// The marker that names a site, alone or among others.
-function markerOf(markers: Locator, name: string): Locator {
-  return markers.and(
-    markers.page().locator(`[aria-label*=${JSON.stringify(name)}]`),
-  );
 }
 
 /*
@@ -223,30 +112,9 @@ async function cutMarkers(markers: Locator): Promise<Array<string>> {
   );
 }
 
-async function openMap(page: Page, query: string = ""): Promise<void> {
-  await page.goto(`${MAP_PATH}${query}`);
-  await expect(page.getByTestId("site-health-legend")).toBeVisible();
-}
-
 async function openBoard(page: Page, query: string = ""): Promise<void> {
   await page.goto(`${BOARD_PATH}${query}`);
   await expect(widgetMarkers(page).first()).toBeVisible();
-}
-
-// Every site by itself, which is how the widget draws them too.
-async function showAllSites(page: Page): Promise<void> {
-  await page.getByTestId("site-geo-map-mode-all").click();
-  await expect
-    .poll(async (): Promise<number> => {
-      return await page.evaluate((): number => {
-        return (window.__networkMapFixture?.posts || []).filter(
-          (post: { route: string; data: Record<string, unknown> }): boolean => {
-            return post.route === "map" && post.data["mode"] === "all";
-          },
-        ).length;
-      });
-    })
-    .toBeGreaterThan(0);
 }
 
 test.describe("a store that has never been polled", () => {
@@ -481,7 +349,8 @@ async function sitesIn(card: Locator): Promise<Array<Array<string>>> {
     .getByRole("listitem")
     .evaluateAll((rows: Array<Element>): Array<Array<string>> => {
       return rows.map((row: Element): Array<string> => {
-        return Array.from(row.querySelectorAll("span:not([aria-hidden])"))
+        // A site's name is in a <bdi>: it reads in its own direction.
+        return Array.from(row.querySelectorAll("span:not([aria-hidden]), bdi"))
           .filter((word: Element): boolean => {
             return word.childElementCount === 0;
           })
@@ -508,16 +377,6 @@ const CHICAGO_ROWS_ON_A_PHONE: Array<Array<string>> = [
 
 function chicagoRows(testInfo: TestInfo): Array<Array<string>> {
   return isPhone(testInfo) ? CHICAGO_ROWS_ON_A_PHONE : CHICAGO_ROWS;
-}
-
-// Sites.js numbers its sites.
-function siteId(number: number): string {
-  return `5e000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-}
-
-// Where a site opens inside OneUptime.
-function sitePath(number: number): string {
-  return `${PROJECT}/network-sites/view/${siteId(number)}`;
 }
 
 // The files of the map's outlines a page asked for, by what they hold.
@@ -772,14 +631,6 @@ test("a widget's Live Preview says the same and never leaves the page", async ({
   await expect(preview).toBeVisible();
   await expect(page).toHaveURL(address);
 });
-
-// ?theme= and ?lang= of the fixture, and the names the screenshots get.
-const LOOKS: Array<{ name: string; query: string; language: string }> = [
-  { name: "light", query: "", language: "en" },
-  { name: "dark", query: "&theme=dark", language: "en" },
-  { name: "german", query: "&lang=de", language: "de" },
-  { name: "persian", query: "&lang=fa", language: "fa" },
-];
 
 for (const look of LOOKS) {
   test(`drawn in ${look.name}: neither runs past the window`, async ({
