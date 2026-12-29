@@ -182,6 +182,8 @@ const SUBSCRIBED_RESOURCES: &str = "statusPageResources";
 const SUBSCRIBED_RESOURCES_TITLE: &str = "Subscribed to Resources";
 /// The list a subscription names its event types in.
 const SUBSCRIBED_EVENT_TYPES: &str = "statusPageEventTypes";
+/// Whether a subscriber gets the page's reports.
+const SUBSCRIBED_TO_REPORTS: &str = "isSubscribedToReports";
 
 /// What a subscription is refused with that names `refused`, as they were written: what is no
 /// resource of its status page, and for a visitor what the page does not show them
@@ -679,6 +681,22 @@ impl ModelHooks for StatusPageSubscriberHooks {
             );
         }
 
+        // Whoever adds a subscriber may say whether they get the page's reports. Left out, it is
+        // what the page gives its new subscribers.
+        if create_by
+            .data
+            .get(SUBSCRIBED_TO_REPORTS)
+            .is_none_or(Value::is_null)
+        {
+            let given = status_page
+                .get("sendReportsToNewSubscribers")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            create_by
+                .data
+                .insert(SUBSCRIBED_TO_REPORTS.to_string(), Value::Bool(given));
+        }
+
         // The secrets in the links of its emails, made here whatever the create carries: one
         // somebody chose is one somebody else could know.
         for token in ["unsubscribeToken", "subscriptionConfirmationToken"] {
@@ -966,6 +984,7 @@ async fn load_page_of_new_subscriber(
         "isArchived",
         "limitSubscribersToPrivateUsers",
         "allowedSubscriberEmailDomains",
+        "sendReportsToNewSubscribers",
     ];
     let status_page = status_page_with(ctx, status_page_id, &columns)
         .await?
