@@ -13,6 +13,7 @@ import {
   getUserOverrideOverlapAnswer,
   getUserOverrideOverlapCandidate,
   getUserOverrideOverlapKey,
+  UserOverrideDialogTarget,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/UserOverrides/UserOverrideOverlapCheck";
 import OnCallDutyPolicyUserOverride from "../../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -488,7 +489,10 @@ describe("what the dialog asks the overlap check", () => {
     expect(
       getUserOverrideOverlapCandidate({
         values: picked({}),
-        target: { onCallDutyPolicyId: POLICY },
+        target: {
+          onCallDutyPolicyId: POLICY,
+          onCallDutyPolicyScheduleId: null,
+        },
       }),
     ).toEqual({
       id: null,
@@ -505,7 +509,10 @@ describe("what the dialog asks the overlap check", () => {
     expect(
       getUserOverrideOverlapCandidate({
         values: picked({}),
-        target: { onCallDutyPolicyScheduleId: SCHEDULE },
+        target: {
+          onCallDutyPolicyId: null,
+          onCallDutyPolicyScheduleId: SCHEDULE,
+        },
       }),
     ).toMatchObject({
       onCallDutyPolicyId: null,
@@ -517,7 +524,7 @@ describe("what the dialog asks the overlap check", () => {
     expect(
       getUserOverrideOverlapCandidate({
         values: picked({ cover: null }),
-        target: { onCallDutyPolicyId: null },
+        target: { onCallDutyPolicyId: null, onCallDutyPolicyScheduleId: null },
       }),
     ).toMatchObject({ onCallDutyPolicyId: null, routeAlertsToUserId: null });
   });
@@ -533,18 +540,22 @@ describe("what the dialog asks the overlap check", () => {
       expect(
         getUserOverrideOverlapCandidate({
           values: values,
-          target: { onCallDutyPolicyId: POLICY },
+          target: {
+            onCallDutyPolicyId: POLICY,
+            onCallDutyPolicyScheduleId: null,
+          },
         }),
       ).toBeNull();
     }
   });
 
   test("an edit that moves neither time asks nothing, as the server asks nothing of it", () => {
-    const target: {
-      id: string;
-      onCallDutyPolicyId: string;
-      saved: UserOverrideSavedTimes;
-    } = { id: EDITED, onCallDutyPolicyId: POLICY, saved: RUNNING };
+    const target: UserOverrideDialogTarget = {
+      id: EDITED,
+      onCallDutyPolicyId: POLICY,
+      onCallDutyPolicyScheduleId: null,
+      saved: RUNNING,
+    };
 
     expect(
       getUserOverrideOverlapCandidate({
@@ -578,7 +589,10 @@ describe("what the dialog asks the overlap check", () => {
       return getUserOverrideOverlapKey(
         getUserOverrideOverlapCandidate({
           values: values,
-          target: { onCallDutyPolicyId: policy },
+          target: {
+            onCallDutyPolicyId: policy,
+            onCallDutyPolicyScheduleId: null,
+          },
         })!,
       );
     };
@@ -604,7 +618,7 @@ describe("what the dialog asks the overlap check", () => {
   test("its answer: the same scope's that keep it from being saved, and the other scope's the rule allows", () => {
     const candidate: UserOverrideTimes = getUserOverrideOverlapCandidate({
       values: picked({}),
-      target: { onCallDutyPolicyId: POLICY },
+      target: { onCallDutyPolicyId: POLICY, onCallDutyPolicyScheduleId: null },
     })!;
 
     const read: (
