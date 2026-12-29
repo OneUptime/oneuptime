@@ -1774,7 +1774,13 @@ No início rápido independente, coloque a mesma linha no arquivo `.env` ao lado
 
 Cada requisição é um POST da versão do OneUptime que o servidor roda, e nada mais. O topo de **Integridade do OneUptime** no Admin Dashboard mostra quando a última foi enviada e o que a URL respondeu. Com `SELF_HEARTBEAT_URL` vazio, o OneUptime não envia nenhuma.
 
-As requisições não levam nenhum cabeçalho secreto, então crie o monitor num projeto que não [exija um segredo em toda requisição](/docs/monitor/incoming-request-monitor#exigir-um-segredo-em-toda-requisição): um projeto que exige responde a elas com `401`.
+Se o projeto do monitor [exige um segredo em toda requisição](/docs/monitor/incoming-request-monitor#exigir-um-segredo-em-toda-requisição), ou se outro serviço pede um token bearer, defina também esse segredo:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Cada requisição então o leva, como `Authorization: Bearer`, e nenhum outro endereço o recebe. Sem segredo, ou com um errado, um projeto assim responde `401`, e **Integridade do OneUptime** avisa.
 
 ### Verificar o endereço dele
 

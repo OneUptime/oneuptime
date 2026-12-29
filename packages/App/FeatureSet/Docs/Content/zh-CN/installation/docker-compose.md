@@ -1774,7 +1774,13 @@ npm run --silent doctor -- --quiet
 
 每个请求都是一个 POST，内容只有服务器运行的 OneUptime 版本，别无其他。Admin Dashboard 中 **OneUptime 健康状况** 的顶部会显示上一个请求的发送时间以及该 URL 的响应。`SELF_HEARTBEAT_URL` 为空时，OneUptime 不发送任何请求。
 
-这些请求不携带密钥标头，因此请在没有[要求每个请求都携带密钥](/docs/monitor/incoming-request-monitor#要求每个请求都携带密钥)的项目中创建该监视器：要求密钥的项目会以 `401` 响应它们。
+如果该监视器的项目[要求每个请求都携带密钥](/docs/monitor/incoming-request-monitor#要求每个请求都携带密钥)，或者其他服务要求 Bearer 令牌，请同时设置该密钥：
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+此后每个请求都会以 `Authorization: Bearer` 携带它，并且不会发送到其他地址。没有密钥或密钥错误时，这样的项目会响应 `401`，**OneUptime 健康状况** 会指出这一点。
 
 ### 检查它的地址
 
