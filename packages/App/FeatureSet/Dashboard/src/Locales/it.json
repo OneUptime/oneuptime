@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "Manutenzione in corso",
   "Open an incident to see who is responding and to post updates.": "Apri un incidente per vedere chi sta intervenendo e pubblicare aggiornamenti.",
   "Something needs attention": "Qualcosa richiede attenzione",
-  "Your users are affected": "C'è un impatto sui tuoi utenti"
+  "Your users are affected": "C'è un impatto sui tuoi utenti",
+  "Owned by {{owners}}": "Appartiene a {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "Ne sei proprietario tu o uno dei tuoi team, vi ricopri un ruolo oppure sei di reperibilità per questo.",
+  "Yours": "Per te"
 }

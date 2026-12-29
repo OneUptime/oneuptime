@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "أعمال الصيانة جارية",
   "Open an incident to see who is responding and to post updates.": "افتح حادثة لترى من يستجيب ولنشر التحديثات.",
   "Something needs attention": "هناك ما يحتاج إلى الانتباه",
-  "Your users are affected": "مستخدموك متأثرون"
+  "Your users are affected": "مستخدموك متأثرون",
+  "Owned by {{owners}}": "المالك: {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "تملكها أنت أو أحد فرقك، أو لديك دور فيها، أو أنت مناوب لها.",
+  "Yours": "لك"
 }

@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "メンテナンスを実施中です",
   "Open an incident to see who is responding and to post updates.": "インシデントを開くと、誰が対応しているかを確認したり、更新を投稿したりできます。",
   "Something needs attention": "対応が必要なものがあります",
-  "Your users are affected": "ユーザーに影響が出ています"
+  "Your users are affected": "ユーザーに影響が出ています",
+  "Owned by {{owners}}": "所有者: {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "あなたかあなたのチームが所有しているか、あなたがロールを担っているか、オンコールの当番になっています。",
+  "Yours": "自分の担当"
 }

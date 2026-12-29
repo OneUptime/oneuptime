@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "Underhåll pågår",
   "Open an incident to see who is responding and to post updates.": "Öppna en incident för att se vem som hanterar den och publicera uppdateringar.",
   "Something needs attention": "Något kräver uppmärksamhet",
-  "Your users are affected": "Dina användare påverkas"
+  "Your users are affected": "Dina användare påverkas",
+  "Owned by {{owners}}": "Ägs av {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "Du eller ett av dina team äger det, du har en roll i det, eller du har jour för det.",
+  "Yours": "För dig"
 }

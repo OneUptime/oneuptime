@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "유지 관리가 진행 중입니다",
   "Open an incident to see who is responding and to post updates.": "인시던트를 열어 누가 대응하고 있는지 확인하고 업데이트를 게시하세요.",
   "Something needs attention": "확인이 필요한 항목이 있습니다",
-  "Your users are affected": "사용자가 영향을 받고 있습니다"
+  "Your users are affected": "사용자가 영향을 받고 있습니다",
+  "Owned by {{owners}}": "소유자: {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "귀하 또는 귀하의 팀이 소유하고 있거나, 역할을 맡고 있거나, 이 건의 온콜 담당입니다.",
+  "Yours": "내 담당"
 }

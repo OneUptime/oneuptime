@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "Maintenance is in progress",
   "Open an incident to see who is responding and to post updates.": "Open an incident to see who is responding and to post updates.",
   "Something needs attention": "Something needs attention",
-  "Your users are affected": "Your users are affected"
+  "Your users are affected": "Your users are affected",
+  "Owned by {{owners}}": "Owned by {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "You or one of your teams owns it, you hold a role on it, or you are on call for it.",
+  "Yours": "Yours"
 }

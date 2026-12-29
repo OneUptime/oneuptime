@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "रखरखाव चल रहा है",
   "Open an incident to see who is responding and to post updates.": "कौन प्रतिक्रिया दे रहा है यह देखने और अपडेट पोस्ट करने के लिए किसी घटना को खोलें।",
   "Something needs attention": "किसी चीज़ पर ध्यान देने की ज़रूरत है",
-  "Your users are affected": "आपके उपयोगकर्ता प्रभावित हैं"
+  "Your users are affected": "आपके उपयोगकर्ता प्रभावित हैं",
+  "Owned by {{owners}}": "मालिक: {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "आप या आपकी कोई टीम इसकी मालिक है, इसमें आपकी कोई भूमिका है, या आप इसके लिए ऑन-कॉल हैं।",
+  "Yours": "आपके लिए"
 }

@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "Vedlikehold pågår",
   "Open an incident to see who is responding and to post updates.": "Åpne en hendelse for å se hvem som håndterer den og for å publisere oppdateringer.",
   "Something needs attention": "Noe krever oppmerksomhet",
-  "Your users are affected": "Brukerne dine er berørt"
+  "Your users are affected": "Brukerne dine er berørt",
+  "Owned by {{owners}}": "Eies av {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "Du eller et av teamene dine eier det, du har en rolle i det, eller du har vakt for det.",
+  "Yours": "Til deg"
 }

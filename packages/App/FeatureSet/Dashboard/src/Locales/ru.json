@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "Идёт обслуживание",
   "Open an incident to see who is responding and to post updates.": "Откройте инцидент, чтобы увидеть, кто им занимается, и публиковать обновления.",
   "Something needs attention": "Что-то требует внимания",
-  "Your users are affected": "Ваши пользователи затронуты"
+  "Your users are affected": "Ваши пользователи затронуты",
+  "Owned by {{owners}}": "Принадлежит: {{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "Владелец — вы или одна из ваших команд, у вас здесь есть роль, или вы сейчас по этому дежурите.",
+  "Yours": "Ваше"
 }

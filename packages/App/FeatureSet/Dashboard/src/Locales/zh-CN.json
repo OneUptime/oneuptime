@@ -70584,5 +70584,8 @@
   "Maintenance is in progress": "维护正在进行中",
   "Open an incident to see who is responding and to post updates.": "打开事件即可查看谁在处理，并发布最新进展。",
   "Something needs attention": "有问题需要关注",
-  "Your users are affected": "您的用户正受到影响"
+  "Your users are affected": "您的用户正受到影响",
+  "Owned by {{owners}}": "所有者：{{owners}}",
+  "You or one of your teams owns it, you hold a role on it, or you are on call for it.": "您或您的某个团队是所有者，您在其中担任角色，或者您正在为其值班。",
+  "Yours": "我的"
 }
