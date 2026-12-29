@@ -33,6 +33,17 @@ flowchart TB
 
 सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, निजी पृष्ठ वाले रास्ते से ही गुज़रती है और उसे `401` मिलता है। अगर कोई सार्वजनिक पृष्ठ `401` लौटाता है, तो ID जांचें।
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## शुरू करने से पहले
 
 - **स्थिति पृष्ठ की ID।** डैशबोर्ड में पृष्ठ खोलें (**स्थिति पृष्ठ → सभी स्थिति पृष्ठ**, फिर वह पृष्ठ)। उसके **अवलोकन** पर **स्थिति पृष्ठ विवरण** कार्ड **स्थिति पृष्ठ ID** दिखाता है।
@@ -409,8 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | रिक्वेस्ट कुछ ऐसा मांगती है जो पृष्ठ नहीं दिखाता, जैसे कोई बंद सूची, या अपटाइम की सीमा 90 दिन से लंबी है या शुरू होने से पहले खत्म होती है। |
 | `401` | पृष्ठ निजी है, और रिक्वेस्ट के पास उसके लिए न कोई साइन-इन सेशन है न पासवर्ड। सही फ़ॉर्मैट वाली कोई ID जो किसी स्थिति पृष्ठ की नहीं है, उसे भी `401` मिलता है। |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | पृष्ठ की IP अनुमति सूची में कॉलर का पता नहीं है। |
 | `404` | ID सही फ़ॉर्मैट की नहीं है, कोई सत्यापित कस्टम डोमेन मेल नहीं खाता, या पृष्ठ आर्काइव है। जिस एपिसोड की कोई घटना पृष्ठ पर नहीं है, उसे भी `404` मिलता है। |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## स्थिति पृष्ठ पढ़ने के दूसरे तरीके
 

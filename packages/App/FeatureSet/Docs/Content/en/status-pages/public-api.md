@@ -23,15 +23,26 @@ flowchart TB
     A -->|"Yes"| E404
     IP -->|"Yes"| P{"Page is<br/>public?"}
     IP -->|"No"| E403["403: IP address<br/>blocked"]
-    P -->|"No"| S{"Signed in, or<br/>unlocked with<br/>the password?"}
+    P -->|"No"| S{"Signed in, password,<br/>or API key?"}
     P -->|"Yes"| OK["200 with JSON"]
     S -->|"Yes"| OK
     S -->|"No"| E401["401: not<br/>authenticated"]
 ```
 
-A private page answers only a browser that has signed in to it, or unlocked it with its password: the API reads the same session the page does. For a script, use a public page. See [Restricting who can see the page](/docs/status-pages/index#restricting-who-can-see-the-page).
+A private page answers a browser that has signed in to it or unlocked it with its password, or a server-side request carrying a project API key in the `ApiKey` header. See [Restricting who can see the page](/docs/status-pages/index#restricting-who-can-see-the-page).
 
 An ID that is well formed but belongs to no status page goes down the same path as a private page, and is answered `401`. If a public page answers `401`, check the ID.
+
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
 
 ## Before you begin
 
@@ -407,10 +418,12 @@ An error answers with a status code and a JSON body that says why:
 
 | Status | When |
 | ------ | ---- |
-| `400` | The request asks for something the page does not show, such as a list that is switched off, or the uptime range is longer than 90 days or ends before it starts. |
-| `401` | The page is private, and the request has no signed-in session or password for it. A well-formed ID that no status page has is answered `401` too. |
+| `400` | The request asks for something the page does not show, such as a list that is switched off, the uptime range is longer than 90 days or ends before it starts, or the `ApiKey` header is invalid, expired, or disabled. |
+| `401` | The page is private, and the request has no signed-in session, password, or `ApiKey` header for it. A well-formed ID that no status page has is answered `401` too. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | The page's IP allowlist does not include the caller's address. |
-| `404` | The ID is not well formed, no verified custom domain matches, or the page is archived. An episode none of whose incidents is on the page answers `404` too. |
+| `404` | The ID is not well formed, no verified custom domain matches, the page is archived, or the `ApiKey` header belongs to a different project. An episode none of whose incidents is on the page answers `404` too. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Other ways to read a status page
 

@@ -33,6 +33,17 @@ flowchart TB
 
 形式は正しいものの、どのステータスページにも該当しない ID は、非公開ページと同じ経路をたどり、`401` が返されます。公開ページが `401` を返す場合は ID を確認してください。
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## 始める前に
 
 - **ステータスページの ID。** ダッシュボードでページを開きます (**ステータスページ → すべてのステータスページ** からそのページへ)。その **概要** の **ステータスページの詳細** カードに **ステータスページ ID** が表示されます。
@@ -409,8 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | オフにした一覧など、ページが表示しないものを求めた場合、または稼働率の期間が 90 日を超えるか、開始より前に終わる場合。 |
 | `401` | ページが非公開で、リクエストにサインイン済みのセッションもパスワードもない場合。形式は正しいもののどのステータスページにも該当しない ID にも `401` が返されます。 |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | ページの IP 許可リストに呼び出し元のアドレスが含まれていない場合。 |
 | `404` | ID の形式が正しくない、一致する検証済みのカスタムドメインがない、またはページがアーカイブ済みの場合。どのインシデントもページにないエピソードにも `404` が返されます。 |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## ステータスページを読むほかの方法
 

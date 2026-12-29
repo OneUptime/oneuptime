@@ -33,6 +33,17 @@ Une page privée ne répond qu'à un navigateur qui s'y est connecté, ou qui l'
 
 Un ID bien formé qui n'appartient à aucune page de statut suit le même chemin qu'une page privée, et reçoit la réponse `401`. Si une page publique répond `401`, vérifiez l'ID.
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## Avant de commencer
 
 - **L'ID de la page de statut.** Ouvrez la page dans le tableau de bord (**Pages de statut → Toutes les pages de statut**, puis la page). La carte **Détails de la page de statut** de sa **Vue d'ensemble** affiche l'**ID de la page de statut**.
@@ -409,8 +420,10 @@ Une erreur répond avec un code de statut et un corps JSON qui en donne la raiso
 | ------ | ---- |
 | `400` | La requête demande quelque chose que la page ne montre pas, comme une liste désactivée, ou la période de disponibilité dépasse 90 jours ou se termine avant de commencer. |
 | `401` | La page est privée, et la requête n'a ni session connectée ni mot de passe pour elle. Un ID bien formé qui n'appartient à aucune page de statut reçoit aussi `401`. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | La liste d'IP autorisées de la page ne contient pas l'adresse de l'appelant. |
 | `404` | L'ID est mal formé, aucun domaine personnalisé vérifié ne correspond, ou la page est archivée. Un épisode dont aucun incident n'est sur la page reçoit aussi `404`. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Autres façons de lire une page de statut
 

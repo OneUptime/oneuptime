@@ -13,7 +13,7 @@ use crate::state::{
     TeamUnsubscribeNotice,
 };
 use crate::status_pages_forms::{
-    is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
+    is_uuid, resolve_visitor_readable_status_page, signed_in_status_page_reader,
 };
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -71,7 +71,7 @@ pub(crate) async fn subscribe(
     Json(raw_body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let body = unwrap_data_envelope(&raw_body);
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let page = resolve_visitor_readable_status_page(&state, &headers, &status_page_id).await?;
     let policy = state
         .store
         .get_status_page_subscriber_policy(&page.id)
@@ -724,7 +724,7 @@ pub(crate) async fn manage_subscription(
     Json(raw_body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let body = unwrap_data_envelope(&raw_body);
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    let page = resolve_visitor_readable_status_page(&state, &headers, &status_page_id).await?;
 
     let policy = state
         .store

@@ -350,6 +350,27 @@ impl TwinStore {
             .execute(pool)
             .await?;
         }
+        for label in &page.label_ids {
+            let label_id = uuid(label)?;
+            sqlx::query(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, '#000000', now(), now())
+                   ON CONFLICT ("_id") DO NOTHING"#,
+            )
+            .bind(label_id)
+            .bind(project)
+            .bind(format!("Label {label_id}"))
+            .bind(slug_of(&label_id.to_string(), "label"))
+            .execute(pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#,
+            )
+            .bind(id)
+            .bind(label_id)
+            .execute(pool)
+            .await?;
+        }
         Ok(())
     }
 

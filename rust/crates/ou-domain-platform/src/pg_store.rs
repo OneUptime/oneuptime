@@ -302,7 +302,10 @@ const STATUS_PAGE_COLUMNS: &str = r#"
     ARRAY(SELECT form."_id"::text FROM "StatusPageForm" spf
           JOIN "Form" form ON form."_id" = spf."formId"
           WHERE spf."statusPageId" = sp."_id"
-          ORDER BY form."createdAt" ASC, form."_id" ASC) AS "formIds"
+          ORDER BY form."createdAt" ASC, form."_id" ASC) AS "formIds",
+    ARRAY(SELECT spl."labelId"::text FROM "StatusPageLabel" spl
+          WHERE spl."statusPageId" = sp."_id"
+          ORDER BY spl."labelId" ASC) AS "labelIds"
 "#;
 
 const DOMAIN_COLUMNS: &str = r#""fullDomain", "cnameVerificationToken", "isCnameVerified",
@@ -491,6 +494,7 @@ impl PgPlatformStore {
             show_scheduled_maintenance_events: row
                 .try_get("showScheduledMaintenanceEventsOnStatusPage")?,
             embedded_form_ids: row.try_get("formIds")?,
+            label_ids: row.try_get("labelIds")?,
             assets: BTreeMap::new(),
             asset_file_types: BTreeMap::new(),
         }))

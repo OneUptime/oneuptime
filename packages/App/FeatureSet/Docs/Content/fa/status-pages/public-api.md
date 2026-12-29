@@ -33,6 +33,17 @@ flowchart TB
 
 شناسه‌ای که خوش‌ساخت است ولی به هیچ صفحهٔ وضعیتی تعلق ندارد، همان مسیر صفحهٔ خصوصی را می‌پیماید و پاسخ `401` می‌گیرد. اگر یک صفحهٔ عمومی `401` برگرداند، شناسه را بررسی کنید.
 
+### Reading a private status page with an API key
+
+Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+
+```bash
+curl -H "ApiKey: $ONEUPTIME_API_KEY" \
+  https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
+```
+
+Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+
 ## پیش از شروع
 
 - **شناسهٔ صفحهٔ وضعیت.** صفحه را در داشبورد باز کنید (**صفحات وضعیت ← همه صفحات وضعیت**، سپس همان صفحه). کارت **جزئیات صفحه وضعیت** در **نمای کلی** آن، **شناسه صفحه وضعیت** را نشان می‌دهد.
@@ -409,8 +420,10 @@ for incident in incidents:
 | ------ | ---- |
 | `400` | درخواست چیزی را می‌خواهد که صفحه نشان نمی‌دهد، مانند فهرستی که خاموش است، یا بازهٔ زمان کارکرد بیش از ۹۰ روز است یا پیش از آغازش پایان می‌یابد. |
 | `401` | صفحه خصوصی است و درخواست نه نشست واردشده‌ای برای آن دارد و نه گذرواژه‌اش را. شناسهٔ خوش‌ساختی که به هیچ صفحهٔ وضعیتی تعلق ندارد هم پاسخ `401` می‌گیرد. |
+| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | فهرست مجاز IP صفحه نشانی فراخواننده را دربر ندارد. |
 | `404` | شناسه خوش‌ساخت نیست، هیچ دامنهٔ سفارشی تأییدشده‌ای جور نیست، یا صفحه بایگانی شده است. اپیزودی که هیچ‌یک از حادثه‌هایش در صفحه نیست هم پاسخ `404` می‌گیرد. |
+| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## راه‌های دیگر خواندن یک صفحهٔ وضعیت
 
