@@ -47,13 +47,13 @@
     <tr>
       <td class="st-Spacer st-Spacer--gutter" width="40" style="border:0;margin:0;padding:0;font-size:1px;line-height:1px;mso-line-height-rule:exactly;"><div class="st-Spacer st-Spacer--filler"></div></td>
       <td style="border:0;margin:0;padding:0;">
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+        <table role="presentation" class="st-ReportCard" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
           <tbody>
             <tr>
               <td align="center" style="padding:28px 24px 26px 24px;">
                 <p class="st-Stat-label" style="Margin:0 0 6px 0;font-size:11px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{t "Average Uptime"}}</p>
-                <p style="Margin:0;font-size:44px;line-height:52px;letter-spacing:-1.2px;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.averageUptimePercent}}</p>
-                <p style="Margin:10px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.reportStartDate}} &ndash; {{report.reportEndDate}} ({{#if @root.isEmailRightToLeft}}<span dir="ltr">{{report.reportTimezone}}</span>{{else}}{{report.reportTimezone}}{{/if}})</p>
+                <p class="st-ReportFigure" style="Margin:0;font-size:44px;line-height:52px;letter-spacing:-1.2px;font-weight:700;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.averageUptimePercent}}</p>
+                <p class="st-ReportNote" style="Margin:10px 0 0 0;font-size:13px;line-height:18px;color:#64748b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Ubuntu,sans-serif;">{{report.reportStartDate}} &ndash; {{report.reportEndDate}} ({{#if @root.isEmailRightToLeft}}<span dir="ltr">{{report.reportTimezone}}</span>{{else}}{{report.reportTimezone}}{{/if}})</p>
               </td>
             </tr>
           </tbody>
@@ -85,7 +85,7 @@
     <tr>
       <td class="st-Spacer st-Spacer--gutter" width="40" style="border:0;margin:0;padding:0;font-size:1px;line-height:1px;mso-line-height-rule:exactly;"><div class="st-Spacer st-Spacer--filler"></div></td>
       <td style="border:0;margin:0;padding:0;">
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+        <table role="presentation" class="st-ReportCard" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="width:100%;table-layout:fixed;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
           <tbody>
             <tr>
               <td width="33%" align="center" valign="top" class="st-Stat" style="padding:18px 8px;{{#unless @root.isEmailRightToLeft}}border-right:1px solid #e2e8f0;{{/unless}}">
@@ -143,9 +143,9 @@
           <tbody>
             {{#each report.rows}}
             {{#if this.isGroup}}
-            <tr bgcolor="#f1f5f9" style="background-color:#f1f5f9;">
+            <tr class="st-ReportGroup" bgcolor="#f1f5f9" style="background-color:#f1f5f9;">
               <td align="{{emailStart}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:700;">
-                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}<span style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:0.4px;"> &middot; {{tp "{{count}} resource" "{{count}} resources" this.totalResources}}</span></div>
+                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}<span class="st-ReportNote" style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:0.4px;"> &middot; {{tp "{{count}} resource" "{{count}} resources" this.totalResources}}</span></div>
               </td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:700;text-align:{{emailEnd}};">{{this.uptimePercentAsString}}</td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:600;text-align:{{emailEnd}};">{{this.downtimeInHoursAndMinutes}}</td>
@@ -154,7 +154,7 @@
             {{else}}
             <tr bgcolor="#ffffff" style="background-color:#ffffff;">
               <td align="{{emailStart}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#475569;font-weight:500;">
-                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}{{#if this.notMonitoredText}}<div style="margin:2px 0 0 0;font-size:12px;line-height:18px;color:#64748b;font-weight:500;">{{this.notMonitoredText}}</div>{{/if}}</div>
+                <div class="st-ReportName st-ReportIndent" style="margin-{{emailStart}}:{{this.indentInPixels}}px;">{{#if @root.isEmailRightToLeft}}<span{{{emailValueDirAttribute this.name}}}>{{this.name}}</span>{{else}}{{this.name}}{{/if}}{{#if this.notMonitoredText}}<div class="st-ReportNote" style="margin:2px 0 0 0;font-size:12px;line-height:18px;color:#64748b;font-weight:500;">{{this.notMonitoredText}}</div>{{/if}}</div>
               </td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#0f172a;font-weight:600;text-align:{{emailEnd}};">{{this.uptimePercentAsString}}</td>
               <td align="{{emailEnd}}" style="padding:14px 10px;border-top:1px solid #e2e8f0;font-size:14px;line-height:22px;color:#475569;text-align:{{emailEnd}};">{{this.downtimeInHoursAndMinutes}}</td>
