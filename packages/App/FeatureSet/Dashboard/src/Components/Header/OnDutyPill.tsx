@@ -34,8 +34,8 @@ export interface ComponentProps {
  * see the rest of the time. It opens My On-Call Policies, which says for
  * what.
  *
- * On a phone, where the project's name needs the room, it is its icon alone,
- * and a screen reader hears the words.
+ * On a phone and a tablet, where the project's name needs the room, it is
+ * its icon alone, and a screen reader hears the words.
  */
 const OnDutyPill: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -58,10 +58,10 @@ const OnDutyPill: FunctionComponent<ComponentProps> = (
             RouteMap[PageMap.MY_ON_CALL_POLICIES] as Route,
           )}
           dataTestId="on-duty-pill"
-          className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-700 transition-colors duration-150 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 max-md:w-9 max-md:px-0"
+          className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-700 transition-colors duration-150 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 max-lg:w-9 max-lg:px-0"
         >
           <Icon icon={IconProp.Call} className="h-4 w-4 flex-none" />
-          <span className="max-md:sr-only">
+          <span className="max-lg:sr-only">
             {translator.translateText(ON_DUTY)}
           </span>
         </AppLink>
