@@ -10,12 +10,9 @@ import "@testing-library/jest-dom";
 import {
   act,
   cleanup,
-  fireEvent,
   render,
   RenderResult,
   screen,
-  waitFor,
-  within,
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -25,8 +22,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * header, which posts a "state changed" item to this feed. The feed used to
  * load once at mount, so that item only appeared after pressing Refresh. The
  * page now bumps refreshToken after every state change; these tests pin that
- * signal, the request the feed makes, the icon for every event type and that
- * the feed's notes are written in the event's Notes page composer.
+ * signal, the request the feed makes and the icon for every event type.
  */
 
 const getListMock: MockFunction = getJestMockFunction();
@@ -51,10 +47,6 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getList: (...args: Array<any>) => {
         return getListMock(...args);
       },
-      // The tenant header the composer's own asks send (#9735).
-      getCommonHeaders: (): Record<string, string> => {
-        return {};
-      },
     },
   };
 });
@@ -76,21 +68,6 @@ jest.mock("../../../UI/Components/Feed/Feed", () => {
           );
         }),
       );
-    },
-  };
-});
-
-// Someone who may write notes, so the feed offers them.
-jest.mock("../../../UI/Utils/User", () => {
-  return {
-    __esModule: true,
-    default: {
-      isMasterAdmin: (): boolean => {
-        return true;
-      },
-      getUserId: (): null => {
-        return null;
-      },
     },
   };
 });
@@ -119,15 +96,6 @@ import { FEED_PAGE_SIZE } from "../../../UI/Components/Feed/FeedOptions";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { getSortOrderStorageKey } from "../../../UI/Components/Feed/useFeedOptions";
-import { answerPublicNoteReach } from "./PublicNoteReachAnswers";
-import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
-
-/*
- * Reads the public note dialog makes that these tests leave unanswered:
- * refused at once, as the network refused them, and taken as reads it
- * could not make (Tests/Helpers/RealNetworkRequests.ts).
- */
-refuseRequestsTo(["/scheduled-maintenance-public-note/approval/policy"]);
 
 interface RenderedFeedItem {
   key: string;
@@ -200,16 +168,6 @@ function lastRenderedItems(): Array<RenderedFeedItem> {
   return calls[calls.length - 1]![0]!.items;
 }
 
-async function chooseAction(text: string): Promise<void> {
-  const trigger: HTMLElement = screen
-    .getByText("Actions")
-    .closest('[aria-haspopup="menu"]') as HTMLElement;
-
-  fireEvent.click(trigger);
-  fireEvent.click(await screen.findByRole("menuitem", { name: text }));
-  await flush();
-}
-
 /*
  * The feed opens in the sort order the reader last chose, read from
  * localStorage on mount, so one test's choice must not reorder the next
@@ -217,8 +175,6 @@ async function chooseAction(text: string): Promise<void> {
  */
 beforeEach(() => {
   window.localStorage.clear();
-  // Whether a status page shows the event: one does, and notifies (#9735).
-  answerPublicNoteReach();
 });
 
 afterEach(() => {
@@ -449,53 +405,5 @@ describe("scheduled maintenance feed icons", () => {
         return item.icon;
       }),
     ).toEqual([IconProp.Tag, IconProp.UserGroup]);
-  });
-});
-
-describe("scheduled maintenance note dialogs", () => {
-  test("Add Public Note opens the event's public note composer, about a note on the status page, not a state change", async () => {
-    getListMock.mockResolvedValue(listResult([]) as never);
-
-    renderFeed(0);
-    await flush();
-    await chooseAction("Add Public Note");
-
-    const dialog: HTMLElement = screen.getByRole("dialog", {
-      name: "Add Public Note",
-    });
-
-    expect(within(dialog).getByTestId("note-composer")).toBeInTheDocument();
-    // Once the server says a status page shows the event (#9735).
-    await waitFor(() => {
-      expect(within(dialog).getByTestId("note-audience")).toHaveTextContent(
-        "Visible on your status page",
-      );
-    });
-    expect(dialog).not.toHaveTextContent(/state change/i);
-    // One step, posted as an update.
-    expect(within(dialog).queryByRole("button", { name: "Next" })).toBeNull();
-    expect(
-      within(dialog).getByTestId("modal-footer-submit-button"),
-    ).toHaveTextContent("Post update");
-  });
-
-  test("Add Private Note opens the event's private note composer", async () => {
-    getListMock.mockResolvedValue(listResult([]) as never);
-
-    renderFeed(0);
-    await flush();
-    await chooseAction("Add Private Note");
-
-    const dialog: HTMLElement = screen.getByRole("dialog", {
-      name: "Add Private Note",
-    });
-
-    expect(within(dialog).getByTestId("note-audience")).toHaveTextContent(
-      "Only people who can see this maintenance event can read this",
-    );
-    expect(within(dialog).queryByTestId("note-notify-checkbox")).toBeNull();
-    expect(
-      within(dialog).getByTestId("modal-footer-submit-button"),
-    ).toHaveTextContent("Add note");
   });
 });

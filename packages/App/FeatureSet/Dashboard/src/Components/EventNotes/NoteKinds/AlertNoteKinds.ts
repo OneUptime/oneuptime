@@ -9,8 +9,8 @@ import { EventNoteKind } from "../EventNoteKind";
 import { getNoteGenerator } from "../GenerateNoteWithAI";
 
 /*
- * An alert's private notes, as its Private Notes page and the Alert Feed's
- * "Add Private Note" both write them. Alerts have no public notes.
+ * An alert's private notes, as its Private Notes page and its feed both
+ * write them. Alerts have no public notes.
  */
 export function getAlertPrivateNoteKind(data: {
   alertId: ObjectID;

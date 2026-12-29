@@ -52,14 +52,16 @@ import {
   FeedItemMarkdown,
   getFeedItemMarkdown,
 } from "../../Utils/AIRootCauseFeedItem";
-import useFeedNoteActions, {
-  FeedNoteActions,
-} from "../EventNotes/useFeedNoteActions";
-import { getAlertPrivateNoteKind } from "../EventNotes/NoteKinds/AlertNoteKinds";
 
 export interface ComponentProps {
   alertId: ObjectID;
   refreshToken?: number | undefined;
+  /*
+   * Where a note about the alert is written, at the top of the feed
+   * (useFeedNoteComposer). The page holds it, for its header's button opens
+   * it too.
+   */
+  noteComposer?: ReactElement | null | undefined;
   /*
    * Where the alert stands now (getEventStanding). Resolved, "Execute
    * On-Call Policy" is locked with why; acknowledged, its form says each
@@ -317,17 +319,6 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
     mapItems: getFeedItemsFromAlertFeeds,
   });
 
-  // "Add Private Note": the alert's Notes page composer, in a dialog.
-  const noteActions: FeedNoteActions = useFeedNoteActions({
-    keyPrefix: "alert",
-    privateNoteKind: getAlertPrivateNoteKind({ alertId: props.alertId }),
-    onPosted: () => {
-      feed.refresh().catch((err: unknown) => {
-        feed.setError(API.getFriendlyMessage(err as Exception));
-      });
-    },
-  });
-
   return (
     <FeedCard
       title={"Alert Feed"}
@@ -337,6 +328,7 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
       feedOptions={feedOptions}
       onRefresh={feed.refresh}
       isLive={isLiveFeed}
+      composer={props.noteComposer}
       actions={
         <FeedActionsMenu key="alert-feed-actions-menu">
           {[
@@ -360,7 +352,6 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
                 setShowOnCallPolicyModal(true);
               }}
             />,
-            ...noteActions.menuItems,
           ]}
         </FeedActionsMenu>
       }
@@ -403,8 +394,6 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
           }}
           alertId={props.alertId}
         />
-
-        {noteActions.dialog}
       </div>
     </FeedCard>
   );

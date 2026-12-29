@@ -22,8 +22,7 @@ import { getNoteGenerator } from "../GenerateNoteWithAI";
 
 /*
  * An incident's public and private notes, as its Public Notes and Private
- * Notes pages and the Incident Feed's "Add Public Note" / "Add Private Note"
- * all write them.
+ * Notes pages and its feed all write them.
  */
 
 function getIncidentNoteTemplates(): EventNotesTemplatesConfig {
