@@ -165,6 +165,15 @@ export const CARD_MODEL_DETAIL_BODY_CLASS_NAME: string = `${CARD_RULED_BODY_CLAS
  */
 export const CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME: string = "pt-2";
 
+/*
+ * In a card with no header of its own (Card's isHeaderHidden): no rule
+ * either, as there is nothing above the fields to part them from. Drawn
+ * along the card's own top edge it ran straight past its rounded corners.
+ * The fields keep the same 20px above and below them.
+ */
+export const CARD_MODEL_DETAIL_HEADERLESS_BODY_CLASS_NAME: string =
+  "-mb-1 pt-5";
+
 // The two refreshers a page can hand the card, as the card last saw them.
 interface PageRefreshers {
   card: boolean | undefined;
@@ -181,6 +190,11 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
   const cardVariant: CardVariant | undefined =
     props.variant ?? props.cardProps.variant;
   const isSectionLayout: boolean = isCardSection || cardVariant === "section";
+  const bodyClassName: string = isSectionLayout
+    ? CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME
+    : props.cardProps.isHeaderHidden
+      ? CARD_MODEL_DETAIL_HEADERLESS_BODY_CLASS_NAME
+      : CARD_MODEL_DETAIL_BODY_CLASS_NAME;
   const [showModel, setShowModal] = useState<boolean>(false);
   const [inlineEditingFieldKey, setInlineEditingFieldKey] = useState<
     string | null
@@ -626,14 +640,11 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
          * its header. In a section of a card (CardSections or variant="section")
          * a rule across it is the divider between two sections, so one here
          * would read as the start of a section with no title: the fields follow
-         * the header as they do in a card without one.
+         * the header as they do in a card without one. A card with no header
+         * has no rule: nothing is above its fields.
          */}
         <div
-          className={
-            isSectionLayout
-              ? CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME
-              : CARD_MODEL_DETAIL_BODY_CLASS_NAME
-          }
+          className={bodyClassName}
           data-testid="card-model-detail-body"
         >
           <ModelDetail
