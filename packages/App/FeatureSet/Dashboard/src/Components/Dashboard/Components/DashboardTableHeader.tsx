@@ -86,7 +86,9 @@ const DashboardTableHeader: FunctionComponent<ComponentProps> = (
         )}
       </div>
       <div
-        className="flex min-w-0 max-w-full items-center gap-3"
+        className={`flex max-w-full items-center gap-3 ${
+          props.controls ? "min-w-0" : "flex-shrink-0"
+        }`}
         data-testid={DASHBOARD_TABLE_CONTROLS_TEST_ID}
       >
         {props.controls}

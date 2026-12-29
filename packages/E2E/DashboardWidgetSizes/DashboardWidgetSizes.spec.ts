@@ -592,6 +592,24 @@ test.describe("every kind of widget at the smallest it can be made", () => {
     }
   });
 
+  test("as narrow, but four rows tall, nothing is cut off either", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo): Promise<void> => {
+    atDesktopOnly();
+
+    for (const [name, query] of [
+      ["en", ""],
+      ["long-names", "&titles=long"],
+      ["de", "&lang=de"],
+    ] as Array<[string, string]>) {
+      await open(page, APP_PATH, `board=narrow${query}`);
+      await expectNothingCutOff(page, `of narrow, tall widgets, ${name}`);
+      await shoot(page, testInfo, `narrow-tall-${name}`);
+    }
+  });
+
   test("while editing, nothing is cut off, and each can still be dragged and opened", async ({
     page,
   }: {

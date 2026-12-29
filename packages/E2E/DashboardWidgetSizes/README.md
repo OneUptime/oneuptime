@@ -16,12 +16,13 @@ Both are bundled with the app's esbuild config by `Fixture/server.js`. It needs 
 database or running OneUptime services. The fixture listens only on `127.0.0.1:4408`
 (`DASHBOARD_WIDGET_SIZES_FIXTURE_PORT` moves it).
 
-`Fixture/Boards.js` has three boards. `?board=minimum` is one widget of each kind at the
+`Fixture/Boards.js` has four boards. `?board=minimum` is one widget of each kind at the
 smallest it can be made (`Common/Types/Dashboard/DashboardWidgetMinimumSize`);
-`?board=saved` is a dashboard saved when 6 by 3 was the smallest; `?board=rows` is one of
-the usual sizes. `?titles=long` gives every widget a long title and the charts long series
-names, `?data=empty` answers every widget with nothing, `?data=setup` leaves each as it is
-added, and `?rows=compact` saves the board with compact rows. `?theme=dark`, `?lang=de` and
+`?board=narrow` is the same widgets as narrow, but four rows tall; `?board=saved` is a
+dashboard saved when 6 by 3 was the smallest; `?board=rows` is one of the usual sizes.
+`?titles=long` gives every widget a long title and the charts long series names,
+`?data=empty` answers every widget with nothing, `?data=setup` leaves each as it is added,
+and `?rows=compact` saves the board with compact rows. `?theme=dark`, `?lang=de` and
 `?lang=fa` set the theme and the Dashboard's words, and `?view=full-screen` is the
 product's own. A save is kept for the tab, so a reload opens what was saved.
 
@@ -31,7 +32,7 @@ Chromium at 1280px, and at a phone's 390px where it says so, covers:
   the edge of the box they are in, unless they end in "..." or are a scroll away. With
   short and long names, with data, with none, and before it is set up (on the phone too);
   while editing; in German, in Persian and in the dark theme; on the public dashboard,
-  Light and Dark;
+  Light and Dark; and as narrow, but four rows tall;
 - a list's two rows at least, and a chart's plot 40px high at least;
 - while editing, the place a widget is dragged by free of buttons, however narrow it is;
 - a chart saved with 6 by 3 as its smallest dragged down to 3 by 2, and saved so;

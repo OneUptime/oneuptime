@@ -554,9 +554,8 @@ describe("areGaugeBoundsClearOfStatus", () => {
     ).toBe(false);
   });
 
-  test("with height to spare they are a line of their own, whatever they say", () => {
+  test("with height to spare they are a line of their own, whatever the status says", () => {
     for (const [widthInPx, heightInPx] of [
-      [129, 230],
       [230, 230],
       [308, 201],
       [358, 230],
@@ -567,5 +566,17 @@ describe("areGaugeBoundsClearOfStatus", () => {
         true,
       ]);
     }
+  });
+
+  test("on a line of their own they still need room beside each other", () => {
+    // Two of a laptop's columns: "0.00%100.00%", and past the tile's edge.
+    expect(areClear({ widthInPx: 129, heightInPx: 310 })).toBe(false);
+    expect(
+      areClear({
+        widthInPx: 129,
+        heightInPx: 310,
+        labels: { minLabel: "0%", maxLabel: "100%", statusLabel: "HEALTHY" },
+      }),
+    ).toBe(true);
   });
 });

@@ -334,6 +334,17 @@ const BOARDS = {
       return component;
     });
   },
+  // As narrow as each can be made, with height to spare.
+  narrow: (options) => {
+    return KINDS.map((kind) => {
+      const component = buildWidget(kind, options);
+
+      component.widthInDashboardUnits = component.minWidthInDashboardUnits;
+      component.heightInDashboardUnits = 4;
+
+      return component;
+    });
+  },
   saved: (options) => {
     return ["chart", "incidentList", "table"].map((key) => {
       const component = buildWidget(find(key), options);

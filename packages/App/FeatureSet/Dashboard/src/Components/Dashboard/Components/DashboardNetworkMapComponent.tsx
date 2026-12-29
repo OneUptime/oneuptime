@@ -746,18 +746,18 @@ const DashboardNetworkMapComponentElement: FunctionComponent<ComponentProps> = (
        * tooltip says its site's status.
        */}
       {isShort ? null : (
-        <div className="flex items-center justify-between gap-2 mt-2 px-1">
-          <div className="flex items-center gap-2 flex-wrap min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mt-2 px-1">
+          <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0">
             {NETWORK_MAP_LEGEND.map(
               (entry: NetworkMapLegendEntry): ReactElement => {
                 return (
                   <span
                     key={entry.key}
-                    className="inline-flex items-center gap-1 text-gray-500"
+                    className="inline-flex items-center gap-1 whitespace-nowrap text-gray-500"
                     style={{ fontSize: "10px" }}
                   >
                     <span
-                      className="inline-block w-2 h-2 rounded-full"
+                      className="inline-block w-2 h-2 flex-shrink-0 rounded-full"
                       style={{ backgroundColor: entry.color }}
                     ></span>
                     {translator.translateText(entry.label)}

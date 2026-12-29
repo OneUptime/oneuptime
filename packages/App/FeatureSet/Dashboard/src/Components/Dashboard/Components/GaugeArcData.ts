@@ -254,12 +254,13 @@ const GAUGE_STATUS_DOT_WIDTH_IN_PX: number = 10;
 const GAUGE_BOUNDS_GAP_IN_PX: number = 4;
 
 /*
- * Whether the min and max labels stand clear of the status under the value
- * (issue #22008). In a tile with height to spare they are a line of their
- * own below it. In a small one the two share a line, and the status, in the
- * middle, needs room between them: in a tile two columns wide "0.00%",
- * "HEALTHY" and "100.00%" were written over each other. The labels are left
- * out there - the arc still shows how full it is - and the status stays.
+ * Whether the min and max labels stand clear of the status under the value,
+ * and of each other (issue #22008). In a tile with height to spare they are
+ * a line of their own below it. In a small one the two share a line, and the
+ * status, in the middle, needs room between them: in a tile two columns wide
+ * "0.00%", "HEALTHY" and "100.00%" were written over each other. The labels
+ * are left out there - the arc still shows how full it is - and the status
+ * stays.
  */
 export function areGaugeBoundsClearOfStatus(data: {
   gaugeSize: number;
@@ -287,16 +288,22 @@ export function areGaugeBoundsClearOfStatus(data: {
     0.45 * computeGaugeValueFontPx(data.gaugeSize) +
     GAUGE_STATUS_HEIGHT_IN_PX;
 
-  if (labelsTop >= statusBottom) {
-    return true;
-  }
-
   const lineWidth: number = Math.min(
     data.gaugeSize,
     data.widthInPx -
       GAUGE_CARD_CHROME_HEIGHT_IN_PX -
       GAUGE_VIEW_PADDING_WIDTH_IN_PX,
   );
+
+  if (labelsTop >= statusBottom) {
+    return (
+      lineWidth >=
+      (data.minLabel.length + data.maxLabel.length) *
+        GAUGE_BOUND_CHARACTER_WIDTH_IN_PX +
+        GAUGE_BOUNDS_GAP_IN_PX
+    );
+  }
+
   const widestLabel: number =
     Math.max(data.minLabel.length, data.maxLabel.length) *
     GAUGE_BOUND_CHARACTER_WIDTH_IN_PX;
