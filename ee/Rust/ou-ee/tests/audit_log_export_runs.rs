@@ -616,8 +616,14 @@ async fn a_failing_export_emails_its_owners_after_thirty_minutes_and_again_befor
 
     // Settings that cannot be read fail before any batch: the oldest entry not sent is read
     // from the audit log. Here and below it began to fail anew.
-    sqlx::query(r#"UPDATE "AuditLogExport" SET secrets = 'not-json' WHERE _id = $1"#)
+    let unreadable = ou_crypto::encrypt_with_salt(
+        r#"{"authHeaderValue":"secret"}"#,
+        "another-encryption-secret",
+        b"audit-s1",
+    );
+    sqlx::query(r#"UPDATE "AuditLogExport" SET secrets = $2 WHERE _id = $1"#)
         .bind(export)
+        .bind(&unreadable)
         .execute(&pool)
         .await?;
     failing(

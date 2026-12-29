@@ -35,8 +35,14 @@ rust/crates/ou-db-pg/src/storable.rs
   StorableJson::to_json_string - leftover
   StorableText::truncated_chars - leftover
 
+rust/crates/ou-domain-core/src/cloud_connections/mod.rs
+  register_connection_and_credential_hooks - leftover
+
 rust/crates/ou-domain-core/src/network_alert_policy_engine.rs
   MonitorPlanCheck::off - leftover
+
+rust/crates/ou-domain-core/src/notification_settings/notification_hooks.rs
+  register_notification_setting_hooks - leftover
 
 rust/crates/ou-domain-incidents/src/maintenance_schedule.rs
   RecurringInterval::subtract_from - leftover
