@@ -99,6 +99,10 @@ const RELEASES = {
     template: "rust/Dockerfile.probe",
     stages: ["runtime"],
     fromBase: [],
+    // On distroless, where nothing can be installed: this stage installs the
+    // packages and gives the programs their rights, and a copy to / brings
+    // them. Iron Bank's Debian does the same in place.
+    programs: "programs",
     builtIn: [],
   },
 };
@@ -523,6 +527,17 @@ describe.each(Object.keys(RELEASES))(
     const theirs = shipped.flatMap((stage) => {
       return instructions(stage.body);
     });
+    // The commands behind what the release has, its packages' among them.
+    const theirCommands = commands([
+      ...releaseStages
+        .filter((stage) => {
+          return stage.name === spec.programs;
+        })
+        .flatMap((stage) => {
+          return instructions(stage.body);
+        }),
+      ...theirs,
+    ]);
 
     // The ARG defaults of the release's stages, for ENV values that use them.
     const argDefaults = Object.fromEntries(
@@ -553,6 +568,7 @@ describe.each(Object.keys(RELEASES))(
     test("reads the release's shipped stages (the checks below are not vacuous)", () => {
       expect(shipped.every(Boolean)).toBe(true);
       expect(theirs.length).toBeGreaterThan(10);
+      expect(theirCommands.length).toBeGreaterThan(0);
       if (shipped.length === 2) {
         expect(shipped[1].from).toBe(shipped[0].name);
       }
@@ -594,7 +610,7 @@ describe.each(Object.keys(RELEASES))(
     });
 
     test("the packages the release keeps, and none it removes", () => {
-      const release = packages(commands(theirs));
+      const release = packages(theirCommands);
       const copy = packages(commands(ours));
       const leftOut = spec.leftOut || [];
       const kept = [...release.installed].filter((pkg) => {
@@ -634,11 +650,19 @@ describe.each(Object.keys(RELEASES))(
     });
 
     test("npm's settings and links, its cache directory and the CA bundle, as the release makes them", () => {
-      const repeated = commands(theirs).filter((command) => {
+      const repeated = theirCommands.filter((command) => {
         return REPEATED.test(command);
       });
 
       expect(commands(ours)).toEqual(expect.arrayContaining(repeated));
+    });
+
+    test("what distroless brings a release: the user it runs as, and no program that takes another's rights", () => {
+      const made = commands(ours).filter((command) => {
+        return /^(groupadd|useradd) .* nonroot$|chmod a-s/.test(command);
+      });
+
+      expect(made).toHaveLength(spec.programs ? 3 : 0);
     });
 
     test("every path the release copies or builds in, copied out of the release to the same place", () => {
@@ -664,6 +688,10 @@ describe.each(Object.keys(RELEASES))(
       }
       const missing = [
         ...copies(theirs)
+          // The packages' files, which it installs.
+          .filter((copy) => {
+            return copy.from !== spec.programs || copy.destination !== "/";
+          })
           .map((copy) => {
             return copy.destination;
           })

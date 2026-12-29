@@ -1049,10 +1049,10 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
     );
   });
 
-  test("the tools the Probe's monitors run are installed, as in the Probe image", () => {
+  test("the tools the Probe starts are installed, as in the Probe image", () => {
     const probe = read("rust/Dockerfile.probe");
 
-    for (const tool of ["iputils-ping", "dnsutils", "traceroute"]) {
+    for (const tool of ["iputils-ping", "traceroute", "tcpdump"]) {
       expect(probe).toContain(tool);
       expect(DOCKERFILE_TEXT).toContain(tool);
     }

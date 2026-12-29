@@ -28,11 +28,11 @@ The Dockerfile copies these out of the release's image, which
 - the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
-The Dockerfile then installs the Debian packages the release keeps:
-- `dnsutils`, `iputils-ping` and `traceroute`, for the network checks;
+The Dockerfile then installs the Debian packages with what the release starts and loads:
+- `iputils-ping` and `traceroute`, for the network checks;
 - `tcpdump`, for the packet captures started from the dashboard;
-- `krb5-user` and `libgssapi-krb5-2`, which SQL Server monitors use to sign in
-  with Windows Integrated Authentication (Kerberos);
+- `libgssapi-krb5-2`, which SQL Server monitors use to sign in with Windows
+  Integrated Authentication (Kerberos);
 - `ca-certificates`, `libcap2-bin`.
 
 It sets the release's environment, entrypoint (`oneuptime-network-rights`, which
