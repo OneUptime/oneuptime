@@ -6429,6 +6429,13 @@
                 "null"
             ]
         },
+        "automountServiceAccountToken": {
+            "type": [
+                "boolean",
+                "null"
+            ],
+            "description": "Whether the pods that ask the Kubernetes API nothing get their service account's token. Empty: only those that run as a service account you name."
+        },
         "platform": {
             "type": "object",
             "description": "Pod Security for every pod the chart renders (#12859).",
@@ -6439,9 +6446,10 @@
                         "",
                         "restricted",
                         "openshift",
-                        "gke-autopilot"
+                        "gke-autopilot",
+                        "none"
                     ],
-                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                    "description": "Empty: each container has what it needs and no more. restricted: Kubernetes Pod Security restricted, the datastores and the probe included. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. none: no security settings of the chart's own, as before release 19."
                 }
             },
             "additionalProperties": false
