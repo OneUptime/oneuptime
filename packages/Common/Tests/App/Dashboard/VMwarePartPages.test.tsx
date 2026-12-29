@@ -1054,32 +1054,28 @@ describe("a cluster's page", () => {
     mockRowsByKind["VirtualMachine"] = [vm("web-01"), vm("web-02")];
     await openCluster();
 
-    const readsBefore: number = mockListRequests.filter(
-      (request: ListRequest): boolean => {
-        return (
-          request.query["kind"] === "VirtualMachine" &&
-          request.query["memorySwappedBytes"] === undefined &&
-          request.query["memorySwapOutBytesPerSecond"] === undefined &&
-          request.query["memorySwapInBytesPerSecond"] === undefined &&
-          request.query["memoryBalloonedBytes"] === undefined &&
-          request.query["cpuReadinessPercent"] === undefined
-        );
-      },
-    ).length;
-    expect(readsBefore).toBe(0);
+    // Every VM of the cluster, not only the ones that may need a look.
+    const isReadOfAllVms: (request: ListRequest) => boolean = (
+      request: ListRequest,
+    ): boolean => {
+      return (
+        request.query["kind"] === "VirtualMachine" &&
+        request.query["memorySwappedBytes"] === undefined &&
+        request.query["memorySwapOutBytesPerSecond"] === undefined &&
+        request.query["memorySwapInBytesPerSecond"] === undefined &&
+        request.query["memoryBalloonedBytes"] === undefined &&
+        request.query["cpuReadinessPercent"] === undefined &&
+        request.query["criticalProblemCount"] === undefined
+      );
+    };
+    expect(mockListRequests.filter(isReadOfAllVms)).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("tab", { name: /^Virtual Machines/ }));
     await waitFor(() => {
       expect(screen.getByText("web-02")).toBeInTheDocument();
     });
-    const read: ListRequest | undefined = mockListRequests.find(
-      (request: ListRequest): boolean => {
-        return (
-          request.query["kind"] === "VirtualMachine" &&
-          request.query["isPoweredOn"] === undefined
-        );
-      },
-    );
+    const read: ListRequest | undefined = mockListRequests.find(isReadOfAllVms);
+    expect(read?.query["isPoweredOn"]).toBeUndefined();
     expect(read?.query["clusterName"]).toBe("prod-cluster");
     expect(read?.query["datacenterName"]).toBe("dc-east");
   });

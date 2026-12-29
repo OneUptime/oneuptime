@@ -572,10 +572,10 @@ describe("health, for the reasons the vCenter's pages give", () => {
   });
 
   /*
-   * vCenter's alarm roll-up for the datacenter says what no row of a part
-   * does: a cluster with a red alarm (an HA failover that failed, say).
+   * vCenter's roll-up for the datacenter says what no row of a part does: a
+   * cluster it marks red, from an agent or a probe that names none (#21623).
    */
-  test("a datacenter's own alarms make it critical, for the reason they give", () => {
+  test("a datacenter's own counts make it critical, for the reason they give", () => {
     const red: ResourceTopologyNode = node(
       build(estateWith("dc/Amsterdam", { criticalClusterCount: 1 })),
       "vmware.datacenter:datacenter/Amsterdam",
@@ -584,7 +584,7 @@ describe("health, for the reasons the vCenter's pages give", () => {
     expect(red.health).toBe("critical");
     expect(red.reasons).toEqual([
       {
-        text: "{{count}} cluster with a critical alarm",
+        text: "{{count}} cluster with a critical problem",
         values: { count: "1" },
       },
     ]);

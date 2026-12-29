@@ -17,15 +17,17 @@ import API from "Common/UI/Utils/API/API";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { VMwareHostsTable } from "../../../Components/VMware/VMwareResourceTables";
+import VMwareUnnamedPartsNote from "../../../Components/VMware/VMwareUnnamedPartsNote";
 import { getVMwarePartRoutes } from "../../../Components/VMware/Part/VMwarePartRoutes";
 
 /*
  * Every ESXi host of the vCenter: whether vCenter can reach it - Connected,
  * Not responding, Powered off, In standby - coloured by what needs attention
- * on it, with why under it, and how busy it is. The Postgres inventory
- * (VMwareResource, kind Host), with the datacenters' rows beside it: a host
- * that reports no usage is told apart by its datacenter's counts
- * (VMwareHealth).
+ * on it, with why under it, and how busy it is, the ones that need attention
+ * first. The Postgres inventory (VMwareResource, kind Host), with the
+ * datacenters' rows beside it: a host that reports no usage is told apart by
+ * its datacenter's counts (VMwareHealth), and the hosts vCenter reports a
+ * problem on without saying which are counted above the rows.
  */
 
 const VMwareVCenterHosts: FunctionComponent<
@@ -76,6 +78,8 @@ const VMwareVCenterHosts: FunctionComponent<
     return <PageSkeleton shape="table" />;
   }
 
+  const now: Date = OneUptimeDate.getCurrentDate();
+
   return (
     <VMwareHostsTable
       error={error}
@@ -83,9 +87,19 @@ const VMwareVCenterHosts: FunctionComponent<
       context={{
         datacenters: datacenters,
         hosts: hosts,
-        now: OneUptimeDate.getCurrentDate(),
+        now: now,
       }}
       scope="vcenter"
+      note={
+        <VMwareUnnamedPartsNote
+          kind={VMwareResourceKind.Host}
+          rows={hosts}
+          datacenters={datacenters}
+          hosts={hosts}
+          now={now}
+          vcenterId={modelId}
+        />
+      }
       onRefreshClick={() => {
         fetchData().catch(() => {});
       }}
