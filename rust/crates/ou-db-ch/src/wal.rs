@@ -11,6 +11,7 @@ use crate::ClickHouseError;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
+use ou_runtime::turns::out_of_the_way;
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,8 +33,6 @@ const DEFAULT_WAL_PENDING_BYTES_BASE: u64 = 128 * 1024 * 1024;
 const WAL_DISK_TO_PENDING_MULTIPLIER: u64 = 4;
 const DEAD_LETTER_FILE_NAME: &str = "dead-letter.jsonl";
 const DEAD_LETTER_ROTATED_NAME: &str = "dead-letter.jsonl.1";
-/// The most bytes of rows that are packed on a thread of the async runtime.
-const MAX_BYTES_PACKED_IN_PLACE: u64 = 16 * 1024;
 
 /// A single telemetry batch record persisted in an `IngestBuffer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,14 +328,8 @@ impl LocalDiskWal {
             return Ok(0);
         }
         let rows = WaitingRows::count(&self.files, records);
-        let frames = if rows.bytes() <= MAX_BYTES_PACKED_IN_PLACE {
-            encode_frames(records)?
-        } else {
-            let records = records.to_vec();
-            tokio::task::spawn_blocking(move || encode_frames(&records))
-                .await
-                .map_err(std::io::Error::other)??
-        };
+        let bytes = usize::try_from(rows.bytes()).unwrap_or(usize::MAX);
+        let frames = out_of_the_way(bytes, || encode_frames(records)).await?;
         let written = frames.iter().map(|frame| frame.bytes.len() as u64).sum();
         wal_line::append(&self.files, frames, rows).await?;
         Ok(written)
