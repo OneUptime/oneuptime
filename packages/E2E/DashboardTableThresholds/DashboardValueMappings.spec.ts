@@ -1,5 +1,10 @@
 import { expect, Locator, Page, test, TestInfo } from "@playwright/test";
-import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  boxesInOneFrame,
+  FrameBox,
+  wordBoxesInOneFrame,
+  wordsOf,
+} from "../SuiteHelpers/Frames";
 import {
   FixtureRecord,
   MonitorState,
@@ -126,8 +131,10 @@ interface DrawnWords {
   text: string;
   // How many lines they are drawn on.
   lines: number;
-  // The parts of them, between spaces and hyphens, begun on one line and
-  // ended on the next.
+  /*
+   * The parts of them, between spaces and hyphens, begun on one line and
+   * ended on the next.
+   */
   broken: Array<string>;
   // Whether some of them are left out.
   isCut: boolean;
@@ -664,29 +671,19 @@ test.describe("a Data Source table's columns", () => {
     atDesktopOnly();
     await openApp(page, "?lang=fa");
 
-    // Where a line's words begin: right to left, at its right.
-    const startOf: (target: Locator) => Promise<number> = async (
-      target: Locator,
-    ): Promise<number> => {
-      return target.evaluate((element: Element): number => {
-        const range: Range = document.createRange();
-        range.selectNodeContents(
-          document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!,
-        );
-        return range.getBoundingClientRect().right;
-      });
-    };
     const table: Locator = widgetTitled(page, SAVED).locator("table");
 
     await expect(table.locator("tbody tr").first()).toContainText("wan1");
-    expect(
-      Math.abs(
-        (await startOf(table.locator("thead th").nth(1))) -
-          (await startOf(
-            table.locator("tbody tr").first().locator("td").nth(1),
-          )),
-      ),
-    ).toBeLessThanOrEqual(2);
+    // Where a line's words begin: right to left, at its right.
+    const [heading, name] = (
+      await wordBoxesInOneFrame([
+        wordsOf(table.locator("thead th").nth(1)),
+        wordsOf(table.locator("tbody tr").first().locator("td").nth(1)),
+      ])
+    ).map((words: FrameBox): number => {
+      return words.x + words.width;
+    }) as [number, number];
+    expect(Math.abs(heading - name)).toBeLessThanOrEqual(2);
   });
 
   test("are hidden, renamed, moved and mapped in its settings, drawn as they change, and kept", async ({
