@@ -114,14 +114,79 @@ impl RecordNoun {
     }
 }
 
+/// Why a notification did not reach an owner, as a feed says it. Never what a provider answered:
+/// that can hold their address or their phone number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotReached {
+    /// They have every channel of it off.
+    TurnedOff,
+    /// They have a channel of it on, and nothing set up on any that is.
+    NothingSetUp,
+    /// Every attempt to reach them failed, and none is left.
+    Failed,
+    /// Every attempt so far failed, and a later run tries again.
+    TriedAgain,
+    /// Whether it reached them is not known: a provider has not answered, or OneUptime stopped
+    /// while it told them.
+    NotKnown,
+}
+
+impl NotReached {
+    /// In the order a feed item names them.
+    const ALL: [Self; 5] = [
+        Self::TurnedOff,
+        Self::NothingSetUp,
+        Self::Failed,
+        Self::TriedAgain,
+        Self::NotKnown,
+    ];
+
+    /// Why, when it is certain that it did not.
+    const fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::TurnedOff => Some("as this notification is off in their settings"),
+            Self::NothingSetUp => Some("as no channel they turned on for it is set up"),
+            Self::Failed => Some("as every attempt to reach them failed"),
+            Self::TriedAgain | Self::NotKnown => None,
+        }
+    }
+
+    /// What a feed item's details say of those it is true of, before their names.
+    fn opening(self) -> String {
+        match (self, self.reason()) {
+            (_, Some(reason)) => format!("Not notified, {reason}"),
+            (Self::TriedAgain, None) => "Not notified yet, and OneUptime tries again".to_string(),
+            (_, None) => "It is not known whether this reached them".to_string(),
+        }
+    }
+}
+
+/// Whom a notification reached, as its feed item opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// Owners, whom its details name.
+    Owners,
+    /// None of them, with why when it is the same for each.
+    Nobody(Option<NotReached>),
+}
+
+impl Reached {
+    /// Nobody, when `reasons` are each owner's.
+    pub fn nobody(reasons: impl IntoIterator<Item = NotReached>) -> Self {
+        let mut reasons = reasons.into_iter();
+        let first = reasons.next();
+        Self::Nobody(first.filter(|first| reasons.all(|why| why == *first)))
+    }
+}
+
 /// `OwnerNotificationFeedText.created`: "Owners were notified that this incident was created."
-pub fn feed_created(noun: RecordNoun, is_project_owners: bool) -> String {
+pub fn feed_created(noun: RecordNoun, is_project_owners: bool, reached: Reached) -> String {
     let sentence = FeedMarkdown::builder()
         .lit("were notified that this ")
         .text(noun.as_str())
         .lit(" was created")
         .build();
-    told(&sentence, is_project_owners, None)
+    told(&sentence, is_project_owners, None, reached)
 }
 
 /// `OwnerNotificationFeedText.stateChanged`: "Owners were notified that this alert is now
@@ -130,6 +195,7 @@ pub fn feed_state_changed(
     noun: RecordNoun,
     state_name: Option<&str>,
     is_project_owners: bool,
+    reached: Reached,
 ) -> String {
     let state_name = state_name.map(str::trim).unwrap_or_default();
     let sentence = if state_name.is_empty() {
@@ -147,7 +213,7 @@ pub fn feed_state_changed(
             .lit("**")
             .build()
     };
-    told(&sentence, is_project_owners, None)
+    told(&sentence, is_project_owners, None, reached)
 }
 
 /// `OwnerNotificationFeedText.notePosted`: "Owners were notified of the new private note."
@@ -155,18 +221,24 @@ pub fn feed_note_posted(
     is_private_note: bool,
     noun: Option<RecordNoun>,
     is_project_owners: bool,
+    reached: Reached,
 ) -> String {
     let sentence = FeedMarkdown::builder()
         .lit("were notified of the new ")
         .text(if is_private_note { "private" } else { "public" })
         .lit(" note")
         .build();
-    told(&sentence, is_project_owners, noun)
+    told(&sentence, is_project_owners, noun, reached)
 }
 
 /// `OwnerNotificationFeedText.membersAdded`: "Owners were notified that 2 incidents were added
 /// to this episode."
-pub fn feed_members_added(member_noun: &str, count: u64, is_project_owners: bool) -> String {
+pub fn feed_members_added(
+    member_noun: &str,
+    count: u64,
+    is_project_owners: bool,
+    reached: Reached,
+) -> String {
     let members = if count == 1 {
         format!("1 {member_noun} was")
     } else {
@@ -177,60 +249,87 @@ pub fn feed_members_added(member_noun: &str, count: u64, is_project_owners: bool
         .text(&members)
         .lit(" added to this episode")
         .build();
-    told(&sentence, is_project_owners, None)
+    told(&sentence, is_project_owners, None, reached)
+}
+
+/// Whom a reminder reached: "No owners were reminded of this incident, as this notification is
+/// off in their settings."
+pub fn feed_reminded(noun: RecordNoun, is_project_owners: bool, reached: Reached) -> String {
+    let sentence = FeedMarkdown::builder()
+        .lit("were reminded of this ")
+        .text(noun.as_str())
+        .build();
+    told(&sentence, is_project_owners, None, reached)
 }
 
 /// `told`: "Owners {sentence}.", or for the project's owners, told in place of a record with
-/// none, "The Project Owners {sentence}, as it has no owners yet.".
-fn told(sentence: &MarkdownText, is_project_owners: bool, noun: Option<RecordNoun>) -> String {
-    if !is_project_owners {
-        return FeedMarkdown::builder()
-            .lit("Owners ")
-            .markdown(sentence)
-            .lit(".")
-            .build()
-            .into_string();
-    }
-    let reason = match noun {
-        Some(noun) => FeedMarkdown::builder()
-            .lit(", as this ")
-            .text(noun.as_str())
-            .lit(" has no owners yet")
-            .build(),
-        None => FeedMarkdown::builder()
-            .lit(", as it has no owners yet")
-            .build(),
+/// none, "The Project Owners {sentence}, as it has no owners yet.". When it reached nobody, "No
+/// owners {sentence}, {why}.", or "None of the Project Owners {sentence}, {why}. It has no
+/// owners yet.".
+fn told(
+    sentence: &MarkdownText,
+    is_project_owners: bool,
+    noun: Option<RecordNoun>,
+    reached: Reached,
+) -> String {
+    let (who, why) = match (reached, is_project_owners) {
+        (Reached::Owners, false) => ("Owners ", None),
+        (Reached::Owners, true) => ("The Project Owners ", None),
+        (Reached::Nobody(why), false) => ("No owners ", why),
+        (Reached::Nobody(why), true) => ("None of the Project Owners ", why),
     };
-    FeedMarkdown::builder()
-        .lit("The Project Owners ")
-        .markdown(sentence)
-        .markdown(&reason)
-        .lit(".")
-        .build()
-        .into_string()
-}
-
-/// `OwnerNotificationFeedText.notifiedLineMarkdown`: "- {person}\n".
-pub fn feed_notified_line(person: &MarkdownText) -> String {
-    FeedMarkdown::template(&["- ", "\n"], &[MarkdownArg::Markdown(person)]).into_string()
-}
-
-/// `OwnerNotificationFeedText.reachedByPageMarkdown`: the owners left out because the record's
-/// on-call page reached them, named apart; nothing when there are none.
-pub fn feed_reached_by_page(people: &[MarkdownText]) -> String {
-    if people.is_empty() {
-        return String::new();
+    let mut said = FeedMarkdown::builder().lit(who).markdown(sentence);
+    if let Some(reason) = why.and_then(NotReached::reason) {
+        said = said.lit(", ").lit(reason);
     }
-    let args: Vec<MarkdownArg<'_>> = people.iter().map(MarkdownArg::Markdown).collect();
-    let joined = FeedMarkdown::join(&args, ", ");
-    FeedMarkdown::template(
-        &[
-            "\nNot notified again, as the on-call page reached them: ",
-            ".\n",
-        ],
-        &[MarkdownArg::Markdown(&joined)],
-    )
-    .into_string()
+    if is_project_owners {
+        said = match (reached, noun) {
+            (Reached::Owners, Some(noun)) => said.lit(", as this ").text(noun.as_str()),
+            (Reached::Owners, None) => said.lit(", as it"),
+            (Reached::Nobody(_), Some(noun)) => said.lit(". This ").text(noun.as_str()),
+            (Reached::Nobody(_), None) => said.lit(". It"),
+        }
+        .lit(" has no owners yet");
+    }
+    said.lit(".").build().into_string()
+}
+
+/// The details of a notification's feed item (`OwnerNotificationFeedText.notifiedLineMarkdown`,
+/// `reachedByPageMarkdown`): a line for each owner it reached, as `named`, then those left out
+/// because the record's on-call page reached them, and those it did not reach, named together by
+/// why. Empty when there is nobody to name.
+pub fn feed_whom_it_reached(
+    named: &[MarkdownText],
+    by_page: Vec<MarkdownText>,
+    not_reached: &[(NotReached, MarkdownText)],
+) -> String {
+    let mut paragraphs = Vec::new();
+    if !named.is_empty() {
+        let line = |person| FeedMarkdown::template(&["- ", "\n"], &[MarkdownArg::Markdown(person)]);
+        let lines = named.iter().map(|person| line(person).into_string());
+        paragraphs.push(lines.collect::<String>());
+    }
+    let by_page = (
+        "Not notified again, as the on-call page reached them".to_string(),
+        by_page,
+    );
+    let by_reason = NotReached::ALL.map(|reason| {
+        let theirs = not_reached.iter().filter(|(why, _)| *why == reason);
+        let people = theirs.map(|(_, person)| person.clone()).collect();
+        (reason.opening(), people)
+    });
+    for (opening, mut people) in std::iter::once(by_page).chain(by_reason) {
+        if people.is_empty() {
+            continue;
+        }
+        people.sort_by_cached_key(|person: &MarkdownText| person.as_str().to_lowercase());
+        let people: Vec<MarkdownArg<'_>> = people.iter().map(MarkdownArg::Markdown).collect();
+        let people = FeedMarkdown::join(&people, ", ");
+        let line = FeedMarkdown::builder().lit(&opening).lit(": ");
+        let line = line.markdown(&people).lit(".\n").build();
+        paragraphs.push(line.into_string());
+    }
+    paragraphs.join("\n")
 }
 
 /// `OwnerNotificationFeedText.personName`: a member's name, else the part of their address
@@ -564,54 +663,145 @@ mod tests {
 
     #[test]
     fn the_feed_says_who_was_told_as_node_did() {
+        let owners = Reached::Owners;
         assert_eq!(
-            feed_created(RecordNoun::Incident, false),
+            feed_created(RecordNoun::Incident, false, owners),
             "Owners were notified that this incident was created."
         );
         assert_eq!(
-            feed_created(RecordNoun::MaintenanceEvent, true),
+            feed_created(RecordNoun::MaintenanceEvent, true, owners),
             "The Project Owners were notified that this maintenance event was created, as it has no owners yet."
         );
         assert_eq!(
-            feed_state_changed(RecordNoun::Alert, Some(" Acknowledged "), false),
+            feed_state_changed(RecordNoun::Alert, Some(" Acknowledged "), false, owners),
             "Owners were notified that this alert is now **Acknowledged**."
         );
         assert_eq!(
-            feed_state_changed(RecordNoun::Alert, None, false),
+            feed_state_changed(RecordNoun::Alert, None, false, owners),
             "Owners were notified that this alert changed state."
         );
         assert_eq!(
-            feed_note_posted(true, Some(RecordNoun::Incident), true),
+            feed_note_posted(true, Some(RecordNoun::Incident), true, owners),
             "The Project Owners were notified of the new private note, as this incident has no owners yet."
         );
         assert_eq!(
-            feed_note_posted(false, None, false),
+            feed_note_posted(false, None, false, owners),
             "Owners were notified of the new public note."
         );
         assert_eq!(
-            feed_members_added("incident", 1, false),
+            feed_members_added("incident", 1, false, owners),
             "Owners were notified that 1 incident was added to this episode."
         );
         assert_eq!(
-            feed_members_added("alert", 3, true),
+            feed_members_added("alert", 3, true, owners),
             "The Project Owners were notified that 3 alerts were added to this episode, as it has no owners yet."
+        );
+    }
+
+    #[test]
+    fn the_feed_says_that_nobody_was_told_and_why() {
+        let off = Reached::Nobody(Some(NotReached::TurnedOff));
+        assert_eq!(
+            feed_created(RecordNoun::Incident, false, off),
+            "No owners were notified that this incident was created, as this notification is off in their settings."
+        );
+        assert_eq!(
+            feed_state_changed(
+                RecordNoun::Alert,
+                Some("Resolved"),
+                false,
+                Reached::Nobody(Some(NotReached::NothingSetUp))
+            ),
+            "No owners were notified that this alert is now **Resolved**, as no channel they turned on for it is set up."
+        );
+        assert_eq!(
+            feed_members_added(
+                "alert",
+                2,
+                true,
+                Reached::Nobody(Some(NotReached::Failed))
+            ),
+            "None of the Project Owners were notified that 2 alerts were added to this episode, as every attempt to reach them failed. It has no owners yet."
+        );
+        // Each for a reason of their own, which the details say.
+        assert_eq!(
+            feed_note_posted(
+                true,
+                Some(RecordNoun::Incident),
+                true,
+                Reached::Nobody(None)
+            ),
+            "None of the Project Owners were notified of the new private note. This incident has no owners yet."
+        );
+        assert_eq!(
+            feed_reminded(RecordNoun::MaintenanceEvent, false, off),
+            "No owners were reminded of this maintenance event, as this notification is off in their settings."
+        );
+        assert_eq!(
+            feed_reminded(RecordNoun::Alert, true, Reached::Nobody(None)),
+            "None of the Project Owners were reminded of this alert. It has no owners yet."
+        );
+    }
+
+    #[test]
+    fn why_nobody_was_told_is_said_once_when_it_is_the_same_for_all() {
+        use NotReached::{Failed, TurnedOff};
+        assert_eq!(Reached::nobody([]), Reached::Nobody(None));
+        assert_eq!(Reached::nobody([Failed]), Reached::Nobody(Some(Failed)));
+        assert_eq!(
+            Reached::nobody([TurnedOff, TurnedOff]),
+            Reached::Nobody(Some(TurnedOff))
+        );
+        assert_eq!(
+            Reached::nobody([TurnedOff, TurnedOff, Failed]),
+            Reached::Nobody(None)
+        );
+    }
+
+    #[test]
+    fn the_details_name_everyone_and_say_why_somebody_was_not_told() {
+        use NotReached::{Failed, NotKnown, NothingSetUp, TriedAgain, TurnedOff};
+        let named = |name: &str| feed_person_name(Some(name), None);
+        let everyone = feed_whom_it_reached(
+            &[named("Bo Chen"), named("Ana Lee")],
+            vec![named("Cy Diaz")],
+            &[
+                (NotKnown, named("Ida Ray")),
+                (TurnedOff, named("eli ross")),
+                (Failed, named("Gus Oye")),
+                (TurnedOff, named("Dee Park")),
+                (TriedAgain, named("Hal Kim")),
+                (NothingSetUp, named("Fay Lin")),
+            ],
+        );
+        assert_eq!(
+            everyone,
+            "- Bo Chen\n- Ana Lee\n\n\
+             Not notified again, as the on-call page reached them: Cy Diaz.\n\n\
+             Not notified, as this notification is off in their settings: Dee Park, eli ross.\n\n\
+             Not notified, as no channel they turned on for it is set up: Fay Lin.\n\n\
+             Not notified, as every attempt to reach them failed: Gus Oye.\n\n\
+             Not notified yet, and OneUptime tries again: Hal Kim.\n\n\
+             It is not known whether this reached them: Ida Ray.\n"
+        );
+        assert_eq!(feed_whom_it_reached(&[], vec![], &[]), "");
+        // With nobody told, they open with the first reason.
+        let bo = feed_person_name(None, Some("bo@acme.com"));
+        assert_eq!(
+            feed_whom_it_reached(&[], vec![], &[(Failed, bo)]),
+            "Not notified, as every attempt to reach them failed: bo.\n"
         );
     }
 
     #[test]
     fn people_are_named_and_their_names_escaped() {
         let ana = feed_person_name(Some("Ana Lee"), Some("ana@acme.com"));
-        assert_eq!(feed_notified_line(&ana), "- Ana Lee\n");
+        assert_eq!(ana.as_str(), "Ana Lee");
         let by_address = feed_person_name(None, Some("bo@acme.com"));
         assert_eq!(by_address.as_str(), "bo");
         assert_eq!(feed_person_name(None, None).as_str(), UNKNOWN_USER);
         let starred = feed_person_name(Some("*Eve*"), None);
         assert_ne!(starred.as_str(), "*Eve*");
-        assert_eq!(feed_reached_by_page(&[]), "");
-        assert_eq!(
-            feed_reached_by_page(&[ana, by_address]),
-            "\nNot notified again, as the on-call page reached them: Ana Lee, bo.\n"
-        );
     }
 
     #[test]

@@ -37,6 +37,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -49,6 +50,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug, Default)]
 struct RecordingMail {
     sent: Mutex<Vec<EmailMessage>>,
+    /// Whether nobody answers it.
+    is_away: AtomicBool,
 }
 
 impl RecordingMail {
@@ -64,6 +67,9 @@ impl MailTransport for RecordingMail {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if self.is_away.load(Ordering::Relaxed) {
+            return Err(EmailError::Transport("connection refused".to_string()));
+        }
         self.sent.lock().push(message.clone());
         Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
     }

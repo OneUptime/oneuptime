@@ -20,6 +20,7 @@
 //! `#14407`, `#14422`).
 
 pub mod reminders;
+pub mod whom_it_reached;
 
 use reminders::{MaintenanceStart, OwnerReminder, Standing};
 
