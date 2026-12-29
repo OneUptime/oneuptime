@@ -34,6 +34,7 @@ mod reads;
 mod rule_runners;
 mod session_file;
 mod site_hierarchy;
+mod site_monitors;
 mod told_change;
 mod topology;
 

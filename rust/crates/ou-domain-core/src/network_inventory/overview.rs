@@ -1,12 +1,12 @@
 //! A project's network in numbers (Node's `NetworkSummary`): the strips above the lists of its
-//! devices and of its sites, the devices at each site, and the Network overview.
+//! devices and of its sites, the devices and monitors at each site, and the Network overview.
 
 use super::fleet::{fleet, Fleet};
 use super::reads::{
     answer, any_of, count_in, flag_in, id_in, text_in, total_in, MonitorStatus, ProjectReads, Rows,
     Statuses,
 };
-use super::site_hierarchy::type_name;
+use super::site_hierarchy::{monitors_of_each_site, type_name};
 use super::{assert_can_read, auth_project_request};
 use crate::network_site_rollup::{is_monitor_backed, Reachability};
 use crate::state::CoreDomainState;
@@ -143,8 +143,8 @@ pub(super) async fn network_site_summary(
     })
 }
 
-/// `POST /network-site/device-counts`: how many devices each site has, for the sites that have
-/// any.
+/// `POST /network-site/device-counts`: how many devices each site has, and how many monitors there
+/// are at it and below it, for the sites that have any.
 pub(super) async fn network_site_device_counts(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -154,7 +154,7 @@ pub(super) async fn network_site_device_counts(
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
     assert_can_read("NetworkDevice", &props)?;
     let Some(pool) = state.store.pg_pool() else {
-        return Ok(Json(json!({ "counts": [] })));
+        return Ok(Json(json!({ "counts": [], "monitorCounts": [] })));
     };
     let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
     let site = (r#"t0."siteId""#, "siteId");
@@ -171,7 +171,15 @@ pub(super) async fn network_site_device_counts(
             }))
         })
         .collect::<Result<Vec<Value>, DomainError>>()?;
-    Ok(Json(json!({ "counts": counts })))
+    let monitor_counts: Vec<Value> = monitors_of_each_site(&reads)
+        .await?
+        .into_iter()
+        .map(|(site, monitors)| json!({ "siteId": site, "monitorCount": monitors }))
+        .collect();
+    Ok(Json(json!({
+        "counts": counts,
+        "monitorCounts": monitor_counts,
+    })))
 }
 
 /// The Network overview.

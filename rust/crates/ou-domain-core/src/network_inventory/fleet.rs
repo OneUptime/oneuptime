@@ -2,7 +2,9 @@
 //! `DeviceHealthAggregation`): a fleet of any size is a few rows, and no number is of a part of
 //! it.
 
-use super::reads::{any_of, flag_in, id_in, text_in, total_in, MonitorStatus, ProjectReads};
+use super::reads::{
+    any_of, flag_in, id_in, text_in, total_in, MonitorStatus, ProjectReads, StatusHealth,
+};
 use crate::network_site_rollup::{
     health_columns, is_monitor_backed, DeviceHealthGroup, Reachability,
 };
@@ -15,19 +17,37 @@ use uuid::Uuid;
 
 const DEVICE_COUNT: NamedSql<'static> = ("COUNT(*)::bigint", "deviceCount");
 
-/// How many devices are how (`DeviceHealthCounts`).
+/// How many devices, or monitors, are how (`DeviceHealthCounts`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub(super) struct HealthCounts {
     pub total: i64,
+    /// Devices that do not answer, monitors that are offline.
     pub down: i64,
-    /// They answer, but some of their ports are down.
+    /// Devices that answer with some of their ports down, monitors in any other status that is
+    /// not operational.
     pub degraded: i64,
     pub healthy: i64,
-    /// Nothing has said yet.
+    /// Nothing says how they are now.
     pub unknown: i64,
 }
 
 impl HealthCounts {
+    /// `count` monitors that are as `health` says, or that nothing says anything of.
+    pub(super) fn of_monitors(health: Option<StatusHealth>, count: i64) -> Self {
+        let mut counts = Self {
+            total: count,
+            ..Self::default()
+        };
+        let state = match health {
+            Some(StatusHealth::Offline) => &mut counts.down,
+            Some(StatusHealth::Degraded) => &mut counts.degraded,
+            Some(StatusHealth::Operational) => &mut counts.healthy,
+            None => &mut counts.unknown,
+        };
+        *state = count;
+        counts
+    }
+
     pub(super) fn add(&mut self, other: Self) {
         self.total += other.total;
         self.down += other.down;
