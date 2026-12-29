@@ -26,6 +26,7 @@ export interface VMwareResource {
   createdByUserId?: string | null;
   criticalClusterCount?: number | null;
   criticalHostCount?: number | null;
+  criticalProblemCount?: number | null;
   criticalVmCount?: number | null;
   datacenterName?: string | null;
   datastoreCount?: number | null;
@@ -62,6 +63,7 @@ export interface VMwareResource {
   notRespondingHostCount?: number | null;
   poweredOnHostCount?: number | null;
   poweredOnVmCount?: number | null;
+  problems?: JSONValue | null;
   projectId?: string;
   resourcePoolName?: string | null;
   resourcePoolPath?: string | null;
@@ -74,6 +76,7 @@ export interface VMwareResource {
   vmTemplateCount?: number | null;
   vmwareVCenterId?: string;
   warningHostCount?: number | null;
+  warningProblemCount?: number | null;
   createdByUser?: User | null;
   lastModifiedByUser?: User | null;
   project?: Project | null;
@@ -94,6 +97,7 @@ export type VMwareResourceColumn =
   | "createdByUserId"
   | "criticalClusterCount"
   | "criticalHostCount"
+  | "criticalProblemCount"
   | "criticalVmCount"
   | "datacenterName"
   | "datastoreCount"
@@ -130,6 +134,7 @@ export type VMwareResourceColumn =
   | "notRespondingHostCount"
   | "poweredOnHostCount"
   | "poweredOnVmCount"
+  | "problems"
   | "projectId"
   | "resourcePoolName"
   | "resourcePoolPath"
@@ -141,7 +146,8 @@ export type VMwareResourceColumn =
   | "vmInstanceUuid"
   | "vmTemplateCount"
   | "vmwareVCenterId"
-  | "warningHostCount";
+  | "warningHostCount"
+  | "warningProblemCount";
 
 /** The names of VMwareResource's relations. */
 export type VMwareResourceRelation =
@@ -195,6 +201,7 @@ export const VMwareResourceDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     criticalClusterCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     criticalHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
+    criticalProblemCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     criticalVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     datacenterName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     datastoreCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
@@ -231,6 +238,7 @@ export const VMwareResourceDescriptor: DatabaseModelDescriptor<
     notRespondingHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     poweredOnHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     poweredOnVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
+    problems: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     resourcePoolName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     resourcePoolPath: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { read: TABLE_READ } },
@@ -243,6 +251,7 @@ export const VMwareResourceDescriptor: DatabaseModelDescriptor<
     vmTemplateCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     vmwareVCenterId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     warningHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
+    warningProblemCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
   },
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
