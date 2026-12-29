@@ -2,7 +2,7 @@ import Icon, { ThickProp } from "../../Icon/Icon";
 import Button, { ButtonStyleType } from "../../Button/Button";
 import IconProp from "../../../../Types/Icon/IconProp";
 import React, { ReactElement } from "react";
-import { NotificationItem } from "./NotificationItem";
+import { NotificationBellSection, NotificationItem } from "./NotificationItem";
 import { HeaderAlertType } from "../HeaderAlert";
 
 export interface ComponentProps {
@@ -12,6 +12,7 @@ export interface ComponentProps {
 
 interface ItemColors {
   textColor: string;
+  iconColor?: string | undefined;
   // The sentence under the title: a shade darker, for small print.
   descriptionColor: string;
   bgColor: string;
@@ -25,16 +26,16 @@ export const getNotificationBellItemColors: (
   switch (alertType) {
     case HeaderAlertType.SUCCESS:
       return {
-        textColor: "text-emerald-600",
-        descriptionColor: "text-emerald-700",
+        textColor: "text-emerald-700",
+        descriptionColor: "text-emerald-800",
         bgColor: "bg-emerald-50",
         hoverBgColor: "hover:bg-emerald-100",
         borderColor: "border-emerald-200",
       };
     case HeaderAlertType.ERROR:
       return {
-        textColor: "text-red-600",
-        descriptionColor: "text-red-700",
+        textColor: "text-red-700",
+        descriptionColor: "text-red-800",
         bgColor: "bg-red-50",
         hoverBgColor: "hover:bg-red-100",
         borderColor: "border-red-200",
@@ -66,11 +67,28 @@ export const getNotificationBellItemColors: (
   }
 };
 
+/*
+ * What waits for others: there to be seen, and quieter than what waits for
+ * the reader. Its icon has the colour of the dot it puts on the bell.
+ */
+const WAITING_FOR_OTHERS_COLORS: ItemColors = {
+  textColor: "text-gray-700",
+  iconColor: "text-amber-600",
+  descriptionColor: "text-gray-600",
+  bgColor: "bg-white",
+  hoverBgColor: "hover:bg-gray-50",
+  borderColor: "border-gray-200",
+};
+
 const NotificationBellItem: (props: ComponentProps) => ReactElement = (
   props: ComponentProps,
 ): ReactElement => {
   const { item } = props;
-  const colors: ItemColors = getNotificationBellItemColors(item.alertType);
+  const colors: ItemColors =
+    item.section === NotificationBellSection.WaitingForOthers
+      ? WAITING_FOR_OTHERS_COLORS
+      : getNotificationBellItemColors(item.alertType);
+  const iconColor: string = colors.iconColor || colors.textColor;
 
   const open: () => void = (): void => {
     if (props.onClick) {
@@ -83,13 +101,13 @@ const NotificationBellItem: (props: ComponentProps) => ReactElement = (
   const content: ReactElement = (
     <>
       <span
-        className={`flex-shrink-0 ${colors.textColor} ${item.description ? "mt-0.5" : ""}`}
+        className={`flex-shrink-0 ${iconColor} ${item.description ? "mt-0.5" : ""}`}
         aria-hidden="true"
       >
         <Icon
           icon={item.icon}
           thick={ThickProp.Thick}
-          className={`h-4 w-4 stroke-[2.5px] ${colors.textColor}`}
+          className={`h-4 w-4 stroke-[2.5px] ${iconColor}`}
         />
       </span>
       <span className="min-w-0 flex-1">
