@@ -139,7 +139,7 @@ async fn a_second_look_says_everywhere_which_alert_it_is_for() -> TestResult {
     chat.give_channels(&[&outage.incident], &PRODUCTS, "findings", "AI")
         .await?;
     let (_, run) = outage.is_looked_at_again().await?;
-    for message in chat.take() {
+    for message in chat.take().await {
         assert!(!message.body.contains("Checked again"), "{message:?}");
     }
     let model = ScriptedModel::that_reads("NO_CODE_FIX");
@@ -191,7 +191,7 @@ async fn a_second_look_says_everywhere_which_alert_it_is_for() -> TestResult {
     .await?;
     assert_eq!(notes, [first.clone(), second.clone()]);
 
-    let posted = chat.take();
+    let posted = chat.take().await;
     assert_eq!(places(&posted), in_every_product("findings"), "{posted:#?}");
     for message in &posted {
         assert!(message.body.contains("Checked again"), "{message:?}");

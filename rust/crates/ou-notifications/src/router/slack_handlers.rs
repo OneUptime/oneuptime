@@ -42,6 +42,8 @@ impl Drop for BackgroundActionGuard {
 pub async fn finish_slack_background_actions() {
     loop {
         let notified = SLACK_ACTIONS_DONE.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if SLACK_ACTIONS_IN_FLIGHT.load(Ordering::SeqCst) == 0 {
             return;
         }

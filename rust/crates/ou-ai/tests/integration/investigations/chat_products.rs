@@ -127,6 +127,7 @@ async fn answer(
 /// The project's connections to the four, with the server's chat engine posting through them.
 pub(super) struct ChatProducts {
     received: Received,
+    engine: Arc<LiveWorkspaceMessaging>,
     service: Arc<PgService>,
     pool: PgPool,
     project: Uuid,
@@ -155,34 +156,37 @@ impl ChatProducts {
         let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
         teams.sign_in_origin_override = Some(base.clone());
         teams.graph_origin_override = Some(base.clone());
-        let engine = LiveWorkspaceMessaging::new(
-            world.pool.clone(),
-            Arc::clone(&service),
-            "https://ou.test",
-        )
-        .with_slack_client(SlackClient::new(format!("{base}/api"), false))
-        .with_teams_client(teams)
-        .with_teams_app(TeamsAppCredentials::from_settings(|name| {
-            Some(
-                match name {
-                    "MICROSOFT_TEAMS_APP_CLIENT_ID" => "app-id",
-                    "MICROSOFT_TEAMS_APP_CLIENT_SECRET" => "app-secret",
-                    _ => TENANT,
-                }
-                .to_string(),
+        let engine = Arc::new(
+            LiveWorkspaceMessaging::new(
+                world.pool.clone(),
+                Arc::clone(&service),
+                "https://ou.test",
             )
-        }))
-        .with_ssrf_policy(SsrfPolicy {
-            allow_private_networks: true,
-            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-            ..SsrfPolicy::default()
-        });
-        let feeds = RecordFeeds::new(DashboardUrl::new(true, "ou.test"), Arc::new(engine));
+            .with_slack_client(SlackClient::new(format!("{base}/api"), false))
+            .with_teams_client(teams)
+            .with_teams_app(TeamsAppCredentials::from_settings(|name| {
+                Some(
+                    match name {
+                        "MICROSOFT_TEAMS_APP_CLIENT_ID" => "app-id",
+                        "MICROSOFT_TEAMS_APP_CLIENT_SECRET" => "app-secret",
+                        _ => TENANT,
+                    }
+                    .to_string(),
+                )
+            }))
+            .with_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                ..SsrfPolicy::default()
+            }),
+        );
+        let feeds = RecordFeeds::new(DashboardUrl::new(true, "ou.test"), Arc::clone(&engine) as _);
         if !install_record_feeds(feeds) {
             return Err("another test of this process posts to its own chat products".into());
         }
         let products = Self {
             received,
+            engine,
             service,
             pool: world.pool.clone(),
             project: world.project,
@@ -286,8 +290,10 @@ impl ChatProducts {
         Ok(())
     }
 
-    /// What was posted since the last look, in order.
-    pub(super) fn take(&self) -> Vec<Posted> {
+    /// What was posted since the last look, in order, once every background post queued on the
+    /// workspace engine has finished.
+    pub(super) async fn take(&self) -> Vec<Posted> {
+        self.engine.finish_queued_posts().await;
         std::mem::take(&mut *self.received.lock())
     }
 }

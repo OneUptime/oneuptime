@@ -555,8 +555,12 @@ async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_nev
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, clickhouse)) =
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    let Some((_ch_db, clickhouse)) = ou_db_ch::testing::fresh_clickhouse_tables(&[
+        "SpanItemV3",
+        "ExceptionItemV3",
+        "ScrubRuleValueCountV1",
+    ])
+    .await?
     else {
         return Ok(());
     };
@@ -709,6 +713,26 @@ async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_nev
     );
     assert!(!question.contains("123-45-6789"), "{question}");
     assert!(question.contains("[REDACTED]"), "{question}");
+    // Scrubbing also records per-rule value counts in ScrubRuleValueCountV1.
+    let mut scrub_stmt = ou_db_ch::Statement::new();
+    scrub_stmt
+        .push_sql("SELECT sum(valueCount) AS total FROM ScrubRuleValueCountV1 WHERE projectId = ");
+    scrub_stmt.push_param(ou_db_ch::ChParamType::String, project_id.to_string());
+    let scrub_counts = clickhouse
+        .query_statement_json_values(&scrub_stmt, &ou_db_ch::QuerySettings::default())
+        .await?;
+    let total_scrubbed = scrub_counts
+        .first()
+        .and_then(|row| row.get("total"))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+    assert!(
+        total_scrubbed >= 1,
+        "expected SSN scrub count in ScrubRuleValueCountV1, got {scrub_counts:?}"
+    );
     assert!(spans[0]["attributes"]["gen_ai.output.messages"]
         .as_str()
         .is_some_and(|answer| answer.contains("Lead with the timeline.")));
@@ -1348,8 +1372,12 @@ async fn a_copilot_tenant_is_read_into_ai_calls_of_each_person_in_the_app_they_a
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, clickhouse)) =
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    let Some((_ch_db, clickhouse)) = ou_db_ch::testing::fresh_clickhouse_tables(&[
+        "SpanItemV3",
+        "ExceptionItemV3",
+        "ScrubRuleValueCountV1",
+    ])
+    .await?
     else {
         return Ok(());
     };

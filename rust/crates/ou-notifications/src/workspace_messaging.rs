@@ -446,6 +446,12 @@ impl LiveWorkspaceMessaging {
         self
     }
 
+    /// Waits until every background post or archive queued via `post_message_soon` or
+    /// `archive_record_channels` has finished delivering.
+    pub async fn finish_queued_posts(&self) {
+        self.records.finish_queued_tasks().await;
+    }
+
     /// The project's connections. None when they cannot be read, which is logged.
     async fn connections(&self, project_id: &str) -> Vec<Connection> {
         let connections = self.records.connections(project_id).await;

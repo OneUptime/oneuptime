@@ -945,7 +945,8 @@ impl RecordChannels {
 
     /// Posts a record's last message in its channels that a rule archives once it is over, and
     /// archives them: after what still waits to be posted there, and by a job when it cannot be
-    /// done yet.
+    /// done yet. Waits for the archive (and any earlier queued posts for this record) to finish so
+    /// callers such as monitor deletion never race ahead of channel archiving.
     pub(crate) async fn archive(&self, record: &WorkspaceRecord, markdown: &str) {
         let owed = Owed::Archive {
             record: record.clone(),
@@ -954,13 +955,16 @@ impl RecordChannels {
         if self.waits_in_line(&owed).await {
             return;
         }
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         self.enqueue_record_task(
             record,
             super::RecordTask::Archive {
                 record: record.clone(),
                 markdown: markdown.to_string(),
+                done: done_tx,
             },
         );
+        let _ = done_rx.await;
     }
 
     pub(super) async fn archive_now(
