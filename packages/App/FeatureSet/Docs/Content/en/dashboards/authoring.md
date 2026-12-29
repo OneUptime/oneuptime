@@ -47,7 +47,7 @@ Each infrastructure template shows only its own kind of resource, through its va
 
 ## Edit and save
 
-A dashboard opens in view mode, for reading. To change it, open the **⋯** menu in its toolbar and pick **Edit Dashboard**. The toolbar shows **Editing** next to the name, and swaps the time range and its other controls for **Add Widget**, **Variables**, **Cancel** and **Save Changes**, with a row below them for the dashboard's **Default time range** and **Default auto-refresh**.
+A dashboard opens in view mode, for reading. To change it, open the **⋯** menu in its toolbar and pick **Edit Dashboard**. The toolbar shows **Editing** next to the name, and swaps the time range and its other controls for **Add Widget**, **Variables**, **Cancel** and **Save Changes**, with a row below them for the dashboard's **Default time range**, **Default auto-refresh** and **Row height**.
 
 ```mermaid title="From reading a dashboard to changing it, and back"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Your changes are yours alone until you save them. Nothing is saved while you edit, so other people keep seeing the dashboard as it was. Once you change something, the toolbar says **Unsaved changes** where it said **Editing**.
 
-- **Save Changes** saves the widgets, their places and sizes, the variables, and the default time range and auto-refresh, all at once, and goes back to view mode. If the save is refused, for example because you lost the permission meanwhile, you stay in edit mode with your changes and the reason above the grid.
+- **Save Changes** saves the widgets, their places and sizes, the variables, the default time range and auto-refresh, and the row height, all at once, and goes back to view mode. If the save is refused, for example because you lost the permission meanwhile, you stay in edit mode with your changes and the reason above the grid.
 - **Cancel** goes back to view mode. If you changed something, it asks first, because it throws your changes away: **Discard Changes** goes back to the dashboard as it was saved, and **Keep Editing** returns to your work.
 
 Leaving the dashboard with unsaved changes asks first too. A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open **Leave without saving?** with three choices: **Save Changes** saves the dashboard and then goes on to the page you were opening, **Keep Editing** stays on the dashboard with your changes, and **Discard Changes** goes on without saving. If the save is refused, you stay on the dashboard, and the question says why. Closing or reloading the tab asks with your browser's own dialog. A dashboard you opened for editing and did not change asks nothing, and neither does one you just saved.
@@ -93,9 +93,11 @@ Drag the widget to move it, and drag its edges or corners to resize it. See [Wid
 
 The canvas is a grid twelve columns wide. Widgets snap to it, and the page grows downwards as you add rows. While you drag a widget, a dashed outline shows where it will land, with its column and row; while you resize one, the outline shows its size in grid units. Widgets in the way move aside, so no two widgets ever overlap.
 
-Each kind of widget has a smallest size, so that what it draws stays readable: a chart is at least six columns wide and three rows high, while a single number fits in one cell.
+Each kind of widget has a smallest size, so that what it draws stays readable: a chart, a list or a table needs three columns and two rows, while a single number fits in one cell. In a small widget, what it is there for comes first: a chart leaves out its search and its sorting, and a list or a table scrolls inside the widget.
 
 The grid is as wide as the screen. On a narrower screen its columns get narrower and its rows keep their height. On a phone the widgets are shown one under another, each as wide as the screen, in the order they sit on the grid: row by row from the top, left to right within a row. A chart is drawn taller there, so its plot has room. Editing on a phone shows the grid, which scrolls sideways.
+
+On a wider screen the rows grow with the columns, so every widget is drawn larger. To see more rows at once there instead, set **Row height** to **Compact** while you edit: a row is then as short on every screen as on a laptop, for everyone who opens the dashboard and on its public page too. With **Standard**, which every dashboard has until you change it, the rows grow with the screen.
 
 To change a widget later, click it while you edit. Its settings open again, with two more buttons at the bottom:
 
@@ -114,9 +116,9 @@ The time range picker, the variables and auto-refresh appear once the dashboard 
 
 ### The dashboard's defaults
 
-While you edit the dashboard, the row under the toolbar's buttons sets what everyone opens it on: **Default time range**, a preset from the past 5 minutes to the past 3 months, and **Default auto-refresh**. **Save Changes** saves them with the rest of the dashboard, for your team and for the visitors of its public link alike. A custom start and end can't be a default: the dashboard would stay on that moment for good. The row appears once the dashboard has a widget.
+While you edit the dashboard, the row under the toolbar's buttons sets what everyone opens it with: **Default time range**, a preset from the past 5 minutes to the past 3 months, **Default auto-refresh**, and [**Row height**](#widgets-on-the-grid). **Save Changes** saves them with the rest of the dashboard, for your team and for the visitors of its public link alike. A custom start and end can't be a default: the dashboard would stay on that moment for good. The row appears once the dashboard has a widget.
 
-Dashboards saved before these settings open on the past hour, with the auto-refresh they had. Through the API and Terraform, both are in the dashboard's `dashboardViewConfig`: `timeRange`, a preset as the API reference spells it, such as `Past 1 Day`, and `refreshInterval`, such as `1m`. Any other value is refused.
+Dashboards saved before these settings open on the past hour, with the auto-refresh they had and rows of the standard height. Through the API and Terraform, all three are in the dashboard's `dashboardViewConfig`: `timeRange`, a preset as the API reference spells it, such as `Past 1 Day`, `refreshInterval`, such as `1m`, and `rowHeight`, which is `Standard` or `Compact`. Any other value is refused.
 
 ### Your own picks
 

@@ -122,12 +122,12 @@ describe("DashboardMonitorListComponentUtil", () => {
       expect(component.leftInDashboardUnits).toBe(0);
     });
 
-    test("cannot be resized below its 6x3 minimum, and the minimum fits inside the default", () => {
+    test("cannot be resized below its 3x2 minimum, and the minimum fits inside the default", () => {
       const component: DashboardMonitorListComponent =
         DashboardMonitorListComponentUtil.getDefaultComponent();
 
-      expect(component.minWidthInDashboardUnits).toBe(6);
-      expect(component.minHeightInDashboardUnits).toBe(3);
+      expect(component.minWidthInDashboardUnits).toBe(3);
+      expect(component.minHeightInDashboardUnits).toBe(2);
 
       /*
        * A minimum larger than the default size would make the widget

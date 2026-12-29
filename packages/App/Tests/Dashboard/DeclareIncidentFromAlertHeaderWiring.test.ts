@@ -16,10 +16,10 @@ import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
  *     create page; the other event headers do not grow it. The headers
  *     may carry the page's own actions after it - the Join call button of
  *     the event's video call - but only the alert header builds one;
- *   - EventStatusPanel renders non-state actions after the state actions and
- *     before "More actions", neutral, never counted as state actions, and
- *     counts them in the room the actions need beside the pills (the header
- *     lays itself out by its own width);
+ *   - EventStatusPanel renders non-state actions after the state actions,
+ *     neutral, never counted as state actions, and counts them in the room
+ *     the actions need beside the pills (the header lays itself out by its
+ *     own width);
  *   - the create page only asks the server to acknowledge the alerts when it
  *     is also linking them and the box is offered, allowed and ticked, its
  *     two extra reads can never take the page down, and the incidents an
@@ -204,23 +204,27 @@ describe("Declare Incident in the alert header", () => {
       "headerNotice=",
     );
 
-    expect(panelProps).toContain("actions={getActions()}");
+    expect(panelProps).toContain("actions={actions}");
     expect(panelProps).toContain("secondaryActions={secondaryActions}");
   });
 
   /*
-   * getActions() returns nothing for a resolved alert. The declare action is
-   * built outside it, so a resolved alert keeps it - declaring after the fact
-   * (for a postmortem, say) is allowed everywhere else too.
+   * A resolved alert has no state actions while the project has no state
+   * after Resolved (getStateButtons). The declare action is built apart from
+   * them, so a resolved alert keeps it - declaring after the fact (for a
+   * postmortem, say) is allowed everywhere else too.
    */
-  test("builds the action outside the state actions, so a resolved alert keeps it", () => {
+  test("builds the action apart from the state actions, so a resolved alert keeps it", () => {
     const code: string = dense(ALERT_CHANGE_STATE);
-    const stateActions: string = bodyOf(code, "constgetActions:");
+    const stateActions: string = bodyOf(
+      code,
+      "constactions:Array<EventStateAction>=",
+      "getEventHeaderStateActions({",
+    );
 
-    expect(stateActions.startsWith("if(isResolved){return[];}")).toBe(true);
-    expect(stateActions).not.toContain("Declare");
-    expect(stateActions).not.toContain("secondaryActions");
-    expect(stateActions).not.toContain("declareIncidentAction");
+    expect(stateActions).toBe(
+      "kind:EventStateKind.Alert,states:alertStates,currentStateId:currentAlertState?.id?.toString(),translator:translator,",
+    );
 
     // Nothing about the alert's state decides whether it is offered.
     const declareAt: number = code.indexOf("constdeclareIncidentAction:");
@@ -232,20 +236,6 @@ describe("Declare Incident in the alert header", () => {
     expect(declaration).not.toContain("isResolved");
     expect(declaration).not.toContain("isAcknowledged");
     expect(declaration).not.toContain("currentAlertState");
-    expect(code.indexOf("constdeclareIncidentAction:")).toBeGreaterThan(
-      code.indexOf("constgetActions:"),
-    );
-  });
-
-  test("keeps Acknowledge and Resolve as the state actions", () => {
-    const stateActions: string = bodyOf(
-      dense(ALERT_CHANGE_STATE),
-      "constgetActions:",
-    );
-
-    expect(stateActions).toContain('label:"Acknowledge"');
-    expect(stateActions).toContain('id:"alert-acknowledge-btn"');
-    expect(countOf(stateActions, 'label:"Resolve"')).toBe(2);
   });
 
   test("the loading placeholder holds three buttons: Acknowledge, Resolve and Declare Incident", () => {
@@ -392,7 +382,7 @@ describe("EventStatusPanel secondary actions", () => {
     );
   });
 
-  test("render after the state actions and before the More actions menu, whatever the state", () => {
+  test("render after the state actions, whatever the state", () => {
     const code: string = dense(EVENT_STATUS_PANEL);
     const group: string = sectionBetween(
       code,
@@ -405,7 +395,7 @@ describe("EventStatusPanel secondary actions", () => {
       "constsecondaryActions:Array<EventPanelAction>=props.secondaryActions||[];",
     );
     expect(group).toContain(
-      "{stateActions.map((action:EventStateAction)=>{returngetActionButton(action);})}{secondaryActions.map((action:EventPanelAction)=>{returngetSecondaryActionButton(action);})}</div>):(<></>)}{moreMenu?(",
+      "{stateActions.map(getActionButton)}{secondaryActions.map((action:EventPanelAction)=>{returngetSecondaryActionButton(action);})}</div>",
     );
     expect(countOf(code, "getSecondaryActionButton(action)")).toBe(1);
     // The state actions are only held back by who may change the state.
@@ -414,7 +404,7 @@ describe("EventStatusPanel secondary actions", () => {
     );
   });
 
-  test("never hide a state from the More actions menu", () => {
+  test("never hide a state from the main button's menu", () => {
     const code: string = dense(EVENT_STATUS_PANEL);
 
     /*
@@ -516,10 +506,10 @@ describe("EventStatusPanel layout by its own width", () => {
       "...secondaryActions.map((action:EventPanelAction):EventHeaderActionWidthInput=>{return{label:translateLabel(action.label),hasIcon:Boolean(action.icon),hasMenu:Boolean(action.menuItems&&action.menuItems.length>0),};},)",
     );
     expect(code).toContain(
-      "constbesideWidthRem:number|null=getEventHeaderActionsBesideWidth({identifier:props.identifier,pills:pillTexts,hasPillIcon:Boolean(props.isPrivate),actions:actionWidths,hasMore:hasMore,});",
+      "constbesideWidthRem:number|null=getEventHeaderActionsBesideWidth({identifier:props.identifier,pills:pillTexts,hasPillIcon:Boolean(props.isPrivate),actions:actionWidths,hasMore:false,});",
     );
     expect(code).toContain(
-      "consttopRow:EventHeaderTopRowClassNames=getEventHeaderTopRowClassNames({besideWidthRem:besideWidthRem,hasMore:hasMore,});",
+      "consttopRow:EventHeaderTopRowClassNames=getEventHeaderTopRowClassNames({besideWidthRem:besideWidthRem,hasMore:false,});",
     );
   });
 

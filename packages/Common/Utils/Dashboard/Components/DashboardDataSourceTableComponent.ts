@@ -9,6 +9,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -26,8 +27,7 @@ export default class DashboardDataSourceTableComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 4,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceTable),
       arguments: {
         query: {
           id: ObjectID.generate().toString(),

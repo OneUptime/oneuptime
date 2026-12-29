@@ -213,6 +213,16 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Ogni richiesta è un POST della versione di OneUptime, e nient'altro. La parte alta di **Integrità di OneUptime** nell'Admin Dashboard mostra quando è stata inviata l'ultima e che cosa ha risposto l'URL.
 
+Se il progetto del monitor [richiede un segreto a ogni richiesta](/docs/monitor/incoming-request-monitor#richiedere-un-segreto-a-ogni-richiesta), o se un altro servizio chiede un token bearer, imposta anche quel segreto. Ogni richiesta lo porta allora, come `Authorization: Bearer`, e nessun altro indirizzo lo riceve:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+Oppure tienilo sotto la chiave `heartbeatSecret` in un tuo Secret, e indica il nome di quel Secret in `selfMonitoring.existingSecret.name`. Senza segreto, o con uno sbagliato, un progetto del genere risponde `401`, e **Integrità di OneUptime** lo segnala.
+
 Punta anche un monitor HTTP su `https://<host>/status/health`. Risponde `200` finché niente in **Integrità di OneUptime** va sistemato, e `503` finché qualcosa va sistemato, o finché OneUptime non può dirlo. Non richiede l'accesso, quindi non dice più di `ok`, `degraded` o `unknown`. `/status/database`, `/status/global-cache` e `/status/analytics-database` rispondono `200` finché PostgreSQL, Valkey e ClickHouse rispondono.
 
 ## Risoluzione dei problemi

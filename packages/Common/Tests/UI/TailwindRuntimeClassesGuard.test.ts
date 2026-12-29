@@ -627,6 +627,8 @@ describe("each helper that puts classes together, held to what it declares", () 
       EventHeaderLayout.EVENT_HEADER_BUTTON_CLASS_NAME,
       EventHeaderLayout.EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
       EventHeaderLayout.EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
+      EventHeaderLayout.EVENT_HEADER_SPLIT_CLASS_NAME,
+      EventHeaderLayout.EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
     );
 
     for (const width of [
@@ -661,6 +663,10 @@ describe("each helper that puts classes together, held to what it declares", () 
               isPrimary,
               isLocked,
             }),
+            EventHeaderLayout.getEventHeaderSplitChevronClassName({
+              isPrimary,
+              isLocked,
+            }),
             EventHeaderLayout.getEventHeaderMoreTriggerClassName(isLocked),
           ),
         );
@@ -686,6 +692,7 @@ describe("each helper that puts classes together, held to what it declares", () 
                 label: "Acknowledge ".repeat(1 + ((index + n) % 4)).trim(),
                 hasIcon: n % 2 === 0,
                 hasMenu: n === 1,
+                isSplit: n === 0 && index % 2 === 1,
               };
             },
           ),

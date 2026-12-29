@@ -1,4 +1,10 @@
-import React, { ReactElement, useCallback, useRef, useState } from "react";
+import React, {
+  ReactElement,
+  useCallback,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
 import LayeredPopover from "../../Tooltip/LayeredPopover";
@@ -9,17 +15,37 @@ import {
 } from "./NotificationItem";
 import NotificationBellDropdown from "./NotificationBellDropdown";
 import { HeaderAlertType } from "../HeaderAlert";
-import { Translator } from "../../../Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 
-// The badge's colour for the kind of item it counts.
-export const BADGE_COLOR_CLASS_NAMES: Record<HeaderAlertType, string> = {
-  [HeaderAlertType.ERROR]: "bg-red-500",
-  // 600, not 500: its white count reads on it.
+/*
+ * The mark on the bell, in the colour of what it says. 600, not 500: the
+ * white number reads on the red, and the amber dot is told from the page.
+ */
+export const BADGE_COLOR_CLASS_NAMES: Record<
+  NotificationBellBadge["alertType"],
+  string
+> = {
+  [HeaderAlertType.ERROR]: "bg-red-600",
   [HeaderAlertType.WARNING]: "bg-amber-600",
-  [HeaderAlertType.SUCCESS]: "bg-emerald-500",
   [HeaderAlertType.INFO]: "bg-gray-500",
 };
+
+// The largest number the mark has room for; more of them read "99+".
+const MAX_COUNT_ON_BELL: number = 99;
+
+// What the mark says, to somebody who hears the page.
+const WAITING_FOR_YOU: PluralTemplate = {
+  one: "{{count}} item is waiting for you.",
+  other: "{{count}} items are waiting for you.",
+};
+const ONLY_OTHER_NOTIFICATIONS: string = translationKey(
+  "Nothing is waiting for you, but there are other notifications.",
+);
 
 export interface ComponentProps {
   items: Array<NotificationItem>;
@@ -62,18 +88,11 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
     }
   };
 
-  /*
-   * The badge counts the most urgent kind of item there is, in its colour:
-   * critical, then what asks the person to do something, then their
-   * on-call duty, then the rest (getNotificationBellBadge).
-   */
+  // How much waits for the reader, or a dot (getNotificationBellBadge).
   const badge: NotificationBellBadge | null = getNotificationBellBadge(
     props.items,
   );
-  const badgeCount: number = badge ? badge.count : 0;
-  const badgeColor: string = badge
-    ? BADGE_COLOR_CLASS_NAMES[badge.alertType]
-    : BADGE_COLOR_CLASS_NAMES[HeaderAlertType.INFO];
+  const badgeTextId: string = `notification-bell-badge-${useId()}`;
 
   return (
     <div className="relative flex-shrink-0">
@@ -88,6 +107,7 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
         onKeyDown={handleBellKeyDown}
         aria-expanded={isComponentVisible}
         aria-haspopup="true"
+        aria-describedby={badge ? badgeTextId : undefined}
       >
         <span className="sr-only">
           {translator.translateText("View notifications")}
@@ -95,12 +115,31 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
         <Icon className="h-5 w-5 text-gray-500" icon={IconProp.Bell} />
       </button>
 
-      {badgeCount > 0 && (
-        <span
-          className={`absolute -top-1 -end-1 flex h-5 w-5 items-center justify-center rounded-full ${badgeColor} text-xs font-semibold text-white ring-2 ring-white`}
-        >
-          {badgeCount > 99 ? "99+" : badgeCount}
-        </span>
+      {badge && (
+        <>
+          {badge.count === null ? (
+            <span
+              aria-hidden="true"
+              data-testid="notification-bell-dot"
+              className={`pointer-events-none absolute -top-0.5 -end-0.5 h-3 w-3 rounded-full ${BADGE_COLOR_CLASS_NAMES[badge.alertType]} ring-2 ring-white`}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              data-testid="notification-bell-count"
+              className={`pointer-events-none absolute -top-1 -end-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1 ${BADGE_COLOR_CLASS_NAMES[badge.alertType]} text-xs font-semibold text-white ring-2 ring-white`}
+            >
+              {badge.count > MAX_COUNT_ON_BELL
+                ? `${translator.formatNumber(MAX_COUNT_ON_BELL)}+`
+                : translator.formatNumber(badge.count)}
+            </span>
+          )}
+          <span id={badgeTextId} className="sr-only">
+            {badge.count === null
+              ? translator.translateText(ONLY_OTHER_NOTIFICATIONS)
+              : translator.translatePlural(WAITING_FOR_YOU, badge.count)}
+          </span>
+        </>
       )}
 
       {isComponentVisible && (

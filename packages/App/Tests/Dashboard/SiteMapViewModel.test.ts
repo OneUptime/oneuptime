@@ -13,10 +13,7 @@ import {
   parallelLinkOffset,
   CONTAINER_COLLISION_FACTOR,
   CONTAINER_SIDE_FACTOR,
-  ClusterColorKey,
-  ClusterColorMember,
   GENERIC_SITE_TYPE_LABEL,
-  HealthTone,
   MAX_CLUSTER_RADIUS,
   MAX_LABELLED_MARKERS,
   MAX_MARKER_LABEL_CHARS,
@@ -26,6 +23,7 @@ import {
   LABEL_PUSH_STEP,
   LabelBounds,
   LabelDirection,
+  LabelLeaderLine,
   LabelPlacement,
   MAX_LABEL_PUSH,
   MapMarker,
@@ -38,11 +36,11 @@ import {
   clusterCellSize,
   clusterRadius,
   collisionRadiusOfMarker,
-  colorKeyForTone,
-  decideClusterColorKey,
   describeMapCoverage,
+  describeMapMarkers,
   describeMarkerHealth,
   describeMarkerSite,
+  fitViewportToMarkers,
   formatUptimePercent,
   groupedMarkerRadius,
   isUnitLevelFor,
@@ -51,10 +49,9 @@ import {
   mapPinFingerprint,
   pluralizeSiteType,
   markerCountForSite,
-  markerToneForSite,
+  markerHealthForSite,
   resolveMarkerLabels,
   truncateMarkerLabel,
-  unitRollupTone,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel";
 import { MARKER_CLEARANCE } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/MarkerLayout";
 import {
@@ -62,14 +59,19 @@ import {
   MapSiteView,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 import {
+  ProjectedPoint,
   ROBINSON_VIEW_BOX_HEIGHT,
   ROBINSON_VIEW_BOX_WIDTH,
+  projectRobinson,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoProjection";
 import {
   MAX_ZOOM,
+  MapBox,
   MapViewport,
-  WORLD_VIEWPORT,
-  zoomViewport,
+  clampViewport,
+  fitViewportToPoints,
+  mapScale,
+  wholeWorldViewport,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
 import {
   GeoCluster,
@@ -79,8 +81,9 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 
 /*
  * Pins the SiteGeoMap view-model: pin building on the single world
- * projection, the cluster color decision matrix, the sqrt-scaled radius
- * clamp, and the zoom-awareness that makes zooming worth doing — markers
+ * projection, what a marker says and is colored by (the rule itself is
+ * pinned in SiteHealth.test.ts), the sqrt-scaled radius clamp, and the
+ * zoom-awareness that makes zooming worth doing — markers
  * that stay the same size on screen, and a cluster grid that lets a lump of
  * nearby sites break apart as you zoom into it.
  *
@@ -97,13 +100,6 @@ function site(
   statusPriority: number = 0,
 ): PinnableSite {
   return { id, latitude, longitude, statusPriority };
-}
-
-function member(
-  statusPriority: number | null | undefined,
-  isOperational: boolean | null | undefined,
-): ClusterColorMember {
-  return { statusPriority, isOperational };
 }
 
 describe("buildPins", () => {
@@ -221,69 +217,6 @@ describe("buildPins", () => {
   });
 });
 
-describe("decideClusterColorKey", () => {
-  test("no members means no status: 'none'", () => {
-    expect(decideClusterColorKey([])).toBe("none");
-  });
-
-  test("all statusless (priority 0/null, no operational verdict): 'none'", () => {
-    expect(decideClusterColorKey([member(0, null)])).toBe("none");
-    expect(
-      decideClusterColorKey([member(0, null), member(null, undefined)]),
-    ).toBe("none");
-    expect(decideClusterColorKey([member(undefined, null)])).toBe("none");
-    // Non-finite priorities count as 0.
-    expect(decideClusterColorKey([member(Number.NaN, null)])).toBe("none");
-  });
-
-  test("every member operational: 'ok'", () => {
-    expect(decideClusterColorKey([member(1, true)])).toBe("ok");
-    expect(decideClusterColorKey([member(1, true), member(2, true)])).toBe(
-      "ok",
-    );
-    // Operational wins over a zero priority — health is known.
-    expect(decideClusterColorKey([member(0, true)])).toBe("ok");
-  });
-
-  test("ANY member down: 'down' — an outage is never hidden", () => {
-    expect(decideClusterColorKey([member(3, false)])).toBe("down");
-    expect(decideClusterColorKey([member(1, true), member(3, false)])).toBe(
-      "down",
-    );
-    expect(decideClusterColorKey([member(0, null), member(3, false)])).toBe(
-      "down",
-    );
-    // Even a zero-priority down member turns the cluster red.
-    expect(decideClusterColorKey([member(0, false), member(0, null)])).toBe(
-      "down",
-    );
-  });
-
-  test("partial/unknown health: 'mixed'", () => {
-    // Some operational, some without a verdict.
-    expect(decideClusterColorKey([member(1, true), member(0, null)])).toBe(
-      "mixed",
-    );
-    // A meaningful (non-zero) priority without an operational verdict.
-    expect(decideClusterColorKey([member(3, null)])).toBe("mixed");
-    expect(decideClusterColorKey([member(0, null), member(2, null)])).toBe(
-      "mixed",
-    );
-  });
-
-  test("is deterministic and order-independent", () => {
-    const members: Array<ClusterColorMember> = [
-      member(1, true),
-      member(0, null),
-      member(2, true),
-    ];
-    const reversed: Array<ClusterColorMember> = [...members].reverse();
-    const forward: ClusterColorKey = decideClusterColorKey(members);
-    expect(decideClusterColorKey(members)).toBe(forward);
-    expect(decideClusterColorKey(reversed)).toBe(forward);
-  });
-});
-
 describe("clusterRadius", () => {
   test("a single site renders at the minimum radius", () => {
     expect(clusterRadius(1)).toBe(MIN_CLUSTER_RADIUS);
@@ -317,53 +250,22 @@ describe("clusterRadius", () => {
       previous = radius;
     }
   });
-
-  /*
-   * A marker is UI, not geography. If it grew with the zoom, zooming in to
-   * separate two sites would just give you two bigger overlapping blobs.
-   */
-  test("shrinks in viewBox units as the map zooms in, staying constant on screen", () => {
-    const world: number = clusterRadius(1, WORLD_VIEWPORT);
-    expect(world).toBe(MIN_CLUSTER_RADIUS);
-
-    for (const zoom of [2, 4, 8, MAX_ZOOM]) {
-      const viewport: MapViewport = zoomViewport(WORLD_VIEWPORT, zoom);
-      expect(clusterRadius(1, viewport)).toBeCloseTo(
-        MIN_CLUSTER_RADIUS / zoom,
-        9,
-      );
-    }
-  });
-
-  test("no viewport means screen units — the two forms agree at zoom 1", () => {
-    for (const count of [1, 3, 9, 50]) {
-      expect(clusterRadius(count, WORLD_VIEWPORT)).toBeCloseTo(
-        clusterRadius(count),
-        9,
-      );
-    }
-  });
-
-  test("the count still drives the relative size at every zoom", () => {
-    const viewport: MapViewport = zoomViewport(WORLD_VIEWPORT, 8);
-    expect(clusterRadius(4, viewport) / clusterRadius(1, viewport)).toBeCloseTo(
-      2,
-      9,
-    );
-  });
 });
 
 describe("clusterCellSize", () => {
   test("at zoom 1 it is the base cell size", () => {
-    expect(clusterCellSize(WORLD_VIEWPORT)).toBe(CLUSTER_CELL_SIZE);
+    expect(clusterCellSize(1)).toBe(CLUSTER_CELL_SIZE);
   });
 
   test("shrinks with zoom, so the grid is a constant distance on screen", () => {
     for (const zoom of [2, 4, MAX_ZOOM]) {
-      expect(clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom))).toBeCloseTo(
-        CLUSTER_CELL_SIZE / zoom,
-        9,
-      );
+      expect(clusterCellSize(zoom)).toBeCloseTo(CLUSTER_CELL_SIZE / zoom, 9);
+    }
+  });
+
+  test("a map with no size yet clusters as one of the world does", () => {
+    for (const zoom of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(clusterCellSize(zoom)).toBe(CLUSTER_CELL_SIZE);
     }
   });
 
@@ -391,16 +293,13 @@ describe("clusterCellSize", () => {
       { id: "d", x: 498, y: 266, statusPriority: 0 },
     ];
 
-    const atWorld: Array<GeoCluster> = clusterPoints(
-      pins,
-      clusterCellSize(WORLD_VIEWPORT),
-    );
+    const atWorld: Array<GeoCluster> = clusterPoints(pins, clusterCellSize(1));
     expect(atWorld).toHaveLength(1);
     expect(atWorld[0]!.totalCount).toBe(4);
 
     const zoomedIn: Array<GeoCluster> = clusterPoints(
       pins,
-      clusterCellSize(zoomViewport(WORLD_VIEWPORT, MAX_ZOOM)),
+      clusterCellSize(MAX_ZOOM),
     );
     expect(zoomedIn.length).toBeGreaterThan(1);
     expect(
@@ -428,7 +327,7 @@ describe("clusterCellSize", () => {
     for (const zoom of [1, 2, 5, 10, MAX_ZOOM]) {
       const clusters: Array<GeoCluster> = clusterPoints(
         pins,
-        clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom)),
+        clusterCellSize(zoom),
       );
       const ids: Array<string> = clusters.flatMap((cluster: GeoCluster) => {
         return cluster.ids;
@@ -455,10 +354,7 @@ describe("clusterCellSize", () => {
 
     let previous: number = 0;
     for (const zoom of [1, 2, 4, 8, 16, MAX_ZOOM]) {
-      const count: number = clusterPoints(
-        pins,
-        clusterCellSize(zoomViewport(WORLD_VIEWPORT, zoom)),
-      ).length;
+      const count: number = clusterPoints(pins, clusterCellSize(zoom)).length;
       expect(count).toBeGreaterThanOrEqual(previous);
       previous = count;
     }
@@ -601,6 +497,7 @@ function mapSite(
     longitude: 0,
     statusPriority: 0,
     isOperational: null,
+    isOffline: null,
     parentBreadcrumb: "",
     isContainer: true,
     isDerivedLocation: false,
@@ -608,77 +505,30 @@ function mapSite(
     unlocatedDescendantCount: 0,
     totalUnits: 0,
     operationalUnits: 0,
+    degradedUnits: 0,
+    offlineUnits: 0,
     childSiteCount: 0,
     ...overrides,
   };
 }
 
-describe("unitRollupTone", () => {
-  test("a level with no units has no tone to report", () => {
-    expect(unitRollupTone({ totalUnits: 0, operationalUnits: 0 })).toBe("none");
-    expect(unitRollupTone({ totalUnits: -4, operationalUnits: 2 })).toBe(
-      "none",
-    );
+describe("markerHealthForSite", () => {
+  test("a container with units is coloured by them", () => {
     expect(
-      unitRollupTone({ totalUnits: Number.NaN, operationalUnits: 0 }),
-    ).toBe("none");
-  });
-
-  test("everything up is ok", () => {
-    expect(unitRollupTone({ totalUnits: 69, operationalUnits: 69 })).toBe("ok");
-    expect(unitRollupTone({ totalUnits: 1, operationalUnits: 1 })).toBe("ok");
-  });
-
-  /*
-   * Half or more down is an outage, not a wobble. This is the exact rule
-   * the site card leads with, and the map reads it from the same function
-   * so a region cannot be red on its card and amber on its marker.
-   */
-  test("half or more down is an outage", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 2 })).toBe("down");
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 1 })).toBe("down");
-    expect(unitRollupTone({ totalUnits: 69, operationalUnits: 0 })).toBe(
-      "down",
-    );
-    expect(unitRollupTone({ totalUnits: 1, operationalUnits: 0 })).toBe("down");
-  });
-
-  test("a minority down is degraded", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 3 })).toBe("warn");
-    expect(unitRollupTone({ totalUnits: 100, operationalUnits: 99 })).toBe(
-      "warn",
-    );
-  });
-
-  test("more healthy units than exist cannot invent a healthier tone", () => {
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: 99 })).toBe("ok");
-    expect(unitRollupTone({ totalUnits: 4, operationalUnits: -2 })).toBe(
-      "down",
-    );
-  });
-});
-
-describe("colorKeyForTone", () => {
-  test("the card's warn is the map's mixed; everything else is itself", () => {
-    expect(colorKeyForTone("warn")).toBe("mixed");
-    expect(colorKeyForTone("ok")).toBe("ok");
-    expect(colorKeyForTone("down")).toBe("down");
-    expect(colorKeyForTone("none")).toBe("none");
-  });
-});
-
-describe("markerToneForSite", () => {
-  test("a container with units is coloured by its rollup", () => {
-    expect(
-      markerToneForSite(
-        mapSite({ id: "a", totalUnits: 100, operationalUnits: 97 }),
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 100,
+          operationalUnits: 97,
+          offlineUnits: 3,
+        }),
       ),
-    ).toBe("warn");
+    ).toBe("degraded");
     expect(
-      markerToneForSite(
-        mapSite({ id: "b", totalUnits: 69, operationalUnits: 0 }),
+      markerHealthForSite(
+        mapSite({ id: "b", totalUnits: 69, offlineUnits: 69 }),
       ),
-    ).toBe("down");
+    ).toBe("offline");
   });
 
   /*
@@ -687,42 +537,66 @@ describe("markerToneForSite", () => {
    * which made every marker on a large estate red and the colour useless.
    */
   test("a mostly-healthy container does not read as an outage", () => {
-    const tone: HealthTone = markerToneForSite(
-      mapSite({
-        id: "a",
-        totalUnits: 200,
-        operationalUnits: 197,
-        isOperational: false,
-      }),
-    );
-    expect(tone).toBe("warn");
+    expect(
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 200,
+          operationalUnits: 197,
+          offlineUnits: 3,
+          isOperational: false,
+          isOffline: true,
+        }),
+      ),
+    ).toBe("degraded");
+  });
+
+  // #22003: units nobody has polled yet read as down, and the region red.
+  test("a container whose other units have no status yet is healthy", () => {
+    expect(
+      markerHealthForSite(
+        mapSite({
+          id: "a",
+          totalUnits: 40,
+          operationalUnits: 4,
+          isOperational: true,
+        }),
+      ),
+    ).toBe("operational");
   });
 
   test("a container with no units falls back to its own health", () => {
-    expect(markerToneForSite(mapSite({ id: "a", isOperational: false }))).toBe(
-      "down",
+    expect(
+      markerHealthForSite(
+        mapSite({ id: "a", isOperational: false, isOffline: true }),
+      ),
+    ).toBe("offline");
+    expect(
+      markerHealthForSite(
+        mapSite({ id: "d", isOperational: false, isOffline: false }),
+      ),
+    ).toBe("degraded");
+    expect(markerHealthForSite(mapSite({ id: "b", isOperational: true }))).toBe(
+      "operational",
     );
-    expect(markerToneForSite(mapSite({ id: "b", isOperational: true }))).toBe(
-      "ok",
-    );
-    expect(markerToneForSite(mapSite({ id: "c", isOperational: null }))).toBe(
+    expect(markerHealthForSite(mapSite({ id: "c", isOperational: null }))).toBe(
       "none",
     );
   });
 
   test("a single site is coloured by its own status, not by a rollup", () => {
     expect(
-      markerToneForSite(
+      markerHealthForSite(
         mapSite({
           id: "u1",
           isContainer: false,
           isUnitLevel: true,
           totalUnits: 1,
-          operationalUnits: 0,
+          offlineUnits: 1,
           isOperational: true,
         }),
       ),
-    ).toBe("ok");
+    ).toBe("operational");
   });
 });
 
@@ -745,48 +619,48 @@ describe("markerCountForSite", () => {
 });
 
 describe("describeMarkerHealth", () => {
-  test("a healthy container counts what is up", () => {
+  test("a container counts its units", () => {
     expect(
       describeMarkerHealth(
         mapSite({ id: "a", totalUnits: 12, operationalUnits: 12 }),
       ),
-    ).toBe("12 units operational");
+    ).toEqual(["12 units operational"]);
     expect(
       describeMarkerHealth(
-        mapSite({ id: "b", totalUnits: 1, operationalUnits: 1 }),
+        mapSite({
+          id: "b",
+          totalUnits: 69,
+          operationalUnits: 62,
+          degradedUnits: 1,
+          offlineUnits: 4,
+        }),
       ),
-    ).toBe("1 unit operational");
-  });
-
-  test("an unhealthy container counts what is down", () => {
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "a", totalUnits: 69, operationalUnits: 0 }),
-      ),
-    ).toBe("69 of 69 units down");
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "b", totalUnits: 4, operationalUnits: 3 }),
-      ),
-    ).toBe("1 of 4 units down");
+    ).toEqual(["4 of 69 units offline", "1 degraded", "2 with no status yet"]);
   });
 
   test("a single site says how it is, not how many of it there are", () => {
+    const unit: (overrides: Partial<MapSiteView>) => MapSiteView = (
+      overrides: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id: "u",
+        isContainer: false,
+        totalUnits: 1,
+        ...overrides,
+      });
+    };
+    expect(describeMarkerHealth(unit({ isOperational: true }))).toEqual([
+      "Operational",
+    ]);
     expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: true }),
-      ),
-    ).toBe("Operational");
+      describeMarkerHealth(unit({ isOperational: false, isOffline: true })),
+    ).toEqual(["Offline"]);
     expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: false }),
-      ),
-    ).toBe("Down");
-    expect(
-      describeMarkerHealth(
-        mapSite({ id: "u", isContainer: false, isOperational: null }),
-      ),
-    ).toBe("No status yet");
+      describeMarkerHealth(unit({ isOperational: false, isOffline: false })),
+    ).toEqual(["Degraded"]);
+    expect(describeMarkerHealth(unit({ isOperational: null }))).toEqual([
+      "No status yet",
+    ]);
   });
 });
 
@@ -799,11 +673,13 @@ describe("describeMarkerSite", () => {
           name: "Region 1000",
           siteType: "Region",
           totalUnits: 69,
-          operationalUnits: 0,
+          offlineUnits: 67,
           childSiteCount: 4,
         }),
       ),
-    ).toBe("Region 1000 — Region · 69 of 69 units down · 4 sites");
+    ).toBe(
+      "Region 1000 — Region · 67 of 69 units offline · 2 with no status yet · 4 sites",
+    );
   });
 
   /*
@@ -1004,6 +880,63 @@ describe("isUnitLevelFor", () => {
   });
 });
 
+describe("describeMapMarkers", () => {
+  const group: { isContainer: boolean } = { isContainer: true };
+  const single: { isContainer: boolean } = { isContainer: false };
+
+  test.each([
+    [
+      "regions beside a site of its own",
+      [group, single, group],
+      "Each marker is one site or a group of sites — click to open it.",
+    ],
+    [
+      "nothing but single sites",
+      [single, single],
+      "Each marker is one site — click to open it.",
+    ],
+  ])(
+    "a level of mixed types with %s",
+    (
+      _level: string,
+      markers: Array<{ isContainer: boolean }>,
+      expected: string,
+    ) => {
+      expect(
+        describeMapMarkers({
+          mode: "grouped",
+          childTypeLabel: GENERIC_SITE_TYPE_LABEL,
+          markers: markers,
+        }),
+      ).toBe(expected);
+    },
+  );
+
+  test("a level of one type is named by it, groups or not", () => {
+    for (const marker of [group, single]) {
+      expect(
+        describeMapMarkers({
+          mode: "grouped",
+          childTypeLabel: "Region",
+          markers: [marker],
+        }),
+      ).toBe("Each marker is one region — click to open it.");
+    }
+  });
+
+  test("the flat view draws no groups, and says that neighbors share a marker", () => {
+    expect(
+      describeMapMarkers({
+        mode: "all",
+        childTypeLabel: "Region",
+        markers: [single],
+      }),
+    ).toBe(
+      "Each marker is one site. Nearby sites share a marker; zoom in to separate them.",
+    );
+  });
+});
+
 describe("describeMapCoverage", () => {
   test("grouped mode counts the level's children by their own type name", () => {
     expect(
@@ -1041,6 +974,25 @@ describe("describeMapCoverage", () => {
     ).toBe("1 market on the map");
   });
 
+  test.each([
+    [6, 6, "6 sites on the map"],
+    [1, 1, "1 site on the map"],
+    [2, 6, "2 of 6 sites in view"],
+  ])(
+    "a level of mixed types counts sites: %i of %i",
+    (inViewCount: number, markerCount: number, expected: string) => {
+      expect(
+        describeMapCoverage({
+          mode: "grouped",
+          markerCount: markerCount,
+          inViewCount: inViewCount,
+          siteCount: markerCount,
+          childTypeLabel: GENERIC_SITE_TYPE_LABEL,
+        }),
+      ).toBe(expected);
+    },
+  );
+
   /*
    * In the flat view a marker really is one site, so the old wording is
    * still the true one — and counting containers as "sites" would be the
@@ -1076,7 +1028,7 @@ describe("buildMapMarkers", () => {
       latitude: 32,
       longitude: -96,
       totalUnits: 69,
-      operationalUnits: 0,
+      offlineUnits: 69,
       isDerivedLocation: true,
     }),
     mapSite({
@@ -1196,9 +1148,205 @@ describe("buildMapMarkers", () => {
     );
     expect(byId.get("r1")!.label).toBe("Region 1000");
     expect(byId.get("r1")!.count).toBe(69);
-    expect(byId.get("r1")!.colorKey).toBe("down");
-    expect(byId.get("r2")!.colorKey).toBe("ok");
-    expect(byId.get("r1")!.tooltip).toContain("69 of 69 units down");
+    expect(byId.get("r1")!.health).toBe("offline");
+    expect(byId.get("r2")!.health).toBe("operational");
+    expect(byId.get("r1")!.tooltip).toContain("69 of 69 units offline");
+  });
+
+  /*
+   * #22003: a cluster of operational sites and one nothing has polled yet
+   * was amber, "Degraded" by the legend, over sites that were all fine.
+   */
+  test("all-sites mode colors a cluster by the sites that have a status", () => {
+    const near: (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ) => MapSiteView = (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id,
+        name,
+        isContainer: false,
+        latitude: 32,
+        longitude: -96,
+        ...status,
+      });
+    };
+    const clusterOf: (sites: Array<MapSiteView>) => MapMarker = (
+      sites: Array<MapSiteView>,
+    ): MapMarker => {
+      const markers: Array<MapMarker> = buildMapMarkers({
+        sites: sites,
+        mode: "all",
+        cellSize: CLUSTER_CELL_SIZE,
+      });
+      expect(markers).toHaveLength(1);
+      return markers[0]!;
+    };
+    const up: MapSiteView = near("s1", "Dallas", { isOperational: true });
+    const unpolled: MapSiteView = near("s2", "Austin", {});
+    const degraded: MapSiteView = near("s3", "Waco", {
+      isOperational: false,
+      isOffline: false,
+    });
+    const offline: MapSiteView = near("s4", "Tyler", {
+      isOperational: false,
+      isOffline: true,
+    });
+
+    const healthy: MapMarker = clusterOf([up, unpolled]);
+    expect(healthy.health).toBe("operational");
+    expect(healthy.tooltip).toBe(
+      "2 sites · 1 operational · 1 with no status yet · Dallas, Austin",
+    );
+
+    expect(clusterOf([up, unpolled, degraded]).health).toBe("degraded");
+    expect(clusterOf([up, unpolled, degraded, offline]).health).toBe("offline");
+    expect(clusterOf([unpolled, { ...unpolled, id: "s5" }]).health).toBe(
+      "none",
+    );
+  });
+
+  /*
+   * What the card of a marker and the list it opens show (#22004): the
+   * reader points at a red marker to learn which of its sites is offline.
+   */
+  test("a marker of several sites names them worst first, each with its status", () => {
+    const at: (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ) => MapSiteView = (
+      id: string,
+      name: string,
+      status: Partial<MapSiteView>,
+    ): MapSiteView => {
+      return mapSite({
+        id,
+        name,
+        isContainer: false,
+        latitude: 32,
+        longitude: -96,
+        parentBreadcrumb: "US / Texas",
+        ...status,
+      });
+    };
+    const [marker]: Array<MapMarker> = buildMapMarkers({
+      sites: [
+        at("s1", "Austin", { isOperational: true }),
+        at("s2", "Waco", {}),
+        at("s3", "Tyler", { isOperational: false, isOffline: true }),
+        at("s4", "Bryan", { isOperational: true }),
+        at("s5", "Plano", { isOperational: false, isOffline: false }),
+      ],
+      mode: "all",
+      cellSize: CLUSTER_CELL_SIZE,
+    });
+
+    expect(marker!.sites).toEqual([
+      {
+        id: "s3",
+        name: "Tyler",
+        health: "offline",
+        status: "Offline",
+        detail: "US / Texas",
+      },
+      {
+        id: "s5",
+        name: "Plano",
+        health: "degraded",
+        status: "Degraded",
+        detail: "US / Texas",
+      },
+      {
+        id: "s1",
+        name: "Austin",
+        health: "operational",
+        status: "Operational",
+        detail: "US / Texas",
+      },
+      {
+        id: "s4",
+        name: "Bryan",
+        health: "operational",
+        status: "Operational",
+        detail: "US / Texas",
+      },
+      {
+        id: "s2",
+        name: "Waco",
+        health: "none",
+        status: "No status yet",
+        detail: "US / Texas",
+      },
+    ]);
+  });
+
+  test("a level's marker names no sites: its tooltip counts the units in it", () => {
+    for (const marker of buildMapMarkers({
+      sites: REGIONS,
+      mode: "grouped",
+      cellSize: 0,
+    })) {
+      expect(marker.sites).toEqual([]);
+    }
+  });
+
+  /*
+   * The list opened from a marker belongs to its key. A poll hands the rows
+   * over in another order, and the mean of the same coordinates summed in
+   * another order differs in its last bits.
+   */
+  test("a marker is the same marker after a poll, whatever the order of the rows", () => {
+    const rows: Array<MapSiteView> = [0.1, 0.2, 0.3, 0.7].map(
+      (offset: number, index: number): MapSiteView => {
+        return mapSite({
+          id: `s${index}`,
+          name: `Store ${index}`,
+          isContainer: false,
+          latitude: 32 + offset / 3,
+          longitude: -96 - offset / 7,
+        });
+      },
+    );
+    const keysOf: (sites: Array<MapSiteView>) => Array<string> = (
+      sites: Array<MapSiteView>,
+    ): Array<string> => {
+      return buildMapMarkers({
+        sites: sites,
+        mode: "all",
+        cellSize: CLUSTER_CELL_SIZE,
+      }).map((marker: MapMarker): string => {
+        return marker.key;
+      });
+    };
+
+    expect(keysOf(rows)).toEqual(["s0"]);
+    expect(keysOf([...rows].reverse())).toEqual(["s0"]);
+    expect(keysOf([rows[2]!, rows[0]!, rows[3]!, rows[1]!])).toEqual(["s0"]);
+  });
+
+  test("a lone site in all-sites mode says where it belongs and how it is", () => {
+    const [marker]: Array<MapMarker> = buildMapMarkers({
+      sites: [
+        mapSite({
+          id: "s1",
+          name: "Dallas",
+          isContainer: false,
+          parentBreadcrumb: "US / Texas",
+          isOperational: false,
+          isOffline: true,
+        }),
+      ],
+      mode: "all",
+      cellSize: CLUSTER_CELL_SIZE,
+    });
+    expect(marker!.tooltip).toBe("Dallas — US / Texas · Offline");
+    expect(marker!.health).toBe("offline");
   });
 
   test("clusters in all-sites mode carry no name label", () => {
@@ -1450,6 +1598,208 @@ describe("a site with a blank name takes no label slot", () => {
  * Two positions per marker left ten of those twelve nameless; the spiral
  * below is what fixed it, and most of this suite is about keeping it fixed.
  */
+/*
+ * The frame a map opens on (issue #22004). On a phone, a network on two
+ * continents opened with its region in trouble cut in half: the larger region
+ * beside it had pushed its marker over the edge.
+ */
+describe("fitViewportToMarkers", () => {
+  const regionAt: (
+    key: string,
+    latitude: number,
+    longitude: number,
+    units: number,
+  ) => MapMarker = (
+    key: string,
+    latitude: number,
+    longitude: number,
+    units: number,
+  ): MapMarker => {
+    const point: ProjectedPoint = projectRobinson(latitude, longitude);
+    return {
+      key: key,
+      x: point[0],
+      y: point[1],
+      ids: [key],
+      sites: [],
+      count: units,
+      screenRadius: groupedMarkerRadius(units, 12),
+      health: "operational",
+      isContainer: units > 1,
+      isApproximate: true,
+      label: key,
+      tooltip: key,
+    };
+  };
+
+  const NETWORK: Array<MapMarker> = [
+    regionAt("Pacific Northwest", 46.8, -122.5, 3),
+    regionAt("Great Lakes", 41.7, -84.9, 12),
+    regionAt("Northeast", 41.5, -73.2, 6),
+    regionAt("Ashburn data center", 39, -77.5, 1),
+    regionAt("Southeast", 31.6, -81.8, 3),
+    regionAt("Benelux", 51.9, 4.7, 4),
+  ];
+
+  const PHONE: MapBox = { width: 258, height: 193.5 };
+
+  const placedAt: (scale: number) => Array<PlacedMapMarker> = (
+    scale: number,
+  ): Array<PlacedMapMarker> => {
+    return layoutMapMarkers(NETWORK, scale);
+  };
+
+  // The markers that the edge of a frame would cut.
+  const cutBy: (frame: MapViewport, box: MapBox) => Array<string> = (
+    frame: MapViewport,
+    box: MapBox,
+  ): Array<string> => {
+    const scale: number = mapScale(frame, box);
+    return placedAt(scale)
+      .filter((marker: PlacedMapMarker): boolean => {
+        const radius: number = marker.screenRadius / scale;
+        return (
+          marker.x - radius < frame.x ||
+          marker.x + radius > frame.x + frame.width ||
+          marker.y - radius < frame.y ||
+          marker.y + radius > frame.y + frame.height
+        );
+      })
+      .map((marker: PlacedMapMarker): string => {
+        return marker.key;
+      });
+  };
+
+  test.each([
+    ["a phone's map", PHONE],
+    ["a small widget", { width: 260, height: 150 }],
+    ["a tall widget", { width: 220, height: 420 }],
+    ["the page's map", { width: 792, height: 412.5 }],
+  ])("shows every marker whole in %s", (_box: string, box: MapBox) => {
+    const frame: MapViewport = fitViewportToMarkers({
+      points: NETWORK,
+      box: box,
+      markersAt: placedAt,
+    });
+
+    expect(cutBy(frame, box)).toEqual([]);
+    expect(frame.width / frame.height).toBeCloseTo(box.width / box.height, 6);
+    expect(clampViewport(frame)).toEqual(frame);
+  });
+
+  // The case above has to be one where it matters.
+  test("around the sites alone, a phone's map would cut one", () => {
+    expect(cutBy(fitViewportToPoints(NETWORK, PHONE), PHONE)).toEqual([
+      "Pacific Northwest",
+    ]);
+  });
+
+  test("a map with room for its markers opens around its sites", () => {
+    const box: MapBox = { width: 792, height: 412.5 };
+
+    expect(
+      fitViewportToMarkers({
+        points: NETWORK,
+        box: box,
+        markersAt: placedAt,
+      }),
+    ).toEqual(fitViewportToPoints(NETWORK, box));
+  });
+
+  test("a site at the edge of the world leaves the frame inside it", () => {
+    const suva: MapMarker = regionAt("Suva", -18.1, 179.9, 40);
+    const frame: MapViewport = fitViewportToMarkers({
+      points: [suva],
+      box: PHONE,
+      markersAt: (): Array<MapMarker> => {
+        return [suva];
+      },
+    });
+
+    expect(clampViewport(frame)).toEqual(frame);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(ROBINSON_VIEW_BOX_WIDTH);
+  });
+
+  /*
+   * Whose name is it? On that phone "Northeast" had no room beside its own
+   * marker but in a corner of it, level with the next one: the data center
+   * read as the Northeast.
+   */
+  test("no name in it reads as the name of the marker beside its own", () => {
+    const frame: MapViewport = fitViewportToMarkers({
+      points: NETWORK,
+      box: PHONE,
+      markersAt: placedAt,
+    });
+    const scale: number = mapScale(frame, PHONE);
+    const placed: Array<PlacedMapMarker> = placedAt(scale);
+    // The marker that the name of another one stands against.
+    const takenFor: (
+      placements: Map<string, LabelPlacement>,
+    ) => Array<string> = (
+      placements: Map<string, LabelPlacement>,
+    ): Array<string> => {
+      return placed.flatMap((marker: PlacedMapMarker): Array<string> => {
+        const placement: LabelPlacement | undefined = placements.get(
+          marker.key,
+        );
+        if (!placement) {
+          return [];
+        }
+        const name: LabelBounds = labelBounds(marker, scale, placement);
+        const gapTo: (other: PlacedMapMarker) => number = (
+          other: PlacedMapMarker,
+        ): number => {
+          const x: number = other.x * scale;
+          const y: number = other.y * scale;
+          return Math.hypot(
+            Math.max(0, name.left - x, x - name.right),
+            Math.max(0, name.top - y, y - name.bottom),
+          );
+        };
+        return placed
+          .filter((other: PlacedMapMarker): boolean => {
+            return (
+              other !== marker &&
+              gapTo(other) - other.screenRadius <
+                gapTo(marker) - marker.screenRadius
+            );
+          })
+          .map((other: PlacedMapMarker): string => {
+            return `${marker.key} beside ${other.key}`;
+          });
+      });
+    };
+
+    expect(
+      takenFor(
+        resolveMarkerLabels(placed, scale, {
+          allowLabelThreads: false,
+          frame: frame,
+        }),
+      ),
+    ).toEqual([]);
+    // The case above has to be one where it matters.
+    expect(
+      takenFor(
+        resolveMarkerLabels(placed, scale, { allowLabelThreads: false }),
+      ),
+    ).toEqual(["Northeast beside Ashburn data center"]);
+  });
+
+  test("with nothing to show it is the whole world", () => {
+    expect(
+      fitViewportToMarkers({
+        points: [],
+        box: PHONE,
+        markersAt: (): Array<MapMarker> => {
+          return [];
+        },
+      }),
+    ).toEqual(wholeWorldViewport(PHONE));
+  });
+});
+
 describe("resolveMarkerLabels", () => {
   function markerAt(
     key: string,
@@ -1464,10 +1814,11 @@ describe("resolveMarkerLabels", () => {
       ids: [key],
       count: 10,
       screenRadius: MIN_CLUSTER_RADIUS,
-      colorKey: "ok",
+      health: "operational",
       isContainer: true,
       isApproximate: false,
       label: key,
+      sites: [],
       tooltip: key,
       ...overrides,
     };
@@ -2186,6 +2537,181 @@ describe("resolveMarkerLabels", () => {
   /*
    * ── Names still come back as the frame tightens ────────────────────────
    */
+  /*
+   * A name that the edge of the opening frame would cut off cannot be read,
+   * in a widget's map never: it takes another side of its marker, or stays
+   * off.
+   */
+  describe("inside a frame", () => {
+    const box: MapBox = { width: 360, height: 240 };
+    const points: Array<{ x: number; y: number }> = [
+      { x: 200, y: 200 },
+      { x: 260, y: 230 },
+      { x: 215, y: 226 },
+    ];
+    const frame: MapViewport = fitViewportToPoints(points, box);
+    const scale: number = mapScale(frame, box);
+    const names: Array<MapMarker> = points.map(
+      (point: { x: number; y: number }, index: number): MapMarker => {
+        const name: string = `A Distribution Center ${index}`;
+        return markerAt(name, point.x, point.y, {
+          count: 1,
+          isContainer: false,
+        });
+      },
+    );
+
+    const isInFrame: (bounds: LabelBounds) => boolean = (
+      bounds: LabelBounds,
+    ): boolean => {
+      return (
+        bounds.left >= frame.x * scale - 1e-6 &&
+        bounds.top >= frame.y * scale - 1e-6 &&
+        bounds.right <= (frame.x + frame.width) * scale + 1e-6 &&
+        bounds.bottom <= (frame.y + frame.height) * scale + 1e-6
+      );
+    };
+
+    test("no name crosses the edge of the frame", () => {
+      const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
+        names,
+        scale,
+        { allowLabelThreads: true, frame: frame },
+      );
+      const boxes: Array<LabelBounds> = boxesOf(names, placements, scale);
+      expect(boxes.length).toBe(names.length);
+      for (const bounds of boxes) {
+        expect(isInFrame(bounds)).toBe(true);
+      }
+    });
+
+    // The case above has to be one where it matters.
+    test("without a frame the same names would cross it", () => {
+      const boxes: Array<LabelBounds> = boxesOf(
+        names,
+        resolveMarkerLabels(names, scale, { allowLabelThreads: true }),
+        scale,
+      );
+      expect(boxes.every(isInFrame)).toBe(false);
+    });
+
+    // A phone's map once ended in the last letter of a region's name.
+    test("a name with no place inside the frame stays off", () => {
+      const longest: MapMarker = markerAt("Long", points[0]!.x, points[0]!.y, {
+        label: "W".repeat(60),
+      });
+
+      expect(
+        resolveMarkerLabels([longest], scale, {
+          allowLabelThreads: true,
+          frame: frame,
+        }).size,
+      ).toBe(0);
+      expect(
+        resolveMarkerLabels([longest], scale, { allowLabelThreads: true }).size,
+      ).toBe(1);
+    });
+
+    /*
+     * Nor can a widget be zoomed until a thread that runs through another
+     * marker is clear of it: the name would look like the other's for good.
+     */
+    test("no thread runs through another marker or name", () => {
+      const town: Array<MapMarker> = Array.from(
+        { length: 12 },
+        (_unused: unknown, index: number): MapMarker => {
+          return markerAt(
+            `A Distribution Center ${index}`,
+            205 + (index % 4) * 14,
+            203 + Math.floor(index / 4) * 12,
+            { count: 1, isContainer: false },
+          );
+        },
+      );
+
+      // The names whose thread passes through what is not theirs.
+      const crossed: (
+        placements: Map<string, LabelPlacement>,
+      ) => Array<string> = (
+        placements: Map<string, LabelPlacement>,
+      ): Array<string> => {
+        return town
+          .filter((marker: MapMarker): boolean => {
+            const thread: LabelLeaderLine | null | undefined = placements.get(
+              marker.key,
+            )?.leaderLine;
+            return Boolean(
+              thread &&
+                town.some((other: MapMarker): boolean => {
+                  if (other.key === marker.key) {
+                    return false;
+                  }
+                  const placement: LabelPlacement | undefined = placements.get(
+                    other.key,
+                  );
+                  const half: number = other.screenRadius;
+                  const boxes: Array<LabelBounds> = [
+                    {
+                      left: other.x * scale - half,
+                      right: other.x * scale + half,
+                      top: other.y * scale - half,
+                      bottom: other.y * scale + half,
+                    },
+                    ...(placement
+                      ? [labelBounds(other, scale, placement)]
+                      : []),
+                  ];
+                  return Array.from(
+                    { length: 99 },
+                    (_unused: unknown, step: number): number => {
+                      return (step + 1) / 100;
+                    },
+                  ).some((at: number): boolean => {
+                    const x: number =
+                      marker.x * scale +
+                      thread.x1 +
+                      (thread.x2 - thread.x1) * at;
+                    const y: number =
+                      marker.y * scale +
+                      thread.y1 +
+                      (thread.y2 - thread.y1) * at;
+                    return boxes.some((box: LabelBounds): boolean => {
+                      return (
+                        x > box.left &&
+                        x < box.right &&
+                        y > box.top &&
+                        y < box.bottom
+                      );
+                    });
+                  });
+                }),
+            );
+          })
+          .map((marker: MapMarker): string => {
+            return marker.key;
+          });
+      };
+
+      const placements: Map<string, LabelPlacement> = resolveMarkerLabels(
+        town,
+        scale,
+        { allowLabelThreads: true, frame: frame, isFrameFixed: true },
+      );
+      expect(placements.size).toBeGreaterThan(0);
+      expect(crossed(placements)).toEqual([]);
+
+      // On a map that can be zoomed the name is worth more than its thread.
+      expect(
+        crossed(
+          resolveMarkerLabels(town, scale, {
+            allowLabelThreads: true,
+            frame: frame,
+          }),
+        ).length,
+      ).toBeGreaterThan(0);
+    });
+  });
+
   describe("zoom", () => {
     /*
      * Markers that ARE apart in the world separate as the frame tightens, so
@@ -2993,9 +3519,10 @@ describe("collisionRadiusOfMarker", () => {
       x: 100,
       y: 100,
       ids: ["m"],
+      sites: [],
       count: 1,
       screenRadius: 10,
-      colorKey: "ok",
+      health: "operational",
       isContainer: false,
       isApproximate: false,
       label: "",
@@ -3054,9 +3581,10 @@ describe("layoutMapMarkers", () => {
       x: x,
       y: y,
       ids: [key],
+      sites: [],
       count: 4,
       screenRadius: MIN_CLUSTER_RADIUS,
-      colorKey: "ok",
+      health: "operational",
       isContainer: true,
       isApproximate: false,
       label: key,
@@ -3087,7 +3615,7 @@ describe("layoutMapMarkers", () => {
   test("markers come back in paint order, with everything else intact", () => {
     const markers: Array<MapMarker> = [
       marker("first", 100, 100, { count: 90 }),
-      marker("second", 400, 300, { count: 3, colorKey: "down" }),
+      marker("second", 400, 300, { count: 3, health: "offline" }),
     ];
     const placed: Array<PlacedMapMarker> = layoutMapMarkers(markers, 1);
 
@@ -3097,7 +3625,7 @@ describe("layoutMapMarkers", () => {
       }),
     ).toEqual(["first", "second"]);
     expect(placed[0]!.count).toBe(90);
-    expect(placed[1]!.colorKey).toBe("down");
+    expect(placed[1]!.health).toBe("offline");
     expect(placed[1]!.tooltip).toBe("second tooltip");
     expect(placed[1]!.ids).toEqual(["second"]);
   });

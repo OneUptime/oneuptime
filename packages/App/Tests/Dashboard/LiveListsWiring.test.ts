@@ -253,8 +253,13 @@ describe("lists that opt out of keeping themselves current", () => {
  * projects by App.tsx, which the project picker lists.
  */
 describe("a list across projects hears every project it reads", () => {
-  // A table's fetchRequestOptions that read every project the person is in.
-  const READS_SEVERAL_PROJECTS: RegExp = /isMultiTenantRequest:\s*true/;
+  /*
+   * A table's fetchRequestOptions that read every project the person is in:
+   * its own, or those of the lists of what is still open (useActiveRecordsViews,
+   * which ActiveRecordsAcrossProjects holds to every project).
+   */
+  const READS_SEVERAL_PROJECTS: RegExp =
+    /isMultiTenantRequest:\s*true|^\{views\.requestOptions\}$/;
 
   interface CrossProjectList {
     file: string;
@@ -285,7 +290,10 @@ describe("a list across projects hears every project it reads", () => {
       )) {
         const source: string = fs.readFileSync(file, "utf8");
 
-        if (!source.includes("isMultiTenantRequest")) {
+        if (
+          !source.includes("isMultiTenantRequest") &&
+          !source.includes("useActiveRecordsViews")
+        ) {
           continue;
         }
 

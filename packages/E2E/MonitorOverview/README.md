@@ -226,7 +226,9 @@ link; a read that fails or has nothing to offer; and the dark theme.
   signal visible and inside the screen: Card hides its description below md, so they belong
   in the card's body), 768px
   (2 x 2 stat bar, one column, card titles not squeezed), 1280px (two thirds and one third),
-  the Response time plot at least 150px tall at 390, 768 and 1440px, and dark mode.
+  the Response time plot at least 150px tall at 390, 768 and 1440px, and dark mode. Every
+  day bar is as many of the screen's pixels wide as the next, with the first day's date and
+  "Today" at the strip's two ends, on a screen at 100%, 125% and 200% (#14992).
 
 `ProbeStatusMonitor.spec.ts` covers the Probe Status monitor (issue #2733): its overview
 every probe connected (Operational, a latest result of 2 of 2 connected, what it watches,

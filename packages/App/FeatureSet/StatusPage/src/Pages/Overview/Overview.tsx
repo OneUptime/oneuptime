@@ -26,6 +26,7 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { Green } from "Common/Types/BrandColors";
 import OneUptimeDate from "Common/Types/Date";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -35,6 +36,7 @@ import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import EventItem from "Common/UI/Components/EventItem/EventItem";
+import { DayBarsColumn } from "Common/UI/Components/Graphs/DayBars";
 import { OverviewSkeleton } from "../../Components/Skeleton/PageSkeletons";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -81,6 +83,7 @@ import { StateListType } from "Common/Utils/StateOrder";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import DayUptimeGraphUtil from "Common/Utils/Uptime/DayUptimeGraphUtil";
 import StatusPageGroupStatusAggregationUtil from "Common/Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
@@ -388,6 +391,32 @@ const Overview: FunctionComponent<PageComponentProps> = (
     : monitorGroupBucketWindow
       ? monitorGroupUptimeDailyAggregate?.timezone
       : undefined;
+  /*
+   * How many bars each strip has, or none on a page that draws no strip:
+   * what every list of resources on the page is lined up with.
+   */
+  const uptimeBarCount: number = useMemo(() => {
+    const isAnyStripDrawn: boolean = statusPageResources.some(
+      (resource: StatusPageResource): boolean => {
+        return Boolean(resource.showStatusHistoryChart);
+      },
+    );
+
+    if (!isAnyStripDrawn) {
+      return 0;
+    }
+
+    return DayUptimeGraphUtil.getDays({
+      startDate: uptimeStripStartDate,
+      endDate: uptimeStripEndDate,
+      timezone: uptimeStripTimezone,
+    }).length;
+  }, [
+    statusPageResources,
+    uptimeStripStartDate,
+    uptimeStripEndDate,
+    uptimeStripTimezone,
+  ]);
   const [currentStatus, setCurrentStatus] = useState<MonitorStatus | null>(
     null,
   );
@@ -1178,7 +1207,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
     /*
      * Left to right in every language, as the uptime bars above it run
-     * (Components/Monitor/MonitorOverview): the oldest day at the left.
+     * (Components/Monitor/MonitorOverview): the oldest day at the left. Its
+     * words are still read from their own side, or a Persian "90 days ago"
+     * puts the 90 last.
      */
     return (
       <div
@@ -1186,9 +1217,12 @@ const Overview: FunctionComponent<PageComponentProps> = (
         data-testid="uptime-time-axis"
         dir="ltr"
       >
-        <span className="shrink-0">
+        <span className="shrink-0" dir="auto">
           {t("monitorOverview.daysAgo", {
-            days: uptimeHistoryDays,
+            days: formatReaderFigure(uptimeHistoryDays, {
+              decimals: 0,
+              language: pageLanguage,
+            }),
           })}
         </span>
         <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
@@ -1284,7 +1318,6 @@ const Overview: FunctionComponent<PageComponentProps> = (
         elements.push(
           <MonitorOverview
             key={`monitor-${resourceKey}`}
-            showTimeAxisLabels={false}
             monitorName={resource.displayName || resource.monitor?.name || ""}
             statusPageHistoryChartBarColorRules={
               statusPageHistoryChartBarColorRules
@@ -1393,7 +1426,6 @@ const Overview: FunctionComponent<PageComponentProps> = (
         elements.push(
           <MonitorOverview
             key={`monitor-group-${resourceKey}`}
-            showTimeAxisLabels={false}
             monitorName={resource.displayName || resource.monitor?.name || ""}
             showUptimePercent={Boolean(resource.showUptimePercent)}
             uptimePrecision={
@@ -2183,7 +2215,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
             isGrid ? (
               getGridForGroup(group)
             ) : (
-              <div
+              <DayBarsColumn
+                barCount={uptimeBarCount}
                 className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
               >
                 {isGridWithoutAxes && StatusPageUtil.isPreviewPage() ? (
@@ -2210,7 +2243,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   {getMonitorOverviewListInGroup(group)}
                 </div>
                 {getUptimeTimeAxis({ statusPageGroup: group })}
-              </div>
+              </DayBarsColumn>
             )
           ) : undefined
         }
@@ -2874,14 +2907,15 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   className={StatusPageGroupNestingLayoutUtil.getUngroupedResourcesCardClassName()}
                   data-testid="status-page-ungrouped-resources"
                 >
-                  <div
+                  <DayBarsColumn
+                    barCount={uptimeBarCount}
                     className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
                   >
                     <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
                       {getMonitorOverviewListInGroup(null)}
                     </div>
                     {getUptimeTimeAxis({ statusPageGroup: null })}
-                  </div>
+                  </DayBarsColumn>
                 </div>
               ) : (
                 <></>

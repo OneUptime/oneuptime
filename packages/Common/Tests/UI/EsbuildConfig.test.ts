@@ -450,22 +450,23 @@ describe("the frontend build config's production output settings", () => {
       expect(config.external).toEqual(["react-native-sqlite-storage"]);
     });
 
-    test("keeps all seven plugins wired, in order", () => {
+    test("keeps all eight plugins wired, in order", () => {
       /*
        * Minified output still has to go through the mermaid guard, the
-       * refractor shim, the time zone data, typeorm's decorators, the
-       * single-copy resolver and the CSS/asset loaders. None of them fails
-       * loudly when dropped: without the guard a prebuilt mermaid bundle,
-       * with its own copies of mermaid's dependencies, can come back
-       * unnoticed, without the time zone data every page loads
-       * moment-timezone's whole history again (issue #12417), without
-       * typeorm's decorators every page loads typeorm's whole browser build
-       * again (issue #13475), without the resolver a public dashboard
-       * bundles recharts twice again (issue #9335), and without the CSS
-       * loader the page is silently unstyled. The time zone data and
-       * typeorm's decorators come before the resolver, which would
-       * otherwise answer a frontend's own import of moment-timezone or
-       * typeorm first.
+       * refractor shim, the time zone data, the browser's buffer, the
+       * single-copy resolver, the CSS/asset loaders and the private key
+       * text. None of them fails loudly when dropped: without the guard a
+       * prebuilt mermaid bundle, with its own copies of mermaid's
+       * dependencies, can come back unnoticed, without the time zone data
+       * every page loads moment-timezone's whole history again (issue
+       * #12417), without the buffer's plugin every page loads the buffer
+       * package whether it uses it or not, without the resolver a public
+       * dashboard bundles recharts twice again (issue #9335), without the
+       * CSS loader the page is silently unstyled, and without the private
+       * key text a company's security gateway cuts names out of a script
+       * again (issue #21995). The time zone data comes before the resolver,
+       * which would otherwise answer a frontend's own import of
+       * moment-timezone first.
        */
       for (const nodeEnv of ["production", null]) {
         expect([nodeEnv, readConfig(nodeEnv).pluginNames]).toEqual([
@@ -478,12 +479,13 @@ describe("the frontend build config's production output settings", () => {
             "single-copy-packages",
             "css",
             "file-loader",
+            "oneuptime-private-key-text",
           ],
         ]);
       }
     });
 
-    test("runs a frontend's additionalPlugins after the shared seven, without new config keys", () => {
+    test("runs a frontend's additionalPlugins after the shared eight, without new config keys", () => {
       // The Dashboard passes its runtime-locales plugin this way.
       const output: string = runNode(
         `
@@ -517,6 +519,7 @@ describe("the frontend build config's production output settings", () => {
         "single-copy-packages",
         "css",
         "file-loader",
+        "oneuptime-private-key-text",
         "first-extra",
         "second-extra",
       ]);

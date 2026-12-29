@@ -604,7 +604,7 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
         "postmortemStatusId",
         "title",
       ],
-      IncidentEpisode: ["title"],
+      IncidentEpisode: ["episodeNumber", "episodeNumberWithPrefix", "title"],
       ScheduledMaintenance: [
         "scheduledMaintenanceNumber",
         "scheduledMaintenanceNumberWithPrefix",

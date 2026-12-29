@@ -114,7 +114,7 @@ Você não precisa configurar sessões persistentes (sticky sessions) para as r�
 
 ## Executar muitos monitores
 
-Cada worker de cada sonda pede aos pods da aplicação, em lotes, os monitores que estão na hora de verificar, e cada monitor pendente vai para exatamente um deles. Todos os monitores verificados a cada minuto ficam pendentes juntos no início de cada minuto, por isso o que conta é a rapidez com que os monitores de um minuto inteiro são distribuídos. Os números abaixo foram medidos com 39.700 monitores (28.200 verificados a cada minuto e 11.500 a cada cinco minutos) numa sonda de 20 réplicas, com cada instrução da base de dados 50 ou 100 ms mais lenta do que numa máquina ociosa, como numa base de dados ocupada.
+Cada worker de cada sonda pede aos pods da aplicação, em lotes, os monitores que estão na hora de verificar, e cada monitor pendente vai para exatamente um deles. Todos os monitores verificados a cada minuto ficam pendentes juntos no início de cada minuto, por isso o que conta é a rapidez com que os monitores de um minuto inteiro são distribuídos. Os que são verificados com menos frequência têm cada um o seu próprio minuto no intervalo, por isso um minuto traz só uma parte deles: veja [Quando as sondas verificam](/docs/monitor/criteria-and-statuses#quando-as-sondas-verificam). Os números abaixo foram medidos antes disso, com 39.700 monitores (28.200 verificados a cada minuto e 11.500 a cada cinco minutos, todos no mesmo) numa sonda de 20 réplicas, com cada instrução da base de dados 50 ou 100 ms mais lenta do que numa máquina ociosa, como numa base de dados ocupada.
 
 ### Distribuir os monitores em lotes maiores
 

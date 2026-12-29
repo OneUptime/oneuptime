@@ -42,6 +42,9 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $valkey.master.podSecurityContext "User" "valkey" "Image" (include "oneuptime.imageReference" (dict "Values" .Values "Key" "valkey" "Default" (printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag)))) "Indent" 6) }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -51,7 +54,7 @@ spec:
       - name: valkey
         image: {{ include "oneuptime.imageReference" (dict "Values" $.Values "Key" "valkey" "Default" (printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag))) | quote }}
         imagePullPolicy: {{ $valkey.image.pullPolicy }}
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $valkey.master.containerSecurityContext "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $valkey.master.containerSecurityContext "Pod" $valkey.master.podSecurityContext "User" "valkey" "Root" $valkey.master.persistence.enabled "Image" (include "oneuptime.imageReference" (dict "Values" .Values "Key" "valkey" "Default" (printf "%s:%s" $valkey.image.repository (toString $valkey.image.tag)))) "Indent" 8) }}
         command:
           - sh
           - -c

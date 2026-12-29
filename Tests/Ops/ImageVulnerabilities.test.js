@@ -27,12 +27,17 @@ const V = require("../../Scripts/Security/ImageVulnerabilities");
 const {
   bundledOpenSsl: readBundledOpenSsl,
 } = require("../../Scripts/Security/AddBundledOpenSsl");
-const { needsOf, readBashArray } = require("./Utils/ReleaseWorkflow");
+const {
+  ancestorsOf,
+  needsOf,
+  readBashArray,
+} = require("./Utils/ReleaseWorkflow");
 const { stepCommand } = require("./Utils/WorkflowStep");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "Scripts/Security/ImageVulnerabilities.js");
 const BUILD_WORKFLOW = ".github/workflows/build.yml";
+const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const RESCAN_WORKFLOW = ".github/workflows/vulnerability-rescan.yml";
 const SBOM_ACTION = "./.github/actions/image-sbom";
 const PRIORITIZE = "Scripts/Release/PrioritizeReleaseRuns.sh";
@@ -2042,6 +2047,195 @@ describe("build.yml: the Vulnerability gate", () => {
     expect(upload.with.name).toBe("vulnerability-gate-sbom-${{ inputs.name }}");
     expect(download.with.pattern).toBe("vulnerability-gate-sbom-*");
     expect(download.with["merge-multiple"]).toBe(true);
+  });
+});
+
+describe("release.yml: scan-sbom-vulnerabilities gates the release on fixable vulnerabilities", () => {
+  const workflow = readYaml(RELEASE_WORKFLOW);
+  const jobs = workflow.jobs;
+  const scanJob = jobs["scan-sbom-vulnerabilities"];
+  const pushJob = jobs["push-release-tags"];
+  const publishJob = jobs["finalize-github-release"];
+
+  test("checks out the whole repository, sets up Node, uploads the reports before gating, and runs the fixable-vulnerability gate", () => {
+    const steps = scanJob.steps || [];
+    const checkout = steps.find((step) => {
+      return String(step.uses).startsWith("actions/checkout@");
+    });
+    const setupNode = steps.find((step) => {
+      return String(step.uses).startsWith("actions/setup-node@");
+    });
+    const scanIndex = steps.findIndex((step) => {
+      return stepCommand(step).includes(
+        "Scripts/GHA/scan_sbom_vulnerabilities.sh",
+      );
+    });
+    const uploadIndex = steps.findIndex((step) => {
+      return (
+        String(step.uses).startsWith("actions/upload-artifact@") &&
+        step.with &&
+        step.with.name === "release-vulnerability-reports"
+      );
+    });
+    const gateIndex = steps.findIndex((step) => {
+      return /node Scripts\/Security\/ImageVulnerabilities\.js gate --reports vulnerabilities --require-product-images/.test(
+        stepCommand(step),
+      );
+    });
+
+    expect(checkout).toBeDefined();
+    expect(checkout.with).toBeUndefined();
+    expect(setupNode).toBeDefined();
+    expect(scanIndex).toBeGreaterThan(-1);
+    expect(uploadIndex).toBeGreaterThan(scanIndex);
+    expect(gateIndex).toBeGreaterThan(uploadIndex);
+  });
+
+  test("push-release-tags and finalize-github-release both wait for it so a fixable vulnerability stops the release before anything ships", () => {
+    expect(needsOf(pushJob)).toContain("scan-sbom-vulnerabilities");
+    expect(String(pushJob.if || "")).not.toMatch(
+      /\b(success|failure|cancelled|always)\(\)/,
+    );
+    expect(needsOf(publishJob)).toContain("scan-sbom-vulnerabilities");
+    expect(String(publishJob.if || "")).toContain(
+      "needs.scan-sbom-vulnerabilities.result == 'success'",
+    );
+    for (const downstream of [
+      "helm-chart-deploy",
+      "draft-github-release",
+      "sign-images",
+      "finalize-github-release",
+    ]) {
+      expect({
+        downstream,
+        waits: ancestorsOf(jobs, downstream).has("scan-sbom-vulnerabilities"),
+      }).toEqual({ downstream, waits: true });
+    }
+  });
+
+  test("fails only on unexcepted fixable findings across multi-arch release reports (never on unfixable or test-image findings)", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "release-vuln-gate-"));
+    try {
+      const reportsDir = path.join(work, "vulnerabilities");
+      fs.mkdirSync(reportsDir, { recursive: true });
+
+      const writeReleaseReports = (overrides = {}) => {
+        fs.writeFileSync(
+          path.join(reportsDir, "vulnerability-summary.md"),
+          "# Vulnerabilities by image\n",
+        );
+        for (const image of [
+          ...Object.keys(V.PRODUCT_IMAGES),
+          ...V.TEST_IMAGES,
+        ]) {
+          for (const arch of ["amd64", "arm64"]) {
+            const key = `${image}:${arch}`;
+            fs.writeFileSync(
+              path.join(reportsDir, `${image}-19.0.0-linux-${arch}.grype.json`),
+              JSON.stringify({ matches: overrides[key] || [] }),
+            );
+          }
+        }
+      };
+
+      const none = path.join(work, "none.json");
+      fs.writeFileSync(none, JSON.stringify({ exceptions: [] }));
+
+      const runGate = (exceptionsFile = none) => {
+        return childProcess.spawnSync(
+          process.execPath,
+          [
+            SCRIPT,
+            "gate",
+            "--reports",
+            reportsDir,
+            "--exceptions",
+            exceptionsFile,
+            "--today",
+            TODAY,
+            "--require-product-images",
+          ],
+          { encoding: "utf8" },
+        );
+      };
+
+      // Unfixable Critical/High, non-KEV fixable Medium/Low, and test-image fixable Critical all pass.
+      writeReleaseReports({
+        "app:amd64": [
+          match({
+            id: "CVE-2026-8001",
+            severity: "Critical",
+            state: "not-fixed",
+            versions: [],
+          }),
+          match({
+            id: "CVE-2026-8002",
+            severity: "High",
+            state: "wont-fix",
+            versions: [],
+          }),
+          match({
+            id: "CVE-2026-8003",
+            severity: "Medium",
+            state: "fixed",
+            versions: ["2.0.0"],
+          }),
+        ],
+        "e2e:amd64": [match({ id: "CVE-2026-8004", severity: "Critical" })],
+      });
+      expect(runGate().status).toBe(0);
+
+      // An arm64-only fixable High finding in a shipped product image fails the release gate.
+      writeReleaseReports({
+        "nginx:arm64": [
+          match({
+            id: "CVE-2026-8005",
+            severity: "High",
+            name: "nginx",
+            version: "1.30.5-r1",
+            versions: ["1.30.6-r0"],
+          }),
+        ],
+      });
+      const arm64Fail = runGate();
+      expect(arm64Fail.status).toBe(1);
+      expect(arm64Fail.stdout).toContain("CVE-2026-8005");
+
+      // Accepting that finding with a valid exception lets the release proceed.
+      const accepting = path.join(work, "accepting.json");
+      fs.writeFileSync(
+        accepting,
+        JSON.stringify({
+          exceptions: [
+            entry({
+              ids: ["CVE-2026-8005"],
+              package: "nginx",
+              images: ["nginx"],
+            }),
+          ],
+        }),
+      );
+      expect(runGate(accepting).status).toBe(0);
+
+      // A fixable CISA KEV finding fails even at Medium severity.
+      writeReleaseReports({
+        "probe:arm64": [
+          match({
+            id: "CVE-2026-8006",
+            severity: "Medium",
+            name: "openssl",
+            version: "3.5.9-r0",
+            versions: ["3.5.10-r0"],
+            knownExploited: [{ cve: "CVE-2026-8006", dateAdded: "2026-10-27" }],
+          }),
+        ],
+      });
+      const kevFail = runGate();
+      expect(kevFail.status).toBe(1);
+      expect(kevFail.stdout).toContain("CVE-2026-8006");
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
   });
 });
 

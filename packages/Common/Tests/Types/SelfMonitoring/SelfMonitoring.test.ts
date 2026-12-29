@@ -129,6 +129,7 @@ describe("what Settings > Monitor This OneUptime shows", () => {
         host: null,
         lastSentAt: null,
         lastAnswered: null,
+        lastStatusCode: null,
       });
     }
   });
@@ -159,6 +160,7 @@ describe("what Settings > Monitor This OneUptime shows", () => {
         host: "oneuptime.com",
         lastSentAt: "2026-12-04T10:00:30.000Z",
         lastAnswered: false,
+        lastStatusCode: 401,
       },
     });
 
@@ -183,6 +185,7 @@ describe("what Settings > Monitor This OneUptime shows", () => {
         host: "oneuptime.com",
         lastSentAt: "2026-12-04T10:00:30.000Z",
         lastAnswered: false,
+        lastStatusCode: 401,
       },
     });
   });

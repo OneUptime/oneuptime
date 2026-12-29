@@ -7,6 +7,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import StorageArrayResourceKind from "../../../Types/StorageArray/StorageArrayResourceKind";
 import {
   STORAGE_ARRAY_HARDWARE_UNHEALTHY_FILTER,
@@ -24,8 +25,7 @@ export default class DashboardStorageArrayHardwareListComponentUtil extends Dash
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.StorageArrayHardwareList),
       arguments: {
         maxRows: 50,
         /*

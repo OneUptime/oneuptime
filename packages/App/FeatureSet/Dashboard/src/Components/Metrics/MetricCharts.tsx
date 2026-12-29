@@ -24,6 +24,7 @@ import ChartGroup, {
   ChartMetricInfo,
   ChartType,
 } from "Common/UI/Components/Charts/ChartGroup/ChartGroup";
+import { getChartRoom } from "Common/UI/Components/Charts/ChartGroup/ChartRoom";
 import Dictionary from "Common/Types/Dictionary";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import { XAxisAggregateType } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
@@ -59,9 +60,6 @@ import { getUnitNameInLanguage } from "Common/UI/Components/Charts/Utils/UnitNam
 import {
   AvailableChartColorsKeys,
   ChartColorValue,
-  getColorClassName,
-  getColorHex,
-  isHexColorValue,
 } from "Common/UI/Components/Charts/ChartLibrary/Utils/ChartColors";
 import { LineChartPalette } from "Common/UI/Components/Charts/Line/LineChart";
 import { AreaChartPalette } from "Common/UI/Components/Charts/Area/AreaChart";
@@ -101,6 +99,11 @@ import {
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import IconProp from "Common/Types/Icon/IconProp";
 import HintChip from "./HintChip";
+import SeriesLegendLine, {
+  getSeriesLegendName,
+  SeriesDot,
+  SeriesLegendEntry,
+} from "./SeriesLegendLine";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
 import {
@@ -198,6 +201,15 @@ export interface ComponentProps {
    * widgets that already supply their own card frame and padding.
    */
   isCompact?: boolean | undefined;
+  /*
+   * How tall the dashboard widget is that these charts share. A widget does
+   * not grow, so in a short one the plot comes first (ChartRoom): the
+   * series are one line under it, in place of their search, sort and chips.
+   */
+  widgetHeightInPx?: number | undefined;
+  widgetWidthInPx?: number | undefined;
+  // The widget says what its chart is already, right above it (ChartGroup).
+  isTitledByWidget?: boolean | undefined;
   /*
    * Called with the FULL replacement queryConfigs array when a chart
    * control changes query-level state (currently: the per-chart Top-N /
@@ -1312,10 +1324,18 @@ function renderSeriesControls(input: {
   translator: Translator;
   // Compact single-row legend bar for fixed-height dashboard widgets.
   isCompact?: boolean | undefined;
+  /*
+   * A chart with little height: the series on one line and nothing else
+   * (SeriesLegendLine), named by their groups' values.
+   */
+  isShort?: boolean | undefined;
+  groupByKeys: Array<string>;
 }): ReactElement {
   const {
     translator,
     isCompact,
+    isShort,
+    groupByKeys,
     chartId,
     controls,
     updateControls,
@@ -1434,6 +1454,56 @@ function renderSeriesControls(input: {
   const serverHasMoreSeries: boolean =
     serverTotalGroups !== undefined && serverTotalGroups > totalSeries;
 
+  /*
+   * The axis a series is drawn against, on a chart with two, or that it has
+   * a scale of its own, with no axis (issue #10080).
+   */
+  const getAxisLabel: (seriesName: string) => string | null = (
+    seriesName: string,
+  ): string | null => {
+    const seriesAxis: OverlayAxis | undefined = axisOfSeries
+      ? axisOfSeries(seriesName)
+      : undefined;
+
+    return seriesAxis === undefined
+      ? null
+      : (seriesAxis === OverlayAxis.OwnScale
+          ? translator.translateText("Own scale")
+          : seriesAxis === OverlayAxis.Second
+            ? translator.translateText("Right axis")
+            : translator.translateText("Left axis")) || null;
+  };
+
+  if (isShort) {
+    return (
+      <SeriesLegendLine
+        entries={visibleForChips.map(
+          (series: SeriesPoint): SeriesLegendEntry => {
+            const isHidden: boolean = controls.hiddenSeries.has(
+              series.seriesName,
+            );
+
+            return {
+              seriesName: series.seriesName,
+              name: getSeriesLegendName({
+                seriesName: series.seriesName,
+                groupByKeys,
+                translator,
+              }),
+              fullName: getSeriesNameForReader(series.seriesName, translator),
+              color: isHidden ? undefined : colorByName.get(series.seriesName),
+              isHidden,
+              axisLabel: getAxisLabel(series.seriesName),
+            };
+          },
+        )}
+        onToggleSeries={toggleSeries}
+        totalSeries={serverHasMoreSeries ? serverTotalGroups! : totalSeries}
+        isDataCut={Boolean(serverTruncatedWithoutTopK)}
+      />
+    );
+  }
+
   const hasStatus: boolean =
     hiddenFromTopN > 0 || controls.hiddenSeries.size > 0;
 
@@ -1549,28 +1619,12 @@ function renderSeriesControls(input: {
       const color: ChartColorValue | undefined = colorByName.get(
         series.seriesName,
       );
-      const showColor: boolean = Boolean(color) && !isHidden;
-      const showCustomColor: boolean = showColor && isHexColorValue(color);
       const statValue: number | null = computeSeriesStat(series, displayStat);
       const valueLabel: string | null =
         statValue === null
           ? null
           : valueFormatter(statValue, series.seriesName);
-      /*
-       * The axis it is drawn against, on a chart with two, or that it
-       * has a scale of its own, with no axis (issue #10080).
-       */
-      const seriesAxis: OverlayAxis | undefined = axisOfSeries
-        ? axisOfSeries(series.seriesName)
-        : undefined;
-      const axisLabel: string | null =
-        seriesAxis === undefined
-          ? null
-          : (seriesAxis === OverlayAxis.OwnScale
-              ? translator.translateText("Own scale")
-              : seriesAxis === OverlayAxis.Second
-                ? translator.translateText("Right axis")
-                : translator.translateText("Left axis")) || null;
+      const axisLabel: string | null = getAxisLabel(series.seriesName);
       // Its name as the reader reads it: "(unset)" in their words.
       const readerName: string = getSeriesNameForReader(
         series.seriesName,
@@ -1613,21 +1667,7 @@ function renderSeriesControls(input: {
               { name: readerName },
             )}
           >
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                showColor
-                  ? showCustomColor
-                    ? ""
-                    : getColorClassName(color!, "bg")
-                  : "bg-gray-300"
-              }`}
-              style={
-                showCustomColor
-                  ? { backgroundColor: getColorHex(color!) }
-                  : undefined
-              }
-            />
+            <SeriesDot color={isHidden ? undefined : color} />
             {/*
              * The series' name and its value are data, in whatever
              * language they were written: each reads its own way
@@ -1812,7 +1852,7 @@ function renderSeriesControls(input: {
             <label htmlFor={`series-sort-${chartId}`} className="sr-only">
               {translator.translateText("Sort series by")}
             </label>
-            <div title={translator.translateText("Sort the node list by")}>
+            <div title={translator.translateText("Sort series by")}>
               <Dropdown
                 inputId={`series-sort-${chartId}`}
                 className="relative w-40 max-w-full overflow-visible"
@@ -3004,6 +3044,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         ) => void)
       | undefined;
     investigatedSeriesName?: string | null | undefined;
+    // What the series are grouped by, and whether the chart is a short one.
+    groupByKeys: Array<string>;
+    isShort: boolean;
   }) => {
     displayableSeries: Array<SeriesPoint>;
     colorsOverride: Array<ChartColorValue> | undefined;
@@ -3034,12 +3077,29 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         ) => void)
       | undefined;
     investigatedSeriesName?: string | null | undefined;
+    groupByKeys: Array<string>;
+    isShort: boolean;
   }): {
     displayableSeries: Array<SeriesPoint>;
     colorsOverride: Array<ChartColorValue> | undefined;
     seriesControls: ReactElement | undefined;
   } => {
-    const controls: SeriesControlsState = getControls(input.chartId);
+    /*
+     * A short chart has no search box, and no legend for a series with none
+     * beside it to be told apart from. What was typed or hidden while the
+     * widget was taller does not go on filtering it there, with no way back.
+     */
+    const storedControls: SeriesControlsState = getControls(input.chartId);
+    const controls: SeriesControlsState = input.isShort
+      ? {
+          ...storedControls,
+          searchQuery: "",
+          hiddenSeries:
+            input.allSeries.length > 1
+              ? storedControls.hiddenSeries
+              : new Set<string>(),
+        }
+      : storedControls;
     const rankingStat: SeriesValueStat = getRankingStat(controls.sortBy);
     const rankedSeries: Array<SeriesPoint> = sortSeriesForDisplay(
       input.allSeries,
@@ -3103,18 +3163,24 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
      * The controls panel doubles as the chart's reserved meta slot (unit
      * badge, series count, truncation banners) and its legend, so it
      * renders whenever the chart has series at all — single-series charts
-     * just skip the search/sort toolbar inside it.
+     * just skip the search/sort toolbar inside it. In a short chart it is the
+     * legend alone, for more than one series.
      */
-    const showControls: boolean =
-      totalSeries > 0 ||
-      serverHasMoreSeries ||
-      Boolean(input.serverTruncatedWithoutTopK) ||
-      Boolean(input.warningElement);
+    const showControls: boolean = input.isShort
+      ? totalSeries > 1 ||
+        serverHasMoreSeries ||
+        Boolean(input.serverTruncatedWithoutTopK)
+      : totalSeries > 0 ||
+        serverHasMoreSeries ||
+        Boolean(input.serverTruncatedWithoutTopK) ||
+        Boolean(input.warningElement);
 
     const seriesControls: ReactElement | undefined = showControls
       ? renderSeriesControls({
           translator: translator,
           isCompact: props.isCompact,
+          isShort: input.isShort,
+          groupByKeys: input.groupByKeys,
           chartId: input.chartId,
           controls,
           updateControls,
@@ -3206,6 +3272,23 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         previousPanel = panel;
       },
     );
+
+    /*
+     * The formulas' charts come after the queries' (below), one for each
+     * that has a result, and share the widget's height with them.
+     */
+    const formulaChartCount: number = (
+      props.metricViewData.formulaConfigs || []
+    ).filter((_config: MetricFormulaConfigData, index: number): boolean => {
+      return Boolean(
+        props.metricResults[props.metricViewData.queryConfigs.length + index],
+      );
+    }).length;
+    const isShort: boolean = getChartRoom({
+      heightInPx: props.widgetHeightInPx,
+      widthInPx: props.widgetWidthInPx,
+      chartCount: panels.length + formulaChartCount,
+    }).isShort;
 
     for (const panel of panels) {
       const members: Array<PanelMember> = panel.members;
@@ -3865,6 +3948,8 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           : undefined,
         investigatedSeriesName:
           seriesMenu && isSeriesMenuVisible ? seriesMenu.seriesName : null,
+        groupByKeys: panelGroupByKeys,
+        isShort,
       });
 
       /*
@@ -4429,6 +4514,8 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               : undefined,
             investigatedSeriesName:
               seriesMenu && isSeriesMenuVisible ? seriesMenu.seriesName : null,
+            groupByKeys: formulaGroupKeys,
+            isShort,
           });
 
       const formulaChart: Chart = {
@@ -4674,6 +4761,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         syncId={props.chartSyncId}
         minPlotHeight={props.minPlotHeight}
         isCompact={props.isCompact}
+        hostHeightInPx={props.widgetHeightInPx}
+        hostWidthInPx={props.widgetWidthInPx}
+        isTitledByHost={props.isTitledByWidget}
       />
       {/*
        * Both pivot menus render through a body portal: dashboard widget

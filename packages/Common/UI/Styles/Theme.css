@@ -1771,6 +1771,13 @@ html.dark .oneuptime-calendar .rbc-calendar :is(
   color: var(--ou-text-muted);
 }
 
+/* The agenda's dates stand on the card, not on an event's colour: as heavy as
+   Calendar.css's rule for them, and one class more. */
+html.dark .oneuptime-calendar .rbc-agenda-view table.rbc-agenda-table tbody > tr > td.rbc-agenda-date-cell {
+  background-color: var(--ou-surface-primary);
+  color: var(--ou-text-secondary);
+}
+
 html.dark .oneuptime-calendar .rbc-today {
   background-color: var(--ou-accent-soft);
 }
@@ -1865,6 +1872,11 @@ html.dark .oneuptime-calendar :is(
     th
   ) {
   border-color: var(--ou-border-default) !important;
+}
+
+/* But for a cover's stripe in the agenda, in the colour of whoever it is for. */
+html.dark .oneuptime-calendar tr.oneuptime-calendar-event--override > td.rbc-agenda-time-cell {
+  border-inline-start-color: var(--oneuptime-event-accent, #6b7280) !important;
 }
 
 /* SVG/Recharts literals used by older widgets. */

@@ -4,7 +4,7 @@ import {
 } from "../NetworkSite/SiteHierarchyTypes";
 import { siteHealthState } from "../NetworkSite/SiteHealthFilter";
 import {
-  GENERIC_SITE_TYPE_LABEL,
+  isGenericSiteTypeLabel,
   pluralizeSiteType,
 } from "../NetworkSite/SiteMapViewModel";
 import {
@@ -475,15 +475,6 @@ export function pluralChildLabel(childTypeLabel: string): string {
 const ENGLISH: Translator = createTranslator(undefined);
 
 /*
- * Whether the level's children are named by OneUptime's own word ("site")
- * rather than by a site type the customer wrote. OneUptime's word is
- * translated; the customer's is drawn as they wrote it, in every language.
- */
-function isGenericChildLabel(childTypeLabel: string): boolean {
-  return childTypeLabel.trim().toLowerCase() === GENERIC_SITE_TYPE_LABEL;
-}
-
-/*
  * The level's children named in the middle of a sentence: "stores" (the
  * customer's word, as written), or "sites" in the reader's language.
  */
@@ -491,7 +482,7 @@ export function childNounInSentence(
   childTypeLabel: string,
   isPlural: boolean,
 ): TemplateValue {
-  if (isGenericChildLabel(childTypeLabel)) {
+  if (isGenericSiteTypeLabel(childTypeLabel)) {
     return translatableTerm(isPlural ? "sites" : "site", {
       inSentence: true,
     });
@@ -516,7 +507,7 @@ function countOfChildren(
   childTypeLabel: string,
   translator: Translator,
 ): string {
-  if (isGenericChildLabel(childTypeLabel)) {
+  if (isGenericSiteTypeLabel(childTypeLabel)) {
     return translator.translatePlural(
       { one: "{{count}} site", other: "{{count}} sites" },
       count,

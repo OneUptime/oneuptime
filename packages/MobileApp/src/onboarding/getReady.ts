@@ -6,10 +6,11 @@
  *
  *   1. Allow notifications. A page arrives as a notification: without
  *      them nothing reaches the phone at all.
- *   2. Ring through silent mode. An on-call page plays its sound when the
- *      phone is on silent or in Do Not Disturb: Critical Alerts on an
- *      iPhone, Do Not Disturb access on Android - the switch Settings >
- *      Critical On-Call Alerts holds (useCriticalAlerts).
+ *   2. Ring at night. An on-call page plays its sound on a silent iPhone
+ *      (Critical Alerts), and rings as an alarm on Android, in Do Not
+ *      Disturb as well - the switch Settings > Critical On-Call Alerts
+ *      holds (useCriticalAlerts). A phone that would keep it silent all the
+ *      same, like a Samsung on Mute, says what to change.
  *   3. Send yourself a test page, see it arrive and acknowledge it: the
  *      step every first hour ends on (#6807), as the Dashboard's member
  *      card ends on it.
@@ -37,7 +38,7 @@ export enum GetReadyStepState {
   Done = "done",
   // The person can do it here, now.
   ToDo = "todo",
-  // Turned off in the phone's settings: the button opens them.
+  // Off, or kept silent, in the phone's settings: the button opens them.
   OffInPhoneSettings = "off_in_phone_settings",
   // This phone cannot do it: not counted.
   Unavailable = "unavailable",
@@ -65,7 +66,7 @@ export interface GetReadyInput {
     isSupported: boolean;
     // On: chosen, and the phone lets it through.
     isEnabled: boolean;
-    // Chosen, and the phone's settings turn it off.
+    // Chosen, and the phone's settings turn it off or keep it silent.
     isOffInPhoneSettings: boolean;
   };
   testPage: {
@@ -124,7 +125,7 @@ export const GET_READY_TEXT: {
 } = {
   screenTitle: "Get Ready for On-Call",
   heading: "Get ready for on-call",
-  intro: "Three steps so a page reaches this phone, even at night on silent.",
+  intro: "Three steps so a page reaches this phone, even at night.",
   notificationsTitle: "Allow notifications",
   notificationsDescription:
     "Pages arrive as notifications. Without them, nothing reaches this phone.",
@@ -157,7 +158,7 @@ export const GET_READY_TEXT: {
   notNow: "Not Now",
   readyTitle: "You are ready",
   readyMessage:
-    "Pages reach this phone, ring through silent mode, and you know how to acknowledge one.",
+    "Pages reach this phone, ring through Do Not Disturb, and you know how to acknowledge one.",
   settingsRowTitle: "Get Ready for On-Call",
 };
 
@@ -191,12 +192,13 @@ const criticalAlertsState: (input: GetReadyInput) => GetReadyStepState = (
     return GetReadyStepState.Unavailable;
   }
 
-  if (input.criticalAlerts.isEnabled) {
-    return GetReadyStepState.Done;
+  // Said first: with the switch on, a page can still be silent.
+  if (input.criticalAlerts.isOffInPhoneSettings) {
+    return GetReadyStepState.OffInPhoneSettings;
   }
 
-  return input.criticalAlerts.isOffInPhoneSettings
-    ? GetReadyStepState.OffInPhoneSettings
+  return input.criticalAlerts.isEnabled
+    ? GetReadyStepState.Done
     : GetReadyStepState.ToDo;
 };
 

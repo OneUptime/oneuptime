@@ -58,6 +58,18 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
+// What the page's timeline opens with is read by itself (OnCallOwnPages.test.tsx).
+jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
+  return {
+    __esModule: true,
+    default: {
+      getItem: (): Promise<null> => {
+        return new Promise<null>((): void => {});
+      },
+    },
+  };
+});
+
 jest.mock("../../../UI/Components/Pill/Pill", () => {
   const { getPillToneColor } = jest.requireActual(
     "../../../UI/Components/Pill/PillTone",

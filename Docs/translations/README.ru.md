@@ -45,57 +45,36 @@ OneUptime — платформа наблюдаемости с открытым 
 - **[Рабочие процессы и сборники инструкций](https://oneuptime.com/docs/ru/workflows/index)**: Автоматизировать рутинную работу и подключать Jira, ServiceNow и другие инструменты, которыми уже пользуется ваша команда.
 - **[OneUptime AI](https://oneuptime.com/docs/ru/ai/ai-sre)**: Расследует новые инциденты и оповещения и публикует анализ первопричины со ссылками. Если включить исправление, он может открыть запрос на слияние с исправлением, которое проверит ваша команда.
 - **[API, CLI и Terraform](https://oneuptime.com/docs/ru/api-reference/api-reference)**: Автоматизировать OneUptime из ваших скриптов и CI и управлять мониторами, страницами статуса и дежурствами как кодом.
-- **[Сервер MCP](https://oneuptime.com/docs/ru/ai/mcp-server)** (`https://oneuptime.com/mcp`): Подключите Claude, Cursor, VS Code с GitHub Copilot или любой другой клиент Model Context Protocol (MCP) и попросите его разобраться с инцидентом, запросить логи и трассировки, подтвердить оповещение или настроить монитор.
+- **[Сервер MCP](https://oneuptime.com/docs/ru/ai/mcp-server)** (`https://oneuptime.com/mcp`): Подключите Claude, Cursor, VS Code или любой другой клиент MCP, чтобы расследовать инциденты, запрашивать логи и трассировки или управлять мониторами.
 
-Пошаговые руководства проводят через одну задачу от начала до конца, в OneUptime Cloud или на вашем собственном сервере: [Узнавать, когда ваш сайт или API падает](https://oneuptime.com/docs/ru/guides/website-down), [Получать оповещения звонком, SMS или push](https://oneuptime.com/docs/ru/guides/paging) и [Опубликовать страницу статуса](https://oneuptime.com/docs/ru/guides/status-page).
-
-Всё остальное есть в [документации](https://oneuptime.com/docs/ru/introduction/getting-started).
+Руководства: [Узнавать, когда ваш сайт или API падает](https://oneuptime.com/docs/ru/guides/website-down), [Получать оповещения звонком, SMS или push](https://oneuptime.com/docs/ru/guides/paging) и [Опубликовать страницу статуса](https://oneuptime.com/docs/ru/guides/status-page). Всё остальное есть в [документации](https://oneuptime.com/docs/ru/introduction/getting-started).
 
 ## Начало работы
 
 ### OneUptime Cloud
 
-[Зарегистрируйтесь](https://oneuptime.com/accounts/register) и создайте проект. Для проекта карта не нужна. На плане Free для проверки сайта нужен способ оплаты.
+[Зарегистрируйтесь](https://oneuptime.com/accounts/register) и создайте проект.
 
 ### Своё развёртывание с Docker Compose
 
-Нужен Linux-сервер как минимум с 8 ГБ памяти. На новом сервере с Ubuntu, Debian или системой на основе RHEL одна команда установит недостающие Docker, Git и Node.js, спросит адрес, по которому к OneUptime будут обращаться, и запустит OneUptime:
+На Linux-сервере с объёмом памяти не менее 8 ГБ выполните:
 
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
 
-Или пройдите шаги сами, с установленными Docker, Docker Compose, Git и Node.js. На шаге 3 впишите вместо `<your-address>` доменное имя или IP-адрес, по которому к OneUptime будут обращаться, без `http://`: это `HOST` в `config.env`. Оставляйте `localhost`, только чтобы попробовать OneUptime на своём компьютере.
-
-```bash
-# 1. Clone the release branch
-git clone --depth 1 --single-branch --branch release https://github.com/OneUptime/oneuptime.git
-cd oneuptime
-
-# 2. Create your config
-cp config.example.env config.env
-
-# 3. Set HOST to the address people will use
-sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
-
-# 4. Start everything
-npm start
-```
-
-`npm start` проверяет сервер, задаёт каждому секрету в `config.env` собственное случайное значение и запускает OneUptime. Когда `npm start` выведет **OneUptime is up!**, откройте `http://localhost` или адрес своего сервера и зарегистрируйтесь. Первая учётная запись становится администратором экземпляра.
-
-Затем пройдите [Руководство по самостоятельному хостингу](https://oneuptime.com/docs/ru/installation/self-hosting-guide): HTTPS, почта и SMS, пока OneUptime не сможет вас оповестить. В [руководстве по Docker Compose](https://oneuptime.com/docs/ru/installation/docker-compose) описаны размеры сервера, резервные копии и обновления.
+Установщик настроит зависимости, спросит адрес вашего сервера и запустит OneUptime. Ручную установку, HTTPS, почту, резервные копии и обновления см. в [Руководстве по самостоятельному хостингу](https://oneuptime.com/docs/ru/installation/self-hosting-guide) и [руководстве по Docker Compose](https://oneuptime.com/docs/ru/installation/docker-compose).
 
 ### Kubernetes с Helm
 
-Для продакшена в большом масштабе или с высокой доступностью установите Helm-чарт. Укажите в `host` доменное имя или IP-адрес, по которому к OneUptime будут обращаться:
+Для продакшена или высокой доступности укажите в `host` свой домен или IP-адрес:
 
 ```bash
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime --set host=oneuptime.example.com
 ```
 
-В [README чарта](/HelmChart/Public/oneuptime/README.md) описаны хранилище, HTTPS, базы данных и обновления.
+Хранилище, HTTPS, базы данных и обновления описаны в [README чарта](/HelmChart/Public/oneuptime/README.md).
 
 ## Community и Enterprise
 

@@ -5,6 +5,8 @@ import { renderHook, waitFor } from "@testing-library/react-native";
 import { usePushNotifications } from "./usePushNotifications";
 import * as pushDeviceApi from "../api/pushDevice";
 import * as setupModule from "../notifications/setup";
+import * as PageAlarm from "../notifications/pageAlarm";
+import { pageSound, pageSoundWithoutAccess } from "../__tests__/fakePageAlarm";
 import {
   setCriticalAlertSound,
   setCriticalAlertsEnabled,
@@ -63,17 +65,15 @@ afterEach(() => {
 
 /*
  * The phone's system allows critical alerts: iOS reports the permission,
- * and on Android the critical channels are stored with the Do Not Disturb
- * bypass. Both are set, so the test reads the same on either platform.
+ * and on Android the alarm channels may interrupt Do Not Disturb. Both are
+ * set, so the test reads the same on either platform.
  */
 function allowCriticalAlertsOnThePhone(): void {
   jest.spyOn(Notifications, "getPermissionsAsync").mockResolvedValue({
     status: "granted",
     ios: { allowsCriticalAlerts: true },
   } as never);
-  jest
-    .spyOn(Notifications, "setNotificationChannelAsync")
-    .mockResolvedValue({ bypassDnd: true } as never);
+  jest.spyOn(PageAlarm, "readPageSound").mockResolvedValue(pageSound());
 }
 
 describe("Push registration restates the critical alert preference", () => {
@@ -144,12 +144,12 @@ describe("Push registration restates the critical alert preference", () => {
     }
   });
 
-  test("sends false for every project when Android's critical channel cannot ring through Do Not Disturb", async () => {
+  test("sends false for every project when Android's alarm channel cannot ring through Do Not Disturb", async () => {
     (Platform as unknown as { OS: string }).OS = "android";
     await setCriticalAlertsEnabled(true);
     jest
-      .spyOn(Notifications, "setNotificationChannelAsync")
-      .mockResolvedValue({ bypassDnd: false } as never);
+      .spyOn(PageAlarm, "readPageSound")
+      .mockResolvedValue(pageSoundWithoutAccess());
 
     await renderHook(() => {
       return usePushNotifications(null);

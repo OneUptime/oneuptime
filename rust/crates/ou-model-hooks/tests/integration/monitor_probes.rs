@@ -9,6 +9,7 @@ use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
+use ou_model_hooks::monitoring_interval::next_probe_check_after;
 use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
@@ -424,6 +425,14 @@ async fn a_monitor_is_next_checked_on_the_day_its_schedule_names() -> TestResult
         };
         assert!(is_its_day, "{schedule}: {next}");
     }
+
+    // One that says only how often is kept at the monitor's own minute (#14333).
+    let before = Utc::now();
+    world.check_every(monitor, "every hour").await?;
+    let (interval, next) = world.next_check(monitor, check).await?;
+    let own = [before, Utc::now()].map(|now| next_probe_check_after(monitor, "0 * * * *", now));
+    assert!(own.contains(&Some(next)), "{interval}: {next}, not {own:?}");
+    world.check_every(monitor, "0 9 * * MON#2").await?;
 
     let refused = world.check_every(monitor, "0 9 * * MON#6").await;
     assert!(refused.is_err(), "{refused:?}");

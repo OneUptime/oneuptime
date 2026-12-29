@@ -85,6 +85,7 @@ import Permission from "../../../Types/Permission";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { CALENDAR_EVENT_TITLE_CLASS_NAME } from "../../../UI/Components/Calendar/CalendarEventTitle";
 import {
   CALENDAR_TOOLBAR_LABEL_TEST_ID,
   CALENDAR_TOOLBAR_TEST_ID,
@@ -419,9 +420,10 @@ describe("ScheduledMaintenanceCalendar: what it draws", () => {
     })!;
 
     expect(upgrade.tagName).toBe("BUTTON");
+    // Its state is a colour and its day a place on the grid: said in words.
     expect(upgrade).toHaveAttribute(
       "aria-label",
-      "Database upgrade, Scheduled",
+      "Database upgrade, Scheduled, Oct 20, 2026, 10:00 PM UTC to Oct 20, 2026, 11:00 PM UTC",
     );
 
     fireEvent.click(upgrade);
@@ -449,6 +451,31 @@ describe("ScheduledMaintenanceCalendar: what it draws", () => {
     expect(navigateSpy.mock.calls[0]![0]!.toString()).toBe(
       `/dashboard/p/scheduled-maintenance-events/${UPGRADE.id!.toString()}`,
     );
+  });
+
+  test("in a week too, its title is the calendar's own, and a keyboard stops on an event once", async () => {
+    answer([UPGRADE]);
+    renderCalendar();
+
+    await screen.findByTestId("scheduled-maintenance-calendar-event");
+    // The week of today, the 15th; the upgrade is in the one after it.
+    fireEvent.click(screen.getByRole("button", { name: "Week" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next week" }));
+
+    const button: HTMLElement = await screen.findByTestId(
+      "scheduled-maintenance-calendar-event",
+    );
+    const block: HTMLElement = button.closest<HTMLElement>(
+      ".rbc-day-slot .rbc-event",
+    )!;
+
+    // As many lines as its block has room for (CalendarEventTitle).
+    expect(
+      button.querySelector(`.${CALENDAR_EVENT_TITLE_CLASS_NAME}`),
+    ).toHaveTextContent("Database upgrade");
+    expect(within(block).getAllByRole("button")).toEqual([button]);
+    expect(block).toHaveAttribute("tabindex", "-1");
+    expect(block).not.toHaveAttribute("role");
   });
 
   test("a click on a block (outside its button) opens the event popover too", async () => {

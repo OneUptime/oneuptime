@@ -23,13 +23,13 @@ flowchart TB
     A -->|"Sí"| E404
     IP -->|"Sí"| P{"¿La página<br/>es pública?"}
     IP -->|"No"| E403["403: dirección IP<br/>bloqueada"]
-    P -->|"No"| S{"¿Con sesión iniciada,<br/>o desbloqueada<br/>con la contraseña?"}
+    P -->|"No"| S{"¿Sesión iniciada, contraseña<br/>o clave API?"}
     P -->|"Sí"| OK["200 con JSON"]
     S -->|"Sí"| OK
     S -->|"No"| E401["401: no<br/>autenticado"]
 ```
 
-Una página privada solo responde a un navegador que ha iniciado sesión en ella o que la ha desbloqueado con su contraseña: la API lee la misma sesión que la página. Para un script, usa una página pública. Consulta [Restringir quién puede ver la página](/docs/status-pages/index#restringir-quién-puede-ver-la-página).
+Una página privada responde a un navegador que ha iniciado sesión en ella o que la ha desbloqueado con su contraseña, o a una solicitud del lado del servidor que lleve una clave API de proyecto en el encabezado `ApiKey`. Consulta [Restringir quién puede ver la página](/docs/status-pages/index#restringir-quién-puede-ver-la-página).
 
 Un ID bien formado que no pertenece a ninguna página de estado sigue el mismo camino que una página privada, y recibe `401`. Si una página pública responde `401`, revisa el ID.
 
@@ -418,11 +418,11 @@ Un error responde con un código de estado y un cuerpo JSON que explica el motiv
 
 | Estado | Cuándo |
 | ------ | ---- |
-| `400` | La solicitud pide algo que la página no muestra, como una lista desactivada, o el intervalo de disponibilidad supera los 90 días o termina antes de empezar. |
-| `401` | La página es privada y la solicitud no tiene sesión iniciada ni contraseña para ella. Un ID bien formado que no pertenece a ninguna página de estado también recibe `401`. |
+| `400` | La solicitud pide algo que la página no muestra, como una lista desactivada, el intervalo de disponibilidad supera los 90 días o termina antes de empezar, o el encabezado `ApiKey` no es válido, ha caducado o está desactivado. |
+| `401` | La página es privada y la solicitud no tiene sesión iniciada, contraseña ni encabezado `ApiKey` para ella. Un ID bien formado que no pertenece a ninguna página de estado también recibe `401`. |
 | `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
 | `403` | La lista de IP permitidas de la página no incluye la dirección del cliente. |
-| `404` | El ID no está bien formado, ningún dominio personalizado verificado coincide, o la página está archivada. Un episodio del que ningún incidente está en la página también recibe `404`. |
+| `404` | El ID no está bien formado, ningún dominio personalizado verificado coincide, la página está archivada o el encabezado `ApiKey` pertenece a un proyecto diferente. Un episodio del que ningún incidente está en la página también recibe `404`. |
 | `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
 
 ## Otras formas de leer una página de estado

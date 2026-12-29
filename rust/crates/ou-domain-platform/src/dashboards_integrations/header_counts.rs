@@ -1,6 +1,8 @@
 mod attention;
+mod unacknowledged;
 
 pub(super) use attention::*;
+use unacknowledged::BellCounts;
 
 use super::*;
 use crate::state::{CallerPrincipal, PlatformDomainState};
@@ -867,111 +869,37 @@ struct HeaderCountFlags {
     include_ai_insights: bool,
 }
 
-async fn count_multi_tenant_header_badges(
+/// The invitations to a team the caller has not answered yet, in every project.
+async fn count_invitations(
     service: &PgService,
     props: &InteractionProps,
-    multi_tenant_props: &InteractionProps,
-) -> Result<(u64, u64, u64, u64, u64), PlatformError> {
-    let caller_project_ids = unique_caller_project_ids(multi_tenant_props);
-    let (created_incident_state_ids, created_alert_state_ids) = tokio::try_join!(
-        resolve_created_state_ids(service, "IncidentState", &caller_project_ids),
-        resolve_created_state_ids(service, "AlertState", &caller_project_ids),
-    )
-    .map_err(map_db_error)?;
-
-    let incidents_fut = count_or_zero_if_unauthorized(|| async {
-        let query = match &created_incident_state_ids {
-            Some(ids) if ids.is_empty() => return Ok(0),
-            Some(ids) => json_object([("currentIncidentStateId", includes_value(ids))]),
-            None => json_object([("currentIncidentState", json!({ "isCreatedState": true }))]),
-        };
-        Ok(service
-            .count_by(
-                db_table("Incident")?,
-                query,
-                None,
-                multi_tenant_props,
-                false,
-            )
-            .await?
-            .count)
-    });
-
-    let alerts_fut = count_or_zero_if_unauthorized(|| async {
-        let query = match &created_alert_state_ids {
-            Some(ids) if ids.is_empty() => return Ok(0),
-            Some(ids) => json_object([("currentAlertStateId", includes_value(ids))]),
-            None => json_object([("currentAlertState", json!({ "isCreatedState": true }))]),
-        };
-        Ok(service
-            .count_by(db_table("Alert")?, query, None, multi_tenant_props, false)
-            .await?
-            .count)
-    });
-
-    let alert_episodes_fut = count_or_zero_if_unauthorized(|| async {
-        let query = match &created_alert_state_ids {
-            Some(ids) if ids.is_empty() => return Ok(0),
-            Some(ids) => json_object([("currentAlertStateId", includes_value(ids))]),
-            None => json_object([("currentAlertState", json!({ "isCreatedState": true }))]),
-        };
-        Ok(service
-            .count_by(
-                db_table("AlertEpisode")?,
-                query,
-                None,
-                multi_tenant_props,
-                false,
-            )
-            .await?
-            .count)
-    });
-
-    let incident_episodes_fut = count_or_zero_if_unauthorized(|| async {
-        let query = match &created_incident_state_ids {
-            Some(ids) if ids.is_empty() => return Ok(0),
-            Some(ids) => json_object([("currentIncidentStateId", includes_value(ids))]),
-            None => json_object([("currentIncidentState", json!({ "isCreatedState": true }))]),
-        };
-        Ok(service
-            .count_by(
-                db_table("IncidentEpisode")?,
-                query,
-                None,
-                multi_tenant_props,
-                false,
-            )
-            .await?
-            .count)
-    });
-
-    let invitations_fut = count_or_zero_if_unauthorized(|| async {
-        let Some(ref user_id) = props.user_id else {
-            return Ok(0);
-        };
+) -> Result<u64, PlatformError> {
+    let Some(user_id) = &props.user_id else {
+        return Ok(0);
+    };
+    count_or_zero_if_unauthorized(|| async {
         let query = json_object([
             ("userId", json!(user_id)),
             ("hasAcceptedInvitation", json!(false)),
         ]);
+        let table = db_table("TeamMember")?;
         Ok(service
-            .count_by(
-                db_table("TeamMember")?,
-                query,
-                None,
-                multi_tenant_props,
-                false,
-            )
+            .count_by(table, query, None, props, false)
             .await?
             .count)
-    });
+    })
+    .await
+}
 
-    tokio::try_join!(
-        incidents_fut,
-        alerts_fut,
-        alert_episodes_fut,
-        incident_episodes_fut,
-        invitations_fut,
-    )
+/// What asks for attention in the project the caller has open.
+#[derive(Debug, Default)]
+struct ProjectBadges {
+    security_cases: u64,
+    security_approvals: u64,
+    data_security_issues: u64,
+    data_observability_issues: u64,
+    unresolved_exceptions: u64,
+    ai_insights: u64,
 }
 
 async fn count_project_header_badges(
@@ -981,7 +909,7 @@ async fn count_project_header_badges(
     project_props: &InteractionProps,
     principal: &CallerPrincipal,
     flags: &HeaderCountFlags,
-) -> Result<(u64, u64, u64, u64, u64, u64), PlatformError> {
+) -> Result<ProjectBadges, PlatformError> {
     let security_cases_fut = async {
         let Some(pid) = active_project.filter(|_| flags.include_security_events) else {
             return Ok::<u64, PlatformError>(0);
@@ -1110,14 +1038,57 @@ async fn count_project_header_badges(
         .await
     };
 
-    tokio::try_join!(
+    let (
+        security_cases,
+        security_approvals,
+        data_security_issues,
+        data_observability_issues,
+        unresolved_exceptions,
+        ai_insights,
+    ) = tokio::try_join!(
         security_cases_fut,
         security_approvals_fut,
         data_security_issues_fut,
         data_observability_issues_fut,
         unresolved_exceptions_fut,
         ai_insights_fut,
-    )
+    )?;
+    Ok(ProjectBadges {
+        security_cases,
+        security_approvals,
+        data_security_issues,
+        data_observability_issues,
+        unresolved_exceptions,
+        ai_insights,
+    })
+}
+
+/// The answer of `POST /dashboard/header-counts` (`DashboardHeaderCountsResponse`).
+fn header_counts_answer(
+    bell: &BellCounts,
+    invitations: u64,
+    project: &ProjectBadges,
+) -> Json<Value> {
+    let mut answer = json_object([
+        ("invitationsCount", json!(invitations)),
+        ("securityCasesCount", json!(project.security_cases)),
+        ("securityApprovalsCount", json!(project.security_approvals)),
+        (
+            "dataSecurityIssuesCount",
+            json!(project.data_security_issues),
+        ),
+        (
+            "dataObservabilityIssuesCount",
+            json!(project.data_observability_issues),
+        ),
+        (
+            "unresolvedExceptionsCount",
+            json!(project.unresolved_exceptions),
+        ),
+        ("aiInsightsCount", json!(project.ai_insights)),
+    ]);
+    bell.write_into(&mut answer);
+    Json(Value::Object(answer))
 }
 
 pub(super) async fn dashboard_header_counts(
@@ -1157,19 +1128,11 @@ pub(super) async fn dashboard_header_counts(
         } else {
             0
         };
-        return Ok(Json(json!({
-            "incidentsCount": 0,
-            "alertsCount": 0,
-            "alertEpisodesCount": 0,
-            "incidentEpisodesCount": 0,
-            "invitationsCount": 0,
-            "securityCasesCount": security_cases_count,
-            "securityApprovalsCount": 0,
-            "dataSecurityIssuesCount": 0,
-            "dataObservabilityIssuesCount": 0,
-            "unresolvedExceptionsCount": 0,
-            "aiInsightsCount": 0,
-        })));
+        let project = ProjectBadges {
+            security_cases: security_cases_count,
+            ..ProjectBadges::default()
+        };
+        return Ok(header_counts_answer(&BellCounts::none(), 0, &project));
     };
 
     let service = dashboard_pg_service(pool, &state);
@@ -1196,24 +1159,14 @@ pub(super) async fn dashboard_header_counts(
         .then_some(project_id.as_deref())
         .flatten();
 
-    let (
-        (
-            incidents_count,
-            alerts_count,
-            alert_episodes_count,
-            incident_episodes_count,
-            invitations_count,
+    let (bell, invitations, project) = tokio::try_join!(
+        BellCounts::read(
+            &service,
+            state.responders.as_deref(),
+            &multi_tenant_props,
+            req_obj.get("kinds").and_then(Value::as_array),
         ),
-        (
-            security_cases_count,
-            security_approvals_count,
-            data_security_issues_count,
-            data_observability_issues_count,
-            unresolved_exceptions_count,
-            ai_insights_count,
-        ),
-    ) = tokio::try_join!(
-        count_multi_tenant_header_badges(&service, &props, &multi_tenant_props),
+        count_invitations(&service, &multi_tenant_props),
         count_project_header_badges(
             &service,
             &state,
@@ -1223,20 +1176,7 @@ pub(super) async fn dashboard_header_counts(
             &flags,
         ),
     )?;
-
-    Ok(Json(json!({
-        "incidentsCount": incidents_count,
-        "alertsCount": alerts_count,
-        "alertEpisodesCount": alert_episodes_count,
-        "incidentEpisodesCount": incident_episodes_count,
-        "invitationsCount": invitations_count,
-        "securityCasesCount": security_cases_count,
-        "securityApprovalsCount": security_approvals_count,
-        "dataSecurityIssuesCount": data_security_issues_count,
-        "dataObservabilityIssuesCount": data_observability_issues_count,
-        "unresolvedExceptionsCount": unresolved_exceptions_count,
-        "aiInsightsCount": ai_insights_count,
-    })))
+    Ok(header_counts_answer(&bell, invitations, &project))
 }
 
 #[cfg(test)]
