@@ -29,9 +29,7 @@ pub(super) use crate::rules::{
 pub(super) use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, StateDefinition, StateTimelineRecordKind,
 };
-pub(super) use crate::state_timeline::{
-    assert_side_effect_permissions, StateTransitionSideEffects,
-};
+pub(super) use crate::state_timeline::{side_effect_models, StateTransitionSideEffects};
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
@@ -173,15 +171,158 @@ pub(crate) async fn extract_and_check_state_change_side_effects(
         || effects.public_note.is_some()
         || effects.written_root_cause.is_some()
     {
-        assert_side_effect_permissions(record_kind, project_id, props, &effects).map_err(
-            |err| match err {
-                crate::state::DomainError::NotAuthorized(msg) => DbError::NotAuthorized(msg),
-                other => DbError::BadData(other.to_string()),
-            },
-        )?;
+        check_state_change_side_effect_permissions(
+            ctx,
+            record_kind,
+            project_id,
+            record_id,
+            &effects,
+            props,
+        )
+        .await?;
     }
     refuse_note_on_private_record(ctx, record_kind, record_id, &effects).await?;
     Ok(effects)
+}
+
+/// Checks store-level create/update permissions (including table-wide blocks, labelled blocks,
+/// label-scoped grants, owned-scoped grants, private-record visibility, and column update
+/// permissions) for every note or root cause sent with a state change BEFORE the timeline row is
+/// written, so an unauthorized side effect refuses the whole state change (#21653).
+async fn check_state_change_side_effect_permissions(
+    ctx: HookContext<'_>,
+    record_kind: StateTimelineRecordKind,
+    project_id: &str,
+    record_id: &str,
+    effects: &StateTransitionSideEffects,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let mut caller = props.clone();
+    if caller.tenant_id.is_none() && !project_id.is_empty() {
+        caller.tenant_id = Some(project_id.to_string());
+    }
+    let models = side_effect_models(record_kind);
+
+    if let Some(note) = effects.private_notes().first().copied() {
+        check_note_create_permission(
+            ctx,
+            models.internal_note_table,
+            models.record_column,
+            project_id,
+            record_id,
+            note,
+            &caller,
+            "You do not have permission to add an internal note with this state change.",
+        )
+        .await?;
+    }
+
+    if let (Some(public_table), Some(note)) = (models.public_note_table, &effects.public_note) {
+        check_note_create_permission(
+            ctx,
+            public_table,
+            models.record_column,
+            project_id,
+            record_id,
+            note,
+            &caller,
+            "You do not have permission to add a public note with this state change.",
+        )
+        .await?;
+    }
+
+    if let (Some(parent_table_name), Some(root_cause)) =
+        (models.root_cause_table, &effects.written_root_cause)
+    {
+        const REFUSAL: &str =
+            "You do not have permission to update the root cause with this state change.";
+        let parent_tbl = table(parent_table_name)?;
+        let query = object([("_id", json!(record_id))]);
+        let data = object([("rootCause", json!(root_cause))]);
+        match ctx
+            .service
+            .rbac()
+            .check_update_permission(parent_tbl, &query, &data, &caller)
+        {
+            Ok(_) => {}
+            Err(DbError::NotAuthorized(_)) => return Err(DbError::NotAuthorized(REFUSAL.into())),
+            Err(DbError::BadData(ref msg)) if msg.contains("rootCause") => {
+                return Err(DbError::NotAuthorized(REFUSAL.into()));
+            }
+            Err(err) => return Err(err),
+        }
+        if let Ok(record_uuid) = Uuid::parse_str(record_id) {
+            let select = object([("_id", json!(true))]);
+            let updatable = match ctx
+                .service
+                .find_one_updatable_by_id(parent_tbl, record_uuid, &select, &caller)
+                .await
+            {
+                Ok(row) => row,
+                Err(DbError::NotAuthorized(_)) => {
+                    return Err(DbError::NotAuthorized(REFUSAL.into()));
+                }
+                Err(err) => return Err(err),
+            };
+            if updatable.is_none()
+                && ctx
+                    .service
+                    .find_one_by_id(
+                        parent_tbl,
+                        record_uuid,
+                        Some(&select),
+                        &InteractionProps::root(),
+                    )
+                    .await?
+                    .is_some()
+            {
+                return Err(DbError::NotAuthorized(REFUSAL.into()));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn check_note_create_permission(
+    ctx: HookContext<'_>,
+    note_table_name: &str,
+    record_column: &str,
+    project_id: &str,
+    record_id: &str,
+    note: &str,
+    caller: &InteractionProps,
+    refusal: &str,
+) -> Result<(), DbError> {
+    let note_tbl = table(note_table_name)?;
+    let row = object([
+        ("projectId", json!(project_id)),
+        (record_column, json!(record_id)),
+        ("note", json!(note)),
+        ("postedAt", json!(now_text())),
+    ]);
+    match ctx
+        .service
+        .rbac()
+        .check_create_permission(note_tbl, &row, caller, Vec::new())
+    {
+        Ok(_) => {}
+        Err(DbError::NotAuthorized(_)) => return Err(DbError::NotAuthorized(refusal.to_string())),
+        Err(err) => return Err(err),
+    }
+    match ctx
+        .service
+        .check_create_scope_of(note_tbl, &row, caller, None)
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(DbError::NotAuthorized(_)) => Err(DbError::NotAuthorized(refusal.to_string())),
+        Err(err) => Err(err),
+    }
 }
 
 /// A state change that was saved, with what was asked for besides.

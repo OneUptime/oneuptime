@@ -531,6 +531,36 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
         ..StateTransitionSideEffects::default()
     };
     assert_eq!(both.private_notes(), vec!["legacy", "modern"]);
+
+    // Table-wide block permissions refuse the side effect even when an allow permission is held (#21653).
+    let blocked_root_cause = with_rows(
+        user_in(USER_A, PROJ, &[]),
+        PROJ,
+        vec![
+            UserPermission::allow("EditProjectIncident"),
+            UserPermission::block("EditProjectIncident"),
+        ],
+    );
+    assert_eq!(
+        check(
+            Kind::Incident,
+            &blocked_root_cause,
+            &note(false, false, true)
+        ),
+        cause_refusal
+    );
+    let blocked_note = with_rows(
+        user_in(USER_A, PROJ, &[]),
+        PROJ,
+        vec![
+            UserPermission::allow("CreateIncidentInternalNote"),
+            UserPermission::block("CreateIncidentInternalNote"),
+        ],
+    );
+    assert_eq!(
+        check(Kind::Incident, &blocked_note, &note(true, false, false)),
+        private_refusal
+    );
 }
 
 #[test]
