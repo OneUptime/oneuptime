@@ -22,6 +22,7 @@ import {
   DashboardWidgetRoomProvider,
   NARROW_WIDGET_WIDTH_IN_PX,
   SHORT_WIDGET_HEIGHT_IN_PX,
+  VERY_NARROW_WIDGET_WIDTH_IN_PX,
   getDashboardWidgetRoom,
   useDashboardWidgetRoom,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetRoom";
@@ -49,10 +50,15 @@ interface Size {
   heightInPx: number;
 }
 
-// A list as it is added, on a laptop. Then the three ways to be small.
+/*
+ * A list as it is added, on a laptop. Then the ways to be small: two rows
+ * tall, four columns wide (a table could always be that), three columns wide,
+ * and the smallest a list can be made.
+ */
 const ROOMY: Size = { widthInPx: 408, heightInPx: 230 };
 const SHORT: Size = { widthInPx: 408, heightInPx: 150 };
-const NARROW: Size = { widthInPx: 199, heightInPx: 390 };
+const NARROW: Size = { widthInPx: 273, heightInPx: 310 };
+const VERY_NARROW: Size = { widthInPx: 199, heightInPx: 390 };
 const SMALLEST: Size = { widthInPx: 199, heightInPx: 150 };
 
 const LONG_TITLE: string =
@@ -71,31 +77,40 @@ afterEach(() => {
 });
 
 describe("how much room a widget has", () => {
-  test("a widget is short under three of a laptop's rows, and narrow under five of its columns", () => {
+  test("a widget is short under three of a laptop's rows, narrow under five of its columns, and very narrow under four", () => {
     expect(getDashboardWidgetRoom(ROOMY)).toEqual({
       isShort: false,
       isNarrow: false,
+      isVeryNarrow: false,
     });
     expect(getDashboardWidgetRoom(SHORT)).toEqual({
       isShort: true,
       isNarrow: false,
+      isVeryNarrow: false,
     });
     expect(getDashboardWidgetRoom(NARROW)).toEqual({
       isShort: false,
       isNarrow: true,
+      isVeryNarrow: false,
+    });
+    expect(getDashboardWidgetRoom(VERY_NARROW)).toEqual({
+      isShort: false,
+      isNarrow: true,
+      isVeryNarrow: true,
     });
     expect(getDashboardWidgetRoom(SMALLEST)).toEqual({
       isShort: true,
       isNarrow: true,
+      isVeryNarrow: true,
     });
   });
 
   /*
    * The sizes the old minimums allowed, six columns by three rows for a list
-   * or a chart, are drawn as they were on the narrowest board that shows a
-   * grid beside the side menu: 1280 pixels.
+   * or a chart and four by three for a table, are drawn as they were on the
+   * narrowest board that shows a grid beside the side menu: 1280 pixels.
    */
-  test("every list and chart that could be made before has room", () => {
+  test("every list, chart and table that could be made before has the room it had", () => {
     const board: DashboardBoardLayout = DashboardBoardLayoutUtil.getLayout({
       boardWidthInPx: 947,
       isEditMode: false,
@@ -124,10 +139,17 @@ describe("how much room a widget has", () => {
     expect(getDashboardWidgetRoom(sizeOf(6, 3))).toEqual({
       isShort: false,
       isNarrow: false,
+      isVeryNarrow: false,
+    });
+    expect(getDashboardWidgetRoom(sizeOf(4, 3))).toEqual({
+      isShort: false,
+      isNarrow: true,
+      isVeryNarrow: false,
     });
     expect(getDashboardWidgetRoom(sizeOf(3, 2))).toEqual({
       isShort: true,
       isNarrow: true,
+      isVeryNarrow: true,
     });
   });
 
@@ -139,7 +161,9 @@ describe("how much room a widget has", () => {
     };
 
     render(<Reader />);
-    expect(rooms).toEqual([{ isShort: false, isNarrow: false }]);
+    expect(rooms).toEqual([
+      { isShort: false, isNarrow: false, isVeryNarrow: false },
+    ]);
   });
 
   test("what a widget draws is told of it only when its room turns, not at every pixel of a resize", () => {
@@ -174,11 +198,29 @@ describe("how much room a widget has", () => {
 
     rerender(at(NARROW_WIDGET_WIDTH_IN_PX - 1, 400));
     expect(drawn).toHaveBeenCalledTimes(2);
-    expect(drawn).toHaveBeenLastCalledWith({ isShort: false, isNarrow: true });
+    expect(drawn).toHaveBeenLastCalledWith({
+      isShort: false,
+      isNarrow: true,
+      isVeryNarrow: false,
+    });
 
-    rerender(at(NARROW_WIDGET_WIDTH_IN_PX - 1, SHORT_WIDGET_HEIGHT_IN_PX - 1));
+    rerender(at(VERY_NARROW_WIDGET_WIDTH_IN_PX - 1, 400));
     expect(drawn).toHaveBeenCalledTimes(3);
-    expect(drawn).toHaveBeenLastCalledWith({ isShort: true, isNarrow: true });
+    expect(drawn).toHaveBeenLastCalledWith({
+      isShort: false,
+      isNarrow: true,
+      isVeryNarrow: true,
+    });
+
+    rerender(
+      at(VERY_NARROW_WIDGET_WIDTH_IN_PX - 1, SHORT_WIDGET_HEIGHT_IN_PX - 1),
+    );
+    expect(drawn).toHaveBeenCalledTimes(4);
+    expect(drawn).toHaveBeenLastCalledWith({
+      isShort: true,
+      isNarrow: true,
+      isVeryNarrow: true,
+    });
   });
 });
 
@@ -527,16 +569,26 @@ describe("the rows of a list or a table", () => {
   });
 
   test("stand closer together in a short widget, under names of one line", () => {
-    expect(roomOf(SHORT)).toEqual({
-      tableClassName: "[&_th]:whitespace-nowrap [&_td]:py-1",
-      headerPaddingClassName: "px-3 py-1",
-    });
+    for (const size of [SHORT, SMALLEST]) {
+      expect(roomOf(size)).toEqual({
+        tableClassName:
+          "[&_th]:whitespace-nowrap [&_td]:py-1 [&_th]:text-[10px] [&_th]:tracking-normal",
+        headerPaddingClassName: "px-3 py-1",
+      });
+    }
   });
 
-  test("a narrow widget sets the names smaller, so what they name decides a column's width", () => {
-    expect(roomOf(NARROW)).toEqual({
-      tableClassName:
-        "[&_th]:whitespace-nowrap [&_th]:text-[10px] [&_th]:tracking-normal",
+  /*
+   * A table four columns wide could always be made. Its long names wrap, so
+   * that it fits its widget: on one line they had it scroll sideways.
+   */
+  test("are drawn as they were in a narrow widget with height to spare", () => {
+    expect(roomOf(NARROW)).toEqual(roomOf(ROOMY));
+  });
+
+  test("a very narrow widget sets the names smaller, so what they name decides a column's width, and lets them wrap", () => {
+    expect(roomOf(VERY_NARROW)).toEqual({
+      tableClassName: "[&_th]:text-[10px] [&_th]:tracking-normal",
       headerPaddingClassName: undefined,
     });
   });

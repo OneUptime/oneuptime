@@ -245,6 +245,7 @@ describe("the room the frame tells its widget it has", () => {
       expect(roomSeen[roomSeen.length - 1]).toEqual({
         isShort: true,
         isNarrow: true,
+        isVeryNarrow: true,
       });
       cleanup();
 
@@ -252,6 +253,7 @@ describe("the room the frame tells its widget it has", () => {
       expect(roomSeen[roomSeen.length - 1]).toEqual({
         isShort: false,
         isNarrow: false,
+        isVeryNarrow: false,
       });
       cleanup();
     }
