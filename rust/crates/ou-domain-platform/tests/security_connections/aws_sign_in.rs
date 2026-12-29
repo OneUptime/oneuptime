@@ -27,6 +27,9 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// Settings a server is started with, each with its value.
+type Settings<'a> = &'a [(&'a str, &'a str)];
+
 const ALLOWED: (&str, &str) = (
     "SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY",
     "true",
@@ -114,16 +117,12 @@ struct Aws {
     connections: SecurityConnections,
 }
 
-fn environment(pairs: &[(&str, &str)]) -> Arc<EnvSource> {
+fn environment(pairs: Settings<'_>) -> Arc<EnvSource> {
     Arc::new(EnvSource::from_pairs(pairs.iter().copied()))
 }
 
 impl Aws {
-    async fn over(
-        server: Server,
-        env: &[(&str, &str)],
-        identity: AwsStsClient,
-    ) -> TestResult<Self> {
+    async fn over(server: Server, env: Settings<'_>, identity: AwsStsClient) -> TestResult<Self> {
         let (sts, hub, env) = (FakeSts::start().await?, hub(), environment(env));
         let clouds = Clouds::local_as(
             sts.base(),
@@ -297,7 +296,7 @@ async fn a_connection_signs_in_as_the_server_only_where_whoever_runs_it_lets_it(
     let ask = "Sign in with an access key, or ask whoever runs this OneUptime to set SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY=true and restart it.";
     let cloud = "Sign in with an access key, which can sign in to an IAM role.";
     // Not set, turned off, or not a yes; and never on OneUptime Cloud, whatever it says.
-    let refused: [(&[(&str, &str)], bool, &str); 6] = [
+    let refused: [(Settings<'_>, bool, &str); 6] = [
         (&[], false, ask),
         (&[(ALLOWED.0, "false")], false, ask),
         (&[(ALLOWED.0, "")], false, ask),
@@ -690,7 +689,7 @@ async fn a_form_is_told_what_a_role_of_its_project_has_to_trust() -> TestResult 
     let other = add_project(&server.pool).await?;
     let user = Uuid::new_v4().to_string();
     let principal = "arn:aws:iam::210987654321:root";
-    let cases: [(&[(&str, &str)], bool, bool); 3] = [
+    let cases: [(Settings<'_>, bool, bool); 3] = [
         (&[ALLOWED], false, true),
         (&[], false, false),
         (&[ALLOWED], true, false),
