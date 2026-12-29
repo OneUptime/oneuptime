@@ -236,6 +236,12 @@ const isNumberedLabels = dataKind === "labels";
  */
 const isWithService = params.get("services") === "1";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
+/*
+ * A list drawn across the window, as the Dashboard draws it: with room for
+ * every value whole on a window wide enough, where the gallery's column
+ * (1500px) has it give way.
+ */
+const isAsWideAsTheWindow = params.get("wide") === "1";
 const role = params.get("role") || "owner";
 const delay = Number(params.get("delay") || 40);
 const ownersDelay = Number(params.get("ownersDelay") || 0);
@@ -2639,7 +2645,9 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const Page = props.page;
   return (
-    <main className="mx-auto max-w-[1500px] px-4 py-8 sm:px-8">
+    <main
+      className={`mx-auto px-4 py-8 sm:px-8 ${isAsWideAsTheWindow ? "max-w-full" : "max-w-[1500px]"}`}
+    >
       <div className="mb-7 text-sm text-gray-500" data-testid="fixture-trail">
         {props.trail}
       </div>

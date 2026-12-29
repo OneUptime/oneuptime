@@ -421,6 +421,10 @@ describe.each(KINDS)("the $name", (kind: ListKind) => {
     expect(screen.getByTestId("acknowledged-by-name")).toHaveTextContent(
       "Grace Hopper",
     );
+    // Under a state as short as "Bestätigt" the name has the picture's room.
+    expect(cell.querySelector('[aria-hidden="true"]')).toHaveClass(
+      "[@container(max-width:6.99rem)]:hidden",
+    );
   });
 
   test("draws a dash where nobody has, which a phone's card leaves out", async () => {

@@ -267,18 +267,20 @@ function contrast(foreground: string, background: string): number {
 
 test.describe("the Incidents list of the screenshot", () => {
   /*
-   * Wide enough for every column whole. Narrower - at 1280px, in the
-   * fixture's 1214px card, now that its dates are short - the list gives
-   * way to fit its card instead of scrolling, its header's names breaking
-   * between their words before a value is cut short (see "a table gives
-   * way before its rows scroll").
+   * Wide enough for every column whole, who acknowledged each one among them
+   * (#21627): drawn across the window (wide=1), as the Dashboard draws it,
+   * the gallery's own column of 1500px being too narrow for it. Narrower -
+   * at 1280px, in the fixture's 1214px card, now that its dates are short -
+   * the list gives way to fit its card instead of scrolling, its header's
+   * names breaking between their words before a value is cut short (see "a
+   * table gives way before its rows scroll").
    */
   test("its header row is one quiet line: 'Incident Number' no longer breaks", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENTS, 1600);
+    await open(page, `${INCIDENTS}?wide=1`, 1760);
 
     const titles: Array<string> = (await header(page).allInnerTexts()).map(
       (title: string): string => {
@@ -292,6 +294,7 @@ test.describe("the Incidents list of the screenshot", () => {
         "Title",
         "State",
         "Severity",
+        "Acknowledged By",
         "Affected Resources",
         "Declared",
         "Duration",
@@ -334,7 +337,7 @@ test.describe("the Incidents list of the screenshot", () => {
       expect(cell.lines).toBeLessThanOrEqual(1);
     }
 
-    await screenshot(page, "incidents-1600");
+    await screenshot(page, "incidents-1760");
   });
 
   test("a row's values read in the reading size on a 24px line; the number is the row's name", async ({
@@ -6438,6 +6441,35 @@ test.describe("a list's Acknowledged By column", () => {
     await expectNoSidewaysScroll(page);
   });
 
+  test("under a state as short as the German 'Bestätigt' the name is one line in the state's own width: its picture gives way, not the column", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?lang=de`, 1280);
+
+    const state: Locator = row(page, BY_GRACE)
+      .locator("> td")
+      .filter({ has: page.getByTestId("acknowledged-by") });
+    const line: Locator = state.getByTestId("table-folded-value").filter({
+      has: page.getByTestId("acknowledged-by"),
+    });
+
+    await expect(line.getByTestId("acknowledged-by-name")).toHaveText(
+      "Grace Hopper",
+    );
+    await expect(line.locator(".rounded-full")).toBeHidden();
+    expect(Math.round((await box(line)).height)).toBe(24);
+
+    // As wide as the state's own pill needs, and the cell's padding (2 x 24px).
+    const pill: Box = await box(
+      state.locator("[data-table-folded-main] > *").first(),
+    );
+
+    expect((await box(state)).width).toBeLessThanOrEqual(pill.width + 48 + 2);
+    await screenshot(page, "alerts-acknowledged-by-folded-german-1280");
+  });
+
   test("the pointer says who it was, and when", async ({
     page,
   }: {
@@ -6462,7 +6494,10 @@ test.describe("a list's Acknowledged By column", () => {
   }) => {
     await open(page, ALERTS, 1600);
 
-    const inTheList: string = await (await cell(page, BY_GRACE, "State"))
+    const inTheList: string = await (
+      await cell(page, BY_GRACE, "State")
+    )
+      .getByTestId("acknowledged-by")
       .locator(".rounded-full")
       .evaluate((element: Element): string => {
         return getComputedStyle(element).backgroundColor;

@@ -47,7 +47,16 @@ const ACTOR_ICONS: Record<RecordActorType, IconProp> = {
 interface PictureProps {
   acknowledger: Acknowledger;
   size: PeopleAvatarSize;
+  className?: string | undefined;
 }
+
+/*
+ * The picture under a state whose column is narrow - "Bestätigt" is, and so
+ * is a state in Japanese - gives its room to the name
+ * (TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME).
+ */
+const HIDDEN_IN_A_NARROW_COLUMN_CLASS_NAME: string =
+  "[@container(max-width:6.99rem)]:hidden";
 
 // Decoration: the name beside it says who it is.
 const Picture: FunctionComponent<PictureProps> = (
@@ -56,7 +65,10 @@ const Picture: FunctionComponent<PictureProps> = (
   const { by, userId, hasProfilePicture } = props.acknowledger;
 
   return (
-    <span aria-hidden="true" className="inline-flex flex-shrink-0">
+    <span
+      aria-hidden="true"
+      className={`inline-flex flex-shrink-0 ${props.className || ""}`}
+    >
       {by.personName ? (
         <PeopleAvatar
           item={{
@@ -126,7 +138,11 @@ const AcknowledgedBy: FunctionComponent<ComponentProps> = (
         className="flex w-fit min-w-0 max-w-full cursor-default items-start gap-2"
         {...{ [TABLE_SHRINKABLE_ATTRIBUTE]: "true" }}
       >
-        <Picture acknowledger={props.acknowledger} size="chip" />
+        <Picture
+          acknowledger={props.acknowledger}
+          size="chip"
+          className={HIDDEN_IN_A_NARROW_COLUMN_CLASS_NAME}
+        />
         <IsolatedLine
           as="span"
           text={name}

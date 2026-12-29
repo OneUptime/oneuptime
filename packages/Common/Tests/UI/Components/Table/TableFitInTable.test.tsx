@@ -37,6 +37,7 @@ import {
 import {
   TABLE_FOLDED_VALUE_TEST_ID,
   TABLE_FOLDED_VALUE_TITLE_TEST_ID,
+  TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME,
 } from "../../../../UI/Components/Table/TableFoldedValues";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import GenericObject from "../../../../Types/GenericObject";
@@ -472,7 +473,33 @@ describe("a list given one more column", () => {
     );
   });
 
-  test("narrower still, the others fold as they always did, and it comes after them", () => {
+  test("under the state it is as wide as the column, and never widens it", () => {
+    boxWidth = 1300;
+    columnWidth = 300;
+
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    for (const line of screen.getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)) {
+      expect(line).toHaveClass(
+        ...TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME.split(" "),
+      );
+    }
+    cleanup();
+
+    // The severity folded beside it wraps in the column, as it always did.
+    boxWidth = 1100;
+    draw({ columns: WITH_WHO_ACKNOWLEDGED, data: ACKNOWLEDGED_INCIDENTS });
+
+    expect(
+      screen
+        .getAllByTestId(TABLE_FOLDED_VALUE_TEST_ID)
+        .map((line: HTMLElement): boolean => {
+          return line.classList.contains("min-w-0");
+        }),
+    ).toEqual([false, true, false, true]);
+  });
+
+  test("narrower still, the others fold as they always did, and it stays right under the state", () => {
     // The four it had do not fit either.
     boxWidth = 1100;
     columnWidth = 300;
@@ -481,10 +508,10 @@ describe("a list given one more column", () => {
 
     expect(headerTitles()).toEqual(["Title", "State", "Owner"]);
     expect(foldedLines()).toEqual([
-      "SeverityCritical",
       "Acknowledged ByGrace Hopper",
-      "SeverityMinor",
+      "SeverityCritical",
       "Acknowledged ByAda Lovelace",
+      "SeverityMinor",
     ]);
   });
 

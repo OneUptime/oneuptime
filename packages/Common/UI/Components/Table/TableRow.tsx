@@ -643,6 +643,7 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
             typeof folded.showTitleWhenFolded === "function"
               ? folded.showTitleWhenFolded(props.item)
               : folded.showTitleWhenFolded,
+          isWidthTheColumns: folded.foldsFirst,
         };
       })
       .filter((value: TableFoldedValue): boolean => {

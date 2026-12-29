@@ -10,6 +10,7 @@ import TableFoldedValues, {
   TABLE_FOLDED_VALUE_CLASS_NAME,
   TABLE_FOLDED_VALUE_TEST_ID,
   TABLE_FOLDED_VALUE_TITLE_TEST_ID,
+  TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME,
   TABLE_VALUE_LOADING_ATTRIBUTE,
   TableFoldedMainLayout,
 } from "../../../../UI/Components/Table/TableFoldedValues";
@@ -111,6 +112,42 @@ describe("TableFoldedValues", () => {
     expect(within(lines[0]!).getByText("Labels")).toHaveClass("sr-only");
     expect(within(lines[1]!).getByText("Owners")).toHaveClass("sr-only");
     expect(lines[0]).toHaveClass(...TABLE_FOLDED_VALUE_CLASS_NAME.split(" "));
+  });
+
+  /*
+   * Its words wrap (min-w-0), but the longest of them still counts in the
+   * column's width: a name under the German "Bestätigt" made the State
+   * column 43px wider, and the alerts list scrolled for it (#21627).
+   */
+  test("one held to the column's width takes no room of its own, and the others wrap as they did", () => {
+    render(
+      <TableFoldedValues
+        main={<span>Bestätigt</span>}
+        folded={[
+          {
+            title: "Acknowledged By",
+            content: <span>Maximiliana Featherstonehaugh-Cholmondeley</span>,
+            isWidthTheColumns: true,
+          },
+          { title: "Severity", content: <span>Niedrig</span> },
+        ]}
+      />,
+    );
+
+    const [name, severity]: Array<HTMLElement> = screen.getAllByTestId(
+      TABLE_FOLDED_VALUE_TEST_ID,
+    );
+    const held: Array<string> =
+      TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME.split(" ");
+
+    // The browser counts none of its words, but for a floor it can be read at.
+    expect(held).toEqual(
+      expect.arrayContaining(["[container-type:inline-size]", "min-w-[4rem]"]),
+    );
+    expect(name).toHaveClass(...held);
+    expect(name).not.toHaveClass("min-w-0");
+    expect(severity).toHaveClass("min-w-0");
+    expect(severity).not.toHaveClass("[container-type:inline-size]");
   });
 
   test("a value that does not say what it is shows its column's name before it", () => {
@@ -520,7 +557,7 @@ describe("which columns a table draws, and where a folded one goes", () => {
     expect(drawn.areColumnsFolded).toBe(false);
   });
 
-  test("...then with all the others, after what was folded there before", () => {
+  test("...then with all the others, right under the value it folded into all the while", () => {
     const drawn: ReturnType<typeof getDrawnTableColumns<Row>> =
       getDrawnTableColumns<Row>(WITH_ONE_MORE, TableFitStep.Folded);
 
@@ -532,7 +569,7 @@ describe("which columns a table draws, and where a folded one goes", () => {
         drawnColumns: drawn.columns,
         foldedColumns: drawn.foldedColumns,
       }),
-    ).toEqual([SEVERITY, ACKNOWLEDGED_BY]);
+    ).toEqual([ACKNOWLEDGED_BY, SEVERITY]);
   });
 
   test("...and as cards it is a field of the card, like the others", () => {

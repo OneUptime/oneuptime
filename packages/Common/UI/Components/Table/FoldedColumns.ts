@@ -120,12 +120,26 @@ export const getDrawnTableColumns: <T extends GenericObject>(
     return { columns: columns, areColumnsFolded: false, foldedColumns: [] };
   }
 
+  const folded: Columns<T> = columns.filter((column: Column<T>): boolean => {
+    return Boolean(column.foldInto) && isColumnFoldedAt<T>(column, step);
+  });
+
   return {
     columns: drawn,
     areColumnsFolded: step !== TableFitStep.FirstFolded,
-    foldedColumns: columns.filter((column: Column<T>): boolean => {
-      return Boolean(column.foldInto) && isColumnFoldedAt<T>(column, step);
-    }),
+    /*
+     * One that folded first stays right under the value it folded into when
+     * the others join it: who acknowledged an alert is under its state, not
+     * under the severity that is folded there too.
+     */
+    foldedColumns: [
+      ...folded.filter((column: Column<T>): boolean => {
+        return isFoldingFirst<T>(column);
+      }),
+      ...folded.filter((column: Column<T>): boolean => {
+        return !isFoldingFirst<T>(column);
+      }),
+    ],
   };
 };
 

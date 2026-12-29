@@ -102,7 +102,8 @@ export default interface Column<T extends GenericObject> {
    * who acknowledged an incident has a column of its own on a wide screen,
    * and is under its state where there is no room for one more - rather
    * than fold its severity, duration, labels and owners, which stood side
-   * by side there.
+   * by side there. Folded, its value is as wide as the column it is under
+   * and never widens it (TableFoldedValue.isWidthTheColumns).
    */
   foldsFirst?: boolean | undefined;
   /*
