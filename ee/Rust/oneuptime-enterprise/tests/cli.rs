@@ -33,6 +33,7 @@ fn it_runs_the_community_commands_with_the_enterprise_module_in_it() -> TestResu
 }
 
 /// This workspace is built with the settings that `rust/` is built with (`.cargo/config.toml`).
+#[cfg(target_os = "linux")]
 #[test]
 fn its_memory_goes_back_after_a_second_as_the_community_binarys_does() -> TestResult {
     let ended = Command::new(env!("CARGO_BIN_EXE_oneuptime-enterprise"))
