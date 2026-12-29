@@ -518,36 +518,10 @@ afterEach(() => {
   setPublicDashboardContext(null);
 });
 
-describe.each(WIDGETS)("a %s widget that follows a monitor", (kind) => {
-  test("says its status while it is down, and goes back by itself once it recovers", async () => {
-    keep({ currentMonitorStatus: OFFLINE });
-
-    const result: RenderResult = render(
-      element(kind, { statusMonitorId: MONITOR_ID }),
-    );
-
-    await saysOffline(kind);
-
-    keep({ currentMonitorStatus: OPERATIONAL });
-    await readAgain(result, kind, { refreshTick: 1 });
-    await showsItsOwnValue(kind);
-
-    keep({ currentMonitorStatus: OFFLINE });
-    await readAgain(result, kind, { refreshTick: 2 });
-    await saysOffline(kind);
-  });
-
-  /*
-   * What became of it while its status was Offline, which it holds for good:
-   * nothing checks it any more.
-   */
-  test.each([
-    ["deleted", { isDeleted: true }],
-    ["archived", { isArchived: true }],
-    ["turned off", { disableActiveMonitoring: true }],
-  ] as Array<[string, Partial<StoredMonitor>]>)(
-    "that is %s: it shows its own value, never a stale Offline",
-    async (_what: string, becomes: Partial<StoredMonitor>) => {
+describe.each(WIDGETS)(
+  "a %s widget that follows a monitor",
+  (kind: WidgetKind) => {
+    test("says its status while it is down, and goes back by itself once it recovers", async () => {
       keep({ currentMonitorStatus: OFFLINE });
 
       const result: RenderResult = render(
@@ -556,115 +530,147 @@ describe.each(WIDGETS)("a %s widget that follows a monitor", (kind) => {
 
       await saysOffline(kind);
 
-      // On a board that is open: at its next refresh.
-      keep(becomes);
+      keep({ currentMonitorStatus: OPERATIONAL });
       await readAgain(result, kind, { refreshTick: 1 });
       await showsItsOwnValue(kind);
 
-      // And on one opened after.
-      cleanup();
+      keep({ currentMonitorStatus: OFFLINE });
+      await readAgain(result, kind, { refreshTick: 2 });
+      await saysOffline(kind);
+    });
+
+    /*
+     * What became of it while its status was Offline, which it holds for good:
+     * nothing checks it any more.
+     */
+    test.each([
+      ["deleted", { isDeleted: true }],
+      ["archived", { isArchived: true }],
+      ["turned off", { disableActiveMonitoring: true }],
+    ] as Array<[string, Partial<StoredMonitor>]>)(
+      "that is %s: it shows its own value, never a stale Offline",
+      async (_what: string, becomes: Partial<StoredMonitor>) => {
+        keep({ currentMonitorStatus: OFFLINE });
+
+        const result: RenderResult = render(
+          element(kind, { statusMonitorId: MONITOR_ID }),
+        );
+
+        await saysOffline(kind);
+
+        // On a board that is open: at its next refresh.
+        keep(becomes);
+        await readAgain(result, kind, { refreshTick: 1 });
+        await showsItsOwnValue(kind);
+
+        // And on one opened after.
+        cleanup();
+        render(element(kind, { statusMonitorId: MONITOR_ID }));
+        await waitFor(() => {
+          expect(getListMock.mock.calls.length).toBe(3);
+        });
+        await showsItsOwnValue(kind);
+      },
+    );
+
+    test("that was never there, or is another project's: it shows its own value", async () => {
+      keep({
+        projectId: "10000000-0000-4000-8000-000000099999",
+        currentMonitorStatus: OFFLINE,
+      });
       render(element(kind, { statusMonitorId: MONITOR_ID }));
-      await waitFor(() => {
-        expect(getListMock.mock.calls.length).toBe(3);
+      await showsItsOwnValue(kind);
+
+      cleanup();
+      render(element(kind, { statusMonitorId: OTHER_MONITOR_ID }));
+      await showsItsOwnValue(kind);
+    });
+
+    test("keeps what the last read said when one fails, and believes the next that answers", async () => {
+      keep({ currentMonitorStatus: OFFLINE });
+
+      const result: RenderResult = render(
+        element(kind, { statusMonitorId: MONITOR_ID }),
+      );
+
+      await saysOffline(kind);
+
+      isServerDown = true;
+      keep({ isArchived: true });
+      await readAgain(result, kind, { refreshTick: 1 });
+      await saysOffline(kind);
+
+      isServerDown = false;
+      await readAgain(result, kind, { refreshTick: 2 });
+      await showsItsOwnValue(kind);
+    });
+
+    test("whose first read fails: it shows its own value", async () => {
+      isServerDown = true;
+      keep({ currentMonitorStatus: OFFLINE });
+      render(element(kind, { statusMonitorId: MONITOR_ID }));
+      await showsItsOwnValue(kind);
+    });
+
+    test("another one picked: nothing of the first is said of it", async () => {
+      keep({ currentMonitorStatus: OFFLINE });
+      keep({ _id: OTHER_MONITOR_ID, currentMonitorStatus: OPERATIONAL });
+
+      const result: RenderResult = render(
+        element(kind, { statusMonitorId: MONITOR_ID }),
+      );
+
+      await saysOffline(kind);
+      await readAgain(result, kind, {
+        statusMonitorId: OTHER_MONITOR_ID,
+        refreshTick: 0,
       });
       await showsItsOwnValue(kind);
-    },
-  );
-
-  test("that was never there, or is another project's: it shows its own value", async () => {
-    keep({
-      projectId: "10000000-0000-4000-8000-000000099999",
-      currentMonitorStatus: OFFLINE,
     });
-    render(element(kind, { statusMonitorId: MONITOR_ID }));
-    await showsItsOwnValue(kind);
 
-    cleanup();
-    render(element(kind, { statusMonitorId: OTHER_MONITOR_ID }));
-    await showsItsOwnValue(kind);
-  });
-
-  test("keeps what the last read said when one fails, and believes the next that answers", async () => {
-    keep({ currentMonitorStatus: OFFLINE });
-
-    const result: RenderResult = render(
-      element(kind, { statusMonitorId: MONITOR_ID }),
-    );
-
-    await saysOffline(kind);
-
-    isServerDown = true;
-    keep({ isArchived: true });
-    await readAgain(result, kind, { refreshTick: 1 });
-    await saysOffline(kind);
-
-    isServerDown = false;
-    await readAgain(result, kind, { refreshTick: 2 });
-    await showsItsOwnValue(kind);
-  });
-
-  test("whose first read fails: it shows its own value", async () => {
-    isServerDown = true;
-    keep({ currentMonitorStatus: OFFLINE });
-    render(element(kind, { statusMonitorId: MONITOR_ID }));
-    await showsItsOwnValue(kind);
-  });
-
-  test("another one picked: nothing of the first is said of it", async () => {
-    keep({ currentMonitorStatus: OFFLINE });
-    keep({ _id: OTHER_MONITOR_ID, currentMonitorStatus: OPERATIONAL });
-
-    const result: RenderResult = render(
-      element(kind, { statusMonitorId: MONITOR_ID }),
-    );
-
-    await saysOffline(kind);
-    await readAgain(result, kind, {
-      statusMonitorId: OTHER_MONITOR_ID,
-      refreshTick: 0,
-    });
-    await showsItsOwnValue(kind);
-  });
-
-  test("on a public dashboard asks by itself alone, and draws a status that names no monitor", async () => {
-    setPublicDashboardContext({
-      dashboardId: new ObjectID(DASHBOARD_ID),
-      apiUrl: {
-        toString: (): string => {
-          return "http://localhost/public-dashboard-api";
+    test("on a public dashboard asks by itself alone, and draws a status that names no monitor", async () => {
+      setPublicDashboardContext({
+        dashboardId: new ObjectID(DASHBOARD_ID),
+        apiUrl: {
+          toString: (): string => {
+            return "http://localhost/public-dashboard-api";
+          },
         },
-      },
-      apiClient: {},
-    } as unknown as PublicDashboardContext);
-    getListMock.mockImplementation(async (request: JSONObject) => {
-      return {
-        data: [answer(request["select"] as JSONObject)],
-        count: 1,
-        skip: 0,
-        limit: 1,
-      };
+        apiClient: {},
+      } as unknown as PublicDashboardContext);
+      getListMock.mockImplementation(async (request: JSONObject) => {
+        return {
+          data: [answer(request["select"] as JSONObject)],
+          count: 1,
+          skip: 0,
+          limit: 1,
+        };
+      });
+
+      // What the server sends the page in the id's place.
+      render(element(kind, { statusMonitorId: "followed" }));
+      await waitFor(() => {
+        expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
+      });
+
+      const options: {
+        overrideRequestUrl: unknown;
+        additionalRequestBody: any;
+      } = (getListMock.mock.calls[0]![0] as { requestOptions: any })
+        .requestOptions;
+
+      expect(String(options.overrideRequestUrl)).toBe(
+        `http://localhost/public-dashboard-api/resource-list/${DASHBOARD_ID}/monitor-status`,
+      );
+      expect(options.additionalRequestBody["componentId"]).toBe(
+        COMPONENT_ID.toString(),
+      );
+      expect(JSON.stringify(options.additionalRequestBody)).not.toContain(
+        "followed",
+      );
     });
-
-    // What the server sends the page in the id's place.
-    render(element(kind, { statusMonitorId: "followed" }));
-    await waitFor(() => {
-      expect(screen.getAllByText("Offline").length).toBeGreaterThan(0);
-    });
-
-    const options: { overrideRequestUrl: unknown; additionalRequestBody: any } =
-      (getListMock.mock.calls[0]![0] as { requestOptions: any }).requestOptions;
-
-    expect(String(options.overrideRequestUrl)).toBe(
-      `http://localhost/public-dashboard-api/resource-list/${DASHBOARD_ID}/monitor-status`,
-    );
-    expect(options.additionalRequestBody["componentId"]).toBe(
-      COMPONENT_ID.toString(),
-    );
-    expect(JSON.stringify(options.additionalRequestBody)).not.toContain(
-      "followed",
-    );
-  });
-});
+  },
+);
 
 describe("a widget that follows no monitor", () => {
   test.each(WIDGETS)("%s: nothing is asked for", async (kind: WidgetKind) => {

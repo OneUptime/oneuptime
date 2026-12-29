@@ -712,8 +712,7 @@
       "method": "POST",
       "path": "/api/alert-state/get-list",
       "callers": [
-        "packages/MobileApp/src/api/alertEpisodes.ts",
-        "packages/MobileApp/src/api/alerts.ts"
+        "packages/MobileApp/src/api/eventStates.ts"
       ]
     },
     {
@@ -2790,8 +2789,7 @@
       "method": "POST",
       "path": "/api/incident-state/get-list",
       "callers": [
-        "packages/MobileApp/src/api/incidentEpisodes.ts",
-        "packages/MobileApp/src/api/incidents.ts"
+        "packages/MobileApp/src/api/eventStates.ts"
       ]
     },
     {
@@ -4083,7 +4081,7 @@
       "method": "GET",
       "path": "/api/on-call-duty-policy/current-on-duty-escalation-policies",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Components/Header/Header.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/Header/useOnDutyPolicies.ts",
         "packages/App/FeatureSet/Dashboard/src/Pages/Global/MyOnCallPolicies.tsx",
         "packages/MobileApp/src/api/onCallPolicies.ts"
       ]
